@@ -70,6 +70,11 @@ internal class ScrollStackSamples {
         for (i in 0 until symbols.length()) {
             val symbol = symbols.optString(i)
             stage = when {
+                ".SQLiteRuntimeStore#releaseRunBindings" in symbol -> "binding_release"
+                ".ChatController#cleanupRun" in symbol -> "run_cleanup"
+                ".SQLiteRuntimeStore#" in symbol || ".SQLiteConnection#" in symbol -> "runtime_store"
+                ".BinderProxy#transact" in symbol -> "binder"
+                ".ChatGeometryTrace#" in symbol -> "geometry"
                 ".StreamingWordWrap#" in symbol -> "wrap"
                 ".MessageMarkdownKt#ClearanceText" in symbol -> "clearance"
                 ".MessageMarkdownKt#" in symbol -> "markdown"

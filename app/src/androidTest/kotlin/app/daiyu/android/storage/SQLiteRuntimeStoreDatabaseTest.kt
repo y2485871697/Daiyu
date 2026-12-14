@@ -36,6 +36,52 @@ class SQLiteRuntimeStoreDatabaseTest:InstrumentationTestCase() {
         try {databases.forEach {it.close()};stores.forEach {it.close()};contexts.forEach {it.deleteDatabase("conversations.db")}}
         finally {super.tearDown()}
     }
+    fun testTerminalBindingReleaseDoesNotWaitForUnrelatedCheckpointWriter() {
+        val db = fresh()
+        val runtime = lease(db)
+        val finished = seed(db).message
+        val concurrent = seed(db).message
+        val model = app.daiyu.android.ui.model.ContextUsageModel("test", "synthetic", 1, 100_000)
+        for (initial in listOf(finished, concurrent)) {
+            runtime.bindContextUsage(initial, model)
+            runtime.bindCompressionModel(initial, null)
+        }
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val writer = FutureTask<Unit> {
+            synchronized(runtime) {
+                val sql = db.writableDatabase
+                sql.beginTransaction()
+                try {
+                    held.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                } finally { sql.endTransaction() }
+            }
+        }
+        Thread(writer, "test-checkpoint-writer").start()
+        try {
+            assertTrue(held.await(5, TimeUnit.SECONDS))
+            val result = FutureTask<Unit> {
+                runtime.releaseRunBindings(finished.copy(runId = concurrent.runId))
+                runtime.releaseRunBindings(finished.copy(id = concurrent.id))
+                assertSame(model, runtime.contextUsageModel(finished.conversationId))
+                runtime.releaseRunBindings(finished)
+                runtime.releaseRunBindings(finished)
+                assertNull(runtime.contextUsageModel(finished.conversationId))
+                assertSame(model, runtime.contextUsageModel(concurrent.conversationId))
+                assertFalse("Release must finish before the checkpoint writer is unblocked", writer.isDone)
+            }
+            instrumentation.runOnMainSync(result)
+            result.get()
+        } finally {
+            release.countDown()
+            writer.get(5, TimeUnit.SECONDS)
+        }
+        runtime.bindContextUsage(finished.copy(runId = concurrent.runId), model)
+        runtime.releaseRunBindings(finished)
+        assertSame(model, runtime.contextUsageModel(finished.conversationId))
+    }
+
     fun testAtomicCommitCasReadAndLegacyFence() {
         val db=fresh();val runtime=lease(db);val first=seed(db)
         runtime.commitCheckpoint(first);val before=db.messages(first.message.conversationId)

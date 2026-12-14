@@ -27,11 +27,15 @@ internal class SQLiteRuntimeStore private constructor(
     private val checkpointReuse = RuntimeCheckpointReuse()
     private val checkpointJsonWriter = CheckpointJsonWriter()
     private val messageDecodeReuse = CommitMessageDecodeReuse()
+    // Terminal cleanup can run on the UI thread. It must not queue behind unrelated
+    // checkpoint I/O. Only touch the in-memory maps under this lock, never call back
+    // into the runtime, the controller, or SQLite while holding it.
+    private val bindingsLock = Any()
     private val contextUsageBindings = java.util.concurrent.ConcurrentHashMap<ConversationId, Pair<Message, app.daiyu.android.ui.model.ContextUsageModel>>()
     @Volatile internal var contextUsageRevision = 0L; private set
     @Synchronized internal fun bindContextUsage(initial: Message, model: app.daiyu.android.ui.model.ContextUsageModel) {
         available(); check(recovered)
-        contextUsageBindings[initial.conversationId] = initial to model
+        synchronized(bindingsLock) { contextUsageBindings[initial.conversationId] = initial to model }
     }
     internal fun contextUsageModel(conversation: ConversationId): app.daiyu.android.ui.model.ContextUsageModel? {
         available()
@@ -89,9 +93,10 @@ internal class SQLiteRuntimeStore private constructor(
     private val compressionModels = mutableMapOf<ConversationId, CompressionBinding>()
     @Synchronized internal fun bindCompressionModel(initial: Message, model: app.daiyu.android.timeline.SummaryModelIdentity?,
         activity: app.daiyu.android.timeline.CompressionActivity? = null) {
-        available(); check(recovered); compressionModels[initial.conversationId] = CompressionBinding(initial, model, activity)
+        available(); check(recovered)
+        synchronized(bindingsLock) { compressionModels[initial.conversationId] = CompressionBinding(initial, model, activity) }
     }
-    @Synchronized internal fun releaseRunBindings(initial: Message) {
+    internal fun releaseRunBindings(initial: Message): Unit = synchronized(bindingsLock) {
         fun matches(owner: Message) = owner.id == initial.id && owner.runId == initial.runId
         val id = initial.conversationId
         contextUsageBindings[id]?.let { if (matches(it.first)) contextUsageBindings.remove(id, it) }
@@ -197,13 +202,18 @@ internal class SQLiteRuntimeStore private constructor(
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)
                 }
-                val boundContext = contextUsageBindings[m.conversationId]?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
-                    it.first.conversationId == m.conversationId }
+                // Take both references together. A later release must not split one checkpoint
+                // between two binding states, and SQL must run after dropping bindingsLock.
+                val (boundContext, compression) = synchronized(bindingsLock) {
+                    val context = contextUsageBindings[m.conversationId]?.takeIf { it.first.id == m.id &&
+                        it.first.runId == m.runId && it.first.conversationId == m.conversationId }
+                    val summary = compressionModels[m.conversationId]?.takeIf { it.owner.id == m.id && it.owner.runId == m.runId }
+                    context to summary
+                }
                 ConversationUsageStore.record(db, checkpoint, boundContext?.second?.windowTokens)
                 boundContext?.let { (_, model) ->
                     contextChanged = CloudContextUsageStore.record(db, checkpoint, model)
                 }
-                val compression = compressionModels[m.conversationId]?.takeIf { it.owner.id == m.id && it.owner.runId == m.runId }
                 contextService?.publishRunCompression(db, checkpoint, compression?.model, compression?.activity)
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
             }
@@ -324,8 +334,10 @@ internal class SQLiteRuntimeStore private constructor(
             checkpointReuse.clear()
             checkpointJsonWriter.clear()
             messageDecodeReuse.close()
-            contextUsageBindings.clear()
-            compressionModels.clear()
+            synchronized(bindingsLock) {
+                contextUsageBindings.clear()
+                compressionModels.clear()
+            }
             try { lock.release() } finally { try { file.close() } finally { synchronized(leases) { leases.remove(path) } } }
         }
     }

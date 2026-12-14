@@ -217,6 +217,22 @@ class FramePerformanceLogTest {
         assertEquals(listOf(31, 32, 31), samples)
     }
 
+    @Test fun scrollWaitSamplesClassifyOnlyFixedStagesNotDynamicSymbols() {
+        val samples = ScrollStackSamples()
+        val stages = listOf("SQLiteRuntimeStore#releaseRunBindings" to "binding_release",
+            "ChatController#cleanupRun" to "run_cleanup", "SQLiteConnection#execute" to "runtime_store",
+            "BinderProxy#transactNative" to "binder", "ChatGeometryTrace#publish" to "geometry")
+        stages.forEachIndexed { i, (symbol, _) ->
+            samples.observe(1, JSONObject().put("kind", "main_slow_stack").put("seq", i)
+                .put("start_ns", 0).put("at_ns", i + 1)
+                .put("symbols", org.json.JSONArray().put("private-canary.$symbol").put("x.Choreographer#doFrame")))
+        }
+        val hits = checkNotNull(samples.overlaps(1, 0, 10))
+        assertEquals(stages.size, hits.length())
+        stages.forEachIndexed { i, (_, label) -> assertEquals(label, hits.getJSONArray(i).getString(3)) }
+        assertFalse(hits.toString().contains("private-canary"))
+    }
+
     @Test fun slowScrollKeepsOnlyOverlappingFixedStackLabelsAndInputCounts() {
         val index = ScrollStackSamples()
         fun stack(at: Long) = JSONObject().put("kind", "main_slow_stack").put("seq", 27)

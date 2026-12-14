@@ -445,7 +445,9 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
             awaitUniqueTag("search:message:current:footer-0:1")
             assertEquals(0L, entered.count)
             node("search:more").assertDoesNotExist()
-            node("search-history-results").performScrollToIndex(20)
+            val list = node("search-history-results")
+            assertEquals(20, list.fetchSemanticsNode().config[app.daiyu.android.ui.app.SearchHistoryResultCount])
+            list.scrollToDescendant(hasTestTag("search:loading"))
             node("search:loading").assertIsDisplayed()
             assertNoCancelButton()
             val bounds = node("search-history-results").fetchSemanticsNode().boundsInRoot
@@ -457,7 +459,8 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
             assertEquals(1, reads.get())
             release.countDown()
             ui.waitUntil(5_000) { ui.onAllNodesWithTag("search:loading").fetchSemanticsNodes().isEmpty() }
-            node("search-history-results").performScrollToIndex(39)
+            assertEquals(40, list.fetchSemanticsNode().config[app.daiyu.android.ui.app.SearchHistoryResultCount])
+            list.scrollToDescendant(hasTestTag("search:message:current:footer-39:1"))
             awaitUniqueTag("search:message:current:footer-39:1")
             node("search:loading").assertDoesNotExist()
             assertEquals(1, reads.get())

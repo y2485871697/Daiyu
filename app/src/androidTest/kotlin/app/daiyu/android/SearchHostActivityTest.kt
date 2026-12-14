@@ -304,14 +304,15 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         replaceSearchQuery("分页UI命中")
         awaitTag("search:message:${conversation.id.value}:paging-ui-user-0:0")
         val lastTag = "search:message:${conversation.id.value}:${lastId.value}:0"
-        // No input or scroll is required to trigger the rest of the read. Wait for the
-        // complete list's scroll range before jumping directly beyond the old page cap.
+        // Assert completion without touching the list. Only then scroll to the real last row.
         val list = node("search-history-results")
         ui.waitUntil(10_000) {
-            list.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
-                .maxValue() >= 200f
+            list.fetchSemanticsNode().config[app.daiyu.android.ui.app.SearchHistoryResultCount] == 201
         }
         list.performScrollToIndex(200)
+        ui.mainClock.advanceTimeByFrame()
+        ui.waitForIdle()
+        list.scrollToDescendant(hasTestTag(lastTag))
         awaitTag(lastTag)
         node("search:more").assertDoesNotExist()
         node(lastTag).performClick()

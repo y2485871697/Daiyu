@@ -63,6 +63,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import app.daiyu.android.ui.haptics.miuix.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+// The accessibility scroll range is not a row count. Expose only the rendered size,
+// without query text, message identities or an action capable of starting another read.
+internal val SearchHistoryResultCount = androidx.compose.ui.semantics.SemanticsPropertyKey<Int>("SearchHistoryResultCount")
+
 private data class DisplayedHistoryResults(
     val rows: List<MessageSearchHit>,
     val appendPhase: SearchAppendPhase,
@@ -166,7 +170,8 @@ internal fun SearchHistoryDialog(
                 })
             Box(Modifier.fillMaxWidth().weight(1f).testTag("search-history-content")) {
                 LazyColumn(Modifier.fillMaxSize()
-                    .testTag("search-history-results"),
+                    .testTag("search-history-results")
+                    .semantics { this[SearchHistoryResultCount] = renderFrame?.rows?.size ?: 0 },
                     state = if (useResultsPosition) listState else loadingListState) {
                     when {
                         request.query.isBlank() -> Unit

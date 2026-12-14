@@ -52,6 +52,7 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
     }
     init { suppress(initial) }
     fun appear(key: String) = appeared.add(key)
+    fun terminalSeen(key: String, failure: Boolean = false) = if (failure) key in failed else key in completed
     fun complete(key: String) = completed.add(key)
     fun fail(key: String) = failed.add(key)
     fun connect(edge: WorkflowEdge) = connected.add(edge) &&
@@ -130,6 +131,7 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
     val diagnosticOwner = LocalWorkflowMotionOwner.current
     val nodes = visible.filter { items[it] is MessageContentUi.Tool || items[it] is MessageContentUi.Reasoning }
     val result = mutableMapOf<Int, WorkflowLineMotion>()
+    var cursor = 0
     nodes.zipWithNext().forEach { (from, to) ->
         if (!continuous && to != from + 1) return@forEach
         val edge = WorkflowEdge(items[from].workflowKey(from), items[to].workflowKey(to))
@@ -138,7 +140,7 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
             val animate = remember(owner, edge) { owner.connect(edge) }
             val progress = remember(owner, edge) { Animatable(if (animate) 0f else 1f) }
             val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
-            LaunchedEffect(progress, enabled, alreadyReached) {
+            if (animate) LaunchedEffect(progress, enabled, alreadyReached) {
                 if (!enabled || alreadyReached) progress.snapTo(1f)
                 else if (animate && progress.value < 1f) {
                     snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
@@ -146,7 +148,11 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
                     progress.animateTo(1f, tween(300, easing = LinearEasing))
                 }
             }
-            val middle = visible.filter { it > from && it < to }
+            // Both sequences are sorted. Visit each intervening entry once, not once per edge.
+            while (cursor < visible.size && visible[cursor] <= from) cursor++
+            val begin = cursor
+            while (cursor < visible.size && visible[cursor] < to) cursor++
+            val middle = visible.subList(begin, cursor)
             val count = middle.size + 2
             result[from] = (result[from] ?: WorkflowLineMotion()).copy(outgoing = WorkflowLinePart(progress.asState(), 0, count))
             middle.forEachIndexed { index, item ->
@@ -180,7 +186,7 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
     val appearance = remember(owner, key, alreadyReached) { WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached) }
     val layout = LocalWorkflowItemLayout.current
     if (layout != null) SideEffect { layout.appearance = appearance }
-    LaunchedEffect(appearance, enabled) {
+    if (!appearance.settled) LaunchedEffect(appearance, enabled) {
         if (!appearance.settled) {
             if (enabled) {
                 snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }
@@ -224,8 +230,8 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
     }
     val sharedAppearance = remember(owner, key, complete, failed, enabled, appearance) { appearance?.takeUnless { it.settled } }
     val progress = remember(owner, key, complete, failed, enabled, alreadyReached) { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(progress) {
-        if (animate && sharedAppearance == null) {
+    if (animate && sharedAppearance == null) {
+        LaunchedEffect(progress) {
             snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }
             WorkflowMotionReplayTrace.started(diagnosticOwner, key, if (failed) "failure" else "completion", owner)
             progress.animateTo(1f, spring(dampingRatio = .7f, stiffness = 600f))

@@ -376,6 +376,13 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
     }
     val isWait = step.toolName == app.daiyu.android.integration.tools.WaitSecondsTool.NAME
     val disclosureLabel = if (expanded) "已展开" else "已折叠"
+    // Keep disclosure and status ownership even when the static, folded row has no pixels here.
+    val segment = if (LocalSegmentedTimeline.current && !expanded && visibility.isIdle &&
+        !visibility.currentState && !isWait && step.name.length <= 256 && appearance?.settled == true &&
+        (step.state == WorkStepState.OK || step.state == WorkStepState.FAILED) &&
+        LocalWorkflowNodeMotions.current?.terminalSeen("tool:${step.renderKey}", step.state == WorkStepState.FAILED) == true)
+        ReplySegment.Tool(step.name, stateLabel, step.category == "terminal" || step.category == "background_job") else null
+    ReplySegmentSlot(segment) {
     Row(Modifier.fillMaxWidth().testTag("tool-step:${step.toolCallId}").then(disclosure.containerModifier).drawBehind {
         if (showConnector) drawLine(colors.line,
             Offset(5.dp.toPx(), 27.dp.toPx()), Offset(5.dp.toPx(), minOf(size.height,
@@ -454,6 +461,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                 }
             }
         }
+    }
     }
 }
 

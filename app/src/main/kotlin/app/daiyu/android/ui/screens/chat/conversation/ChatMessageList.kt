@@ -2589,6 +2589,7 @@ internal fun ChatMessageList(
     val settledPins = if (canRetainReplies && historyPin == null && !liveReply)
         remember(listState, currentTailKey) { SettledReplyPins() } else null
     val exposeSemantics = rememberExposeChatSemantics()
+    val replySegments = rememberReplySegments(listState, exposeSemantics) { clearanceLayout.coordinates }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
         LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
@@ -2899,6 +2900,7 @@ internal fun ChatMessageList(
                             val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
+                            LocalReplySegments provides replySegments,
                             LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow) {
                                 ScrollTextTiming.Origin(if (isTailRow) ScrollTextTiming.RowKind.TAIL
                                     else ScrollTextTiming.RowKind.EARLIER, rowStartedNs)
@@ -3756,6 +3758,9 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 val narrationSettled = narration.reveal.settled && narration.reveal.bodyInkComplete()
                 SideEffect { if (narrationSettled) settledPhase = textPhase }
                 val textBody = rememberAssistantTextBody(plainNarration, textSources, narration.projection, narration.reveal, generationComplete, reportNarrationDraw = true, traceRow = ownerKey)
+                // Decide once per mount. Appending a step must not move existing disclosures.
+                val segmented = remember(ownerKey) { steps.size >= 12 } && LocalReplySegments.current != null
+                androidx.compose.runtime.CompositionLocalProvider(LocalSegmentedTimeline provides segmented) {
                 MessageContent(steps, imageLoader, markdown = true, dedicatedTool = dedicatedTool,
                     workflowTimeline = true, entryVisible = narration.entryVisible, imageOffset = imageOffset,
                     toolContent = toolContent, flowRunning = work.running,
@@ -3772,6 +3777,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                         WorkflowEntry(key, entrances, animate = false,
                             stopped = stopped, content = body)
                     }, textBody = textBody)
+                }
             }
         }, toolContent = toolContent)
 }

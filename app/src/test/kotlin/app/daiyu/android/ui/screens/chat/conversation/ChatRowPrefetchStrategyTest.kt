@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListPrefetchScope
 import androidx.compose.foundation.lazy.layout.LazyLayoutPrefetchState
 import androidx.compose.ui.layout.PinnableContainer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -21,6 +23,41 @@ import org.junit.Test
 
 @OptIn(ExperimentalFoundationApi::class)
 class ChatRowPrefetchStrategyTest {
+    @Test fun segmentGeometryRequiresTheExactProjectionAndConstraintsAndDoesNotPromoteReads() {
+        val sizes = SegmentSizes(capacity = 2)
+        val block = Any()
+        val prose = ReplySegment.Prose(block)
+        val tool = ReplySegment.Tool("step", "ok", true)
+        val constraints = Constraints(maxWidth = 640)
+        val size = IntSize(640, 83)
+        sizes.record(prose, constraints, IntSize.Zero)
+        assertEquals(null, sizes.lookup(prose, constraints))
+        sizes.record(prose, constraints, size)
+        sizes.record(tool, constraints, size)
+        assertEquals(null, sizes.lookup(tool.copy(label = "failed"), constraints))
+        assertEquals(null, sizes.lookup(tool.copy(terminal = false), constraints))
+        assertEquals(null, sizes.lookup(prose, Constraints(maxWidth = 641)))
+        assertEquals(null, sizes.lookup(ReplySegment.Prose(Any()), constraints))
+        assertEquals(size, sizes.lookup(ReplySegment.Prose(block), constraints))
+        sizes.record(ReplySegment.Thought(1000, true), constraints, size)
+        assertEquals(null, sizes.lookup(prose, constraints))
+        assertEquals(size, sizes.lookup(tool, constraints))
+    }
+
+    @Test fun distantReturnUsesCurrentPlacementWithNoDirectionalAssumption() {
+        fun window(offset: Int) = (0 until 64).filter {
+            segmentNearViewport((it * 180 - offset).toFloat(), 180, 2640, 270)
+        }
+        assertEquals((0..16).toList(), window(0))
+        assertEquals((47..63).toList(), window(8880))
+        assertEquals((0..16).toList(), window(0))
+        assertEquals(false, segmentNearViewport(-450f, 180, 2640, 270))
+        assertEquals(true, segmentNearViewport(-449.9f, 180, 2640, 270))
+        assertEquals(true, segmentNearViewport(-5000f, 11590, 2640, 270))
+        assertEquals(true, segmentNearViewport(Float.NaN, 180, 2640, 270))
+        assertEquals(true, segmentNearViewport(9000f, 180, 0, 270))
+    }
+
     @Test fun onlyTheVisitedTailGetsAGraceWindowAcrossThePreviousQuestion() {
         assertEquals(ReplyPinWindow.VISIBLE, replyPinWindow(true, 5, 5))
         assertEquals(ReplyPinWindow.NEAR, replyPinWindow(false, 4, 5))

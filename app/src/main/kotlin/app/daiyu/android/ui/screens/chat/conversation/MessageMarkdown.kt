@@ -279,8 +279,15 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
                     MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width)
                 }
             }
-        } else Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MarkdownBlocks(blocks, openLink, visible, generationComplete)
+        } else {
+            // A live ink/clearance lane must receive every draw. Only the entire, static
+            // projection can borrow previous measurements. Keep native selection per body.
+            val eligible = clearance == null && generationComplete && blocks.size >= 8 &&
+                LocalReplySegments.current != null && visible.value >= (leafEnds.lastOrNull() ?: Int.MAX_VALUE)
+            val selection = if (eligible) remember(blocks) { mutableStateOf(false) } else null
+            Column(modifier.prepareSegmentSelection(selection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarkdownBlocks(blocks, openLink, visible, generationComplete, selection = selection)
+            }
         }
       }
     }
@@ -685,6 +692,7 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     generationComplete: Boolean = true,
     paintOffset: Int = 0,
     inlineWidth: Int? = null,
+    selection: State<Boolean>? = null,
 ) {
     val slots = remember(blocks) {
         var offset = 0
@@ -695,7 +703,11 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     }
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
-        MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
+        if (selection != null && (block is MarkdownBlock.Paragraph || block is MarkdownBlock.Heading)) {
+            ReplySegmentSlot(remember(block) { ReplySegment.Prose(block) }, force = selection.value) {
+                MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
+            }
+        } else MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
     }
 }
 

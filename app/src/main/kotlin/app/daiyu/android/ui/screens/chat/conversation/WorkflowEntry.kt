@@ -28,6 +28,13 @@ internal class WorkflowEntrances(initiallyVisible: Collection<String> = emptyLis
 internal fun WorkflowEntry(key: String, entrances: WorkflowEntrances, animate: Boolean,
     stopped: Boolean = false, content: @Composable () -> Unit) {
     val enter = remember(key) { entrances.enter(key, animate && !stopped) }
+    // Non-animated entries have no transition to run. The rail still owns their reveal.
+    if (!enter && LocalSegmentedTimeline.current) {
+        androidx.compose.foundation.layout.Box(Modifier.testTag("workflow-entry:$key").semantics {
+            this[WorkflowEntryEntering] = { false }
+        }) { content() }
+        return
+    }
     val visibility = remember(key, stopped) {
         MutableTransitionState(!enter || stopped).apply { targetState = true }
     }

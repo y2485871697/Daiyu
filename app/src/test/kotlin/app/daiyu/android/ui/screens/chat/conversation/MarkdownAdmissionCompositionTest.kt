@@ -1,5 +1,15 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.Constraints
+import org.robolectric.Robolectric
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
@@ -38,6 +48,59 @@ class MarkdownAdmissionCompositionTest {
         override fun move(from: Int, to: Int, count: Int) = Unit
         override fun remove(index: Int, count: Int) = Unit
         override fun onClear() = Unit
+    }
+
+    @Test fun warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var viewport: LayoutCoordinates? = null
+        val segments = ReplySegments { viewport }
+        val built = mutableSetOf<Int>()
+        var offset = 0
+        fun mount(): ComposeView {
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            view.setContent {
+                CompositionLocalProvider(LocalReplySegments provides segments) {
+                    Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                        Column {
+                            repeat(64) { i ->
+                                ReplySegmentSlot(ReplySegment.Tool("step$i", "ok", false)) {
+                                    SideEffect { built.add(i) }
+                                    Layout(content = {}) { _, _ -> layout(320, 200) {} }
+                                }
+                            }
+                        }
+                    }) { children, constraints ->
+                        val column = children.single().measure(Constraints(maxWidth = 320))
+                        check(column.height == 64 * 200)
+                        layout(constraints.maxWidth, constraints.maxHeight) { column.place(0, -offset) }
+                    }
+                }
+            }
+            return view
+        }
+        fun ComposeView.show(height: Int) {
+            measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            layout(0, 0, 320, height)
+        }
+        try {
+            val cold = mount()
+            cold.show(600)
+            assertEquals(64, built.size)
+            cold.disposeComposition()
+            built.clear()
+            offset = 12_200
+            val warm = mount()
+            warm.show(600)
+            assertTrue(built.containsAll(listOf(61, 62, 63)))
+            assertTrue("offscreen bodies were rebuilt: $built", built.size < 10)
+            offset = 0
+            warm.show(601)
+            assertTrue("jump must place the top in this pass: $built", built.containsAll(listOf(0, 1, 2, 3)))
+            assertFalse(30 in built)
+            warm.disposeComposition()
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test fun settlementDuringFlingKeepsOnlyTheExistingReplyPinUntilIdle() = runBlocking {

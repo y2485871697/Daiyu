@@ -214,6 +214,14 @@ internal fun ReportedReasoningCard(
         animationSpec = tween(ReasoningDisclosureDurationMillis, easing = FastOutSlowInEasing),
         label = "reported-reasoning-chevron"
     )
+    // Handoff, completion, manual expansion and the entrance clock stay outside this slot.
+    val summary = reported.singleOrNull()
+    val segment = if (embedded && LocalSegmentedTimeline.current && !expanded && !displayThinking &&
+        summary != null && summary.activeSinceNanos == null && !visibility.currentState && visibility.isIdle &&
+        handoffReady && appearance?.settled == true &&
+        LocalWorkflowNodeMotions.current?.terminalSeen("reasoning:${summary.itemId}") == true)
+        ReplySegment.Thought(summary.elapsedMillis, hasSummary) else null
+    ReplySegmentSlot(segment) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     leadingIndicator?.invoke(displayThinking)
     Column(Modifier.weight(1f).testTag("reported-reasoning:$ownerKey").then(disclosure.containerModifier)
@@ -286,6 +294,7 @@ internal fun ReportedReasoningCard(
                 }
             }
         }
+    }
     }
     }
 }

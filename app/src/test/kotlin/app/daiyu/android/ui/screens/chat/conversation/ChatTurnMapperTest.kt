@@ -9,6 +9,9 @@ import app.daiyu.android.domain.RunId
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.domain.ToolCallId
 import app.daiyu.android.domain.ToolInvocation
+import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.ExecutionState
+import app.daiyu.android.ui.RetainedToolOutcomes
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -70,6 +73,48 @@ class ChatTurnMapperTest {
         assertEquals(listOf("甲", "乙", "", "丙"), parts.parts.map { part ->
             part.turn.content.filterIsInstance<MessageContentUi.Text>().joinToString("") { it.text }
         })
+    }
+
+    @Test fun screenCardStaysVisibleBetweenDispatchClearAndReceipt() {
+        val call = ToolInvocation(ToolCallId("tail"), "screen", """{"operation":"observe"}""")
+        val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)
+        val active = ExecutionState(phase = ExecutionPhase.TOOL_EXECUTING, activeToolCalls = setOf(call.id))
+        val cleared = active.copy(activeToolCalls = emptySet())
+        fun project(owner: Message, state: ExecutionState, previous: List<ChatTurnUi> = emptyList(),
+            receipt: ToolReceiptUi? = null): List<ChatTurnUi> {
+            val mapped = ChatTurnMapper.map(listOf(owner), toolReceipt = { source, block ->
+                receipt ?: RetainedToolOutcomes.pendingProjection(source, block, state)
+            })
+            return ChatTurnMapper.withStreamingOwner(mapped, owner, phase = state.phase, previousTurns = previous)
+        }
+        fun visible(turns: List<ChatTurnUi>): WorkStepUi? {
+            val workflow = (turns.single() as ChatTurnUi.Assistant).workflowContent().withResolvedTerminalCards()
+            val step = workflow.steps.filterIsInstance<MessageContentUi.Tool>().singleOrNull()?.step
+            assertEquals(step, workflow.work?.segments?.flatMap { it.steps }?.singleOrNull())
+            return step
+        }
+        assertNull(visible(project(live, cleared)))
+        val shown = project(live, active)
+        val initial = checkNotNull(visible(shown))
+        assertEquals(ToolActivityUi.RUNNING, initial.activity)
+        val gap = project(live, cleared, shown)
+        assertEquals(initial, visible(gap))
+        val again = project(live, cleared, gap, ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.QUEUED))
+        assertEquals(initial, visible(again))
+        val returned = live.copy(blocks = listOf(MessageBlock.Tool(call, "{}")))
+        for (outcome in listOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN)) {
+            val finalStep = checkNotNull(visible(project(returned, cleared, again, ToolReceiptUi(outcome))))
+            assertEquals(initial.renderKey, finalStep.renderKey)
+            assertEquals(outcome, finalStep.state)
+            assertEquals(ToolActivityUi.from(outcome), finalStep.activity)
+        }
+        assertNull(visible(project(returned, cleared, again, ToolReceiptUi(WorkStepState.NOT_EXECUTED))))
+        assertNull(visible(project(live.copy(runId = RunId("other")), cleared, shown)))
+        assertNull(visible(project(live.copy(id = MessageId("other")), cleared, shown)))
+        val action = live.copy(blocks = listOf(MessageBlock.Tool(call.copy(name = "screen_action"))))
+        assertNull(visible(project(action, cleared, shown)))
+        val actionShown = project(action, active)
+        assertEquals(visible(actionShown), visible(project(action, cleared, actionShown)))
     }
 
     @Test fun liveWaitTimingBelongsToTheCurrentCallAndEndsBeforeItsReceiptArrives() {

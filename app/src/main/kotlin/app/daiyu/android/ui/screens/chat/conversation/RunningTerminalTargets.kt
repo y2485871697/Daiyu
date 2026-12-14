@@ -39,12 +39,18 @@ internal object RunningTerminalTargets {
             val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
             id to (block.invocation.name to label)
         }.toMap()
+        // Screen calls have no terminal target. Match only an unambiguous live occurrence;
+        // a queued call with the same tool name must not inherit another card's admission.
+        val screens = unresolved.mapNotNull { block ->
+            val call = block.invocation
+            if (call.name == "screen" || call.name == "screen_action") call.id.value to call.name else null
+        }.toMap()
         // Exact live occurrences that were already admitted. A resolved target alone is not a
         // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
         val admitted = mutableSetOf<String>()
-        if (pending.isNotEmpty()) {
+        if (pending.isNotEmpty() || screens.isNotEmpty()) {
             fun retain(step: WorkStepUi) {
-                if (step.owner == scope && pending[step.id]?.first == step.toolName &&
+                if (step.owner == scope && (pending[step.id]?.first ?: screens[step.id]) == step.toolName &&
                     step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
             }
             previousTurns.filterIsInstance<ChatTurnUi.Assistant>().forEach { turn ->
@@ -65,7 +71,17 @@ internal object RunningTerminalTargets {
                 return if (start == value.waitStartedAtNanos && finished == value.liveWaitElapsedMillis) value
                 else value.copy(waitStartedAtNanos = start, liveWaitElapsedMillis = finished)
             }
-            if (scope == null || value.owner != scope || value.category !in setOf("terminal", "background_job")) return value
+            if (scope == null || value.owner != scope) return value
+            if (screens[value.id] == value.toolName && value.renderKey in admitted &&
+                value.awaitingDispatch && value.state == WorkStepState.PENDING) {
+                // Bridge only the missing dispatch marker, never a new receipt or control state.
+                val activity = when (value.activity) {
+                    ToolActivityUi.PENDING, ToolActivityUi.QUEUED -> ToolActivityUi.RUNNING
+                    else -> value.activity
+                }
+                return value.copy(awaitingDispatch = false, activity = activity)
+            }
+            if (value.category !in setOf("terminal", "background_job")) return value
             val label = pending[value.id]?.takeIf { it.first == value.toolName }?.second
             val awaiting = value.executionTargetLabel == null && value.state == WorkStepState.PENDING &&
                 value.activity == ToolActivityUi.RUNNING && value.toolName in setOf("terminal_exec", "terminal_job_start")

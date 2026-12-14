@@ -2,8 +2,8 @@ package app.daiyu.android.domain
 
 import java.net.URI
 
-fun messagesEndpoint(address: String): String {
-    responsesEndpoint(address)
+fun messagesEndpoint(address: String, approvedHttpBase: String? = null): String {
+    responsesEndpoint(address, approvedHttpBase = approvedHttpBase)
     val uri = URI(address)
     val path = uri.path.orEmpty().trimEnd('/')
     require(!path.endsWith("/responses")) { "Messages 协议不能使用 Responses 地址" }

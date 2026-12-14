@@ -14,9 +14,7 @@ internal object NativeCompletionRequest {
         if (protocol !in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)) throw UnsupportedProviderException(protocol.wireName)
     }
     fun endpoint(settings: ModelSettings): String {
-        val uri = try { URI(settings.endpoint) } catch (_: Exception) { throw IllegalArgumentException("请输入有效的 HTTPS 服务地址") }
-        require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null &&
-            uri.query == null && uri.fragment == null && (uri.port == -1 || uri.port in 1..65535)) { "请输入无查询参数的 HTTPS 服务地址" }
+        val uri = providerBaseUri(settings.endpoint, settings.approvedHttpBase)
         val base = settings.endpoint.trimEnd('/')
         val path = uri.path.orEmpty().trimEnd('/')
         require(path.split('/').none { it == "." || it == ".." }) { "请求路径不允许目录跳转" }

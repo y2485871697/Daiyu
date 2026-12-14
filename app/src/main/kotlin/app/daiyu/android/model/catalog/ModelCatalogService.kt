@@ -123,7 +123,7 @@ internal fun catalogRequest(settings: ModelSettings): RemoteModelRequest {
     val base = try {
         val uri = URI(settings.endpoint)
         // Validate the configured authority before deriving exactly one same-origin resource.
-        remoteModelsEndpoint(settings.endpoint, protocol)
+        remoteModelsEndpoint(settings.endpoint, protocol, approvedHttpBase = settings.approvedHttpBase)
         val path = uri.rawPath.orEmpty().trimEnd('/')
         val basePath = when (settings.protocol) {
             ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES -> {
@@ -159,5 +159,7 @@ internal fun catalogRequest(settings: ModelSettings): RemoteModelRequest {
         "${uri.scheme}://${uri.rawAuthority}$basePath"
     } catch (_: Exception) { throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT) }
     // The inference-only model, body policy and responsesPath do not select a catalogue URL.
-    return RemoteModelRequest(base, settings.apiKey, protocol, anthropicVersion = settings.requestOptions.anthropicVersion, customHeaders = settings.customHeaders, oauth = settings.oauth)
+    return RemoteModelRequest(base, settings.apiKey, protocol, anthropicVersion = settings.requestOptions.anthropicVersion, customHeaders = settings.customHeaders, oauth = settings.oauth,
+        // The original Base URL was approved and checked above, before stripping inference suffixes.
+        approvedHttpBase = base.takeIf { it.startsWith("http://", true) && settings.approvedHttpBase == settings.endpoint })
 }

@@ -85,7 +85,7 @@ class ProviderVisualContractTest(unittest.TestCase):
         self.assertIn('padding(horizontal = 12.dp, vertical = 8.dp)', provider)
         for branch in (provider, normal):
             self.assertIn('if (connection.running) "正在测试连接" else "测试连接"', branch)
-            self.assertIn('enabled = enabled && !connection.running, onClick = connection.start', branch)
+            self.assertIn('enabled = enabled && !draft.needsHttpApproval && !connection.running, onClick = connection.start', branch)
             self.assertIn('testTag("model-connection-test")', branch)
 
     def test_nonprovider_save_retains_its_existing_size_and_owner(self):

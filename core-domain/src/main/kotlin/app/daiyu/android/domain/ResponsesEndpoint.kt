@@ -5,14 +5,28 @@ package app.daiyu.android.domain
 
 import java.net.URI
 
-fun responsesEndpoint(address: String, responsesPath: String = ""): String {
+/** HTTP consent belongs to one exact configured Base URL, never an entire host or protocol. */
+fun providerBaseUri(address: String, approvedHttpBase: String? = null): URI {
+    val uri = try { URI(address) } catch (_: java.net.URISyntaxException) {
+        throw IllegalArgumentException("请输入有效的服务地址")
+    }
+    val http = uri.scheme.equals("http", true)
+    require(uri.scheme.equals("https", true) || (http && approvedHttpBase == address)) {
+        "请使用 HTTPS，或确认此地址的 HTTP 明文风险"
+    }
+    require(!uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawFragment == null &&
+        uri.rawQuery == null && (uri.port == -1 || uri.port in 1..65535)) { "请输入无查询参数的服务地址" }
+    if (http) require(!uri.rawAuthority.endsWith(':') && uri.path.orEmpty().split('/').none { it == "." || it == ".." }) {
+        "HTTP 地址的端口或路径无效"
+    }
+    return uri
+}
+
+fun responsesEndpoint(address: String, responsesPath: String = "", approvedHttpBase: String? = null): String {
     fun parse(value:String):URI = try {URI(value)} catch (_:java.net.URISyntaxException) {
-        throw IllegalArgumentException("请输入有效的 HTTPS 地址和 Responses 路径")
+        throw IllegalArgumentException("请输入有效的服务地址和 Responses 路径")
     }
-    val uri = parse(address)
-    require(uri.scheme.equals("https",ignoreCase=true) && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null && uri.query == null && (uri.port == -1 || uri.port in 1..65535)) {
-        "请输入无查询参数的 HTTPS 服务地址"
-    }
+    val uri = providerBaseUri(address, approvedHttpBase)
     val path = uri.path.orEmpty().trimEnd('/')
     require(!path.endsWith("/chat/completions")) { "当前使用 Responses 协议，不能填写 Chat Completions 地址" }
     require(responsesPath.isEmpty() || (responsesPath.startsWith('/') && !responsesPath.startsWith("//") &&

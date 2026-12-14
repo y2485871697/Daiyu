@@ -40,7 +40,7 @@ class OAuthContract(unittest.TestCase):
   s=read('model/ResponsesModel.kt');self.assertEqual(2,s.count('val authentication = authHeaders()'));self.assertIn('if (settings.oauth != null) app.daiyu.android.model.oauth.CodexRequestPolicy.apply(request, settings.requestOptions.speedMode, preserveReasoning = summaryRequest)',s)
   post=s.split('val pendingPost = post',1)[1]
   auth=post.index('val authentication = authHeaders()')
-  opened=post.index('val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect)')
+  opened=post.index('val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.approvedHttpBase)')
   headers=post.index('authentication.forEach { (name, value) -> conn.setRequestProperty(name, value) }')
   self.assertLess(post.index('pendingPost.consume(approval)'),auth)
   self.assertLess(auth,opened);self.assertLess(opened,headers)

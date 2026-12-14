@@ -162,7 +162,7 @@ class NativeCompletionModel internal constructor(
                 checkCancelled()
                 deliver(ModelEvent.InputEstimate(RequestInputEstimate.from(request, imagePlan, screenInput.imageSizes, settings.protocol)))
                 checkCancelled()
-                val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect); owned = conn; connectionTrace = conn to trace; connection = conn
+                val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.approvedHttpBase); owned = conn; connectionTrace = conn to trace; connection = conn
                 checkCancelled()
                 conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
                 conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000

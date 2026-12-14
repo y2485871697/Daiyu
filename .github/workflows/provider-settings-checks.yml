@@ -81,6 +81,12 @@ jobs:
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=provider-settings-checks/task-graph.json \
             :app:compileDebugKotlin :app:testDebugUnitTest \
+            --tests 'app.daiyu.android.model.ProviderHttpTest' \
+            --tests 'app.daiyu.android.model.ProviderSnapshotContractTest' \
+            --tests 'app.daiyu.android.model.ModelHttpTransportTest' \
+            --tests 'app.daiyu.android.model.catalog.ModelConnectionTest' \
+            --tests 'app.daiyu.android.model.catalog.RemoteModelFetcherTest' \
+            --tests 'app.daiyu.android.model.catalog.ModelCatalogServiceTest' \
             --tests 'app.daiyu.android.model.DaiyuPromptCacheWireTest' \
             --tests 'app.daiyu.android.ui.screens.settings.ProviderRequestFieldPolicyTest' \
             --tests 'app.daiyu.android.ui.screens.settings.LocalCatalogModelStateTest' \
@@ -92,6 +98,14 @@ jobs:
           import xml.etree.ElementTree as ET
           from pathlib import Path
           expected = {'app.daiyu.android.model.DaiyuPromptCacheWireTest', 'app.daiyu.android.ui.screens.settings.ProviderRequestFieldPolicyTest', 'app.daiyu.android.ui.screens.settings.LocalCatalogModelStateTest'}
+          expected.update({
+              'app.daiyu.android.model.ProviderHttpTest',
+              'app.daiyu.android.model.ProviderSnapshotContractTest',
+              'app.daiyu.android.model.ModelHttpTransportTest',
+              'app.daiyu.android.model.catalog.ModelConnectionTest',
+              'app.daiyu.android.model.catalog.RemoteModelFetcherTest',
+              'app.daiyu.android.model.catalog.ModelCatalogServiceTest',
+          })
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           assert {s.attrib['name'] for s in suites} == expected
           for suite in suites:

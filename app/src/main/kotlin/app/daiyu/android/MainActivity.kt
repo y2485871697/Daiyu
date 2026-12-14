@@ -9894,6 +9894,7 @@ class MainActivity : ComponentActivity() {
         if (activityUsable() && retainedPage == "models" && !controller.dataBusy) modelDraft = value
     }
     private fun ModelSettingsDraftUi.toSettings(base: ModelSettings) = base.copy(endpoint = endpoint.trim(), model = model.trim(),
+        approvedHttpBase = approvedHttpBase,
         apiKey = apiKey, protocol = protocol, responsesPath = responsesPath.trim(), batteryEnabled = batteryEnabled,
         deviceStatusEnabled = deviceStatusEnabled, requestOptions = base.requestOptions.copy(
             customBody = providerRequestDraft().customBody, speedMode = speedMode, codex = codex,

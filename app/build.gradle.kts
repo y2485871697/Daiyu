@@ -96,6 +96,7 @@ android {
     }
     packaging {
         resources.merges += "META-INF/xposed/*"
+        resources.merges += setOf("META-INF/LICENSE", "META-INF/NOTICE", "META-INF/DEPENDENCIES")
         jniLibs {
             // A ProcessBuilder executable needs an installed file, not an APK mmap entry.
             // AGP merges extractNativeLibs=true; the package installer owns extraction.
@@ -160,6 +161,8 @@ dependencies {
     // Bounded RFC6455 decoding + one-shot HTTPS; licenses/API26 evidence in docs/P32-voice-network.md.
     implementation("org.java-websocket:Java-WebSocket:1.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // HTTP/1.1 framing for explicitly approved provider URLs only; no app-wide cleartext opt-in.
+    implementation("org.apache.httpcomponents.core5:httpcore5:5.3.6")
     implementation("com.google.code.gson:gson:2.13.2") // Strict, JVM/Android archive streaming reader.
     // Java-WebSocket TRACE includes wire data. Never install a logging backend for this stack.
     runtimeOnly("org.slf4j:slf4j-nop:2.0.13")

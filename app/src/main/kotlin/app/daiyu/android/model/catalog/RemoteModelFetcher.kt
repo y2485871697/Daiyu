@@ -1,6 +1,10 @@
 package app.daiyu.android.model.catalog
 
 import app.daiyu.android.domain.ArkAgentPlanEndpoint
+import app.daiyu.android.domain.providerBaseUri
+import app.daiyu.android.model.ApprovedHttpConnection
+import app.daiyu.android.model.LegacyModelConnection
+import app.daiyu.android.model.ModelHttpConnection
 import app.daiyu.android.model.setMessagesCredential
 import app.daiyu.android.model.ProviderHeaders
 import app.daiyu.android.model.ProviderProtocol
@@ -48,6 +52,7 @@ data class RemoteModelRequest(
     val anthropicVersion: String? = null,
     val customHeaders: ProviderHeaders = ProviderHeaders.EMPTY,
     val oauth: app.daiyu.android.model.oauth.CodexAuth? = null,
+    val approvedHttpBase: String? = null,
 ) {
     override fun toString(): String = "RemoteModelRequest(protocol=$protocol, apiKey=<redacted>)"
 }
@@ -116,7 +121,7 @@ class RemoteModelFetcher(
     /** This public source never receives Provider credentials, headers, or overrides. */
     internal fun fetchArkPlanCatalog(protocol: ProviderProtocol, isCancelled: () -> Boolean): List<RemoteModel> {
         checkCancelled(isCancelled)
-        var connection: HttpURLConnection? = null
+        var connection: ModelHttpConnection? = null
         try {
             connection = connect(URL(ArkPlanPublicCatalog.SOURCE))
             connection.instanceFollowRedirects = false
@@ -125,7 +130,7 @@ class RemoteModelFetcher(
             connection.requestMethod = "GET"
             connection.setRequestProperty("Accept", "text/markdown")
             checkCancelled(isCancelled)
-            val status = connection.responseCode
+            val status = connection.responseCode()
             checkCancelled(isCancelled)
             if (status != 200) {
                 val failure = if (status in 300..399) RemoteModelFailure.REDIRECT else statusFailure(status)
@@ -149,7 +154,7 @@ class RemoteModelFetcher(
             RemoteModelProtocol.OPENAI -> arrayOf("$openAi/responses", "$openAi/chat/completions")
             else -> emptyArray()
         }
-        if (request.oauth != null || !ArkAgentPlanEndpoint.matches(parseHttpsBase(endpoint), *paths)) {
+        if (request.oauth != null || !ArkAgentPlanEndpoint.matches(parseCatalogBase(endpoint), *paths)) {
             throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT)
         }
         return execute(request, isCancelled, arkProbeEndpoint = endpoint) { body ->
@@ -174,7 +179,7 @@ class RemoteModelFetcher(
                 require(protocol == RemoteModelProtocol.OPENAI && modelsPath.isEmpty())
                 app.daiyu.android.model.oauth.CodexOAuthProtocol.requireEndpoint(baseUrl, "/responses")
                 "$baseUrl/models?client_version=${app.daiyu.android.model.oauth.CodexOAuthProtocol.CLIENT_VERSION}&limit=100"
-            } else remoteModelsEndpoint(baseUrl, protocol, modelsPath)
+            } else remoteModelsEndpoint(baseUrl, protocol, modelsPath, request.approvedHttpBase)
         } catch (_: IllegalArgumentException) {
             throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT)
         }
@@ -198,16 +203,17 @@ class RemoteModelFetcher(
         catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (_: Exception) { throw RemoteModelException(RemoteModelFailure.AUTHENTICATION) }
         checkCancelled(isCancelled)
-        var connection: HttpURLConnection? = null
+        var connection: ModelHttpConnection? = null
         var configuringRequest = true
         try {
-            connection = connect(URL(endpoint))
+            val url = URL(endpoint)
+            connection = if (url.protocol == "http") ApprovedHttpConnection(url, requireNotNull(request.approvedHttpBase))
+                else LegacyModelConnection(connect(url))
             // Never let the platform follow a Location header with the bearer credential.
             connection.instanceFollowRedirects = false
             connection.connectTimeout = timeoutMillis
             connection.readTimeout = timeoutMillis
             connection.requestMethod = if (arkProbeEndpoint == null) "GET" else "POST"
-            connection.doInput = true
             request.customHeaders.applyTo(connection)
             connection.setRequestProperty("Accept", "application/json")
             if (apiKey.isNotEmpty()) when (protocol) {
@@ -226,13 +232,12 @@ class RemoteModelFetcher(
             if (arkProbeEndpoint != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.setFixedLengthStreamingMode(2)
             }
             configuringRequest = false
             checkCancelled(isCancelled)
-            if (arkProbeEndpoint != null) connection.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            if (arkProbeEndpoint != null) connection.send(2) { it.write("{}".toByteArray(Charsets.UTF_8)) }
             checkCancelled(isCancelled)
-            val status = connection.responseCode
+            val status = connection.responseCode()
             checkCancelled(isCancelled)
             if (arkProbeEndpoint != null && status == 400) {
                 val body = connection.errorStream?.let { readBody(it, isCancelled, MAX_PROBE_BODY_BYTES) }.orEmpty()
@@ -386,14 +391,15 @@ class RemoteModelFetcher(
 
 /**
  * Resolves a model-list resource without probing the network. Explicit paths are restricted to
- * paths on the validated HTTPS authority, preventing query-string API-key leaks and redirects.
+ * paths on the validated provider authority, preventing query-string API-key leaks and redirects.
  */
 fun remoteModelsEndpoint(
     baseUrl: String,
     protocol: RemoteModelProtocol,
-    modelsPath: String = ""
+    modelsPath: String = "",
+    approvedHttpBase: String? = null,
 ): String {
-    val base = parseHttpsBase(baseUrl)
+    val base = parseCatalogBase(baseUrl, approvedHttpBase)
     if (modelsPath.isNotEmpty()) {
         require(modelsPath.startsWith("/") && !modelsPath.startsWith("//"))
         val relative = parseRelativePath(modelsPath)
@@ -412,17 +418,12 @@ fun remoteModelsEndpoint(
         else -> base.toString().trimEnd('/') + defaultSuffix
     }
     // Re-parse the result so encoded or accidentally malformed paths cannot escape validation.
-    parseHttpsBase(withVersion)
+    parseCatalogBase(withVersion, withVersion.takeIf { approvedHttpBase == baseUrl })
     return withVersion
 }
 
-private fun parseHttpsBase(value: String): URI {
-    val uri = try { URI(value) } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("请输入有效的 HTTPS 服务地址")
-    }
-    require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank())
-    require(uri.userInfo == null && uri.query == null && uri.fragment == null)
-    require(uri.port == -1 || uri.port in 1..65535)
+private fun parseCatalogBase(value: String, approvedHttpBase: String? = null): URI {
+    val uri = providerBaseUri(value, approvedHttpBase)
     require(uri.rawPath.none { it.code < 0x20 || it == ' ' })
     rejectTraversal(uri.path)
     return uri

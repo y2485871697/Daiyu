@@ -33,6 +33,7 @@ data class ModelSettings(val endpoint: String, val model: String, val apiKey: St
     val usageIdentity: app.daiyu.android.model.UsageModelIdentity? = null,
     val oauth: app.daiyu.android.model.oauth.CodexAuth? = null,
     val defaultVisionSupported: Boolean? = null,
+    val approvedHttpBase: String? = null,
 ) {
     val hasModelOverrides: Boolean get() = contextWindowOverride != null || reasoningOverride != null || visionOverride != null
     fun enabledTools(): Set<ReadOnlyTool> = buildSet {
@@ -40,9 +41,9 @@ data class ModelSettings(val endpoint: String, val model: String, val apiKey: St
         if (deviceStatusEnabled) add(ReadOnlyTool.DEVICE_STATUS)
     }
     fun requestEndpoint(): String = when (protocol) {
-        ProviderProtocol.RESPONSES -> responsesEndpoint(endpoint, responsesPath)
+        ProviderProtocol.RESPONSES -> responsesEndpoint(endpoint, responsesPath, approvedHttpBase)
         ProviderProtocol.MESSAGES -> {
-            messagesEndpoint(endpoint)
+            messagesEndpoint(endpoint, approvedHttpBase)
         }
         ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI -> app.daiyu.android.model.NativeCompletionRequest.endpoint(this)
         ProviderProtocol.UNKNOWN -> throw UnsupportedProviderException(protocol.wireName)
@@ -339,6 +340,10 @@ class ModelSettingsStore internal constructor(
         return ProviderHeaders.parse(String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8))
     }
 
+    private fun approvedHttpBase(): String? = preferences.getString(HTTP_APPROVAL, null)?.takeIf {
+        it.startsWith("http://", true) && it == preferences.getString("endpoint", null) && !credentialRebindRequired()
+    }
+
     private fun editingWithoutCredential(includeHeadersState: Boolean = true): EditingSettings {
         val values = readNonSecretConfiguration(includeProtocol = false)
         // Connection headers are not model-local policy and are never decrypted here.
@@ -353,7 +358,7 @@ class ModelSettingsStore internal constructor(
         }
         return EditingSettings(ModelSettings(values["endpoint"] as? String ?: "", values["model"] as? String ?: "", "",
             values["battery"] as? Boolean ?: false, values["responses-path"] as? String ?: "",
-            values["device-status"] as? Boolean ?: false, readProtocol(), options, oauth = readOAuth()), true, optionsUnavailable,
+            values["device-status"] as? Boolean ?: false, readProtocol(), options, oauth = readOAuth(), approvedHttpBase = approvedHttpBase()), true, optionsUnavailable,
             includeHeadersState && (preferences.contains("request-headers") || preferences.contains("request-headers-iv")))
     }
     private fun keyStore()=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
@@ -397,7 +402,7 @@ class ModelSettingsStore internal constructor(
             ProviderHeaders.EMPTY
         }
         EditingSettings(ModelSettings(values["endpoint"] as? String ?: "",values["model"] as? String ?: "",apiKey,
-            values["battery"] as? Boolean ?: false,values["responses-path"] as? String ?: "",values["device-status"] as? Boolean ?: false,readProtocol(),options,headers, oauth = readOAuth()),unavailable,optionsUnavailable,headersUnavailable)
+            values["battery"] as? Boolean ?: false,values["responses-path"] as? String ?: "",values["device-status"] as? Boolean ?: false,readProtocol(),options,headers, oauth = readOAuth(), approvedHttpBase = approvedHttpBase()),unavailable,optionsUnavailable,headersUnavailable)
     }
     fun load():ModelSettings=synchronized(lock) {
         check(readProtocol() != ProviderProtocol.UNKNOWN) {"模型协议无效；请到模型设置重新选择"}
@@ -454,6 +459,7 @@ class ModelSettingsStore internal constructor(
             }
             attempted=true
             committed=preferences.edit().putString("endpoint",settings.endpoint).putString("model",settings.model)
+                .putString(HTTP_APPROVAL, settings.approvedHttpBase?.takeIf { it == settings.endpoint && it.startsWith("http://", true) })
                 .putString("responses-path",settings.responsesPath).putBoolean("device-status",settings.deviceStatusEnabled).putBoolean("battery",settings.batteryEnabled)
                 .apply {
                     if(settings.protocol != ProviderProtocol.RESPONSES) putString("protocol", settings.protocol.wireName)
@@ -538,9 +544,10 @@ class ModelSettingsStore internal constructor(
         private val lock=Any()
         private val failedStores=java.util.Collections.newSetFromMap(java.util.WeakHashMap<SharedPreferences,Boolean>())
         private const val REBIND_REQUIRED = "credential-rebind-required"
+        private const val HTTP_APPROVAL = "approved-http-base"
         private const val CATALOG_PENDING = "catalog-configuration-pending"
         private val configurationFields = listOf("endpoint", "model", "responses-path", "device-status", "battery", "protocol")
-        private val fields = configurationFields + listOf("oauth-reference", "request-options", "request-headers", "request-headers-iv", "key-owner", "key-alias", "iv", "key", REBIND_REQUIRED, CATALOG_PENDING)
+        private val fields = configurationFields + listOf("oauth-reference", "request-options", "request-headers", "request-headers-iv", "key-owner", "key-alias", "iv", "key", REBIND_REQUIRED, CATALOG_PENDING, HTTP_APPROVAL)
 
         private fun putField(editor: SharedPreferences.Editor, name: String, values: Map<String, Any?>) {
             if(!values.containsKey(name)) editor.remove(name)

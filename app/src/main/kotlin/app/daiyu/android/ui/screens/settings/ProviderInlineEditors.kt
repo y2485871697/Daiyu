@@ -50,6 +50,7 @@ internal data class ProviderFieldRow(val id: Long, val name: String, val value: 
 }
 
 internal fun ModelSettingsDraftUi.inlineFieldsSaveError(): String? = listOfNotNull(
+    if (needsHttpApproval) "请先在 Base URL 下方确认 HTTP 明文风险，或改用 HTTPS。" else null,
     if (!headerFieldsValid) headerFieldsError ?: "请修正自定义请求头。"
     else if (runCatching { ProviderHeaders.parse(customHeaders) }.isFailure)
         "自定义请求头配置无效，请修正或清除后保存。" else null,

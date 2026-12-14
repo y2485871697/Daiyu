@@ -92,7 +92,10 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     private fun projectConfiguration(settings: Map<String, Any?>): Pair<JSONObject, List<String>> {
         val safe = JSONObject(); val excluded = mutableListOf<String>()
         settings.forEach { (key, value) ->
-            if (key in CONFIG_KEYS) { require(value is String || value is Boolean); safe.put(key, value) }
+            // HTTP approval is device- and provider-local. Do not export an unusable restore target.
+            if (key == "endpoint" && value is String && value.startsWith("http://", true))
+                excluded.add("HTTP 服务地址及明文授权不随备份迁移")
+            else if (key in CONFIG_KEYS) { require(value is String || value is Boolean); safe.put(key, value) }
             else excluded.add("非白名单配置已剔除（可能含凭据）")
         }
         validateConfig(safe)

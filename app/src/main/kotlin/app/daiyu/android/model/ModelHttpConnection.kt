@@ -60,9 +60,14 @@ internal object ModelHttpTransport {
         }
         .build()
 
-    fun open(url: URL, legacy: ((URL) -> HttpsURLConnection)?, beforeConnect: () -> Unit = {}): ModelHttpConnection {
+    fun open(url: URL, legacy: ((URL) -> HttpsURLConnection)?, beforeConnect: () -> Unit = {},
+        approvedHttpBase: String? = null): ModelHttpConnection {
         beforeConnect()
-        val connection = legacy?.let { LegacyModelConnection(it(url)) } ?: OkHttpModelConnection(url, client)
+        val connection = when (url.protocol) {
+            "https" -> legacy?.let { LegacyModelConnection(it(url)) } ?: OkHttpModelConnection(url, client)
+            "http" -> ApprovedHttpConnection(url, requireNotNull(approvedHttpBase))
+            else -> throw IllegalArgumentException("不支持的服务协议")
+        }
         try { beforeConnect(); return connection }
         catch (failure: Exception) { runCatching { connection.disconnect() }; throw failure }
     }
@@ -149,8 +154,8 @@ internal object ModelHttpTransport {
     }
 }
 
-/** Keeps the existing deterministic connection fixtures; production never opens a platform URLConnection. */
-private class LegacyModelConnection(private val connection: HttpsURLConnection) : ModelHttpConnection {
+/** Adapter for the HTTPS catalogue and deterministic model fixtures. */
+internal class LegacyModelConnection(private val connection: java.net.HttpURLConnection) : ModelHttpConnection {
     private val redactions = mutableListOf<String>()
     override val diagnosticRedactions: Collection<String> get() = redactions.toList()
     override fun responseHeader(name: String): String? = connection.getHeaderField(name)
@@ -184,7 +189,7 @@ private class LegacyModelConnection(private val connection: HttpsURLConnection) 
     override fun disconnect() = connection.disconnect()
 }
 
-private fun okhttp3.Headers.valuesForDiagnostics(): List<String> = buildList {
+internal fun okhttp3.Headers.valuesForDiagnostics(): List<String> = buildList {
     for (i in 0 until size) {
         val value = value(i)
         addAll(providerHeaderRedactions(name(i), value))

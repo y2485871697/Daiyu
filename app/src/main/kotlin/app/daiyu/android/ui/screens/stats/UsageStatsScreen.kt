@@ -16,8 +16,18 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.Icon
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -74,7 +85,6 @@ import app.daiyu.android.ui.haptics.TouchHaptics
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.time.format.TextStyle as JavaTextStyle
 import java.time.temporal.TemporalAdjusters
 import kotlinx.coroutines.Dispatchers
@@ -279,6 +289,7 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
     var expandedModels by remember { mutableStateOf(emptySet<String>()) }
     var startBound by remember { mutableStateOf(UsageTimeBound()) }
     var endBound by remember { mutableStateOf(UsageTimeBound()) }
+    var selectedPreset by remember { mutableStateOf<UsageFilterPreset?>(null) }
     val projectionKey = remember(usage, stats.tokenAccountingAvailable, startBound, endBound) { Any() }
     val projection = key(projectionKey) {
         val prepared by produceState<Pair<ModelUsageSnapshot, UsageTokenMetrics>?>(null,
@@ -294,8 +305,12 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
         item(key = "model-usage-filter") {
             Box(Modifier.testTag("usage-model-pane")) {
                 ModelUsageFilterCard(start = startBound, end = endBound,
-                    onStartChange = { startBound = it }, onEndChange = { endBound = it },
-                    onClear = { startBound = UsageTimeBound(); endBound = UsageTimeBound() },
+                    preferred = selectedPreset,
+                    onChange = { from, to, preset ->
+                        startBound = from
+                        endBound = to
+                        selectedPreset = preset
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp))
             }
         }
@@ -365,226 +380,141 @@ private enum class UsageBoundSide { Start, End }
 private fun ModelUsageFilterCard(
     start: UsageTimeBound,
     end: UsageTimeBound,
-    onStartChange: (UsageTimeBound) -> Unit,
-    onEndChange: (UsageTimeBound) -> Unit,
-    onClear: () -> Unit,
+    preferred: UsageFilterPreset?,
+    onChange: (UsageTimeBound, UsageTimeBound, UsageFilterPreset?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val view = LocalView.current
+    val colors = usagePalette()
     var expanded by remember { mutableStateOf(false) }
     var pickerSide by remember { mutableStateOf<UsageBoundSide?>(null) }
-    var selectedPreset by remember { mutableStateOf<UsageFilterPreset?>(null) }
-    val matchedPreset = remember(start, end, selectedPreset) {
-        matchingUsageFilterPreset(start, end, LocalDate.now(), preferred = selectedPreset)
+    val today = LocalDate.now()
+    val selected = remember(start, end, preferred, today) {
+        matchingUsageFilterPreset(start, end, today, preferred = preferred)
     }
-    val summary = filterSummaryText(start, end, matchedPreset)
-        ?: stringResource(R.string.stats_model_filter_collapsed)
+    val filtered = start.isSet || end.isSet
+    val summary = when {
+        !expanded && selected != null -> stringResource(selected.label())
+        expanded && start.date != null && end.date != null -> usageDayCount(start.date, end.date)
+        expanded && filtered -> ""
+        !filtered -> stringResource(R.string.stats_model_filter_all)
+        else -> listOf(start, end).joinToString(" – ") { formatUsageDate(it.date) ?: "…" }
+    }
     Card(modifier.testTag("usage-model-filter")) {
-        Column {
+        Column(Modifier.padding(horizontal = 10.dp)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickableNoRipple {
-                        TouchHaptics.click(view)
-                        expanded = !expanded
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().clickableNoRipple { expanded = !expanded }
+                    .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(R.string.stats_model_filter_title),
-                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                )
-                Text(
-                    text = summary,
-                    style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = usagePalette().muted,
-                    maxLines = 1,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp, end = 4.dp),
-                )
-                androidx.compose.material3.Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp).settingsDisclosureRotation(expanded),
-                    tint = usagePalette().muted,
-                )
+                Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(19.dp), tint = colors.accent)
+                Spacer(Modifier.width(7.dp))
+                Text(stringResource(R.string.stats_model_filter_title), fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Text(summary, color = colors.toolbar, fontSize = 12.sp, textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f).padding(horizontal = 5.dp))
+                if (expanded && filtered) {
+                    Text(stringResource(R.string.stats_model_filter_clear), fontSize = 12.sp,
+                        color = colors.accent, modifier = Modifier.clickableNoRipple {
+                            onChange(UsageTimeBound(), UsageTimeBound(), null)
+                        }.padding(horizontal = 5.dp, vertical = 12.dp))
+                }
+                Icon(Icons.Rounded.ChevronRight, null, tint = colors.muted,
+                    modifier = Modifier.size(18.dp).settingsDisclosureRotation(expanded))
             }
             AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    UsageBoundRow(
-                        label = stringResource(R.string.stats_model_filter_start),
-                        bound = start,
-                        onClick = {
-                            TouchHaptics.click(view)
+                Column(Modifier.padding(top = 4.dp, bottom = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    UsageFilterPresetRow(selected) { preset ->
+                        val (from, to) = usageFilterPresetRange(preset, LocalDate.now())
+                        onChange(UsageTimeBound.from(from), UsageTimeBound.from(to), preset)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        UsageBoundChip(stringResource(R.string.stats_model_filter_start), start, Modifier.weight(1f)) {
                             pickerSide = UsageBoundSide.Start
-                        },
-                    )
-                    UsageBoundRow(
-                        label = stringResource(R.string.stats_model_filter_end),
-                        bound = end,
-                        onClick = {
-                            TouchHaptics.click(view)
+                        }
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(22.dp), tint = colors.muted)
+                        UsageBoundChip(stringResource(R.string.stats_model_filter_end), end, Modifier.weight(1f)) {
                             pickerSide = UsageBoundSide.End
-                        },
-                    )
-                    UsageFilterPresetRow(
-                        selected = matchedPreset,
-                        onSelect = { preset ->
-                            TouchHaptics.click(view)
-                            selectedPreset = preset
-                            val (from, to) = usageFilterPresetRange(preset, LocalDate.now())
-                            onStartChange(UsageTimeBound.from(from))
-                            onEndChange(UsageTimeBound.from(to))
-                        },
-                    )
-                    if (start.isSet || end.isSet) {
-                        Text(
-                            text = stringResource(R.string.stats_model_filter_clear),
-                            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-                            color = usagePalette().accent,
-                            modifier = Modifier
-                                .clickableNoRipple {
-                                    TouchHaptics.click(view)
-                                    selectedPreset = null
-                                    onClear()
-                                }
-                                .padding(top = 2.dp),
-                        )
+                        }
                     }
                 }
             }
         }
     }
-    UsageDateTimePickerDialog(
-        show = pickerSide != null,
-        title = stringResource(R.string.stats_model_filter_datetime_title),
-        current = if (pickerSide == UsageBoundSide.End) end else start,
-        endOfBound = pickerSide == UsageBoundSide.End,
-        onDismiss = { pickerSide = null },
-        onConfirm = { picked ->
-            selectedPreset = null
-            if (pickerSide == UsageBoundSide.End) onEndChange(picked) else onStartChange(picked)
-            pickerSide = null
-        },
-        onClear = {
-            selectedPreset = null
-            if (pickerSide == UsageBoundSide.End) onEndChange(UsageTimeBound()) else onStartChange(UsageTimeBound())
-            pickerSide = null
-        },
-    )
-}
-
-@Composable
-private fun UsageBoundRow(
-    label: String,
-    bound: UsageTimeBound,
-    onClick: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = label,
-            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-            color = usagePalette().muted,
-        )
-        UsageBoundChip(
-            text = formatUsageDate(bound)
-                ?: stringResource(R.string.stats_model_filter_datetime_placeholder),
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.CenterStart,
-            onClick = onClick,
-        )
+    pickerSide?.let { side ->
+        UsageDateRangePicker(start.date, end.date, editEnd = side == UsageBoundSide.End,
+            onDismiss = { pickerSide = null },
+            onConfirm = { from, to ->
+                onChange(UsageTimeBound(from), UsageTimeBound(to), preferred)
+                pickerSide = null
+            })
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun UsageFilterPreset.label(): Int = when (this) {
+    UsageFilterPreset.Today -> R.string.stats_model_filter_preset_today
+    UsageFilterPreset.Last7Days -> R.string.stats_model_filter_preset_7d
+    UsageFilterPreset.ThisWeek -> R.string.stats_model_filter_preset_week
+    UsageFilterPreset.Last30Days -> R.string.stats_model_filter_preset_30d
+    UsageFilterPreset.ThisMonth -> R.string.stats_model_filter_preset_month
+}
+
 @Composable
-private fun UsageFilterPresetRow(
-    selected: UsageFilterPreset?,
-    onSelect: (UsageFilterPreset) -> Unit,
-) {
-    val items = listOf(
-        UsageFilterPreset.Today to R.string.stats_model_filter_preset_today,
-        UsageFilterPreset.Last7Days to R.string.stats_model_filter_preset_7d,
-        UsageFilterPreset.ThisWeek to R.string.stats_model_filter_preset_week,
-        UsageFilterPreset.Last30Days to R.string.stats_model_filter_preset_30d,
-        UsageFilterPreset.ThisMonth to R.string.stats_model_filter_preset_month,
-    )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items.forEach { (preset, labelRes) ->
-            UsageBoundChip(
-                text = stringResource(labelRes),
-                selected = selected == preset,
-                onClick = { onSelect(preset) },
-            )
+private fun UsageFilterPresetRow(selected: UsageFilterPreset?, onSelect: (UsageFilterPreset) -> Unit) {
+    val colors = usagePalette()
+    val presets = UsageFilterPreset.entries
+    val scroll = rememberScrollState()
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    // Only scroll when large text would otherwise truncate a label.
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+        .background(colors.bubble).padding(4.dp)) {
+        val width = maxOf(maxWidth / presets.size, 48.dp * scale)
+        val height = 38.dp * scale
+        Box(Modifier.horizontalScroll(scroll)) {
+            if (selected != null) {
+                val index by animateFloatAsState(selected.ordinal.toFloat(), tween(230), label = "usage-preset")
+                Box(Modifier.offset { IntOffset((width.roundToPx() * index).roundToInt(), 0) }
+                    .size(width, height).background(colors.primary, RoundedCornerShape(12.dp)))
+            }
+            Row(Modifier.selectableGroup()) {
+                presets.forEach { preset ->
+                    val active = selected == preset
+                    Box(Modifier.size(width, height).selectable(selected = active, role = Role.RadioButton,
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onClick = { onSelect(preset) }), contentAlignment = Alignment.Center) {
+                        Text(stringResource(preset.label()), fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) colors.onPrimary else colors.toolbar, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun UsageBoundChip(
-    text: String,
-    modifier: Modifier = Modifier,
-    selected: Boolean = false,
-    contentAlignment: Alignment = Alignment.Center,
-    onClick: () -> Unit,
-) {
+private fun UsageBoundChip(label: String, bound: UsageTimeBound, modifier: Modifier, onClick: () -> Unit) {
     val colors = usagePalette()
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.accent else colors.bubble)
-            .heightIn(min = 44.dp)
-            .clickableNoRipple(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = contentAlignment,
-    ) {
-        Text(
-            text = text,
-            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-            color = if (selected) androidx.compose.ui.graphics.Color(if (colors.dark) 0xff211735 else 0xffffffff) else colors.muted,
-            maxLines = 1,
-        )
+    Column(modifier.clip(RoundedCornerShape(12.dp)).clickableNoRipple(onClick)
+        .heightIn(min = 50.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+        Text(label, color = colors.toolbar, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(formatUsageDate(bound.date) ?: stringResource(R.string.stats_model_filter_datetime_placeholder),
+                modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
+                fontSize = 15.sp, textAlign = TextAlign.Center, color = if (bound.isSet) colors.text else colors.muted)
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = colors.accent)
+        }
     }
 }
 
-private fun formatUsageDate(bound: UsageTimeBound): String? {
-    val date = bound.date ?: return null
-    return date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-}
+private val usageDateFormatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
+internal fun formatUsageDate(date: LocalDate?): String? = date?.format(usageDateFormatter)
 
 @Composable
-private fun filterSummaryText(
-    start: UsageTimeBound,
-    end: UsageTimeBound,
-    preset: UsageFilterPreset?,
-): String? {
-    val presetRes = when (preset) {
-        UsageFilterPreset.Today -> R.string.stats_model_filter_preset_today
-        UsageFilterPreset.Last7Days -> R.string.stats_model_filter_preset_7d
-        UsageFilterPreset.ThisWeek -> R.string.stats_model_filter_preset_week
-        UsageFilterPreset.Last30Days -> R.string.stats_model_filter_preset_30d
-        UsageFilterPreset.ThisMonth -> R.string.stats_model_filter_preset_month
-        null -> null
-    }
-    if (presetRes != null) return stringResource(presetRes)
-    val startText = formatUsageDate(start)
-    val endText = formatUsageDate(end)
-    return when {
-        startText != null && endText != null -> "$startText – $endText"
-        startText != null -> startText
-        endText != null -> endText
-        else -> null
-    }
+internal fun usageDayCount(start: LocalDate, end: LocalDate): String {
+    val days = (end.toEpochDay() - start.toEpochDay() + 1).toInt()
+    return pluralStringResource(R.plurals.stats_model_filter_days, days, days)
 }
 
 @Composable

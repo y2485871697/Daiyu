@@ -1,207 +1,196 @@
 package app.daiyu.android.ui.screens.stats
 
-import android.content.Context
-import android.os.Build
-import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.NumberPicker
+import android.text.format.DateFormat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import app.daiyu.android.R
-import app.daiyu.android.ui.haptics.TouchHaptics
-import java.time.LocalDate
-import java.time.Month
-import java.time.YearMonth
-import java.time.format.TextStyle
-import java.util.Locale
-import app.daiyu.android.ui.components.UsageAction as TextButton
+import app.daiyu.android.ui.components.UsageAction
+import app.daiyu.android.ui.components.UsageBody as Text
 import app.daiyu.android.ui.components.UsageGlassDialog
 import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.haptics.clickable
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 
 @Composable
-internal fun UsageDateTimePickerDialog(
-    show: Boolean,
-    title: String,
-    current: UsageTimeBound,
-    endOfBound: Boolean,
+internal fun UsageDateRangePicker(
+    start: LocalDate?,
+    end: LocalDate?,
+    editEnd: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (UsageTimeBound) -> Unit,
-    onClear: () -> Unit,
+    onConfirm: (LocalDate?, LocalDate?) -> Unit,
 ) {
-    if (!show) return
-    val initial = remember(current, endOfBound) { current.date ?: LocalDate.now() }
-    var picked by remember(initial) { mutableStateOf(initial) }
-    val textColor = usagePalette().text.toArgb()
-    val view = LocalView.current
-    UsageGlassDialog(title = title, onDismiss = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            AndroidView(
-                modifier = Modifier.fillMaxWidth(),
-                factory = { context ->
-                    SpinnerDatePickerView(context, picked, textColor) { picked = it }
-                },
-                update = { picker ->
-                    picker.setTextColor(textColor)
-                },
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    text = stringResource(R.string.action_clear),
-                    onClick = {
-                        TouchHaptics.click(view)
-                        onClear()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = {
-                        TouchHaptics.click(view)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = stringResource(R.string.stats_model_filter_set),
-                    onClick = {
-                        TouchHaptics.click(view)
-                        onConfirm(UsageTimeBound.from(picked))
-                    },
-                    modifier = Modifier.weight(1f),
-                    primary = true,
-                )
+    // Draft changes stay in the sheet until confirmed, including clearing either bound.
+    var from by remember { mutableStateOf(start) }
+    var to by remember { mutableStateOf(end) }
+    var editingEnd by remember { mutableStateOf(editEnd) }
+    val today = LocalDate.now()
+    var month by remember { mutableStateOf(YearMonth.from((if (editEnd) end else start) ?: end ?: start ?: today)) }
+    val colors = usagePalette()
+    val locale = LocalConfiguration.current.locales[0]
+    val formatter = remember(locale) {
+        DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "yMMMM"), locale)
+    }
+    fun pick(date: LocalDate) {
+        if (editingEnd) {
+            to = date
+            if (from?.isAfter(date) == true) {
+                from = date
+                editingEnd = false
             }
-        }
-    }
-}
-
-private class SpinnerDatePickerView(
-    context: Context,
-    initial: LocalDate,
-    textColor: Int,
-    private val onValueChange: (LocalDate) -> Unit,
-) : LinearLayout(context) {
-    private val yearPicker: NumberPicker
-    private val monthPicker: NumberPicker
-    private val dayPicker: NumberPicker
-    private val minYear = minOf(2020, initial.year)
-    private val maxYear = maxOf(LocalDate.now().year + 1, initial.year)
-    private val monthLabels = monthDisplayLabels()
-    private var publishing = false
-
-    init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        val density = resources.displayMetrics.density
-        val pickerHeight = (148 * density).toInt()
-        yearPicker = numberPicker(
-            min = minYear,
-            max = maxYear,
-            value = initial.year.coerceIn(minYear, maxYear),
-            wrap = false,
-        )
-        monthPicker = numberPicker(
-            min = 1,
-            max = 12,
-            value = initial.monthValue,
-            wrap = true,
-            labels = monthLabels,
-        )
-        dayPicker = numberPicker(
-            min = 1,
-            max = YearMonth.of(initial.year, initial.monthValue).lengthOfMonth(),
-            value = initial.dayOfMonth,
-            wrap = true,
-        )
-        addPicker(yearPicker, pickerHeight)
-        addPicker(monthPicker, pickerHeight)
-        addPicker(dayPicker, pickerHeight)
-        val listener = NumberPicker.OnValueChangeListener { picker, _, _ ->
-            if (!publishing) { TouchHaptics.tick(picker); publish() }
-        }
-        yearPicker.setOnValueChangedListener(listener)
-        monthPicker.setOnValueChangedListener(listener)
-        dayPicker.setOnValueChangedListener(listener)
-        setTextColor(textColor)
-    }
-
-    fun setTextColor(color: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            yearPicker.setTextColor(color)
-            monthPicker.setTextColor(color)
-            dayPicker.setTextColor(color)
-        }
-    }
-
-    private fun publish() {
-        if (publishing) return
-        publishing = true
-        try {
-            val year = yearPicker.value
-            val month = monthPicker.value
-            val maxDay = YearMonth.of(year, month).lengthOfMonth()
-            if (dayPicker.maxValue != maxDay) {
-                if (dayPicker.value > maxDay) dayPicker.value = maxDay
-                dayPicker.maxValue = maxDay
-            }
-            val day = dayPicker.value.coerceIn(1, maxDay)
-            onValueChange(LocalDate.of(year, month, day))
-        } finally {
-            publishing = false
-        }
-    }
-
-    private fun addPicker(picker: NumberPicker, height: Int) {
-        addView(picker, LayoutParams(0, height, 1f))
-    }
-
-    private fun numberPicker(
-        min: Int,
-        max: Int,
-        value: Int,
-        wrap: Boolean,
-        labels: Array<String>? = null,
-    ): NumberPicker {
-        return NumberPicker(context).apply {
-            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
-            wrapSelectorWheel = wrap
-            displayedValues = null
-            minValue = 0
-            maxValue = max
-            minValue = min
-            if (labels != null) displayedValues = labels
-            this.value = value.coerceIn(min, max)
-            wrapSelectorWheel = wrap
-        }
-    }
-}
-
-private fun monthDisplayLabels(locale: Locale = Locale.getDefault()): Array<String> {
-    return Array(12) { index ->
-        val month = Month.of(index + 1)
-        if (locale.language == "zh") {
-            "${index + 1}月"
         } else {
-            month.getDisplayName(TextStyle.SHORT, locale)
+            from = date
+            if (to?.isBefore(date) == true) to = date
+            editingEnd = true
+        }
+    }
+    UsageGlassDialog(title = stringResource(R.string.stats_model_filter_datetime_title), onDismiss = onDismiss) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (isEnd in listOf(false, true)) {
+                    val date = if (isEnd) to else from
+                    val active = isEnd == editingEnd
+                    val label = stringResource(if (isEnd) R.string.stats_model_filter_end else R.string.stats_model_filter_start)
+                    val shape = RoundedCornerShape(14.dp)
+                    Box(Modifier.weight(1f).clip(shape)
+                        .background(if (active) colors.selectionContainer else colors.bubble)
+                        .then(if (active) Modifier.border(1.dp, colors.accent, shape) else Modifier)
+                        .semantics { selected = active }.clickable(role = Role.Button) {
+                            editingEnd = isEnd
+                            if (date != null) month = YearMonth.from(date)
+                        }) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(label, fontSize = 12.sp, color = colors.toolbar)
+                            Text(formatUsageDate(date) ?: stringResource(R.string.stats_model_filter_datetime_placeholder),
+                                fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                        }
+                        if (date != null) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.action_clear) + " " + label,
+                                Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape)
+                                    .clickable(role = Role.Button) { if (isEnd) to = null else from = null }.padding(9.dp),
+                                tint = colors.toolbar)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(month.format(formatter), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text(stringResource(R.string.stats_model_filter_preset_today), color = colors.accent,
+                    modifier = Modifier.clickable(role = Role.Button) { month = YearMonth.from(today); pick(today) }
+                        .padding(horizontal = 10.dp, vertical = 12.dp))
+                for (step in listOf(-1L, 1L)) {
+                    val target = month.plusMonths(step)
+                    val enabled = target.year >= minOf(2020, today.year) && target <= YearMonth.from(today)
+                    Icon(Icons.Rounded.ChevronRight, target.format(formatter),
+                        Modifier.size(42.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button) {
+                            month = target
+                        }.padding(9.dp).rotate(if (step < 0) 180f else 0f),
+                        tint = if (enabled) colors.toolbar else colors.line)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                DayOfWeek.values().forEach { day ->
+                    Text(day.getDisplayName(TextStyle.NARROW, locale), Modifier.weight(1f),
+                        color = colors.toolbar, textAlign = TextAlign.Center, fontSize = 12.sp)
+                }
+            }
+            val offset = month.atDay(1).dayOfWeek.value - 1
+            repeat(6) { week ->
+                Row(Modifier.fillMaxWidth()) {
+                    repeat(7) { weekday ->
+                        val day = week * 7 + weekday - offset + 1
+                        val cell = Modifier.weight(1f).height(42.dp)
+                        if (day in 1..month.lengthOfMonth()) {
+                            CalendarDay(cell, month.atDay(day), from, to, today, ::pick)
+                        } else Spacer(cell)
+                    }
+                }
+            }
+        }
+        val first = from
+        val last = to
+        val count = if (first != null && last != null) " · " + usageDayCount(first, last) else ""
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UsageAction(stringResource(R.string.action_cancel), onDismiss, modifier = Modifier.weight(1f))
+            UsageAction(stringResource(R.string.stats_model_filter_set) + count, { onConfirm(first, last) },
+                modifier = Modifier.weight(1.8f), primary = true)
+        }
+    }
+}
+
+@Composable
+private fun CalendarDay(
+    modifier: Modifier,
+    date: LocalDate,
+    start: LocalDate?,
+    end: LocalDate?,
+    today: LocalDate,
+    onPick: (LocalDate) -> Unit,
+) {
+    val colors = usagePalette()
+    val edge = date == start || date == end
+    val inside = start != null && end != null && date in start..end
+    val shape = when {
+        date == start && date == end -> CircleShape
+        date == start -> RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+        date == end -> RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
+        else -> RoundedCornerShape(0.dp)
+    }
+    Box(modifier.semantics { contentDescription = date.toString(); selected = edge || inside }
+        .clickable(enabled = date <= today, role = Role.Button) { onPick(date) }
+        .padding(vertical = 3.dp).background(if (inside && start != end) colors.selectionContainer else Color.Transparent, shape),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).background(if (edge) colors.primary else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center) {
+            Text(date.dayOfMonth.toString(), fontSize = 14.sp,
+                fontWeight = if (edge || date == today) FontWeight.SemiBold else FontWeight.Normal,
+                color = when {
+                    edge -> colors.onPrimary
+                    date > today -> colors.muted.copy(alpha = .5f)
+                    date == today -> colors.accent
+                    else -> colors.text
+                })
         }
     }
 }

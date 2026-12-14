@@ -48,11 +48,11 @@ internal fun usageFilterPresetRange(
     val end = today.atTime(23, 59)
     val startDate = when (preset) {
         UsageFilterPreset.Today -> today
-        // 周四：上周四 00:00 → 今天 23:59。不是「含今天共 7 个日历日」。
-        UsageFilterPreset.Last7Days -> today.minusDays(7)
+        // 起止日期均参与统计，近 N 天从今天往前推 N − 1 天。
+        UsageFilterPreset.Last7Days -> today.minusDays(6)
         // 周四：本周一 00:00 → 今天 23:59。
         UsageFilterPreset.ThisWeek -> today.with(TemporalAdjusters.previousOrSame(weekStart))
-        UsageFilterPreset.Last30Days -> today.minusDays(30)
+        UsageFilterPreset.Last30Days -> today.minusDays(29)
         UsageFilterPreset.ThisMonth -> today.withDayOfMonth(1)
     }
     return startDate.atTime(0, 0) to end

@@ -67,18 +67,22 @@
   <string name="stats_model_conversations">參與過的會話</string>
   <string name="stats_model_active_days">活躍天數</string>
   <string name="stats_model_filter_title">時間範圍</string>
+  <string name="stats_model_filter_all">全部時間</string>
+  <plurals name="stats_model_filter_days">
+    <item quantity="other">共 %1$d 天</item>
+  </plurals>
   <string name="stats_model_filter_collapsed">篩選</string>
-  <string name="stats_model_filter_start">開始</string>
-  <string name="stats_model_filter_end">結束</string>
+  <string name="stats_model_filter_start">開始日期</string>
+  <string name="stats_model_filter_end">結束日期</string>
   <string name="stats_model_filter_clear">清除篩選</string>
   <string name="stats_model_filter_empty">這個時間範圍內沒有模型用量</string>
-  <string name="stats_model_filter_datetime_placeholder">日期</string>
-  <string name="stats_model_filter_datetime_title">設定日期</string>
-  <string name="stats_model_filter_set">設定</string>
+  <string name="stats_model_filter_datetime_placeholder">不限</string>
+  <string name="stats_model_filter_datetime_title">選擇日期</string>
+  <string name="stats_model_filter_set">確定</string>
   <string name="stats_model_filter_preset_today">今天</string>
-  <string name="stats_model_filter_preset_7d">7天</string>
+  <string name="stats_model_filter_preset_7d">近7天</string>
   <string name="stats_model_filter_preset_week">本週</string>
-  <string name="stats_model_filter_preset_30d">30天</string>
+  <string name="stats_model_filter_preset_30d">近30天</string>
   <string name="stats_model_filter_preset_month">本月</string>
   <string name="stats_model_cache_hit_rate">快取命中率</string>
 </resources>

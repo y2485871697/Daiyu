@@ -67,14 +67,19 @@
   <string name="stats_model_conversations">Conversations used</string>
   <string name="stats_model_active_days">Active days</string>
   <string name="stats_model_filter_title">Time range</string>
+  <string name="stats_model_filter_all">All time</string>
+  <plurals name="stats_model_filter_days">
+    <item quantity="one">%1$d day</item>
+    <item quantity="other">%1$d days</item>
+  </plurals>
   <string name="stats_model_filter_collapsed">Filter</string>
   <string name="stats_model_filter_start">From</string>
   <string name="stats_model_filter_end">To</string>
   <string name="stats_model_filter_clear">Clear range</string>
   <string name="stats_model_filter_empty">No model usage in this range</string>
-  <string name="stats_model_filter_datetime_placeholder">Date</string>
-  <string name="stats_model_filter_datetime_title">Set date</string>
-  <string name="stats_model_filter_set">Set</string>
+  <string name="stats_model_filter_datetime_placeholder">Any</string>
+  <string name="stats_model_filter_datetime_title">Select dates</string>
+  <string name="stats_model_filter_set">Apply</string>
   <string name="stats_model_filter_preset_today">Today</string>
   <string name="stats_model_filter_preset_7d">7d</string>
   <string name="stats_model_filter_preset_week">Week</string>

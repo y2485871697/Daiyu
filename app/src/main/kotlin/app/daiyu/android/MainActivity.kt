@@ -7480,14 +7480,23 @@ class MainActivity : ComponentActivity() {
         fun trace(code: HC, detail: Long = -1) {
             if (historyPage != null) RuntimeDiagnostics.historySearchJump(code, target?.historyTrace ?: -1, detail)
         }
+        val initial = !selectionReady
+        val sidebarSwitch = !initial && sidebarVisible && target == null
+        if (sidebarSwitch) {
+            // The highlighted destination can still be loading, or filling in older rows.
+            if (pendingPaneConversationId == id) return@guard
+            if (selected?.id?.value == id) {
+                // A -> pending B -> A: retract B without replacing the still-mounted A.
+                if (pendingPaneConversationId != null) cancelPaneConversationSelection()
+                return@guard
+            }
+        }
         check(!selectionReady || (pendingTextSend == null && controller.textSendState() == null))
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         cancelPaneConversationSelection()
         val request = Any()
         val owner = selected?.id
         val editor = editorGeneration
-        val initial = !selectionReady
-        val sidebarSwitch = !initial && sidebarVisible && target == null
         trace(HC.HISTORY_HIT_SELECT_BEGIN)
         val switchTrace = if (sidebarSwitch) SidebarSwitchTrace(id, lifecycleTraceId).also {
             sidebarInputSample("selection", "accepted")

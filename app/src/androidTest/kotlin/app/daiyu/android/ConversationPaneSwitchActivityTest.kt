@@ -21,8 +21,10 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
     private fun selectedConversation() = MainActivity::class.java.getDeclaredField("selected")
         .apply { isAccessible = true }.get(activity) as Conversation?
 
-    private fun selectionJob() = MainActivity::class.java.getDeclaredField("paneSelectionJob")
-        .apply { isAccessible = true }.get(activity) as Job
+    private fun pendingSelection() = MainActivity::class.java.getDeclaredField("paneSelectionJob")
+        .apply { isAccessible = true }.get(activity) as Job?
+
+    private fun selectionJob() = checkNotNull(pendingSelection())
 
     private fun hostValue(name: String) = MainActivity::class.java.getDeclaredMethod(name)
         .apply { isAccessible = true }.invoke(activity)
@@ -65,6 +67,71 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             assertEquals(conversation.id.value, fixture.controller.preferences.getString("selected", null))
         }
         assertEquals(0, fixture.opens.get())
+    }
+
+    private fun visitAndScroll() = listOf("editorGeneration", "scrollSerial").map { name ->
+        MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.getLong(activity)
+    }
+
+    fun testRepeatedDrawerClickKeepsVisibleReplyAndCurrentVisit() {
+        val (_, second) = prepareConversations()
+        seedToolHistory(second)
+        click(second)
+        assertSelected(second, "draft-1")
+        awaitControl("initial selection finished") { pendingSelection() == null }
+        val reread = AtomicBoolean()
+        lateinit var before: List<Long>
+        mainThread {
+            before = visitAndScroll()
+            val reader = activity.paneConversationReader
+            activity.paneConversationReader = { id -> reread.set(true); reader(id) }
+        }
+        repeat(2) { click(second) }
+        assertSelected(second, "draft-1")
+        mainThread {
+            assertNull(pendingSelection())
+            assertEquals(before, visitAndScroll())
+            assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
+            assertFalse(reread.get())
+        }
+    }
+
+    fun testPendingRetapKeepsReadAndReturningToCurrentOnlyCancelsIt() {
+        val (first, second) = prepareConversations()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var before: List<Long>
+        mainThread {
+            before = visitAndScroll()
+            val reader = activity.paneConversationReader
+            activity.paneConversationReader = { id ->
+                reads.incrementAndGet()
+                val snapshot = reader(id)
+                if (id == second.id.value) {
+                    entered.countDown()
+                    check(release.await(30, TimeUnit.SECONDS))
+                }
+                snapshot
+            }
+        }
+        try {
+            click(second)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            lateinit var pending: Job
+            mainThread { pending = selectionJob() }
+            click(second)
+            mainThread { assertSame(pending, selectionJob()) }
+            click(first)
+            mainThread { assertTrue(pending.isCancelled) }
+            release.countDown()
+            awaitControl("cancelled read finished") { pending.isCompleted }
+            assertSelected(first, "draft-0")
+            mainThread {
+                assertEquals(before, visitAndScroll())
+                assertEquals(1, reads.get())
+            }
+        } finally { release.countDown() }
     }
 
     fun testSelectionFeedbackPrecedesSlowHistoryAndPaneRefresh() {
@@ -461,6 +528,10 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                 assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
             }
             assertEquals(1L, release.count)
+            lateinit var archiveRead: Job
+            mainThread { archiveRead = selectionJob() }
+            click(second)
+            mainThread { assertSame(archiveRead, selectionJob()) }
             click(third)
             assertSelected(third, "draft-2")
             ui.waitUntil(10_000) { third.id.value in owners }

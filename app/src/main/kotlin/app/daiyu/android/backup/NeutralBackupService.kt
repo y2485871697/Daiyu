@@ -429,7 +429,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             } else {
                 parsed.privateHashes.forEach { hash -> require(blobs.put(parsed.bytes.getValue(hash)) == hash) }
                 parsed.deliveries?.let { manifest ->
-                    pendingDelivery = checkNotNull(delivery).restore(manifest.forConversations(missing)) { hash ->
+                    pendingDelivery = checkNotNull(delivery).restore(manifest.forOwners(missing)) { hash ->
                         parsed.spool.original(hash).inputStream()
                     }
                 }
@@ -749,7 +749,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         expected.keys().forEach { key -> require(declared.get(key) == expected.get(key) ||
             declared.get(key) is Number && expected.get(key) is Number &&
                 integer(declared, key) == integer(expected, key)) { "数量或字节清单不一致" } }
-        return Parsed(id, payload, bytes, inventory, images, videos, generation, children, runtimeUsage, version, schema, static,
+        return Parsed(id, payload, bytes, inventory, images, videos, generation, children, runtimeUsage, version, schema, spool, privateHashes, deliveries, static,
             BackupStatisticsCodec.validate(if (version >= 8L) payload.getJSONObject("statistics") else null, conversationIds))
     }
     private fun inventory(payload: JSONObject): BackupInventory {

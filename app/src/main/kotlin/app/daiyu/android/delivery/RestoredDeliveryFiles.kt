@@ -238,8 +238,8 @@ internal class RestoredDeliveryFiles(private val context: Context) {
 
     private fun remove(batch: String, files: Collection<Int>) = withRoot(create = false) { remove(it, batch, files) }
     private fun remove(root: String, batch: String, files: Collection<Int>) {
-        withBatch(root, batch) { directory -> files.forEach { Os.unlink(leaf(directory, it)) } }
-        Os.rmdir("$root/$batch")
+        withBatch(root, batch) { directory -> files.forEach { Os.remove(leaf(directory, it)) } }
+        Os.remove("$root/$batch")
     }
 
     private fun leaf(directory: String, ordinal: Int): String {
@@ -260,8 +260,9 @@ internal class RestoredDeliveryFiles(private val context: Context) {
 
     private fun <T> withDirectory(path: String, followDescriptor: Boolean = false, privateDirectory: Boolean = false,
         action: (ParcelFileDescriptor) -> T): T {
-        val flags = OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_CLOEXEC
+        val flags = OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
         return withFd(Os.open(path, flags or (if (followDescriptor) 0 else OsConstants.O_NOFOLLOW), 0)) { fd ->
+            check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
             if (privateDirectory) check((Os.fstat(fd).st_mode and 0x1ff) == DIR_MODE) { "delivery_backup_directory_changed" }
             ParcelFileDescriptor.dup(fd).use(action)
         }

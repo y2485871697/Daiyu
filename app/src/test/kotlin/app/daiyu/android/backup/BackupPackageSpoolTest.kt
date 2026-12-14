@@ -31,6 +31,33 @@ class BackupPackageSpoolTest {
         }
         assertTrue(temp.root.listFiles()!!.isEmpty())
     }
+    @Test fun portableZipStoresEachOriginalOnceAndChecksBytesAndDirectory() {
+        val bytes = ByteArray(150000) { (it * 17).toByte() }
+        val hash = digest(bytes)
+        BackupPackageSpool(temp.root).use { spool ->
+            spool.include(hash, bytes); spool.include(hash, bytes)
+            val metadata = payload(bytes).also { it.getJSONArray("blobs").getJSONObject(0).remove("data") }
+            val file = spool.write(10, metadata, portable = true)
+            java.util.zip.ZipFile(file).use { zip ->
+                assertEquals(3, zip.size())
+                assertArrayEquals(bytes, zip.getInputStream(zip.getEntry("originals/$hash")).readBytes())
+            }
+            BackupPackageSpool(temp.root).use { reader ->
+                val result = file.inputStream().use { reader.read(it) }
+                assertEquals(10L, result.version)
+                assertEquals(metadata.getString("text_backup"), result.payload.getString("text_backup"))
+                assertArrayEquals(bytes, reader.bytes.getValue(hash))
+            }
+            val encoded = file.readBytes()
+            val changed = encoded.copyOf().apply { this[size / 2] = (this[size / 2].toInt() xor 1).toByte() }
+            for (bad in listOf(changed, encoded.copyOf(encoded.size - 40))) {
+                BackupPackageSpool(temp.root).use { reader ->
+                    assertThrows(Exception::class.java) { reader.read(bad.inputStream()) }
+                }
+            }
+        }
+        assertTrue(temp.root.listFiles()!!.isEmpty())
+    }
     @Test fun streamedReadPreservesMetadataAndOriginalAndDoesNotCloseCallerStream() {
         var closed = false
         val bytes = ByteArray(32001) { it.toByte() }

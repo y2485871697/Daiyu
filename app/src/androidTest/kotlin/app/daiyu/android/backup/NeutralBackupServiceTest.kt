@@ -85,6 +85,77 @@ class NeutralBackupServiceTest : InstrumentationTestCase() {
             assertEquals(0, statistics(reopened).currentMessages)
         } finally { reopened.close() }
     }
+    fun testSameJsonAfterSecondDeletionRestoresWithoutDoubleCounting() {
+        val (_, db, service) = fresh()
+        val owner = seed(db, 2)
+        recordUsage(db, owner)
+        val before = statistics(db)
+        val json = service.exportConversation(owner)
+        repeat(2) { pass ->
+            db.delete(owner)
+            val result = service.importPackage(json)
+            assertFalse(result.alreadyImported)
+            if (pass == 1) assertEquals(1, result.restoredMissing)
+            assertTrue(service.importPackage(json).alreadyImported)
+            assertEquals(before.lifetimeInputTokens, statistics(db).lifetimeInputTokens)
+            assertEquals(before.currentMessages, statistics(db).currentMessages)
+        }
+    }
+
+    fun testPortableBatchRestoresOnlyMissingOwnerAndRejectsChangedSurvivor() {
+        val (_, source, service) = fresh()
+        val (_, target, importer) = fresh()
+        val first = seed(source, 1); val second = seed(source, 1)
+        val excluded = seed(source, 1)
+        val visible = source.messages(first).first().second.id.value
+        service.attach("batch-zip", visible, "application/octet-stream", byteArrayOf(1, 7, 3))
+        service.prepareConversationsExport(listOf(first, second), portable = true).use { prepared ->
+            fun restore() = importer.importPackageFrom { prepared.file.inputStream() }
+            assertTrue(PortableBackupZip.recognizes(prepared.file))
+            assertEquals(2, restore().inventory.conversations)
+            assertTrue(restore().alreadyImported)
+            val original = target.exportBackup()
+            target.delete(first)
+            assertEquals(1, restore().restoredMissing)
+            assertTrue(target.conversations().none { it.id == excluded })
+            assertEquals(source.messages(first).map { it.second }, target.messages(first).map { it.second })
+            assertTrue(importer.attachment("batch-zip").contentEquals(byteArrayOf(1, 7, 3)))
+            assertTrue(restore().alreadyImported)
+            target.rename(second, "keep this change")
+            target.delete(first)
+            val changed = target.exportBackup()
+            assertFalse(original == changed)
+            reject { restore() }
+            assertEquals(changed, target.exportBackup())
+        }
+    }
+
+    fun testPortableArchiveExceedsLegacyOriginalLimitAndRejectsTruncation() {
+        val (context, source, exporter) = fresh()
+        val (_, target, importer) = fresh()
+        val owner = seed(source, 1)
+        val message = source.messages(owner).first().second.id.value
+        val digests = (0 until 17).map { index ->
+            val bytes = ByteArray(4 * 1024 * 1024) { index.toByte() }
+            exporter.attach("zip-$index", message, "application/octet-stream", bytes)
+            PrivateBlobs.digest(bytes)
+        }
+        exporter.prepareExport(portable = true).use { prepared ->
+            assertTrue(prepared.file.length() > 64L * 1024 * 1024)
+            val staged = BackupImportSource.prepare(context.cacheDir) { prepared.file.inputStream() }
+            try {
+                assertEquals(BackupImportSource.Kind.COMPLETE, staged.kind)
+                val result = importer.importPackageFrom(staged::open)
+                assertEquals(68L * 1024 * 1024, result.inventory.blobBytes)
+                digests.forEachIndexed { index, hash -> assertEquals(hash, PrivateBlobs.digest(importer.attachment("zip-$index"))) }
+                val before = target.exportBackup()
+                java.io.RandomAccessFile(staged.file, "rw").use { it.setLength(it.length() - 128) }
+                reject { importer.importPackageFrom(staged::open) }
+                assertEquals(before, target.exportBackup())
+            } finally { assertTrue(staged.delete()) }
+        }
+    }
+
     fun testCompleteBackupRestoresDeletedConversationWithoutDuplicatingAccounting() = restoreDeletedConversation(false)
     fun testSingleConversationBackupRestoresDeletedConversationWithoutDuplicatingAccounting() = restoreDeletedConversation(true)
 
@@ -777,12 +848,12 @@ class NeutralBackupServiceTest : InstrumentationTestCase() {
         source.draft("GLOBAL_DRAFT"); val text = backup.exportConversation(selected)
         source.writableDatabase.beginTransaction()
         try {
-            repeat(1000) { source.writableDatabase.execSQL("INSERT INTO conversations(id,title,draft,updated,folder,pinned) VALUES(?,?,?,0,'',0)", arrayOf("unrelated-$it", "other", "")) }
+            repeat(2000) { source.writableDatabase.execSQL("INSERT INTO conversations(id,title,draft,updated,folder,pinned) VALUES(?,?,?,0,'',0)", arrayOf("unrelated-$it", "other", "")) }
             source.writableDatabase.setTransactionSuccessful()
         } finally { source.writableDatabase.endTransaction() }
         assertEquals(text, backup.exportConversation(selected))
         try { backup.exportPackage(); fail("whole-library conversation limit must reject") }
-        catch (failure: IllegalArgumentException) { assertEquals("文本备份最多1000个会话、50000条消息", failure.message) }
+        catch (failure: IllegalArgumentException) { assertEquals("backup_row_limit", failure.message) }
         source.writableDatabase.delete("conversations", "id LIKE ?", arrayOf("unrelated-%"))
         backup.attach("unrelated-missing", source.messages(other).first().second.id.value, "application/octet-stream", byteArrayOf(9))
         source.writableDatabase.execSQL("UPDATE neutral_assets SET blob_hash=? WHERE id=?", arrayOf("0".repeat(64), "unrelated-missing"))
@@ -821,14 +892,14 @@ class NeutralBackupServiceTest : InstrumentationTestCase() {
     fun testSingleConversationOwnByteBudgetStillRejectsBeforeReadingOversizedRow() {
         val (_, source, backup) = fresh(); val selected = seed(source, 1); val other = source.create().id
         val before = backup.exportConversation(selected)
-        source.writableDatabase.execSQL("UPDATE conversations SET title=CAST(zeroblob(16777217) AS TEXT) WHERE id=?", arrayOf(other.value))
-        source.writableDatabase.execSQL("UPDATE composer SET draft=CAST(zeroblob(16777217) AS TEXT) WHERE id=1")
+        source.writableDatabase.execSQL("UPDATE conversations SET title=CAST(zeroblob(33554433) AS TEXT) WHERE id=?", arrayOf(other.value))
+        source.writableDatabase.execSQL("UPDATE composer SET draft=CAST(zeroblob(33554433) AS TEXT) WHERE id=1")
         fun budgetReject(work: () -> Unit) {
             try { work(); fail("byte budget must reject before row read") }
-            catch (failure: IllegalArgumentException) { assertEquals("备份超过16MiB上限", failure.message) }
+            catch (failure: IllegalArgumentException) { assertEquals("备份超过32MiB上限", failure.message) }
         }
         assertEquals(before, backup.exportConversation(selected)); budgetReject { source.exportBackup() }
-        source.writableDatabase.execSQL("UPDATE conversations SET title=CAST(zeroblob(16777217) AS TEXT) WHERE id=?", arrayOf(selected.value))
+        source.writableDatabase.execSQL("UPDATE conversations SET title=CAST(zeroblob(33554433) AS TEXT) WHERE id=?", arrayOf(selected.value))
         budgetReject { source.exportConversationBackup(selected) }; budgetReject { backup.exportConversation(selected) }
     }
 

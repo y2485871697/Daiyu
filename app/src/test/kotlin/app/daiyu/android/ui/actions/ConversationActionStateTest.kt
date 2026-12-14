@@ -42,7 +42,7 @@ class ConversationActionStateTest {
     @Test fun emptyAndOversizedSelectionsCannotBecomeFullExports() {
         val selection = ConversationExportSelection()
         assertThrows(IllegalArgumentException::class.java) { selection.begin(emptyList()) }
-        assertThrows(IllegalArgumentException::class.java) { selection.begin(List(1001) { "id-$it" }) }
+        assertThrows(IllegalArgumentException::class.java) { selection.begin(List(2001) { "id-$it" }) }
         assertNull(selection.pendingConversationIds)
     }
     @Test fun queuedAdmissionRetainsDraftUntilMatchingAcceptedReceipt() {

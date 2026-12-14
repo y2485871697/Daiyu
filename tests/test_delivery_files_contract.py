@@ -224,7 +224,8 @@ class DeliveryFilesContract(unittest.TestCase):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
         self.assertIn('if (canNavigate()) openHtml(document)', actions)
         read = (SRC / 'delivery/DeliveryFiles.kt').read_text().split('fun readHtml(', 1)[1].split('fun stage(', 1)[0]
-        for token in ('file.html && file.bytes <= MAX_BROWSER_HTML_BYTES', 'inspect(file.request, file.bytes, output, cancelled) == file'):
+        self.assertIn('if (record != null) restored.stage(record, file, output, cancelled)', actions)
+        for token in ('file.html && file.bytes <= MAX_BROWSER_HTML_BYTES', 'stage(file, output, cancelled)'):
             self.assertIn(token, read)
         browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
         for token in ('StandardChatSheet', 'loadDataWithBaseURL(null, OFFLINE_HTML_PREFIX', 'blockNetworkLoads = true',
@@ -396,5 +397,5 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
-        self.assertIn('block: (DeliveryFiles) -> T): T = withContext(Dispatchers.IO)', actions)
+        self.assertIn('block: (DeliveryReader) -> T): T = withContext(Dispatchers.IO)', actions)
         self.assertIn('withContext(Dispatchers.IO) { sample(context, file, copy, thumbnail) }', card)

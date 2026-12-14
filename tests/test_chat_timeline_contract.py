@@ -217,7 +217,7 @@ class ChatTimelineContractTest(unittest.TestCase):
         backup = source('backup/NeutralBackupService.kt')
         self.assertIn('columnsFor(8)', backup)
         self.assertIn('validatePayload(archiveVersion, "export-validation"', backup)
-        self.assertIn('spool.write(archiveVersion, payload)', backup)
+        self.assertIn('spool.write(archiveVersion, payload, portable)', backup)
         self.assertIn('require(entry.anchor.listKey in anchors)', backup)
         codec = source('timeline/ChatTimelineStore.kt')
         self.assertIn('keys == common + detail', codec)

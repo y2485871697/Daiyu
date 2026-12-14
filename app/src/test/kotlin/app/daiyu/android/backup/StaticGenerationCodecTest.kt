@@ -113,7 +113,8 @@ class StaticGenerationCodecTest {
             kind = GenerationKind.VIDEO, protocol = GenerationProtocol.OPENAI_VIDEO_MULTIPART,
             mimeType = "video/mp4", bytes = 40L * 1024 * 1024, sha256 = sha,
             receipt = "genasset-v1-${"c".repeat(64)}-$sha", durationMs = 1000))
-        rejects { StaticGenerationCodec.validateBatch(listOf(video("one", "e".repeat(64)), video("two", "f".repeat(64)))) }
+        assertEquals(80L * 1024 * 1024, StaticGenerationCodec.validateBatch(listOf(video("one", "e".repeat(64)), video("two", "f".repeat(64)))))
+        rejects { StaticGenerationCodec.validateBatch(List(13) { video("slot$it", it.toString(16).repeat(64)) }) }
         val inconsistentSize = value.copy(source = value.source.copy(itemId = "different", bytes = 5))
         rejects { StaticGenerationCodec.validateBatch(listOf(value, inconsistentSize)) }
         // Fingerprint is immutable record evidence; it does not allocate a second slot.

@@ -34,11 +34,11 @@ class ConversationExportActivityTest : WiredActivityTestCase() {
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
-                assertEquals("application/json", intent.type)
+                assertEquals("application/zip", intent.type)
                 assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
                 assertEquals(105, request())
                 assertEquals(ids, pending().pendingConversationIds?.toSet())
-                assertEquals(if (ids.size == 1) "daiyu-conversation.json" else "daiyu-conversations.json", intent.getStringExtra(Intent.EXTRA_TITLE))
+                assertEquals(if (ids.size == 1) "daiyu-conversation.zip" else "daiyu-conversations.zip", intent.getStringExtra(Intent.EXTRA_TITLE))
                 calls.incrementAndGet()
                 return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, Intent())
             }

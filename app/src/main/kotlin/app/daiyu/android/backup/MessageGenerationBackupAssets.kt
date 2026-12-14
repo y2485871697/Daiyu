@@ -9,7 +9,7 @@ class MessageGenerationBackupAssets(
     private val resolve: (GenerationOutputReference) -> MessageGenerationAssets,
 ) : BackupGenerationAssets {
     override fun read(reference: GenerationOutputReference): ByteArray {
-        require(reference.bytes in 1..NeutralBackupService.MAX_BYTES)
+        require(reference.bytes in 1..PortableBackupZip.MAX_ORIGINAL)
         val assets = resolve(reference)
         val pending = assets.pending(reference.receipt)
         val owner = pending.owner

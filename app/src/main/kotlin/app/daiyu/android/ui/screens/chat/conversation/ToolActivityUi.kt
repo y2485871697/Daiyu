@@ -34,6 +34,7 @@ data class ToolReceiptUi(val state: WorkStepState, val activity: ToolActivityUi 
         else -> null
     },
     val terminalExitCode: Int? = null,
+    val restoredDelivery: String? = null,
 )
 
 internal fun toolReceiptPresentation(disposition: ToolDisposition, liveOwner: Boolean,

@@ -96,7 +96,7 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
         } finally { temporary.delete() }
     }
     // The target name already comes from the supplied bytes' digest. Compare the exact
-    // file contents without allocating another blob-sized array (up to 64 MiB).
+    // file contents without allocating another blob-sized array (up to 96 MiB).
     private fun matches(target: File, expected: ByteArray): Boolean {
         if (!target.isFile || target.length() != expected.size.toLong()) return false
         return target.inputStream().use { input ->
@@ -152,7 +152,7 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
         require(f.canonicalFile.parentFile == root.canonicalFile); return f
     }
     companion object {
-        const val MAX_BLOB = 64L * 1024 * 1024
+        const val MAX_BLOB = 96L * 1024 * 1024
         fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }

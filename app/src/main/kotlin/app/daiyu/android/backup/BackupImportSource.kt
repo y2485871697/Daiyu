@@ -45,7 +45,11 @@ internal class BackupImportSource private constructor(internal val file: File, v
                     }
                 }
                 val zip = file.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code }
-                val kind = if (zip) { require(FullBackupArchive.recognizes(file)) { "不支持的备份格式" }; Kind.ARCHIVE } else when (file.inputStream().use { BackupPackageSpool.detectFormat(it) }) {
+                val kind = if (zip) when {
+                    FullBackupArchive.recognizes(file) -> Kind.ARCHIVE
+                    PortableBackupZip.recognizes(file) -> Kind.COMPLETE
+                    else -> error("不支持的备份格式")
+                } else when (file.inputStream().use { BackupPackageSpool.detectFormat(it) }) {
                     "daiyu-neutral-complete" -> Kind.COMPLETE
                     "daiyu-neutral-text" -> Kind.TEXT
                     else -> error("不支持的备份格式")

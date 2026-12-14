@@ -9,7 +9,7 @@ import org.json.JSONObject
 /** 校验、读写备份中的历史记录；数据库版本和运行时表结构由应用的共享数据库管理。 */
 internal object BackupHistoryRows {
     const val MAX_ROWS = 50_000
-    const val MAX_METADATA_BYTES = 8 * 1024 * 1024
+    const val MAX_METADATA_BYTES = 16 * 1024 * 1024
     fun fields(row: JSONObject, keys: Collection<String>) {
         require(row.keys().asSequence().toSet() == keys.toSet()) { "备份历史字段不完整或未知" }
     }

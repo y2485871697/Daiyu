@@ -15,7 +15,7 @@ interface BackupVideoAssets {
 /** 为备份读取、校验和恢复已归属消息的视频，复用宿主的私有存储与锁，不访问草稿。 */
 class MessageVideoBackupAssets(private val store: VideoAssetStore) : BackupVideoAssets {
     override fun read(owner: MessageVideoOwner, reference: MessageVideoReference): ByteArray {
-        require(reference.owner == owner && reference.bytes in 1..NeutralBackupService.MAX_BYTES)
+        require(reference.owner == owner && reference.bytes in 1..PortableBackupZip.MAX_ORIGINAL)
         return store.openOriginal(owner, reference).use { source ->
             val bytes = ByteArray(reference.bytes.toInt())
             var offset = 0

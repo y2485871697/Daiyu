@@ -15,7 +15,7 @@ internal class ConversationExportSelection(restoredConversationIds: List<String>
     fun take(): List<String>? = pendingConversationIds.also { pendingConversationIds = null }
 
     private fun snapshot(ids: List<String>): List<String> {
-        require(ids.isNotEmpty() && ids.size <= 1000 && ids.all { it.isNotBlank() })
+        require(ids.isNotEmpty() && ids.size <= 2000 && ids.all { it.isNotBlank() })
         return ids.distinct()
     }
 }

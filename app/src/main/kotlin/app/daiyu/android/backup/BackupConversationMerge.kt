@@ -66,7 +66,7 @@ internal object BackupConversationMerge {
             require(payload.getString("draft").isEmpty())
             val owners = payload.getJSONArray("conversations")
             val rows = payload.getJSONArray("messages")
-            require(conversations.length() + owners.length() <= 1000 && messages.length() + rows.length() <= 50000)
+            require(conversations.length() + owners.length() <= 2000 && messages.length() + rows.length() <= 100000) { "backup_row_limit" }
             repeat(owners.length()) { conversations.put(owners.getJSONObject(it)) }
             repeat(rows.length()) { messages.put(rows.getJSONObject(it)) }
         }
@@ -74,7 +74,7 @@ internal object BackupConversationMerge {
         val result = JSONObject().put("format", "daiyu-neutral-text").put("version", 4)
             .put("conversation_count", conversations.length()).put("message_count", messages.length())
             .put("sha256", PrivateBlobs.digest(payload.toByteArray(Charsets.UTF_8))).put("payload", payload).toString()
-        Utf8Payload.byteCount(result, 16L * 1024 * 1024)
+        Utf8Payload.byteCount(result, 32L * 1024 * 1024)
         return result
     }
 }

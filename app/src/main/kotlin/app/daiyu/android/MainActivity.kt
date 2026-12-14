@@ -9955,8 +9955,8 @@ class MainActivity : ComponentActivity() {
         conversationExport.begin(targets); pendingBackupRequest = 105; exportPickerPending = true
         try {
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
-                putExtra(Intent.EXTRA_TITLE, if (targets.size == 1) "daiyu-conversation.json" else "daiyu-conversations.json")
+                addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE, if (targets.size == 1) "daiyu-conversation.zip" else "daiyu-conversations.zip")
             }, 105)
         } catch (failure: Exception) {
             pendingBackupRequest = null; exportPickerPending = false; conversationExport.take(); throw failure
@@ -10041,9 +10041,9 @@ class MainActivity : ComponentActivity() {
         backupExportPickerHopPending = exporting
         try {
             startActivityForResult(Intent(if (exporting) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = if (includeLinux) "application/zip" else "application/json"
+                addCategory(Intent.CATEGORY_OPENABLE); type = if (exporting && complete) "application/zip" else "application/json"
                 if (exporting) putExtra(Intent.EXTRA_TITLE, if (includeLinux) "daiyu-linux-backup.zip"
-                    else if (complete) "daiyu-complete.json" else "daiyu-text.json")
+                    else if (complete) "daiyu-complete.zip" else "daiyu-text.json")
             }, code)
         } catch (failure: Exception) {
             pendingBackupRequest = null; pendingBackupExportOwner = null; pendingBackupIncludeLinux = false; backupExportPickerHopPending = false
@@ -10134,7 +10134,7 @@ class MainActivity : ComponentActivity() {
             backupGuard {
                 require(!originalIds.isNullOrEmpty() && uri?.scheme == "content") { "导出目标已失效或文件未返回；请重新选择" }
                 check(!controller.hasLiveChildTasks()) { "子任务运行中，暂不能导出" }
-                controller.exportConversationsBackup(checkNotNull(uri), originalIds.map(::ConversationId))
+                controller.exportConversationsBackup(checkNotNull(uri), originalIds.map(::ConversationId), portable = true)
             }
             return
         }
@@ -10145,7 +10145,7 @@ class MainActivity : ComponentActivity() {
             require(uri.scheme == "content") { "文件地址无效，请重新选择" }
             if (requestCode == 101 || requestCode == 103) {
                 check(backupExportPageCurrent(exportOwner)) { "备份页面已变化；本次导出已失效，请重新选择" }
-                controller.exportUserBackup(uri, complete, includeLinux = includeLinux)
+                controller.exportUserBackup(uri, complete, includeLinux = includeLinux, portable = complete)
             }
             else if (requestCode == 107) {
                 val visit = backupImportVisit

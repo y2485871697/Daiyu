@@ -99,7 +99,7 @@ internal object BackupGenerationCodec {
                 attemptsColumns.forEach { require(row.get(it) == attempt.get(it)) { "生成引用与原尝试不一致" } }
                 val r = reference(row)
                 require(r.accountScope.matches(Regex("[A-Za-z0-9_.:-]{1,200}"))) { "账户范围不是本地中性标识" }
-                require(r.outputIndex in 0..31 && r.bytes in 1..NeutralBackupService.MAX_BYTES &&
+                require(r.outputIndex in 0..31 && r.bytes in 1..PortableBackupZip.MAX_ORIGINAL &&
                     r.width > 0 && r.height > 0 && r.sha256.matches(Regex("[0-9a-f]{64}")))
                 require(r.receipt.assetId.matches(Regex("genasset-v1-[0-9a-f]{64}-[0-9a-f]{64}")) && r.receipt.assetId.endsWith("-${r.sha256}"))
                 when (r.kind) {

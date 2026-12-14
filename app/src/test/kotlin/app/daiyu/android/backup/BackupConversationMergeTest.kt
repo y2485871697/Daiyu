@@ -46,10 +46,10 @@ class BackupConversationMergeTest {
     }
     @Test fun rejectsGlobalDraftAndCombinedMessageBudget() {
         assertThrows(IllegalArgumentException::class.java) { BackupConversationMerge.text(listOf(text("A", draft = "global"), text("B"))) }
-        assertThrows(IllegalArgumentException::class.java) { BackupConversationMerge.text(listOf(text("A", 25001), text("B", 25000))) }
+        assertThrows(IllegalArgumentException::class.java) { BackupConversationMerge.text(listOf(text("A", 50001), text("B", 50000))) }
     }
     @Test fun rejectsCombinedConversationBudget() {
-        assertThrows(IllegalArgumentException::class.java) { BackupConversationMerge.text(List(1001) { text("C-$it", 0) }) }
+        assertThrows(IllegalArgumentException::class.java) { BackupConversationMerge.text(List(2001) { text("C-$it", 0) }) }
     }
     @Test fun aggregateHistoryRowsRejectBeforeCollectingAnotherCapture() {
         val budget = BackupConversationMerge.Budget()
@@ -70,7 +70,7 @@ class BackupConversationMergeTest {
 
     @Test fun aggregateContextUsageKeepsHistoryBudgetInsideLargerTableBudget() {
         val budget = BackupConversationMerge.Budget()
-        fun tables() = JSONObject().put("context_usage", JSONArray().put("x".repeat(4 * 1024 * 1024)))
+        fun tables() = JSONObject().put("context_usage", JSONArray().put("x".repeat(BackupHistoryRows.MAX_METADATA_BYTES / 2)))
         budget.include("tables", tables(), NeutralBackupService.MAX_PACKAGE)
         assertThrows(IllegalArgumentException::class.java) {
             budget.include("tables", tables(), NeutralBackupService.MAX_PACKAGE)

@@ -12,14 +12,14 @@ class ConversationExportSelectionContract(unittest.TestCase):
         self.assertNotIn('ConversationExportScreen', activity)
         self.assertNotIn('retainedPage = "conversation-export"', activity)
         self.assertIn('Intent.ACTION_CREATE_DOCUMENT', activity)
-        self.assertIn('"daiyu-conversations.json"', activity)
+        self.assertIn('"daiyu-conversations.zip"', activity)
 
     def test_selection_is_frozen_saved_restored_and_consumed_once(self):
         activity = (APP / 'MainActivity.kt').read_text()
         self.assertIn('getStringArrayList("pending-conversation-exports")', activity)
         self.assertIn('putStringArrayList("pending-conversation-exports"', activity)
         self.assertIn('val originalIds = conversationExport.take()', activity)
-        self.assertIn('controller.exportConversationsBackup(checkNotNull(uri), originalIds.map(::ConversationId))', activity)
+        self.assertIn('controller.exportConversationsBackup(checkNotNull(uri), originalIds.map(::ConversationId), portable = true)', activity)
         selection = (APP / 'ui/actions/ConversationActionState.kt').read_text()
         self.assertIn('ids.isNotEmpty()', selection)
         self.assertIn('ids.distinct()', selection)
@@ -48,14 +48,14 @@ class ConversationExportSelectionContract(unittest.TestCase):
         self.assertIn('internal fun exportConversationsBackup(', controller)
         batch = controller.split('internal fun exportConversationsBackup(', 1)[1].split('internal fun importUserBackup(', 1)[0]
         self.assertIn('val targets = conversationIds.toList()', batch)
-        self.assertIn('neutralBackup.prepareConversationsExport(targets)', batch)
+        self.assertIn('neutralBackup.prepareConversationsExport(targets, portable, onStage', batch)
         self.assertEqual(1, batch.count('openOutputStream('))
         self.assertLess(batch.index('prepareConversationsExport'), batch.index('openOutputStream'))
         service = (APP / 'backup/NeutralBackupService.kt').read_text()
-        self.assertIn('targets.isNotEmpty() && targets.size <= 1000', service)
+        self.assertIn('targets.isNotEmpty() && targets.size <= 2000', service)
         self.assertIn('captureExport(db, emptyMap(), id)', service)
         self.assertIn('captureSelectedExport(configuration, conversationId, conversationIds).signature() == capture.signature()', service)
-        self.assertIn('validatePayload(archiveVersion, "export-validation", payload, originals)', service)
+        self.assertIn('validatePayload(archiveVersion, "export-validation", payload, spool)', service)
 
 if __name__ == '__main__':
     unittest.main()

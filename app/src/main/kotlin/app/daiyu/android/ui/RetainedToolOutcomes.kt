@@ -119,7 +119,8 @@ internal object RetainedToolOutcomes {
         }
     }
 
-    internal class Snapshot private constructor(private val records: Map<Owner, Map<Result, ToolDisposition>>,
+    internal class Snapshot private constructor(private val deliveries: Map<Owner, Map<Result, String>>,
+        private val records: Map<Owner, Map<Result, ToolDisposition>>,
         private val questions: Map<Owner, QuestionCheckpointEvidence>,
         private val blockPositions: Map<Owner, IdentityHashMap<MessageBlock.Tool, Int>>,
         val childAgentNames: Map<ChildRunOwner, String>) {
@@ -135,6 +136,11 @@ internal object RetainedToolOutcomes {
                 ?: tools.indexOf(block).takeIf { it >= 0 } ?: 0
         }
 
+        private fun archived(owner: Owner, result: Result): ToolReceiptUi? = deliveries[owner]?.get(result)?.let {
+            // Display only: no dispatch receipt or execution authority is recreated.
+            ToolReceiptUi(WorkStepState.UNKNOWN, dispatched = false, restoredDelivery = it)
+        }
+
         fun displayReader(loaded: ReadKey, current: ReadKey,
             liveState: (Message) -> ExecutionState? = { null }, stopping: (Message) -> Boolean = { false }):
             (Message, MessageBlock.Tool) -> ToolReceiptUi? {
@@ -144,6 +150,7 @@ internal object RetainedToolOutcomes {
                 if (message.role != Message.ASSISTANT_ROLE) return@reader null
                 val index = position(message, block) ?: return@reader null
                 val owner = Owner(message.conversationId.value, message.runId.value, message.id.value)
+                archived(owner, Result(block.invocation, block.result, index))?.let { return@reader it }
                 val disposition = records[owner]?.get(Result(block.invocation, block.result, index))
                 if (disposition == ToolDisposition.SUCCEEDED || disposition == ToolDisposition.FAILED ||
                     disposition == ToolDisposition.NOT_EXECUTED)
@@ -166,6 +173,7 @@ internal object RetainedToolOutcomes {
                 val source = currentSources[owner] ?: return@reader null
                 val index = currentPositions[owner]?.get(block) ?: return@reader null
                 if (loadedSources[owner]?.tools?.getOrNull(index) != block) return@reader null
+                archived(owner, Result(block.invocation, block.result, index))?.let { return@reader it }
                 val disposition = records[owner]?.get(Result(block.invocation, block.result, index)) ?: return@reader null
                 if (!compatible && disposition != ToolDisposition.SUCCEEDED && disposition != ToolDisposition.FAILED &&
                     disposition != ToolDisposition.NOT_EXECUTED) return@reader null
@@ -186,6 +194,7 @@ internal object RetainedToolOutcomes {
                 val owner = Owner(message.conversationId.value, message.runId.value, message.id.value)
                 val sourcePosition = currentPositions[owner]?.get(block)
                     ?: if (currentSources == null) position(message, block) else return@reader null
+                archived(owner, Result(block.invocation, block.result, sourcePosition))?.let { return@reader it }
                 val disposition = records[owner]
                     ?.get(Result(block.invocation, block.result, sourcePosition))
                 disposition?.let {
@@ -207,6 +216,7 @@ internal object RetainedToolOutcomes {
                 val children = SQLiteChildTaskStore(database)
                 val lookedUp = mutableSetOf<ChildRunOwner>()
                 val budget = CheckpointDisplayEvidence.LegacyBudget()
+                val deliveries = mutableMapOf<Owner, Map<Result, String>>()
                 val records = buildMap {
                     for (source in sources(messages, display)) {
                         source.tools.forEach { block ->
@@ -216,19 +226,24 @@ internal object RetainedToolOutcomes {
                                     .getOrNull()?.let { childAgentNames[owner] = it }
                             }
                         }
+                        val owner = Owner(source.conversation, source.run, source.message)
+                        if (source.tools.any { it.invocation.name == app.daiyu.android.delivery.DELIVERY_TOOL }) {
+                            val receipts = database.restoredDeliveries.cardReceipts(database.readableDatabase, source)
+                            if (receipts.isNotEmpty()) deliveries[owner] = receipts
+                        }
                         val evidence = try {
                             CheckpointDisplayEvidence.read(database.readableDatabase, source, budget)
                         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null } ?: continue
-                        val owner = Owner(source.conversation, source.run, source.message)
+                        catch (_: Exception) { null }
+                        if (evidence == null && owner !in deliveries) continue
                         blockPositions.getOrPut(owner) { IdentityHashMap() }.also { positions ->
                             source.tools.forEachIndexed { position, block -> positions[block] = position }
                         }
-                        evidence.question?.let { questions[owner] = it }
-                        put(owner, evidence.outcomes)
+                        evidence?.question?.let { questions[owner] = it }
+                        put(owner, evidence?.outcomes.orEmpty())
                     }
                 }
-                return Snapshot(records, questions.toMap(), blockPositions, childAgentNames.toMap())
+                return Snapshot(deliveries, records, questions.toMap(), blockPositions, childAgentNames.toMap())
             }
         }
     }

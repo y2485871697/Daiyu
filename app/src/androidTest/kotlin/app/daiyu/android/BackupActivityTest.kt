@@ -231,11 +231,11 @@ class BackupActivityTest:ComposeActivityTestCase() {
         val monitor=object:Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent:Intent):Instrumentation.ActivityResult? {
                 assertEquals(if(exporting) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT,intent.action)
-                assertEquals(if (exporting) { if (includeLinux) "application/zip" else "application/json" } else "*/*", intent.type)
+                assertEquals(if (exporting) "application/zip" else "*/*", intent.type)
                 assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
                 assertEquals(actualCode,pending())
                 if(exporting) {
-                    assertEquals(if (includeLinux) "daiyu-linux-backup.zip" else "daiyu-complete.json",intent.getStringExtra(Intent.EXTRA_TITLE))
+                    assertEquals(if (includeLinux) "daiyu-linux-backup.zip" else "daiyu-complete.zip",intent.getStringExtra(Intent.EXTRA_TITLE))
                     assertEquals(includeLinux, pendingLinux())
                 }
                 else assertEquals(listOf("application/json", "application/zip", "application/octet-stream", "text/plain"),
@@ -278,9 +278,9 @@ class BackupActivityTest:ComposeActivityTestCase() {
         val calls=AtomicInteger()
         val monitor=object:Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent:Intent):Instrumentation.ActivityResult? {
-                assertEquals(Intent.ACTION_CREATE_DOCUMENT,intent.action);assertEquals("application/json",intent.type)
+                assertEquals(Intent.ACTION_CREATE_DOCUMENT,intent.action);assertEquals("application/zip",intent.type)
                 assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE));assertEquals(105,pending())
-                assertEquals("daiyu-conversations.json",intent.getStringExtra(Intent.EXTRA_TITLE))
+                assertEquals("daiyu-conversations.zip",intent.getStringExtra(Intent.EXTRA_TITLE))
                 calls.incrementAndGet();ids.clear();ids.add(other.id.value)
                 activity!!.select(first)
                 return Instrumentation.ActivityResult(Activity.RESULT_OK,Intent().setData(uri))
@@ -292,8 +292,10 @@ class BackupActivityTest:ComposeActivityTestCase() {
                 .apply {isAccessible=true}.invoke(activity,ids)}
             awaitState {!controller.dataBusy && observedDataNotice.get()?.startsWith("2 个会话已导出") == true}
             assertEquals(1,calls.get());assertEquals(1,provider.opens.get());main {assertNull(pending())}
-            val text=provider.file(uri).readText()
-            val outer=org.json.JSONObject(org.json.JSONObject(text).getString("payload"))
+            val text=java.util.zip.ZipFile(provider.file(uri)).use { zip ->
+                zip.getInputStream(zip.getEntry("daiyu-data.json")).bufferedReader().use { it.readText() }
+            }
+            val outer=org.json.JSONObject(text)
             val payload=org.json.JSONObject(org.json.JSONObject(outer.getString("text_backup")).getString("payload"))
             val rows=payload.getJSONArray("conversations")
             assertEquals(setOf(first.id.value,last.id.value),(0 until rows.length()).map {rows.getJSONObject(it).getString("id")}.toSet())
@@ -358,12 +360,13 @@ class BackupActivityTest:ComposeActivityTestCase() {
             picker(if(code==104) 103 else 101,uri=output)
             awaitState { !controller.dataBusy && observedDataNotice.get() != null }
             assertTrue("export notice=${observedDataNotice.get()}, opens=${provider.opens.get()}", provider.file(output).isFile)
-            val text=provider.file(output).readText()
-            assertTrue(text.contains("historical answer"))
-            val envelope=org.json.JSONObject(text)
-            assertEquals("daiyu-neutral-complete",envelope.getString("format"))
-            assertEquals(8,envelope.getInt("version"))
-            NeutralBackupService(fixtureApp,controller.database).preflight(text)
+            val exported = provider.file(output)
+            java.util.zip.ZipFile(exported).use { zip ->
+                val text = zip.getInputStream(zip.getEntry("daiyu-data.json")).bufferedReader().use { it.readText() }
+                assertTrue(text.contains("historical answer"))
+            }
+            val inventory = exported.inputStream().use { NeutralBackupService(fixtureApp,controller.database).preflight(it) }
+            assertEquals(1, inventory.conversations)
             controller.database.conversations().forEach {controller.database.delete(it.id)}
             // Reset only revision for the second independent UI route; format fixtures stay tiny.
             main {setField("dataRevision",0L)}
@@ -429,9 +432,9 @@ class BackupActivityTest:ComposeActivityTestCase() {
         val monitor=object:Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent:Intent):Instrumentation.ActivityResult? {
                 assertEquals(Intent.ACTION_CREATE_DOCUMENT,intent.action)
-                assertEquals("application/json",intent.type)
+                assertEquals("application/zip",intent.type)
                 assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
-                assertEquals("daiyu-conversation.json",intent.getStringExtra(Intent.EXTRA_TITLE))
+                assertEquals("daiyu-conversation.zip",intent.getStringExtra(Intent.EXTRA_TITLE))
                 assertEquals(105,pending())
                 observed.countDown()
                 return Instrumentation.ActivityResult(Activity.RESULT_CANCELED,Intent())

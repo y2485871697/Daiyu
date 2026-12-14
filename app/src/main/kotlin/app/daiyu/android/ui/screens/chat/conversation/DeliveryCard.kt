@@ -67,7 +67,8 @@ internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status ==
 
 private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryFile> =
     turn.workProcess?.segments.orEmpty().asSequence().flatMap { it.steps.asSequence() }
-        .filter { it.owner?.conversationId == owner && it.toolName == DELIVERY_TOOL && it.state == WorkStepState.OK }
+        .filter { it.owner?.conversationId == owner && it.toolName == DELIVERY_TOOL &&
+            (it.state == WorkStepState.OK || (it.state == WorkStepState.UNKNOWN && it.deliveryReceipt != null)) }
         .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
         .toList().associateBy { it.request.path }.values.toList()
 

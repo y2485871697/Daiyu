@@ -23,7 +23,7 @@ data class BackupInventory(val conversations: Int, val messages: Int, val branch
     val runtimeUsageCheckpoints: Int = 0, val runtimeUsageRequests: Int = 0,
     val staticGenerationOutputs: Int = 0)
 data class ImportResult(val packageId: String, val inventory: BackupInventory, val alreadyImported: Boolean,
-    val cleanupProblem: String? = null)
+    val cleanupProblem: String? = null, val restoredMissing: Int? = null)
 
 /** 在 schema3 文本备份上增加原件和配置的导入导出，文本部分复用原导入器。
  * 原件不可变；所有可见引用和配置随文本导入在同一 SQLite 事务中提交，源数据始终只读。
@@ -46,6 +46,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     constructor(context: Context) : this(ConversationDatabase(context), PrivateBlobs(context))
     constructor(context: Context, store: ConversationDatabase) : this(store, PrivateBlobs(context))
 
+    private var delivery: BackupDeliveryFiles? = null
+    internal fun withDeliveryFiles(files: BackupDeliveryFiles) = apply { delivery = files }
     private var staticAssets: app.daiyu.android.media.StaticGenerationAssets? = null
     internal fun withStaticAssets(assets: app.daiyu.android.media.StaticGenerationAssets) = apply { staticAssets = assets }
     internal fun staticGenerationOutputs(conversationId: ConversationId? = null) = transactions.run { db ->
@@ -147,8 +149,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             val budget = BackupConversationMerge.Budget()
             val captures = conversationIds.map { id ->
                 captureExport(db, emptyMap(), id).also {
-                    textBytes += Utf8Payload.byteCount(it.text, 16L * 1024 * 1024)
-                    require(textBytes <= 16L * 1024 * 1024) { "备份超过16MiB上限" }
+                    textBytes += Utf8Payload.byteCount(it.text, 32L * 1024 * 1024)
+                    require(textBytes <= 32L * 1024 * 1024) { "备份超过32MiB上限" }
                     if (conversationIds.size > 1) {
                         budget.include("tables", it.tables, MAX_PACKAGE)
                         budget.include("generation", it.generation)
@@ -191,7 +193,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     private fun exportPackage(configuration: Map<String, Any?>?, conversationId: ConversationId?): String =
         prepareExport(configuration, conversationId).use { it.file.readText(Charsets.UTF_8) }
 
-    internal class PreparedExport internal constructor(private val spool: BackupPackageSpool, internal val file: java.io.File) : java.io.Closeable {
+    internal class PreparedExport internal constructor(private val spool: BackupPackageSpool, internal val file: java.io.File, val omittedDeliveries: Int = 0) : java.io.Closeable {
         fun writeTo(target: java.io.OutputStream, progress: (Long) -> Unit = {}) {
             file.inputStream().use { input ->
                 val buffer = ByteArray(65536); var total = 0L
@@ -203,27 +205,28 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         }
         override fun close() = spool.close()
     }
-    internal fun prepareConversationsExport(conversationIds: Collection<ConversationId>): PreparedExport {
+    internal fun prepareConversationsExport(conversationIds: Collection<ConversationId>, portable: Boolean = false,
+        onStage: (String) -> Unit = {}): PreparedExport {
         val targets = conversationIds.distinct().sortedBy { it.value }
-        require(targets.isNotEmpty() && targets.size <= 1000) { "请选择1至1000个会话" }
+        require(targets.isNotEmpty() && targets.size <= 2000) { "请选择1至2000个会话" }
         val spool = BackupPackageSpool(blobs.backupStagingParent)
-        try { return prepareExport(emptyMap(), null, spool, {}, targets) }
+        try { return prepareExport(emptyMap(), null, spool, onStage, targets, portable) }
         catch (failure: Throwable) {
             try { spool.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
             throw failure
         }
     }
     internal fun prepareExport(configuration: Map<String, Any?>? = null, conversationId: ConversationId? = null,
-        onStage: (String) -> Unit = {}): PreparedExport {
+        portable: Boolean = false, onStage: (String) -> Unit = {}): PreparedExport {
         val spool = BackupPackageSpool(blobs.backupStagingParent)
-        try { return prepareExport(if (conversationId == null) configuration else emptyMap(), conversationId, spool, onStage) }
+        try { return prepareExport(if (conversationId == null) configuration else emptyMap(), conversationId, spool, onStage, portable = portable) }
         catch (failure: Throwable) {
             try { spool.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
             throw failure
         }
     }
     private fun prepareExport(configuration: Map<String, Any?>?, conversationId: ConversationId?, spool: BackupPackageSpool,
-        onStage: (String) -> Unit, conversationIds: List<ConversationId>? = null): PreparedExport {
+        onStage: (String) -> Unit, conversationIds: List<ConversationId>? = null, portable: Boolean = false): PreparedExport {
         onStage("正在准备聊天记录")
         check(!transactions.database().inTransaction()) { "完整备份原件读取不能在外层SQL事务内" }
         val capture = captureSelectedExport(configuration, conversationId, conversationIds)
@@ -233,7 +236,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         if (capture.static.isNotEmpty()) requireNotNull(staticAssets) { "静态原件存储未接入；不能声明完整导出" }
         val hashes = mutableSetOf<String>()
         val archives = tables.getJSONArray("context_archives"); val assets = tables.getJSONArray("neutral_assets")
-        val archiveVersion = if ((0 until archives.length()).any {
+        val baseVersion = if ((0 until archives.length()).any {
             SummaryReference.from(archives.getJSONObject(it).getString("blob_hash")) != null
         }) 9L else 8L
         repeat(archives.length()) {
@@ -273,7 +276,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         val manifest = BackupImageManifest.encode(images)
         val videos = BackupVideoManifest.decode(null, textData.getJSONArray("messages"))
         // Reserve the deduplicated package byte budget BEFORE opening video originals.
-        val sizes = originals.mapValues { it.value.size.toLong() }.toMutableMap()
+        val sizes = originals.keys.associateWith { spool.original(it).length() }.toMutableMap()
         fun reserve(hash: String, bytes: Long) {
             val previous = sizes.put(hash, bytes)
             require(previous == null || previous == bytes)
@@ -282,7 +285,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         videos.references.forEach { reserve(it.sha256, it.bytes) }
         generation.references.forEach { reserve(it.sha256, it.bytes) }
         capture.static.forEach { reserve(it.source.sha256, it.source.bytes) }
-        require(sizes.values.sum() <= MAX_BYTES)
+        require(sizes.values.all { it in 0..PortableBackupZip.MAX_ORIGINAL } &&
+            sizes.values.sum() <= (if (portable) MAX_BYTES else 64L * 1024 * 1024)) { "backup_original_limit" }
         if (images.isNotEmpty()) {
             val access = requireNotNull(imageAssets) { "消息原图存储未接入；不能导出仅含引用的备份" }
             images.forEach { reference ->
@@ -305,6 +309,11 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             include(reference.sha256, bytes)
         }
         capture.static.forEach { include(it.source.sha256, staticGenerationOriginal(it)) }
+        val messageRows = textData.getJSONArray("messages")
+        val deliveries = if (portable) delivery?.collectStaged(messageRows, spool::includeFile) else null
+        val omitted = if (deliveries == null) 0 else BackupDeliveryManifest.sources(messageRows)
+            .sumOf { message -> message.calls.sumOf { it.files.size } } - deliveries.length()
+        val archiveVersion = if (deliveries != null && deliveries.length() > 0) 10L else baseVersion
         // Full scalar collection CAS, including insert/delete and inert runtime v4 observations.
         onStage("正在核对备份快照")
         check(captureSelectedExport(configuration, conversationId, conversationIds).signature() == capture.signature()) { "备份来源已变化" }
@@ -316,27 +325,28 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             .put("generation_history", generationHistory).put("child_task_history", childHistory)
             .put("runtime_usage_history", capture.runtime).put("statistics", capture.statistics)
             .put("static_generation_history", StaticGenerationCodec.encodeSection(capture.static))
+        if (archiveVersion == 10L) payload.put(BackupDeliveryFiles.FIELD, checkNotNull(deliveries))
         if (images.isNotEmpty()) payload.put("message_images", manifest)
         val inventory = inventory(payload)
         payload.put("inventory", inventoryJson(inventory))
-        validatePayload(archiveVersion, "export-validation", payload, originals)
+        validatePayload(archiveVersion, "export-validation", payload, spool)
         onStage("正在生成备份文件")
-        return PreparedExport(spool, spool.write(archiveVersion, payload))
+        return PreparedExport(spool, spool.write(archiveVersion, payload, portable), omitted)
     }
     fun preflight(text: String): BackupInventory {
         Utf8Payload.byteCount(text, MAX_PACKAGE)
         return BackupPackageSpool(blobs.backupStagingParent).use { spool ->
             val envelope = spool.read(java.io.StringReader(text))
-            validatePayload(envelope.version, envelope.id, envelope.payload, spool.bytes).inventory
+            validatePayload(envelope.version, envelope.id, envelope.payload, spool).inventory
         }
     }
     fun preflight(source: InputStream): BackupInventory = BackupPackageSpool(blobs.backupStagingParent).use { spool ->
         val envelope = spool.read(source)
-        validatePayload(envelope.version, envelope.id, envelope.payload, spool.bytes).inventory
+        validatePayload(envelope.version, envelope.id, envelope.payload, spool).inventory
     }
     fun importPackage(source: InputStream): ImportResult = withImportSpool { spool ->
         val envelope = spool.read(source)
-        importParsed(validatePayload(envelope.version, envelope.id, envelope.payload, spool.bytes))
+        importParsed(validatePayload(envelope.version, envelope.id, envelope.payload, spool))
     }
     internal fun importPackageFrom(open: () -> InputStream): ImportResult =
         importPackageFrom(open, onStage = {})
@@ -346,7 +356,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             onStage("正在解析备份包")
             val envelope = spool.read(source)
             onStage("正在校验备份内容")
-            validatePayload(envelope.version, envelope.id, envelope.payload, spool.bytes)
+            validatePayload(envelope.version, envelope.id, envelope.payload, spool)
         }
         importParsed(parsed, onStage)
     }
@@ -354,7 +364,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         Utf8Payload.byteCount(text, MAX_PACKAGE)
         return withImportSpool { spool ->
             val envelope = spool.read(java.io.StringReader(text))
-            importParsed(validatePayload(envelope.version, envelope.id, envelope.payload, spool.bytes))
+            importParsed(validatePayload(envelope.version, envelope.id, envelope.payload, spool))
         }
     }
     private fun withImportSpool(work: (BackupPackageSpool) -> ImportResult): ImportResult {
@@ -374,9 +384,21 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         val video = if (parsed.videos.references.isEmpty()) null else requireNotNull(videoIntegration) { "原视频存储未接入；不能恢复视频引用" }
         val db = transactions.database()
         check(!db.inTransaction()) { "完整备份原件阶段不能在外层SQL事务内" }
-        val duplicateSnapshot = transactions.run { sql ->
-            val duplicate = sql.rawQuery("SELECT id FROM neutral_imports WHERE id=?", arrayOf(parsed.id)).use { it.moveToFirst() }
-            if (!duplicate) {
+        val textBackup = parsed.payload.getString("text_backup")
+        val importedConversations = uniqueIds(objectOf(objectOf(textBackup).getString("payload"))
+            .getJSONArray("conversations"), "id")
+        // A receipt records an import, not the current existence of its conversations. Only
+        // that exact package can fill deleted owners; existing owners are always verified.
+        fun snapshot(sql: SQLiteDatabase): Pair<Boolean, Set<String>> {
+            val seen = sql.rawQuery("SELECT id FROM neutral_imports WHERE id=?", arrayOf(parsed.id)).use { it.moveToFirst() }
+            val missing = if (!seen) importedConversations else importedConversations.filterTo(linkedSetOf()) { id ->
+                !sql.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+            }
+            return seen to missing
+        }
+        val state = transactions.run { sql ->
+            val frozen = snapshot(sql)
+            if (!frozen.first || frozen.second.isNotEmpty()) {
                 val config = parsed.payload.getJSONObject("config")
                 config.keys().forEach { key ->
                     val current = sql.rawQuery("SELECT value FROM neutral_config WHERE name=?", arrayOf(key))
@@ -384,11 +406,15 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                     require(current == null || current == config.get(key).toString()) { "非秘密配置冲突，未覆盖当前账户" }
                 }
             }
-            duplicate
+            frozen
         }
+        val (seen, missing) = state
+        val duplicateSnapshot = seen && missing.isEmpty()
+        fun restoring(id: String) = !seen || id in missing
         val static = if (parsed.static.isEmpty()) null else requireNotNull(staticAssets) { "静态原件存储未接入；不能恢复仅含引用的备份" }
         val leases = mutableListOf<app.daiyu.android.media.StaticGenerationAssets.Lease>()
         var outcome = app.daiyu.android.media.StaticGenerationSettlement.UNKNOWN
+        var pendingDelivery: app.daiyu.android.delivery.RestoredDeliveryFiles.Pending? = null
         var rollbackConfirmed = false
         var attempted = false
         var publicationUnknown = false
@@ -398,13 +424,22 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             if (duplicateSnapshot) {
                 verifyPrivateContents(parsed)
                 parsed.static.forEach { output ->
-                    require(staticGenerationOriginal(output).contentEquals(parsed.bytes.getValue(output.source.sha256)))
+                    staticGenerationOriginal(output) // openVerified checks the stored digest and length.
                 }
             } else {
-                parsed.bytes.forEach { (hash, bytes) -> require(blobs.put(bytes) == hash) }
+                parsed.privateHashes.forEach { hash -> require(blobs.put(parsed.bytes.getValue(hash)) == hash) }
+                parsed.deliveries?.let { manifest ->
+                    pendingDelivery = checkNotNull(delivery).restore(manifest.forConversations(missing)) { hash ->
+                        parsed.spool.original(hash).inputStream()
+                    }
+                }
                 parsed.static.forEach { output ->
+                    if (!restoring(output.destination.conversationId)) {
+                        staticGenerationOriginal(output)
+                        return@forEach
+                    }
                     leases += static!!.prepare(output, app.daiyu.android.media.StaticGenerationOriginalReader { source ->
-                        check(source == output.source); java.io.ByteArrayInputStream(parsed.bytes.getValue(source.sha256))
+                        check(source == output.source); parsed.spool.original(source.sha256).inputStream()
                     })
                 }
                 leases.forEach { static!!.publish(it) }
@@ -412,25 +447,21 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             parsed.images.groupBy { it.owner }.forEach { (_, references) ->
                 val assets = references.map(MessageImageReferenceCodec::toAsset)
                 val destination = requireNotNull(access)
-                if (!duplicateSnapshot) destination.restore(assets.first().owner, assets, references.map { parsed.bytes.getValue(it.sha256) })
+                if (restoring(references.first().owner.conversationId)) destination.restore(assets.first().owner, assets, references.map { parsed.bytes.getValue(it.sha256) })
                 references.zip(assets).forEach { (reference, asset) -> BackupImageManifest.verify(reference, destination.read(asset.owner, asset)) }
             }
             parsed.videos.references.groupBy { it.owner }.forEach { (owner, references) ->
                 val destination = requireNotNull(video).assets
-                if (!duplicateSnapshot) destination.restore(owner, references, references.map { parsed.bytes.getValue(it.sha256) })
+                if (restoring(owner.conversationId)) destination.restore(owner, references, references.map { parsed.bytes.getValue(it.sha256) })
                 references.forEach { reference -> BackupVideoManifest.verify(reference, destination.read(owner, reference)) }
             }
             onStage(if (duplicateSnapshot) "正在复核已导入数据" else "正在写入导入数据")
             attempted = true; db.beginTransaction()
             var successful = false
             try {
-            val duplicate = db.rawQuery("SELECT id FROM neutral_imports WHERE id=?", arrayOf(parsed.id)).use { it.moveToFirst() }
-            check(duplicate == duplicateSnapshot) { "导入原件时备份标识已变化" }
-            val textBackup = parsed.payload.getString("text_backup")
-            val importedConversations = uniqueIds(objectOf(objectOf(textBackup).getString("payload"))
-                .getJSONArray("conversations"), "id")
-            val statisticsReceipt = BackupStatisticsCodec.prepare(db, parsed.statistics,
-                restoringConversations = if (duplicate) emptySet() else importedConversations)
+            check(snapshot(db) == state) { "导入原件时目标会话或备份标识已变化" }
+            val duplicate = duplicateSnapshot
+            val statisticsReceipt = BackupStatisticsCodec.prepare(db, parsed.statistics, restoringConversations = missing)
             val result = run {
             if (duplicate) {
                 store.verifyRestoredBackup(db, textBackup, parsed.videos.sidecars)
@@ -444,9 +475,19 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 return@run ImportResult(parsed.id, parsed.inventory, true)
             }
             // Existing parser validates text protocol, IDs, drafts and collisions; nested transaction shares helper.
-            store.importBackupForPackage(db, textBackup, parsed.videos.sidecars)
+            store.importBackupForPackage(db, textBackup, parsed.videos.sidecars, if (seen) missing else null)
+            pendingDelivery?.attach(db)
+            val importedMessages = objectOf(objectOf(textBackup).getString("payload")).getJSONArray("messages")
+            val missingMessages = (0 until importedMessages.length()).map { importedMessages.getJSONObject(it) }
+                .filter { it.getString("conversation_id") in missing }.map { it.getString("id") }.toSet()
             parsed.columns.forEach { (table, columns) -> val rows = parsed.payload.getJSONObject("tables").getJSONArray(table)
-                repeat(rows.length()) { val row = rows.getJSONObject(it); val values = ContentValues()
+                repeat(rows.length()) { val row = rows.getJSONObject(it)
+                    if (seen && !when (table) {
+                        "neutral_assets" -> row.getString("message_id") in missingMessages
+                        "context_usage" -> row.getString("branch_id") in missing
+                        else -> row.getString("conversation_id") in missing
+                    }) return@repeat
+                    val values = ContentValues()
                     columns.forEach { key -> when (val value = row.get(key)) {
                         JSONObject.NULL -> values.putNull(key)
                         is String -> values.put(key, value)
@@ -462,21 +503,36 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 require(current == null || current == config.get(key).toString()) { "非秘密配置冲突，未覆盖当前账户" }
                 if (current == null) check(db.insertOrThrow("neutral_config", null, ContentValues().apply { put("name", key); put("value", config.get(key).toString()) }) != -1L) { "备份配置未写入" }
             }
-            BackupGenerationCodec.restore(db, parsed.generation)
-            BackupChildTaskCodec.restore(db, parsed.children)
-            BackupRuntimeUsageCodec.restore(db, parsed.runtimeUsage)
+            if (seen) {
+                // Attempts outlive deletion. Never replace them or reactivate a paid operation.
+                fun belongs(row: JSONObject) = row.getString("conversation_id") in missing
+                BackupGenerationCodec.restore(db, parsed.generation.copy(attempts = emptyList(),
+                    outputs = parsed.generation.outputs.filter(::belongs)))
+                val tasks = parsed.children.tasks.filter(::belongs)
+                val taskIds = tasks.map { it.getString("task_id") }.toSet()
+                BackupChildTaskCodec.restore(db, parsed.children.copy(tasks = tasks,
+                    commands = parsed.children.commands.filter { it.getString("source_id") in taskIds },
+                    usage = parsed.children.usage.filter { it.getString("task_id") in taskIds }))
+                BackupRuntimeUsageCodec.restore(db, parsed.runtimeUsage.copy(conversations = missing,
+                    checkpoints = parsed.runtimeUsage.checkpoints.filter(::belongs),
+                    requests = parsed.runtimeUsage.requests.filter(::belongs)))
+            } else {
+                BackupGenerationCodec.restore(db, parsed.generation)
+                BackupChildTaskCodec.restore(db, parsed.children)
+                BackupRuntimeUsageCodec.restore(db, parsed.runtimeUsage)
+            }
             if (parsed.statistics == null) {
-                app.daiyu.android.storage.ConversationUsageStore.backfill(db, importedConversations)
-                app.daiyu.android.storage.UsageStatisticsStore.importLegacyReceipts(db, importedConversations,
+                app.daiyu.android.storage.ConversationUsageStore.backfill(db, missing)
+                app.daiyu.android.storage.UsageStatisticsStore.importLegacyReceipts(db, missing,
                     preserveExistingFor = statisticsReceipt?.legacyRequests.orEmpty()
                         .map { BackupHistoryRows.text(it, "conversation_id") }.toSet())
             }
             BackupStatisticsCodec.restore(db, parsed.statistics, statisticsReceipt)
             if (parsed.static.isNotEmpty()) BackupHistoryRows.install(db)
-            val importedMessages = objectOf(objectOf(parsed.payload.getString("text_backup")).getString("payload")).getJSONArray("messages")
-            parsed.static.forEach { StaticGenerationCodec.saveInTransaction(db, it, importedMessages) }
-            val importedAt = System.currentTimeMillis()
-            check(db.insertOrThrow("neutral_imports", null, ContentValues().apply {
+            parsed.static.filter { restoring(it.destination.conversationId) }.forEach { StaticGenerationCodec.saveInTransaction(db, it, importedMessages) }
+            val importedAt = if (seen) db.rawQuery("SELECT created FROM neutral_imports WHERE id=?", arrayOf(parsed.id))
+                .use { check(it.moveToFirst()); it.getLong(0) } else System.currentTimeMillis()
+            if (!seen) check(db.insertOrThrow("neutral_imports", null, ContentValues().apply {
                 put("id", parsed.id); put("created", importedAt)
             }) != -1L) { "备份导入标记未写入" }
             onStage("正在复核导入回执")
@@ -496,8 +552,9 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             BackupChildTaskCodec.verifyRestored(db, parsed.children)
             BackupRuntimeUsageCodec.verify(db, parsed.runtimeUsage)
             verifyImportedConfiguration(db, config)
-            ImportResult(parsed.id, parsed.inventory, false)
+            ImportResult(parsed.id, parsed.inventory, false, restoredMissing = if (seen) missing.size else null)
             }
+            parsed.deliveries?.let { checkNotNull(delivery).verifyRestored(db, it) }
             onStage("正在提交导入事务")
             BackupStatisticsCodec.verify(db, parsed.statistics, statisticsReceipt)
             db.setTransactionSuccessful(); successful = true
@@ -521,6 +578,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 if (absent) outcome = app.daiyu.android.media.StaticGenerationSettlement.ROLLED_BACK_UNREFERENCED
             }
             leases.forEach { lease -> runCatching { static!!.settle(lease, outcome) } }
+            pendingDelivery?.finish(keepFiles = attempted && !rollbackConfirmed)
         }
     }
     private fun verifyStaticRestored(db: SQLiteDatabase, parsed: Parsed) {
@@ -545,9 +603,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     private fun verifyPrivateContents(parsed: Parsed) {
         // Package metadata and decoded bytes are already capped at MAX_BYTES. No untrusted path
         // is accepted. The first wrong target digest/size fails, without repairing or overwriting it.
-        parsed.bytes.forEach { (hash, expected) ->
-            val actual = blobs.read(hash)
-            check(actual.size == expected.size && actual.contentEquals(expected)) { "目标备份原文或附件损坏" }
+        parsed.privateHashes.forEach { hash ->
+            blobs.verifyOriginal(hash, parsed.spool.original(hash).length()) {}
         }
     }
     private fun verifyImportedConfiguration(db: SQLiteDatabase, config: JSONObject) {
@@ -573,21 +630,24 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         val videos: BackupVideoManifest.Validated, val generation: BackupGenerationCodec.Validated,
         val children: BackupChildTaskCodec.Validated, val runtimeUsage: BackupRuntimeUsageCodec.Validated,
         val version: Long, val columns: Map<String, List<String>>,
+        val spool: BackupPackageSpool, val privateHashes: Set<String>, val deliveries: BackupDeliveryManifest.Validated?,
         val static: List<app.daiyu.android.storage.StaticGenerationOutput>, val statistics: BackupStatisticsCodec.Validated?)
-    private fun validatePayload(version: Long, id: String, payload: JSONObject, bytes: Map<String, ByteArray>): Parsed {
+    private fun validatePayload(version: Long, id: String, payload: JSONObject, spool: BackupPackageSpool): Parsed {
+        val bytes = spool.bytes
         val schema = columnsFor(version)
         val payloadFields = setOf("text_backup", "tables", "config", "blobs", "excluded", "inventory")
         fields(payload, payloadFields + listOf("message_images", "message_videos").filter { payload.has(it) } +
             (if (version >= 2L) setOf("generation_history", "child_task_history") else emptySet()) +
             (if (version >= 4L) setOf("runtime_usage_history") else emptySet()) +
             (if (version >= 5L) setOf("static_generation_history") else emptySet()) +
-            (if (version >= 8L) setOf("statistics") else emptySet()))
+            (if (version >= 8L) setOf("statistics") else emptySet()) +
+            (if (version >= 10L) setOf(BackupDeliveryFiles.FIELD) else emptySet()))
         val history = store.preflightBackup(string(payload, "text_backup"))
         val legacy = objectOf(string(payload, "text_backup"))
         require(legacy.getString("format") == "daiyu-neutral-text" && legacy.getInt("version") in 1..4)
         val oldRaw = string(legacy, "payload"); require(Utf8Payload.sha256(oldRaw) == legacy.getString("sha256"))
         val old = objectOf(oldRaw); val conversations = old.getJSONArray("conversations"); val messages = old.getJSONArray("messages")
-        require(conversations.length() <= 1000 && messages.length() <= 50000)
+        require(conversations.length() <= 2000 && messages.length() <= 100000)
         require(legacy.getInt("conversation_count") == conversations.length() && legacy.getInt("message_count") == messages.length())
         val conversationIds = uniqueIds(conversations, "id"); val messageIds = uniqueIds(messages, "id")
         repeat(messages.length()) { require(messages.getJSONObject(it).getString("conversation_id") in conversationIds) }
@@ -615,8 +675,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             val hash = string(blob, "sha256"); require(hash.matches(Regex("[0-9a-f]{64}")) && hashes.add(hash))
             val size = integer(blob, "bytes"); require(size in 0..PrivateBlobs.MAX_BLOB)
             total += size; require(total <= MAX_BYTES)
-            val decoded = bytes.getValue(hash)
-            require(decoded.size.toLong() == size && PrivateBlobs.digest(decoded) == hash)
+            // The spool verifies every original's digest when it is included or decoded.
+            require(spool.original(hash).length() == size) { "backup_archive_checksum" }
         }
         require(hashes == bytes.keys)
         val used = mutableSetOf<String>()
@@ -674,6 +734,11 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             require(original.size.toLong() == source.bytes && PrivateBlobs.digest(original) == source.sha256)
             used.add(source.sha256)
         }
+        val privateHashes = used.toSet()
+        val deliveries = if (version < 10L) null else requireNotNull(delivery) { "delivery_backup_workspace_not_connected" }
+            .validate(payload.getJSONArray(BackupDeliveryFiles.FIELD), messages,
+                hashes.associateWith { spool.original(it).length() }) { spool.original(it).inputStream() }
+        if (deliveries != null) used.addAll(deliveries.hashes)
         require(used == bytes.keys) { "附件/归档/图片/视频/生成资产清单不一致" }
         validateConfig(payload.getJSONObject("config"))
         val excluded = payload.getJSONArray("excluded"); require(excluded.length() <= 20)
@@ -700,7 +765,8 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             tables.getJSONArray("context_branches").length(), tables.getJSONArray("context_archives").length(),
             tables.getJSONArray("neutral_assets").length() + (payload.optJSONArray("message_images")?.length() ?: 0) +
                 BackupVideoManifest.decode(if (payload.has("message_videos")) payload.getJSONObject("message_videos") else null,
-                    objectOf(legacy.getString("payload")).getJSONArray("messages")).references.size + generationCount + staticCount,
+                    objectOf(legacy.getString("payload")).getJSONArray("messages")).references.size + generationCount + staticCount +
+                (payload.optJSONArray(BackupDeliveryFiles.FIELD)?.length() ?: 0),
             size, payload.getJSONObject("config").length(),
             (0 until excluded.length()).map { excluded.getString(it) }, generationOutputs = generationCount,
             generationAttempts = generation?.getJSONArray("attempts")?.length() ?: 0,
@@ -779,7 +845,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         require(obj is JSONObject && parser.nextClean() == '\u0000'); return obj
     }
     companion object {
-        const val MAX_BYTES = 64L * 1024 * 1024
+        const val MAX_BYTES = PortableBackupZip.MAX_TOTAL
         const val MAX_PACKAGE = 112L * 1024 * 1024
         private val BOOLEAN_KEYS = setOf("battery", "device-status")
         private val CONFIG_KEYS = setOf("endpoint", "model", "responses-path", "protocol") + BOOLEAN_KEYS

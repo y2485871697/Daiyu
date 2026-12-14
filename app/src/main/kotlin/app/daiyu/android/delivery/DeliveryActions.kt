@@ -56,6 +56,7 @@ internal class DeliveryActions(
     private data class Save(val owner: String, val items: List<DeliveryFile>)
     private var saving: Save? = null
     private var busy = false
+    private val restored = RestoredDeliveryFiles(activity)
     private val picker = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val request = saving
         saving = null
@@ -127,7 +128,9 @@ internal class DeliveryActions(
             fun canNavigate() = current(owner) && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             try {
                 val location = withContext(Dispatchers.IO) {
-                    controller().freezeConversationWorkspaceOnWorker(ConversationId(owner)).use {
+                    val chat = controller()
+                    check(restored.find(chat.database.readableDatabase, owner, file) == null) { "delivery_in_private_backup" }
+                    chat.freezeConversationWorkspaceOnWorker(ConversationId(owner)).use {
                         val workspace = it.resolved
                         DeliveryFiles(activity.filesDir, workspace.hostDirectory)
                             .locate(file, workspace.rootfs) { job?.isActive != true }
@@ -135,15 +138,36 @@ internal class DeliveryActions(
                 }
                 if (canNavigate()) openLocation(location)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (canNavigate()) notify("无法定位：文件已移动、已更改或当前工作区不可用") }
+            catch (failure: Exception) {
+                if (canNavigate()) notify(if (failure.message == "delivery_in_private_backup")
+                    "此文件来自只读备份，可预览或保存" else "无法定位：文件已移动、已更改或当前工作区不可用")
+            }
             finally { busy = false }
         }
     }
 
-    suspend fun <T> read(owner: String, block: (DeliveryFiles) -> T): T = withContext(Dispatchers.IO) {
-        controller().freezeConversationWorkspaceOnWorker(ConversationId(owner)).use {
-            block(DeliveryFiles(activity.filesDir, it.resolved.hostDirectory))
+    suspend fun <T> read(owner: String, block: (DeliveryReader) -> T): T = withContext(Dispatchers.IO) {
+        val chat = controller()
+        val db = chat.database.readableDatabase
+        var pin: app.daiyu.android.workspace.ConversationWorkspaceRun? = null
+        var live: DeliveryFiles? = null
+        fun liveReader(): DeliveryFiles = live ?: chat.freezeConversationWorkspaceOnWorker(ConversationId(owner)).let {
+            pin = it
+            DeliveryFiles(activity.filesDir, it.resolved.hostDirectory).also { reader -> live = reader }
         }
+        try {
+            block(object : DeliveryReader {
+                override fun checkSize(file: DeliveryFile): Boolean = restored.find(db, owner, file)?.let {
+                    restored.checkSize(it, file)
+                } ?: liveReader().checkSize(file)
+
+                override fun stage(file: DeliveryFile, output: java.io.OutputStream, cancelled: () -> Boolean) {
+                    val record = restored.find(db, owner, file)
+                    if (record != null) restored.stage(record, file, output, cancelled)
+                    else liveReader().stage(file, output, cancelled)
+                }
+            })
+        } finally { pin?.close() }
     }
 
     /** Each grant addresses a unique verified copy. Replacing the original cannot change an outstanding URI. */

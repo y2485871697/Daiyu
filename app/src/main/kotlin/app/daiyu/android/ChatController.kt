@@ -6075,6 +6075,8 @@ class ChatController internal constructor(private val application:Application,
                 exportText = { db, scope -> database.exportBackupForVideoAssets(db, scope, videoAssets) }),
             generationAssets = app.daiyu.android.backup.BackupGenerationAssets(::readGenerationBackup))
             .withStaticAssets(staticGenerationAssets)
+            .withDeliveryFiles(app.daiyu.android.backup.BackupDeliveryFiles(application)
+                .withExportWorkspace(database) { id -> conversationWorkspaces.freezeExistingForDeliveryBackup(database.workspaceBinding(id)) })
     }
     internal class ConfigurationRestorePreview internal constructor(
         val plan:NonSecretRestorePlan, internal val metadata:String, internal val editor: ProviderEditorSlot
@@ -6470,7 +6472,7 @@ class ChatController internal constructor(private val application:Application,
         })
     }
     internal fun exportUserBackup(uri:Uri,complete:Boolean,resolver:android.content.ContentResolver=application.contentResolver,
-        includeLinux: Boolean = false) {
+        includeLinux: Boolean = false, portable: Boolean = false) {
         require(!includeLinux || complete) { "linux_backup_requires_complete" }
         dataTaskWithProgress(initialStatus = "正在准备导出", work = { report ->
             var cleanupProblem = false
@@ -6478,14 +6480,16 @@ class ChatController internal constructor(private val application:Application,
             var linuxFile: File? = null
             var failure: Throwable? = null
             val notice: String
+            var skipped = 0
             try {
                 if (complete) {
                     val state = providers.snapshot()
                     val configuration = state.activeSlotId?.let { slot ->
                         providers.withEditor(ProviderEditorSlot(slot, state.revision)) { it.nonSecretConfiguration() }
                     }.orEmpty()
-                    val prepared = neutralBackup.prepareExport(configuration, onStage = { report(it, true) })
+                    val prepared = neutralBackup.prepareExport(configuration, portable = portable || includeLinux, onStage = { report(it, true) })
                     owned += prepared
+                    skipped = prepared.omittedDeliveries
                     if (includeLinux) {
                         val host = ((application as? ChatApplication)?.terminalProvider?.state?.value as?
                             app.daiyu.android.terminal.TerminalApplicationState.Ready)?.application
@@ -6533,21 +6537,28 @@ class ChatController internal constructor(private val application:Application,
                 }
                 if (linuxFile?.let { it.exists() && !it.delete() } == true) cleanupProblem = true
             }
-            if (cleanupProblem) "$notice；暂存文件清理未完成" else notice
+            notice + skippedDeliveryNotice(skipped) + if (cleanupProblem) "；暂存文件清理未完成" else ""
         })
     }
+    private fun skippedDeliveryNotice(count: Int) = if (count > 0)
+        "；$count 个交付文件无法核验或超过 96 MiB，仅保留记录，请另行保存原件" else ""
     internal fun exportConversationBackup(uri:Uri,conversationId:ConversationId,resolver:android.content.ContentResolver=application.contentResolver) =
         exportConversationsBackup(uri, listOf(conversationId), resolver)
 
-    internal fun exportConversationsBackup(uri:Uri,conversationIds:List<ConversationId>,resolver:android.content.ContentResolver=application.contentResolver) {
+    internal fun exportConversationsBackup(uri:Uri,conversationIds:List<ConversationId>,resolver:android.content.ContentResolver=application.contentResolver,
+        portable: Boolean = false) {
         val targets = conversationIds.toList()
-        dataTask(work={
-            neutralBackup.prepareConversationsExport(targets).use { prepared ->
-                resolver.openOutputStream(uri,"wt")?.use { prepared.writeTo(it) }
+        dataTaskWithProgress(initialStatus = "正在准备会话导出", work={ report ->
+            val skipped = neutralBackup.prepareConversationsExport(targets, portable, onStage = { report(it, true) }).use { prepared ->
+                report("正在写入会话备份", true)
+                resolver.openOutputStream(uri,"wt")?.use { target -> prepared.writeTo(target) { bytes ->
+                    report("正在写入会话备份：已写入 $bytes 字节", false)
+                } }
                     ?: throw java.io.IOException("无法打开目标")
+                prepared.omittedDeliveries
             }
             val scope = if (targets.distinct().size == 1) "单会话中立备份" else "${targets.distinct().size} 个会话"
-            "${scope}已导出"
+            "${scope}已导出" + skippedDeliveryNotice(skipped)
         })
     }
     internal fun importUserBackup(uri:Uri,complete:Boolean,resolver:android.content.ContentResolver=application.contentResolver) {
@@ -6581,6 +6592,7 @@ class ChatController internal constructor(private val application:Application,
             })
             var notice: String? = null
             var primaryFailure: Throwable? = null
+            var cleanupIncomplete = false
             try {
                 report("读取结束：已读取 ${bytesRead} 字节", true)
                 if (source.kind == app.daiyu.android.backup.BackupImportSource.Kind.ARCHIVE) {
@@ -6595,10 +6607,13 @@ class ChatController internal constructor(private val application:Application,
                             archive.manifest.getJSONObject("environment"), archive.linux) {
                             report("正在恢复 Linux 环境：已读取 $it 字节", false)
                         }.use { prepared ->
-                            val linux = prepared.publish()
-                            val result = importUserBackupContent(true, { archive.data.inputStream() }, onStage = { report(it, true) })
-                            notice = result.first + "；Linux 环境已恢复，待授权"
+                            val (result, publication) = prepared.publishAfter {
+                                importUserBackupContent(true, { archive.data.inputStream() }, onStage = { report(it, true) })
+                            }
+                            val linux = publication.getOrNull()
                             outcome = BackupImportOutcome(source.kind, result.second, linux)
+                            notice = result.first + if (linux != null) "；Linux 环境已恢复，待授权"
+                                else "；Linux 环境发布未确认，请重试导入同一备份"
                         }
                     }
                 } else {
@@ -6608,15 +6623,24 @@ class ChatController internal constructor(private val application:Application,
                     outcome = BackupImportOutcome(source.kind, result.second)
                 }
             } catch (failure: Throwable) {
-                primaryFailure = failure; throw failure
+                // Once a result is set, only the nested resources' close calls can still fail.
+                // Keep committed data and its UI outcome; use() suppresses close errors on failure.
+                if (notice != null && failure is Exception) cleanupIncomplete = true
+                else {
+                    primaryFailure = failure
+                    throw failure
+                }
             } finally {
-                if (!source.delete()) {
-                    val cleanup = IllegalStateException("备份临时文件清理失败")
-                    if (primaryFailure != null) primaryFailure.addSuppressed(cleanup)
-                    else notice = "${checkNotNull(notice)}；临时文件清理未完成"
+                val cleanup = try {
+                    if (source.delete()) null else IllegalStateException("备份临时文件清理失败")
+                } catch (failure: Exception) { failure }
+                if (cleanup != null) {
+                    val failure = primaryFailure
+                    if (failure != null) failure.addSuppressed(cleanup)
+                    else cleanupIncomplete = true
                 }
             }
-            checkNotNull(notice)
+            checkNotNull(notice) + if (cleanupIncomplete) "；临时文件清理未完成" else ""
         })
     }
     private fun importUserBackupContent(complete: Boolean, open: () -> java.io.InputStream,
@@ -6625,6 +6649,7 @@ class ChatController internal constructor(private val application:Application,
             val result = neutralBackup.importPackageFrom(open, onStage)
             val inventory = result.inventory
             val summary = if (result.alreadyImported) "此完整备份已导入过"
+            else if (result.restoredMissing != null) "已恢复 ${result.restoredMissing} 个已删除会话，保留现有会话"
             else "已导入${inventory.conversations}个会话、${inventory.messages}条消息、${inventory.attachments}个附件"
             return (result.cleanupProblem?.let { "$summary；$it" } ?: summary) to (inventory.configEntries > 0)
         }
@@ -6796,7 +6821,14 @@ class ChatController internal constructor(private val application:Application,
                         "linux_backup_native_failed", "linux_restore_receipt_missing" -> "Linux 文件打包或恢复未完成"
                         "linux_restore_abi_mismatch" -> "备份的 Linux 架构与本机不一致"
                         "linux_rootfs_in_use", "linux_rootfs_unknown", "linux_environment_in_use", "linux_runner_generation_unknown" -> "Linux 环境仍被任务使用或上次执行尚未确认结束；请结束原任务后再备份"
-                        "backup_archive_checksum" -> "备份内容校验失败"
+                        "backup_archive_checksum", "备份摘要不匹配" -> "备份内容校验失败，请检查文件是否完整"
+                        "backup_file_limit", "备份文件超出大小限制或无法读取" -> "备份文件过大或不完整，请分批导出或检查文件"
+                        "backup_original_limit", "delivery_backup_too_large" -> "备份原件超限（单件 96 MiB、合计 512 MiB），请分批导出会话"
+                        "备份超过字节上限", "备份超过32MiB上限" -> "聊天记录超过 32 MiB，请分批导出会话"
+                        "备份历史元数据超限", "备份历史数量超限", "备份元数据超限", "backup_row_limit" -> "备份记录过多，请分批导出会话"
+                        "备份会话回执不匹配", "备份消息回执不匹配", "统计身份冲突，未覆盖现有账目" -> "已有会话或统计与备份不一致，未覆盖本地数据"
+                        "原文或附件缺档", "原文或附件损坏", "备份原视频缺失", "原视频大小或摘要不匹配", "生成原资产损坏或缺失" -> "会话原件缺失或损坏，请检查附件或单独导出其他会话"
+                        "会话不存在或已删除" -> "所选会话已变化，请重新选择"
                         "备份来源已变化" -> "源数据已变化，请重新导出"
                         else -> value
                     }

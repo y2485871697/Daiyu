@@ -121,6 +121,21 @@ internal class ConversationWorkspaceAccess(private val context: Context,
         }
         return ConversationWorkspaceResolver(context.filesDir).resolve(binding, approved)
     }
+    /** Export is read-only, including the default workspace: a missing root is not created. */
+    fun freezeExistingForDeliveryBackup(raw: String?): ConversationWorkspaceRun {
+        val binding = ConversationWorkspaceCodec.decode(raw)
+        if (binding is ConversationWorkspaceBinding.Rootfs) return freeze(raw)
+        val storage = context.filesDir
+        val default = java.io.File(storage, "workspace")
+        val path = (binding as ConversationWorkspaceBinding.Private).path ?: default.path
+        val selected = java.io.File(path).toPath()
+        val roots = listOf(default.toPath(), java.io.File(storage.toPath().toRealPath().toFile(), "workspace").toPath())
+        require(selected.isAbsolute && selected == selected.normalize() && roots.any { selected.startsWith(it) }) {
+            "workspace_private_root_required"
+        }
+        return freeze(ConversationWorkspaceCodec.encode(ConversationWorkspaceBinding.Private(path)))
+    }
+
     fun freeze(raw: String?): ConversationWorkspaceRun {
         val resolved = resolve(raw)
         val pin = resolved.rootfs?.let {

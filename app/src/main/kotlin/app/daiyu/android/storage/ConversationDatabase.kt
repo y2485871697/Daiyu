@@ -18,6 +18,7 @@ import java.util.UUID
 
 class ConversationDatabase internal constructor(context: Context, private val afterSendRowsWritten: () -> Unit) : SQLiteOpenHelper(context, "conversations.db", null, 36), ConversationStore {
     constructor(context: Context) : this(context, {})
+    internal val restoredDeliveries = app.daiyu.android.delivery.RestoredDeliveryFiles(context)
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             setOpenParams(SQLiteDatabase.OpenParams.Builder()
@@ -803,14 +804,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val conversationCount=db.rawQuery("SELECT count(*) FROM conversations$conversationWhere",args).use {it.moveToFirst();it.getLong(0)}
             require(conversationId==null || conversationCount==1L) {"会话不存在或已删除"}
             val messageCount=db.rawQuery("SELECT count(*) FROM messages$messageWhere",args).use {it.moveToFirst();it.getLong(0)}
-            require(conversationCount<=1000 && messageCount<=50000) {"文本备份最多1000个会话、50000条消息"}
+            require(conversationCount<=2000 && messageCount<=100000) {"backup_row_limit"}
             val composerBytes=if(conversationId==null) "(SELECT length(CAST(draft AS BLOB)) FROM composer WHERE id=1)" else "0"
             val rawBytes=db.rawQuery("SELECT (SELECT coalesce(sum(length(CAST(id AS BLOB))+length(CAST(title AS BLOB))+length(CAST(draft AS BLOB))+length(CAST(folder AS BLOB))+coalesce(length(CAST(workspace_binding AS BLOB)),0)),0) FROM conversations$conversationWhere)+(SELECT coalesce(sum(length(CAST(id AS BLOB))+length(CAST(conversation_id AS BLOB))+length(CAST(run_id AS BLOB))+length(CAST(blocks AS BLOB))+length(CAST(protocol AS BLOB))+coalesce(length(CAST(error AS BLOB)),0)+length(CAST(history_segments AS BLOB))),0) FROM messages$messageWhere)+$composerBytes",args?.let {it+it}).use {it.moveToFirst();it.getLong(0)}
-            require(rawBytes<=16*1024*1024) {"备份超过16MiB上限"}
+            require(rawBytes<=32*1024*1024) {"备份超过32MiB上限"}
             var encodedBytes=0L
             fun reserve(value:JSONObject) {
                 encodedBytes+=Utf8Payload.byteCount(value.toString(), 16L*1024*1024)+1
-                require(encodedBytes<=16*1024*1024) {"备份超过16MiB上限"}
+                require(encodedBytes<=32*1024*1024) {"备份超过32MiB上限"}
             }
             val conversations=JSONArray()
             db.rawQuery("SELECT id,title,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations$conversationWhere ORDER BY id",args).use {c->while(c.moveToNext()) {
@@ -845,12 +846,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val payload=JSONObject().put("conversations",conversations).put("messages",messages).put("draft",draft).toString()
             result=JSONObject().put("format","daiyu-neutral-text").put("version",4).put("conversation_count",conversations.length()).put("message_count",messages.length()).put("sha256",backupDigest(payload)).put("payload",payload).toString()
         }
-        Utf8Payload.byteCount(result, 16L*1024*1024)
+        Utf8Payload.byteCount(result, 32L*1024*1024)
         parseBackup(result)
         return result
     }
     private fun parseBackup(text:String):Triple<List<Conversation>,List<Message>,String> {
-        Utf8Payload.byteCount(text, 16L*1024*1024)
+        Utf8Payload.byteCount(text, 32L*1024*1024)
         val envelope=backupObject(text)
         require(envelope.keys().asSequence().toSet()==setOf("format","version","conversation_count","message_count","sha256","payload"))
         val version=integer(envelope,"version")
@@ -858,7 +859,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val payload=string(envelope,"payload");require(backupDigest(payload)==string(envelope,"sha256"))
         val data=backupObject(payload);require(data.keys().asSequence().toSet()==setOf("conversations","messages","draft"))
         val conversations=data.getJSONArray("conversations");val messages=data.getJSONArray("messages")
-        require(conversations.length()<=1000 && messages.length()<=50000)
+        require(conversations.length()<=2000 && messages.length()<=100000)
         require(conversations.length().toLong()==integer(envelope,"conversation_count") && messages.length().toLong()==integer(envelope,"message_count"))
         val ids=mutableSetOf<String>();val messageIds=mutableSetOf<String>()
         fun identity(value:String):String {require(value.isNotBlank() && value.length<=200);return value}
@@ -930,12 +931,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun preflightBackup(text:String): List<Message> { val (_, rows, _) = parseBackup(text); backupReplyIdentities(text, rows); return rows }
     fun importBackup(text: String): Pair<Int, Int> = importBackup(text, restoreUsageRetirements = true)
     internal fun importBackupForPackage(db: SQLiteDatabase, text: String,
-        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList()): Pair<Int, Int> {
+        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList(),
+        restoreOnly: Set<String>? = null): Pair<Int, Int> {
         check(db === writableDatabase && db.inTransaction())
-        return importBackup(text, restoreUsageRetirements = false, legacyVideos = legacyVideos)
+        return importBackup(text, restoreUsageRetirements = false, legacyVideos = legacyVideos, restoreOnly = restoreOnly)
     }
     private fun importBackup(text: String, restoreUsageRetirements: Boolean,
-        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList()): Pair<Int, Int> {
+        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList(),
+        restoreOnly: Set<String>? = null): Pair<Int, Int> {
         val (imported, rows, draft) = parseBackup(text)
         val restored = withLegacyBackupVideos(rows, legacyVideos)
         require(!restoreUsageRetirements || restored.none { it.inlineVideoInputs().isNotEmpty() }) {
@@ -947,19 +950,21 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 UsageStatisticsStore.prepareRetirementRestores(db, imported.map { it.id.value }.toSet())
                 else emptyList()
             // Append only. Any identity collision aborts the entire transaction.
-            imported.forEach {c->check(db.insertOrThrow("conversations",null,ContentValues().apply {
+            imported.filter { restoreOnly == null || it.id.value in restoreOnly }.forEach {c->check(db.insertOrThrow("conversations",null,ContentValues().apply {
                 put("id",c.id.value);put("title",c.title);put("draft",c.draft);put("updated",c.updatedAt);put("folder",c.folder);put("pinned",if(c.pinned) 1 else 0);put("assistant_id",c.assistantId);put("workspace_binding",c.workspaceBinding);put("sidebar_date",c.sidebarDateMillis)
             }) != -1L) { "备份会话未写入" }}
-            restored.forEach {
+            restored.filter { restoreOnly == null || it.conversationId.value in restoreOnly }.forEach {
                 check(db.insertOrThrow("messages",null,values(it)) != -1L) { "备份消息未写入" }
                 replyIdentities[it.id.value]?.let { identity -> AssistantReplyIdentities.insert(db, it, identity) }
             }
             val composerWorkspace = workspaceBinding(db, null)
             val existing=composerDraft(db)
+            if (restoreOnly == null) {
             require(draft.isEmpty() || existing.isEmpty() || draft==existing) {"新会话草稿冲突"}
             if(existing.isEmpty()) check(db.update("composer",ContentValues().apply {put("draft",draft)},"id=1",null)==1)
             check(db.rawQuery("SELECT 1 FROM composer WHERE id=1 AND draft=?",
                 arrayOf(if (existing.isEmpty()) draft else existing)).use { it.moveToFirst() })
+            }
             check(workspaceBinding(db, null) == composerWorkspace) { "导入改变了新聊天工作区绑定" }
             retirementRestores.forEach { UsageStatisticsStore.restoreRetirement(db, it) }
             verifyBackupRows(db, imported, restored)

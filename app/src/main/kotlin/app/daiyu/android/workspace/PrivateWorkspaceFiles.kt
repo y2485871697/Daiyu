@@ -299,7 +299,8 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
                 read(it, before.size)
             }
             active(cancelled)
-            check(identity(Os.fstat(descriptor.fileDescriptor)) == before) { "workspace_entry_changed" }
+            val after = Os.fstat(descriptor.fileDescriptor)
+            check(after.st_nlink == 1L && identity(after) == before) { "workspace_entry_changed" }
             result
         }
     }

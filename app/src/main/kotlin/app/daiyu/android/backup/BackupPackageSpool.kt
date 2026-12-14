@@ -34,6 +34,21 @@ internal class BackupPackageSpool(parent: File) : Closeable {
         check(!closed)
         return originals.getValue(hash)
     }
+    fun includeFile(hash: String, source: File) {
+        check(!closed)
+        originals[hash]?.let { check(it.length() == source.length()); return }
+        require(source.length() <= PortableBackupZip.MAX_ORIGINAL && total + source.length() <= PortableBackupZip.MAX_TOTAL) {
+            "backup_original_limit"
+        }
+        val file = temporary()
+        val sha = MessageDigest.getInstance("SHA-256")
+        val size = file.outputStream().use { out ->
+            source.inputStream().use { PortableBackupZip.copy(it, out, source.length(), sha) }
+        }
+        require(size == source.length() && hash == hex(sha.digest())) { "backup_archive_checksum" }
+        originals[hash] = file
+        total += size
+    }
     fun include(hash: String, value: ByteArray) {
         check(!closed)
         require(digest(value) == hash)
@@ -50,7 +65,7 @@ internal class BackupPackageSpool(parent: File) : Closeable {
             }
             return
         }
-        require(total + value.size <= MAX_BYTES)
+        require(value.size <= PortableBackupZip.MAX_ORIGINAL && total + value.size <= PortableBackupZip.MAX_TOTAL) { "backup_original_limit" }
         val file = temporary()
         FileOutputStream(file).use { it.write(value); it.fd.sync() }
         originals[hash] = file; total += value.size
@@ -58,7 +73,29 @@ internal class BackupPackageSpool(parent: File) : Closeable {
     data class Envelope(val version: Long, val id: String, val payload: JSONObject)
 
     /** Reads the two JSON string layers without ever constructing the complete payload String. */
-    fun read(source: InputStream): Envelope = read(strictReader(LimitedInput(source, MAX_PACKAGE)))
+    fun read(source: InputStream): Envelope {
+        val input = PushbackInputStream(source, 2)
+        val a = input.read(); val b = input.read()
+        if (b >= 0) input.unread(b)
+        if (a >= 0) input.unread(a)
+        if (a != 80 || b != 75) return read(strictReader(LimitedInput(input, MAX_PACKAGE)))
+        val file = temporary()
+        file.outputStream().use { PortableBackupZip.copy(input, it, PortableBackupZip.MAX_FILE) }
+        val raw = temporary()
+        val (version, hash) = PortableBackupZip.read(file, raw, ::temporary) { key, part ->
+            check(originals.put(key, part) == null)
+            total += part.length()
+        }
+        check(file.delete())
+        val payload = raw.inputStream().use { stream ->
+            val parser = JsonInput(strictReader(stream))
+            val result = JSONObject()
+            parser.fields { key -> result.put(key, parser.value(1)) }
+            parser.end(); result
+        }
+        check(raw.delete())
+        return Envelope(version, hash, payload)
+    }
     fun read(source: Reader): Envelope {
         val raw = temporary()
         val outer = JsonInput(source)
@@ -139,13 +176,19 @@ internal class BackupPackageSpool(parent: File) : Closeable {
         row.remove("decoded_sha256"); row
     }
     /** Produces the versioned envelope, including the hash of the actual serialized payload. */
-    fun write(version: Long, payload: JSONObject): File {
-        require(version in 1L..9L)
+    fun write(version: Long, payload: JSONObject, portable: Boolean = false): File {
+        require(version in 1L..9L || (portable && version == 10L))
+        require(portable || total <= MAX_BYTES) { "backup_original_limit" }
         val raw = temporary(); val sha = MessageDigest.getInstance("SHA-256")
         DigestOutputStream(LimitedOutput(FileOutputStream(raw), MAX_PACKAGE), sha).writer(Charsets.UTF_8).use { writer ->
-            writeObject(writer, payload, true)
+            writeObject(writer, payload, !portable)
         }
         val hash = hex(sha.digest()); val result = temporary()
+        if (portable) {
+            PortableBackupZip.write(result, version, raw, hash, originals)
+            check(raw.delete())
+            return result
+        }
         LimitedOutput(FileOutputStream(result), MAX_PACKAGE).writer(Charsets.UTF_8).use { writer ->
             writer.write("{\"format\":\"daiyu-neutral-complete\",\"version\":$version,\"sha256\":\"$hash\",\"payload\":")
             raw.reader(Charsets.UTF_8).use { quote(writer, it) }
@@ -359,7 +402,7 @@ internal class BackupPackageSpool(parent: File) : Closeable {
         private class LimitedOutput(private val target: OutputStream, private val limit: Long) : OutputStream() {
             private var count = 0L
             override fun write(b: Int) { require(++count <= limit); target.write(b) }
-            override fun write(b: ByteArray, off: Int, len: Int) { count += len; require(count <= limit); target.write(b, off, len) }
+            override fun write(b: ByteArray, off: Int, len: Int) { count += len; require(count <= limit) { "backup_file_limit" }; target.write(b, off, len) }
             override fun flush() = target.flush()
             override fun close() = target.close()
         }

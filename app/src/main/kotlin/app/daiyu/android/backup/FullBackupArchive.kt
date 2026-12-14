@@ -10,7 +10,7 @@ import java.util.zip.ZipOutputStream
 /** The container carries only named payloads; archive names never become destination paths. */
 internal object FullBackupArchive {
     const val MAX_ARCHIVE = 34L * 1024 * 1024 * 1024
-    private const val MAX_DATA = 112L * 1024 * 1024
+    private const val MAX_DATA = PortableBackupZip.MAX_FILE
     private const val MAX_LINUX = 32L * 1024 * 1024 * 1024
     private const val FORMAT = "daiyu-full-backup"
     private val names = setOf("manifest.json", "data.json", "linux.rootfs.gz")

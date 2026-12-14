@@ -142,9 +142,8 @@ class StaticGenerationLeafDeviceTest : InstrumentationTestCase() {
         val multiChunkOwners = (0 until 400).map { "absent-owner-$it" }.toSet() + second.destination.assistantMessageId
         assertEquals(listOf(second), StaticGenerationCodec.readForOwners(db, multiChunkOwners))
         assertTrue(StaticGenerationCodec.readForOwners(db, emptySet()).isEmpty())
-        // The same two assets in ONE operation still exceed 64 MiB, even though metadata reads work.
-        rejects { StaticGenerationCodec.validateBatch(listOf(first, second)) }
-        rejects { StaticGenerationCodec.encodeSection(listOf(first, second)) }
+        assertEquals(80L * 1024 * 1024, StaticGenerationCodec.validateBatch(listOf(first, second)))
+        assertEquals(2, StaticGenerationCodec.encodeSection(listOf(first, second)).getJSONArray("outputs").length())
         tx { StaticGenerationCodec.saveInTransaction(db, first, messages(first)) }
         val conflict = first.copy(source = first.source.copy(fingerprint = "d".repeat(64)))
         assertEquals(first.identity, conflict.identity)

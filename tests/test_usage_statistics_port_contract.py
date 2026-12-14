@@ -70,12 +70,12 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertNotIn('SELECT role,blocks FROM messages',store)
     def test_complete_backup_has_receipts_and_static_statistics_not_execution(self):
         source=read('backup/NeutralBackupService.kt')
-        self.assertIn('spool.write(archiveVersion, payload)',source)
+        self.assertIn('spool.write(archiveVersion, payload, portable)',source)
         self.assertIn('statistics.toString()',source)
         self.assertIn('.put("statistics", capture.statistics)',source)
         self.assertIn('val statisticsReceipt = BackupStatisticsCodec.prepare(db, parsed.statistics,',source)
         self.assertLess(source.index('onStage("正在提交导入事务")'),source.index('BackupStatisticsCodec.verify(db, parsed.statistics, statisticsReceipt)'))
-        self.assertIn('UsageStatisticsStore.importLegacyReceipts(db, importedConversations,',source)
+        self.assertIn('UsageStatisticsStore.importLegacyReceipts(db, missing,',source)
         self.assertIn('preserveExistingFor =',source)
         self.assertIn('legacyRequests',source)
         codec=read('backup/BackupStatisticsCodec.kt')
@@ -84,7 +84,8 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         for token in ('conversation in restoringConversations', 'conversation in incoming.textConversations',
                       'same(fields.filterNot', 'retirement.before', 'retirement.after'):
             self.assertIn(token,codec)
-        self.assertIn('restoringConversations = if (duplicate) emptySet()',source)
+        self.assertIn('restoringConversations = missing',source)
+        self.assertIn('val duplicateSnapshot = seen && missing.isEmpty()',source)
         self.assertIn('BackupStatisticsCodec.restore(db, parsed.statistics, statisticsReceipt)',source)
         self.assertNotIn('CONFLICT_REPLACE',codec)
         self.assertNotIn('launch_count',codec)

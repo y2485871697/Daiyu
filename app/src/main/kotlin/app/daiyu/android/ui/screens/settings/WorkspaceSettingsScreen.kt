@@ -308,6 +308,10 @@ private fun WorkspaceGrantRow(uri: Uri, index: Int, onBrowse: () -> Unit, onCopy
     val tree = DocumentsContract.isTreeUri(uri)
     val colors = MiuixTheme.colorScheme
     val feedbackView = LocalView.current
+    // A retained accessibility action must reach the page guard without touching a detached click node.
+    fun Modifier.grantAction(label: String, click: () -> Unit) = semantics {
+        semanticsClick(label) { TouchHaptics.action(feedbackView) { click() }; true }
+    }
     val name = remember(uri) { grantName(uri) }
     val parent = remember(uri) {
         uri.lastPathSegment.orEmpty().substringBeforeLast('/', "").substringAfterLast('/').substringAfterLast(':')
@@ -318,7 +322,7 @@ private fun WorkspaceGrantRow(uri: Uri, index: Int, onBrowse: () -> Unit, onCopy
         Row(Modifier.fillMaxWidth().testTag("workspace-grant:$index").padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             val browse = if (tree) Modifier.testTag("workspace-browse:$index")
-                .clickable(role = Role.Button, onClickLabel = "查看文件", onClick = onBrowse) else Modifier
+                .grantAction("查看文件", onBrowse).clickable(role = Role.Button, onClick = onBrowse) else Modifier
             Row(Modifier.weight(1f).then(browse).heightIn(min = 68.dp)
                 .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -331,11 +335,11 @@ private fun WorkspaceGrantRow(uri: Uri, index: Int, onBrowse: () -> Unit, onCopy
                 }
             }
             IconButton(onClick = onCopy, modifier = Modifier.size(48.dp).testTag("workspace-copy:$index")
-                .semantics { semanticsClick { TouchHaptics.action(feedbackView) { onCopy() }; true } }) {
+                .grantAction("复制引用", onCopy)) {
                 DaiyuIcon(DaiyuIcons.Copy, "复制引用：$name", size = 20.dp, tint = colors.onSurfaceVariantSummary)
             }
-            Box(Modifier.testTag("workspace-revoke:$index").clickable(role = Role.Button,
-                onClickLabel = "撤销共享：$name", onClick = onRevoke).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            Box(Modifier.testTag("workspace-revoke:$index").grantAction("撤销共享：$name", onRevoke)
+                .clickable(role = Role.Button, onClick = onRevoke).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                 Text("撤销", color = colors.error, style = MiuixTheme.textStyles.body2.copy(fontSize = 14.sp))
             }

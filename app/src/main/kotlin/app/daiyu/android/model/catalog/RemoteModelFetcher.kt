@@ -121,7 +121,7 @@ class RemoteModelFetcher(
     /** This public source never receives Provider credentials, headers, or overrides. */
     internal fun fetchArkPlanCatalog(protocol: ProviderProtocol, isCancelled: () -> Boolean): List<RemoteModel> {
         checkCancelled(isCancelled)
-        var connection: ModelHttpConnection? = null
+        var connection: HttpURLConnection? = null
         try {
             connection = connect(URL(ArkPlanPublicCatalog.SOURCE))
             connection.instanceFollowRedirects = false
@@ -130,7 +130,7 @@ class RemoteModelFetcher(
             connection.requestMethod = "GET"
             connection.setRequestProperty("Accept", "text/markdown")
             checkCancelled(isCancelled)
-            val status = connection.responseCode()
+            val status = connection.responseCode
             checkCancelled(isCancelled)
             if (status != 200) {
                 val failure = if (status in 300..399) RemoteModelFailure.REDIRECT else statusFailure(status)

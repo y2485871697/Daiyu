@@ -81,12 +81,14 @@ class PagePositionContract(unittest.TestCase):
         self.assertIn('DisposableEffect(requests, lifecycle)', dialog)
         self.assertIn('onDispose { lifecycle.removeObserver(observer); requests.cancel() }', dialog)
         self.assertIn('.then(if (!renderReadOnly) Modifier', dialog)
-        self.assertEqual(2, dialog.count('if (!renderReadOnly && available() && now.generation == generation && now.request == request &&'))
-        self.assertIn('now.phase == SearchPhase.Results && now.nextCursor != null', dialog)
+        self.assertEqual(1, dialog.count('if (!renderReadOnly && available() && now.generation == generation && now.request == request &&'))
+        self.assertNotIn('search_load_more', dialog)
+        self.assertIn('fun retryPage() { if (requestCurrent()) requests.loadMore() }', dialog)
+        self.assertIn('SearchAppendPhase.Idle -> Unit', dialog)
         self.assertIn('now.phase == SearchPhase.Results && (searchAll || hit.conversationId == conversationId)', dialog)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/SearchHistoryDialogTest.kt').read_text()
         case = device.split('fun testResumeKeepsPagedResultsAndPositionWithoutAnotherReadAndRejectsOldClicks()',1)[1].split('\n    fun ',1)[0]
-        for oracle in ('mainThread { oldClick(); oldMore() }', 'assertNull(opened)', 'assertEquals(2, reads.get())',
+        for oracle in ('mainThread { oldClick() }', 'assertNull(opened)', 'assertEquals(1, reads.get())',
                        'assertEquals(bounds, node(target).fetchSemanticsNode().boundsInRoot)', 'assertEquals(scroll,'):
             self.assertIn(oracle, case)
 

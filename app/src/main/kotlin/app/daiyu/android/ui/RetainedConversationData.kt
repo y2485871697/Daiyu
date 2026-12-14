@@ -100,6 +100,9 @@ internal class RetainedConversationData(private val database: ConversationDataba
         cursor: MessageSearchCursor? = null,
         cancellationSignal: CancellationSignal = CancellationSignal(),
         pageSize: Int = SEARCH_RESULT_LIMIT,
+        // Interactive searches keep one SQLite snapshot through the last hit. A published
+        // prefix has a resume point only for recovery, not a request to fetch the next page.
+        publish: ((MessageSearchPage) -> Unit)? = null,
     ): MessageSearchPage {
         val needle = query.trim()
         require(needle.length <= 1000 && pageSize in 1..SEARCH_RESULT_LIMIT)
@@ -127,6 +130,22 @@ internal class RetainedConversationData(private val database: ConversationDataba
                 check(conversationId == null || revisions.size == 1) { "会话已不存在" }
                 val hits = ArrayList<MessageSearchHit>(pageSize)
                 var next: MessageSearchCursor? = null
+                var published = 0
+                var lastPublish = System.nanoTime()
+                fun preview(index: Int, row: Int, ordinal: Int) {
+                    if (publish == null || hits.size == published) return
+                    val now = System.nanoTime()
+                    // Show the first screen promptly even for sparse matches. Bound copies
+                    // and recompositions on large inventories; the final list is never capped.
+                    if (published == 0) {
+                        if (hits.size < SEARCH_FIRST_PAGE && now - lastPublish < 100_000_000L) return
+                    } else if (now - lastPublish < 150_000_000L) return
+                    cancellationSignal.throwIfCanceled()
+                    publish(MessageSearchPage(hits.toList(),
+                        MessageSearchCursor(needle, conversationId, revisions, index, ordinal, row)))
+                    published = hits.size
+                    lastPublish = now
+                }
                 for (index in (cursor?.nextConversation ?: 0) until revisions.size) {
                     cancellationSignal.throwIfCanceled()
                     val conversation = revisions[index]
@@ -139,7 +158,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
                             val text = body.text
                             val at = text.indexOf(needle, ignoreCase = true)
                             if (at < 0) continue
-                            if (hits.size == pageSize) {
+                            if (publish == null && hits.size == pageSize) {
                                 // Resume at the first unreturned match, not the previous page's last hit.
                                 next = MessageSearchCursor(needle, conversationId, revisions, index, ordinal, row)
                                 return@scan false
@@ -147,7 +166,9 @@ internal class RetainedConversationData(private val database: ConversationDataba
                             hits.add(MessageSearchHit(conversation.id, conversation.title, body.id,
                                 retainedSearchSnippet(text, at, needle.length),
                                 if (body.role == "user") "用户" else "助手", body.owner, body.segment))
+                            preview(index, row, ordinal + 1)
                         }
+                        preview(index, row + 1, 0)
                         true
                     }
                     if (!finished) break

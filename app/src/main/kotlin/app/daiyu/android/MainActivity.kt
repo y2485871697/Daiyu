@@ -3159,8 +3159,7 @@ class MainActivity : ComponentActivity() {
                                         "搜索范围已改变"
                                     }
                                     retainedData.searchPage(request.query, request.conversationId, cursor,
-                                        cancellationSignal = signal, pageSize = if (cursor == null)
-                                            RetainedConversationData.SEARCH_FIRST_PAGE else RetainedConversationData.SEARCH_RESULT_LIMIT)
+                                        cancellationSignal = signal, publish = this::publish)
                                 },
                                 currentConversationId = page.conversationId,
                                 supportsCurrentConversation = true,
@@ -3502,8 +3501,7 @@ class MainActivity : ComponentActivity() {
                             onSearchPage = { request, cursor, signal ->
                                 check(request.conversationId == null || request.conversationId == page.conversationId)
                                 retainedData.searchPage(request.query, request.conversationId, cursor,
-                                    cancellationSignal = signal, pageSize = if (cursor == null)
-                                        RetainedConversationData.SEARCH_FIRST_PAGE else RetainedConversationData.SEARCH_RESULT_LIMIT)
+                                    cancellationSignal = signal, publish = this::publish)
                             }, ownerCurrent = {
                                 activityUsable() && searchPage === page && retainedPage == page.route &&
                                     selected?.id?.value == page.conversationId

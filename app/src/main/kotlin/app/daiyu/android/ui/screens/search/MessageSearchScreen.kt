@@ -137,9 +137,7 @@ internal fun MessageSearchScreen(
                                 text = stringResource(R.string.search_retry), onClick = { requests.loadMore() },
                             )
                         }
-                        SearchAppendPhase.Idle -> if (snapshot.nextCursor != null) TextButton(
-                            text = stringResource(R.string.search_load_more), onClick = { requests.loadMore() },
-                        )
+                        SearchAppendPhase.Idle -> Unit
                     }
                 }
             }

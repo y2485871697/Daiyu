@@ -20,7 +20,12 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal typealias MessageSearchPageReader = (MessageSearchRequest, MessageSearchCursor?, CancellationSignal) -> MessageSearchPage
+/** Cumulative, immutable prefixes from the current read, delivered from the IO dispatcher. */
+internal fun interface SearchProgress {
+    fun publish(prefix: MessageSearchPage)
+}
+
+internal typealias MessageSearchPageReader = SearchProgress.(MessageSearchRequest, MessageSearchCursor?, CancellationSignal) -> MessageSearchPage
 internal enum class SearchAppendPhase { Idle, Loading, ReadError, Cancelled, Invalidated }
 
 internal data class MessageSearchSnapshot(
@@ -94,7 +99,18 @@ internal class MessageSearchRequestState(
                         continuation.invokeOnCancellation { signal.cancel() }
                         try {
                             signal.throwIfCanceled()
-                            val result = read(request, cursor, signal)
+                            val progress = SearchProgress { prefix ->
+                                signal.throwIfCanceled()
+                                val preview = MessageSearchSnapshot(token, request, SearchPhase.Results,
+                                    if (before.results.isEmpty()) prefix.results else before.results + prefix.results,
+                                    checkNotNull(prefix.nextCursor), SearchAppendPhase.Loading)
+                                scope.launch {
+                                    // A queued preview must never overwrite completion or a newer search.
+                                    if (token == generation && activeSignal === signal && !signal.isCanceled &&
+                                        preview.results.size > mutable.value.results.size) mutable.value = preview
+                                }
+                            }
+                            val result = read(progress, request, cursor, signal)
                             signal.throwIfCanceled()
                             continuation.resume(result)
                         } catch (failure: Exception) {
@@ -103,18 +119,19 @@ internal class MessageSearchRequestState(
                     }
                 }
                 if (token == generation) mutable.value = MessageSearchSnapshot(
-                    token, request, SearchPhase.Results, before.results + page.results, page.nextCursor,
+                    token, request, SearchPhase.Results,
+                    if (before.results.isEmpty()) page.results else before.results + page.results, page.nextCursor,
                 )
             } catch (_: SearchCursorInvalidatedException) {
                 if (token == generation) mutable.value = if (cursor == null) MessageSearchSnapshot(
                     token, request, SearchPhase.ReadError,
                 ) else before.copy(nextCursor = null, appendPhase = SearchAppendPhase.Invalidated)
             } catch (_: CancellationException) {
-                failed(token, before, cursor, cancelled = true)
+                failed(token, cancelled = true)
             } catch (_: OperationCanceledException) {
-                failed(token, before, cursor, cancelled = true)
+                failed(token, cancelled = true)
             } catch (_: Exception) {
-                failed(token, before, cursor, cancelled = false)
+                failed(token, cancelled = false)
             } finally {
                 if (activeSignal === signal) activeSignal = null
             }
@@ -124,9 +141,10 @@ internal class MessageSearchRequestState(
         }
     }
 
-    private fun failed(token: Long, before: MessageSearchSnapshot, cursor: MessageSearchCursor?, cancelled: Boolean) {
+    private fun failed(token: Long, cancelled: Boolean) {
         if (token != generation) return
-        mutable.value = if (cursor != null) before.copy(
+        val before = mutable.value
+        mutable.value = if (before.nextCursor != null) before.copy(
             appendPhase = if (cancelled) SearchAppendPhase.Cancelled else SearchAppendPhase.ReadError,
         ) else MessageSearchSnapshot(token, before.request,
             if (cancelled) SearchPhase.Cancelled else SearchPhase.ReadError)

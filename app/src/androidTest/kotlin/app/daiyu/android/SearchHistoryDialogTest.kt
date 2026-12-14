@@ -341,28 +341,25 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
         val reads = AtomicInteger()
         show(reader = { request, cursor, _ ->
             reads.incrementAndGet()
-            val start = cursor?.nextExpanded ?: 0
-            MessageSearchPage((start until start + 20).map { hit.copy(messageId = "paged-$it") },
-                if (start < 40) MessageSearchCursor(request.query, "current",
-                    listOf(SearchConversationRevision("current", "当前会话", "fixture")), 0, start + 20) else null)
+            assertNull(cursor)
+            val rows = (0 until 60).map { hit.copy(messageId = "paged-$it") }
+            publish(MessageSearchPage(rows.take(20), MessageSearchCursor(request.query, "current",
+                listOf(SearchConversationRevision("current", "当前会话", "fixture")), 0, 20)))
+            MessageSearchPage(rows)
         })
         node("search:query").performTextReplacement("历史")
         dismissIme()
         awaitUniqueTag("search:message:current:paged-0:1")
-        node("search-history-results").scrollToDescendant(hasTestTag("search:more"))
-        node("search:more").performClick()
-        ui.waitUntil(5_000) { reads.get() == 2 }
-        node("search-history-results").scrollToDescendant(hasTestTag("search:more"))
-        val oldMore = checkNotNull(node("search:more").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        node("search:more").assertDoesNotExist()
         val target = "search:message:current:paged-35:1"
         node("search-history-results").scrollToDescendant(hasTestTag(target))
         val oldClick = checkNotNull(node(target).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         val bounds = node(target).fetchSemanticsNode().boundsInRoot
         val scroll = node("search-history-results").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         realPauseResume(activity, atPause = {
-            oldClick(); oldMore()
+            oldClick()
             assertNull(opened)
-            assertEquals(2, reads.get())
+            assertEquals(1, reads.get())
         })
         ui.mainClock.advanceTimeBy(500)
         ui.waitForIdle()
@@ -370,15 +367,14 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
         assertEquals(bounds, node(target).fetchSemanticsNode().boundsInRoot)
         assertEquals(scroll, node("search-history-results").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), .001f)
         node("search:loading").assertDoesNotExist()
-        assertEquals(2, reads.get())
-        mainThread { oldClick(); oldMore() }
+        assertEquals(1, reads.get())
+        mainThread { oldClick() }
         assertNull(opened)
-        assertEquals(2, reads.get())
-        node("search-history-results").scrollToDescendant(hasTestTag("search:more"))
-        node("search:more").performClick()
-        ui.waitUntil(5_000) { reads.get() == 3 }
+        assertEquals(1, reads.get())
         val last = "search:message:current:paged-55:1"
         node("search-history-results").scrollToDescendant(hasTestTag(last))
+        node("search:more").assertDoesNotExist()
+        assertEquals(1, reads.get())
         node(last).performClick()
         assertEquals("paged-55", opened?.messageId)
     }
@@ -434,23 +430,22 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         try {
             show(reader = { request, cursor, signal ->
-                if (reads.incrementAndGet() == 2) {
-                    entered.countDown()
-                    check(release.await(10, TimeUnit.SECONDS))
-                }
+                reads.incrementAndGet()
+                assertNull(cursor)
+                val rows = (0 until 40).map { hit.copy(messageId = "footer-$it") }
+                publish(MessageSearchPage(rows.take(20), MessageSearchCursor(request.query, "current",
+                    listOf(SearchConversationRevision("current", "当前会话", "fixture")), 0, 20)))
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
                 signal.throwIfCanceled()
-                val start = cursor?.nextExpanded ?: 0
-                MessageSearchPage((start until start + 20).map { hit.copy(messageId = "footer-$it") },
-                    if (cursor == null) MessageSearchCursor(request.query, "current",
-                        listOf(SearchConversationRevision("current", "当前会话", "fixture")), 0, 20) else null)
+                MessageSearchPage(rows)
             })
             node("search:query").performTextReplacement("查询")
             dismissIme()
             awaitUniqueTag("search:message:current:footer-0:1")
-            node("search-history-results").scrollToDescendant(hasTestTag("search:more"))
-            val oldMore = checkNotNull(node("search:more").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-            node("search:more").performClick()
-            ui.waitUntil(5_000) { entered.count == 0L }
+            assertEquals(0L, entered.count)
+            node("search:more").assertDoesNotExist()
+            node("search-history-results").performScrollToIndex(20)
             node("search:loading").assertIsDisplayed()
             assertNoCancelButton()
             val bounds = node("search-history-results").fetchSemanticsNode().boundsInRoot
@@ -459,13 +454,13 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
             assertEquals(bounds, node("search-history-results").fetchSemanticsNode().boundsInRoot)
             node("search:loading").assertIsDisplayed()
             assertNoCancelButton()
-            assertEquals(2, reads.get())
-            mainThread { oldMore() }
-            assertEquals(2, reads.get())
+            assertEquals(1, reads.get())
             release.countDown()
-            awaitUniqueTag("search:message:current:footer-20:1")
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("search:loading").fetchSemanticsNodes().isEmpty() }
+            node("search-history-results").performScrollToIndex(39)
+            awaitUniqueTag("search:message:current:footer-39:1")
             node("search:loading").assertDoesNotExist()
-            assertEquals(2, reads.get())
+            assertEquals(1, reads.get())
         } finally { release.countDown() }
     }
 

@@ -275,6 +275,26 @@ class RetainedSearchDataTest : android.test.AndroidTestCase() {
         assertNull(more.nextCursor)
     }
 
+    fun testOneReadPublishesStablePrefixAndAll401SegmentsWithoutPaging() {
+        val conversation = database.create("default")
+        segmented(conversation, "one-snapshot", 401)
+        val previews = mutableListOf<app.daiyu.android.ui.model.MessageSearchPage>()
+        val result = data.searchPage("paged needle", publish = { previews.add(it) })
+        assertNull(result.nextCursor)
+        assertEquals((0 until 401).toList(), result.results.map { it.segmentIndex })
+        val first = previews.first()
+        assertTrue(first.results.size in 1..RetainedConversationData.SEARCH_FIRST_PAGE)
+        assertEquals(result.results.take(first.results.size), first.results)
+        val retry = data.searchPage("paged needle", cursor = checkNotNull(first.nextCursor), publish = {})
+        assertEquals(result.results, first.results + retry.results)
+        val signal = android.os.CancellationSignal()
+        try {
+            data.searchPage("paged needle", cancellationSignal = signal, publish = { signal.cancel() })
+            fail("cancelled scan finished")
+        } catch (_: android.os.OperationCanceledException) { }
+        assertFalse(database.readableDatabase.inTransaction())
+    }
+
     fun test201HitsContinueWithoutRepeatingSameOwnerSegments() = assertSegmentPages(201, listOf(200, 1))
 
     fun test401HitsContinueAcrossThreePagesWithoutLossOrDuplicates() = assertSegmentPages(401, listOf(200, 200, 1))

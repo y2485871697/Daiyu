@@ -272,7 +272,7 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testLoadMoreOpens201stPersistedMessageWithoutTruncation() {
+    fun testOneSearchOpens201stPersistedMessageWithoutLoadMore() {
         // Import real physical owners once instead of replaying full-history send CAS for every row.
         val conversationId = ConversationId("paging-ui-conversation")
         val messages = JSONArray()
@@ -304,13 +304,16 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         replaceSearchQuery("分页UI命中")
         awaitTag("search:message:${conversation.id.value}:paging-ui-user-0:0")
         val lastTag = "search:message:${conversation.id.value}:${lastId.value}:0"
-        node("search-history-results").scrollToDescendant(hasTestTag("search:more"))
-        node("search:more").performClick()
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithTag("search:more").fetchSemanticsNodes().isEmpty() &&
-                ui.onAllNodesWithTag("search:loading").fetchSemanticsNodes().isEmpty()
+        // No input or scroll is required to trigger the rest of the read. Wait for the
+        // complete list's scroll range before jumping directly beyond the old page cap.
+        val list = node("search-history-results")
+        ui.waitUntil(10_000) {
+            list.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
+                .maxValue() >= 200f
         }
-        node("search-history-results").scrollToDescendant(hasTestTag(lastTag))
+        list.performScrollToIndex(200)
+        awaitTag(lastTag)
+        node("search:more").assertDoesNotExist()
         node(lastTag).performClick()
         awaitHistoryDialogDismissed()
         awaitTag("chat-turn:${lastId.value}")

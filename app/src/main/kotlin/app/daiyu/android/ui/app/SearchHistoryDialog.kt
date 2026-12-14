@@ -216,19 +216,12 @@ internal fun SearchHistoryDialog(
                                         TextButton(text = stringResource(R.string.search_refresh), enabled = !renderReadOnly,
                                             onClick = { if (!renderReadOnly) retrySearch() })
                                     }
-                                    SearchAppendPhase.Cancelled, SearchAppendPhase.Idle -> if (renderFrame.hasMore) {
-                                        val generation = snapshot.generation
-                                        val loadNextPage: () -> Unit = {
-                                            val now = requests.state.value
-                                            if (!renderReadOnly && available() && now.generation == generation && now.request == request &&
-                                                now.phase == SearchPhase.Results && now.nextCursor != null) {
-                                                TouchHaptics.action(feedbackView) { requests.loadMore() }
-                                            }
+                                    SearchAppendPhase.Idle -> Unit
+                                    SearchAppendPhase.Cancelled -> if (renderFrame.hasMore) {
+                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                            AssistantPreviewButton(stringResource(R.string.search_retry),
+                                                enabled = !renderReadOnly, compact = true, onClick = { retryPage() })
                                         }
-                                        TextButton(text = stringResource(R.string.search_load_more), enabled = !renderReadOnly,
-                                            modifier = Modifier.testTag("search:more").then(if (!renderReadOnly) Modifier.semantics {
-                                                semanticsClick { loadNextPage(); true }
-                                            } else Modifier), onClick = loadNextPage)
                                     }
                                 }
                             }

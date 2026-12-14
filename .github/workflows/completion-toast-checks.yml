@@ -1,0 +1,52 @@
+name: 代鱼会话完成提示检查
+run-name: 代鱼会话完成提示检查 ${{ inputs.check_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        type: string
+        required: true
+      check_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  completion-toast:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      SKIP_JDK_VERSION_CHECK: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对检查源码
+        run: |
+          test -n "$EXPECTED_SHA"
+          python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+      - uses: ./.github/actions/setup-temurin
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 准备离线依赖
+        run: ./gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle -PdaiyuCheckGraph=prepare-graph.json :app:prepareOfflineSpeechRuntime
+      - name: 会话可见状态与成功完成提示单测
+        run: |
+          ./gradlew --no-daemon --build-cache -I scripts/cooperation/checks_only.init.gradle -PdaiyuCheckGraph=toast-graph.json \
+            :core-domain:test --tests app.daiyu.android.domain.ReplyAdmissionGateTest \
+            :app:testDebugUnitTest --tests app.daiyu.android.pet.CommittedPetTransitionsTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 会话完成提示单测
+          path: |
+            core-domain/build/test-results/test/TEST-app.daiyu.android.domain.ReplyAdmissionGateTest.xml
+            app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.pet.CommittedPetTransitionsTest.xml
+          if-no-files-found: error

@@ -14,7 +14,7 @@ class SmallUiPolishContractTest(unittest.TestCase):
         self.assertNotIn("daiyuIconColor(Icons.Rounded.AccountTree)", card)
         entry = next(line for line in top.splitlines() if "ChatPreviewIcons.SubAgents" in line)
         self.assertIn("tint = assistantPreviewPalette().primary", entry)
-        self.assertIn("Modifier.size(40.dp)", entry)
+        self.assertIn("modifier = dismissImeOnTap.size(40.dp)", entry)
         self.assertIn("ChatMenuAction.COLLABORATION", entry)
 
     def test_skill_empty_text_centers_only_inside_its_original_row(self):

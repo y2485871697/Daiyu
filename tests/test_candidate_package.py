@@ -80,19 +80,37 @@ class CandidatePackageTests(unittest.TestCase):
         self.assertNotIn('assembleRelease', body)
         self.assertNotIn('record_tool_tests.py', body)
         smoke = workflow.split('  smoke:\n', 1)[1]
-        arrays = [json.loads(x) for x in re.findall(r"'(\[[^']*\])'", smoke)]
-        # Filtered smoke lanes may precede daily/candidate/formal; none may shadow formal.
+        # Replace each JSON literal with one marker so nested API and class || stay in their guards.
         matrix = smoke.split('include: ${{ fromJSON(', 1)[1].split(') }}', 1)[0]
-        lanes = re.split(r"(?<=\]')\s+\|\|\s+", matrix)
-        self.assertEqual(len(arrays), len(lanes))
-        for lane, entries in zip(lanes[:-4], arrays[:-4]):
-            self.assertTrue(lane.startswith("inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == '"))
-            self.assertEqual([(v['api'], v['shard']) for v in entries], [('26', 0), ('37.2', 0)])
-        self.assertTrue(lanes[-4].startswith("inputs.mode == 'daily' &&"))
-        for lane, api, entries in zip(lanes[-3:-1], ['26', '37.2'], arrays[-3:-1]):
-            self.assertTrue(lane.startswith(f"(inputs.mode == 'smoke' || inputs.mode == 'candidate') && inputs.smoke_api == '{api}' &&"))
-            self.assertEqual([(v['api'], v['shard']) for v in entries], [(api, shard) for shard in range(10)])
-        self.assertTrue(lanes[-1].startswith("'["))
+        literal = re.compile(r"'(\[[^']*\])'")
+        arrays = [json.loads(x) for x in literal.findall(matrix)]
+        nested, remaining = re.split(r'(?<=@\))\s+\|\|\s+', literal.sub('@', matrix), maxsplit=1)
+        tool = ("inputs.mode == 'smoke' && inputs.smoke_classes == "
+                "'app.daiyu.android.ui.screens.chat.conversation.ToolOperationCardTest'")
+        self.assertEqual(nested, f"{tool} && (inputs.smoke_api == '26' && @ || inputs.smoke_api == '37.2' && @ || @)")
+        pairs = [[(v['api'], v['shard']) for v in entries] for entries in arrays]
+        both = [('26', 0), ('37.2', 0)]
+        self.assertEqual(pairs[:3], [[both[0]], [both[1]], both])
+        # Split the remaining top-level lanes only after an array, not inside an OR condition.
+        lanes = re.split(r'(?<=@)\s+\|\|\s+', remaining)
+        self.assertEqual(len(arrays), 3 + len(lanes))
+        for guard, entries in zip(lanes[:-5], pairs[3:-5]):
+            self.assertRegex(guard, r"^inputs\.mode == 'smoke' && inputs\.smoke_api == 'all' && "
+                                    r"inputs\.smoke_classes == '[^']+' && @$")
+            self.assertEqual(entries, both)
+        candidate_guard = lanes[-5]
+        self.assertRegex(candidate_guard, r"^inputs\.mode == 'candidate' && inputs\.smoke_api == 'all' && "
+                                    r"\(inputs\.smoke_classes == '[^']+'(?: \|\| inputs\.smoke_classes == '[^']+')*\) && @$")
+        shard_count = smoke.split('SMOKE_SHARD_COUNT:', 1)[1].splitlines()[0]
+        self.assertIn(f"({tool}) && '1'", shard_count)
+        self.assertIn(f"({candidate_guard.removesuffix(' && @')}) && '1'", shard_count)
+        self.assertEqual(pairs[-5], both)
+        self.assertEqual(lanes[-4], "inputs.mode == 'daily' && @")
+        self.assertEqual(pairs[-4], both)
+        for lane, api, entries in zip(lanes[-3:-1], ['26', '37.2'], pairs[-3:-1]):
+            self.assertEqual(lane, f"(inputs.mode == 'smoke' || inputs.mode == 'candidate') && inputs.smoke_api == '{api}' && @")
+            self.assertEqual(entries, [(api, shard) for shard in range(10)])
+        self.assertEqual(lanes[-1], '@')
         self.assertEqual([len(v) for v in arrays[-4:]], [2, 10, 10, 20])
         self.assertEqual({(v['api'], v['shard']) for v in arrays[-1]},
                          {(api, shard) for api in ('26', '37.2') for shard in range(10)})

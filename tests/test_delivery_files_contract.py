@@ -10,7 +10,7 @@ A = '{http://schemas.android.com/apk/res/android}'
 
 
 class DeliveryFilesContract(unittest.TestCase):
-    def test_only_delivery_cache_can_be_granted(self):
+    def test_only_delivery_and_verified_update_caches_can_be_granted(self):
         manifest = ET.parse(MAIN / 'AndroidManifest.xml')
         providers = [p for p in manifest.findall('application/provider')
                      if p.get(A + 'authorities') == '${applicationId}.delivery']
@@ -20,8 +20,20 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertEqual('true', provider.get(A + 'grantUriPermissions'))
         self.assertEqual('@xml/delivery_paths', provider.find('meta-data').get(A + 'resource'))
         paths = ET.parse(MAIN / 'res/xml/delivery_paths.xml').getroot()
-        self.assertEqual([('cache-path', 'delivery-out/')], [(e.tag, e.get('path')) for e in paths])
+        self.assertCountEqual([('cache-path', 'delivered', 'delivery-out/'), ('cache-path', 'updates', 'release-apk/')],
+                              [(e.tag, e.get('name'), e.get('path')) for e in paths])
+        downloads = (SRC / 'update/ReleaseDownloads.kt').read_text()
+        validated = downloads.split('verifyReleaseBytes(file, apk)', 1)[1].split('stage = DownloadStage.READY', 1)[0]
+        self.assertIn('ReleaseRepo.APP -> verifyUpgrade(app, file, release.tag)', validated)
+        self.assertIn('ReleaseRepo.SCREEN -> verifyScreen(app, file, release.tag)', validated)
+        install = downloads.split('fun install(context:', 1)[1].split('\n}', 1)[0]
+        self.assertLess(install.index('if (downloaded.stage != DownloadStage.READY || downloaded.release != release) return false'),
+                        install.index('FileProvider.getUriForFile(context, "${context.packageName}.delivery", file)'))
+        self.assertIn('Intent.FLAG_GRANT_READ_URI_PERMISSION', install)
+        self.assertNotIn('FLAG_GRANT_WRITE_URI_PERMISSION', downloads)
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertIn('File(activity.cacheDir, "delivery-out")', actions)
+        self.assertNotIn('release-apk', actions)
         self.assertNotIn('FLAG_GRANT_WRITE_URI_PERMISSION', actions)
         for token in ('FLAG_GRANT_READ_URI_PERMISSION', 'require(mode == "r")', 'Intent.ACTION_VIEW',
                       'Intent.createChooser', 'Intent.EXTRA_EXCLUDE_COMPONENTS', 'Intent.ACTION_INSTALL_PACKAGE',

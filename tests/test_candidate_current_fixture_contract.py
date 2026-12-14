@@ -200,9 +200,15 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_lazy_assistant_item_is_the_full_extent_not_a_cached_column_wrapper(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        self.assertIn('Layout(modifier = modifier.then(state)', source)
+        container = source.split('internal fun StreamingTailContainer(', 1)[1].split('internal data class ChatListReadingPosition', 1)[0]
+        self.assertIn('Layout(modifier = modifier.then(state)', container)
+        self.assertRegex(container, r'val contentHeight = state.contentHeight\s+layout\(viewport\.width, contentHeight\)')
         row = source.split('val turnModifier = Modifier.testTag("chat-turn:${turn.id}")', 1)[1].split('tailCompressions.forEach', 1)[0]
-        self.assertIn('modifier = turnModifier, content = turnContent', row)
+        self.assertIn('if (turn is ChatTurnUi.Assistant && viewportState != null) {', row)
+        self.assertIn('StreamingTailContainer(viewportState,', row)
+        self.assertRegex(row, r'modifier = turnModifier,\s*'
+                              r'relayTopEdge = \{ relayTailTopEdge\(turn\.listKey, viewportState, it\) \}, '
+                              r'content = turnContent\)\s*\} else Column\(turnModifier\)')
         self.assertIn('else Column(turnModifier) { turnContent() }', row)
         self.assertNotIn('Column(turnModifier) {\n', row)
 
@@ -240,7 +246,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_list_feedback_fixture_arms_live_output_but_not_completed_history(self):
         source = (DEVICE / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
-        section = source.split('private fun verifyAnswerAdmission(', 1)[1]
+        section = source.split('private fun verifyAnswerAdmission(', 1)[1].split('\n    fun ', 1)[0]
         self.assertIn('initiallyLive = !history', section)
         self.assertIn('SideEffect { playback.control.updateFeedback(displayed) }', section)
         self.assertIn('timeline = reconnects, replyPlayback = playback', section)
@@ -248,10 +254,28 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertIn('No fabricated visible feedback between received chunks', section)
         self.assertIn('painted >= firstChunk.length', section)
         self.assertIn('paintSlots.sampleInk("body")', section)
-        self.assertIn('feedbackTime - previousFeedbackTime', source)
-        self.assertIn('/ ReplyCharacterTicks.PERIOD', source)
-        self.assertIn('for (frame in 0 until narration.length * 4 + 24)', source)
-        self.assertIn('The received narration must admit its following tool through real draw frames', source)
+        drain = source.split('private fun awaitActiveDrain(', 1)[1].split('\n    private fun ', 1)[0]
+        self.assertIn('feedbackTime - previousFeedbackTime', drain)
+        self.assertIn('/ ReplyCharacterTicks.PERIOD', drain)
+        self.assertIn('val remaining = expected.length - previous.length', drain)
+        self.assertIn('val maxFrames = remaining * 4 + 24', drain)
+        self.assertIn('repeat(maxFrames)', drain)
+        self.assertIn('throw ComposeTimeoutException("Active drain exhausted', drain)
+        self.assertIn('awaitActiveDrain(answer, readShown, { advances.get() })', section)
+        # Interleaved prose now waits for workflow exit; the following tool gets a separate card.
+        self.assertIn('verifyAnswerAdmission(mixed = false, terminal = true, interleaved = true)', source)
+        self.assertIn('verifyAnswerAdmission(mixed = true, terminal = false, interleaved = true)', source)
+        self.assertIn('(if (ready && interleaved) listOf(tool("t2")) else emptyList())', section)
+        self.assertIn('No answer text may overlap the closing workflow', section)
+        self.assertIn('firstVisible!!.length in 1 until firstChunk.length', section)
+        self.assertIn('headers.assertCountEquals(if (mixed && interleaved) 2 else 1)', section)
+        interleaved = source.split('fun testInterleavedProseWaitsForTheRequestBoundaryAndWorkflowExit()', 1)[1].split('\n    fun ', 1)[0]
+        self.assertIn('source.blocks + tool("after")', interleaved)
+        self.assertRegex(interleaved, r'ui\.waitUntil\(5_000\) \{\s*ui\.mainClock\.advanceTimeByFrame\(\)\s*'
+                                      r'awaitNativeWindowDraw\(activity\.window\.decorView\)')
+        self.assertIn('if (!body.isDisplayed()) headers.assertCountEquals(1)', interleaved)
+        self.assertIn('body.isDisplayed() && headers.fetchSemanticsNodes().size == 2', interleaved)
+        self.assertIn('textBounds.bottom <= cards.last().boundsInRoot.top', interleaved)
         self.assertIn('History must remain a silent baseline until its completion callback', section)
 
     def test_static_reasoning_probe_requires_full_reveal_without_a_live_motor(self):

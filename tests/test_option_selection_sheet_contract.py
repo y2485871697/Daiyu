@@ -45,22 +45,48 @@ class OptionSelectionSheetContractTest(unittest.TestCase):
         self.assertIn('OptionSelectionItem(choice, selected = index == selectedIndex', text)
         self.assertIn('Modifier.testTag(optionTags[index])', text)
         self.assertIn('Lifecycle.Event.ON_PAUSE) expanded = false', text)
-        self.assertIn('expanded && currentEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', text)
-        self.assertNotIn('expanded = false\n                        onSelect(index)', text)
+        self.assertIn('dismissOnSelection: Boolean = false', text)
+        self.assertIn('val currentEnabled by rememberUpdatedState(enabled && !busy)', text)
+        self.assertIn('{ menuVisit++; expanded = true }', text)
+        self.assertRegex(text, r'val visit = menuVisit\s*choices\.forEachIndexed \{ index, choice ->\s*'
+                               r'val select: \(\) -> Unit = \{\s*'
+                               r'if \(visit == menuVisit && expanded && currentEnabled && '
+                               r'lifecycle\.currentState\.isAtLeast\(Lifecycle\.State\.RESUMED\)\) \{\s*'
+                               r'if \(dismissOnSelection\) expanded = false\s*onSelect\(index\)\s*\}\s*\}')
+        self.assertEqual(text.count('onSelect(index)'), 1)
+        self.assertIn('this[RetainedProviderChoice] = select },\n                    onClick = select)', text)
         self.assertIn('remember(tag) { mutableStateOf(false) }', text)
         self.assertIn('DisposableEffect(lifecycle, tag, enabled)', text)
         self.assertNotIn('DropdownMenu(', text)
 
     def test_all_five_provider_choice_callers_keep_their_business(self):
         settings = SRC / 'ui/screens/settings'
-        calls = {p.name: p.read_text() for p in settings.glob('*.kt') if 'ProviderChoiceRow(' in p.read_text()}
-        self.assertEqual(set(calls), {'ProviderSettingsComponents.kt', 'ModelSettingsScreen.kt',
-                                    'ProviderBalanceFields.kt', 'CompressionSettingsForm.kt', 'DaiyuPromptCacheFields.kt'})
+        sources = {p.name: p.read_text() for p in settings.glob('*.kt')}
+        calls = {name: text for name, text in sources.items() if 'ProviderChoiceRow(' in text}
+        # Five provider/settings calls retain the open sheet; two appearance calls share the row.
+        self.assertEqual({name: text.count('ProviderChoiceRow("') for name, text in calls.items()}, {
+            'ProviderSettingsComponents.kt': 1, 'ModelSettingsScreen.kt': 1, 'ProviderBalanceFields.kt': 1,
+            'CompressionSettingsForm.kt': 1, 'DaiyuPromptCacheFields.kt': 1, 'AppearanceSettingsScreen.kt': 2,
+        })
+        for name, text in calls.items():
+            if name != 'AppearanceSettingsScreen.kt':
+                self.assertNotIn('dismissOnSelection = true', text, name)
         self.assertIn('draft.selectProtocol(protocols[choice])', calls['ProviderSettingsComponents.kt'])
         self.assertIn('BalanceOption.applyPreset', calls['ProviderBalanceFields.kt'])
+        self.assertIn('changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))',
+                      calls['ModelSettingsScreen.kt'])
         self.assertIn('selectedIndex = selected, busy = saving', calls['CompressionSettingsForm.kt'])
         self.assertIn('onSave(draft.copy(summaryProtocol = protocols[index]))', calls['CompressionSettingsForm.kt'])
         self.assertIn('draft.copy(promptCacheRetention = values[index])', calls['DaiyuPromptCacheFields.kt'])
+        appearance = calls['AppearanceSettingsScreen.kt']
+        blur, navigation = appearance.split('ProviderChoiceRow("顶栏模糊样式"', 1)[1].split(
+            'ProviderChoiceRow("消息导航按钮位置"', 1)
+        self.assertIn('selectedIndex = state.topBarBlurStyle.ordinal) { index ->', blur)
+        self.assertIn('val style = AppearanceTopBarBlurStyle.entries[index]', blur)
+        self.assertIn('if (style != state.topBarBlurStyle) onChange(state.copy(topBarBlurStyle = style))', blur)
+        self.assertIn('selectedIndex = state.messageNavigationSide.ordinal, dismissOnSelection = true) { index ->', navigation)
+        self.assertIn('val side = AppearanceMessageNavigationSide.entries[index]', navigation)
+        self.assertIn('if (side != state.messageNavigationSide) onChange(state.copy(messageNavigationSide = side))', navigation)
 
     def test_linux_keeps_scope_owner_and_option_identity(self):
         text = source('ui/screens/settings/LinuxSettingsScreen.kt')

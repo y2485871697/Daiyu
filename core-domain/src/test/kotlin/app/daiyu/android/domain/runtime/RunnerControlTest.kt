@@ -109,7 +109,8 @@ class RunnerControlTest {
                 runtime.release.countDown()
                 val result = task.get(5, TimeUnit.SECONDS)
                 assertEquals(RunStatus.FAILED, result.status)
-                assertTrue(result.error!!.startsWith("保存失败"))
+                assertEquals("无法确认最终状态是否已保存", result.error)
+                assertEquals(result, published.single())
                 assertTrue(published.none { it.status == RunStatus.RUNNING })
                 assertEquals(0, opens.get())
                 assertEquals(1, runtime.attempts.size)
@@ -258,7 +259,12 @@ class RunnerControlTest {
         val runner = ChatRunner(ModelPort { session { _, sink -> sink(ModelEvent.ToolReady(call.copy(id = ToolCallId("new-id")))) } },
             store(), BatteryTool { executed++; "bad" }, RunnerOptions(toolJournal = journal)) {}
         val result = runner.run(initial(), emptyList())
-        assertEquals(RunStatus.FAILED, result.status); assertTrue(result.error!!.contains("只读")); assertEquals(0, executed)
+        assertEquals(RunStatus.FAILED, result.status)
+        assertEquals("工具结果未知，任务已停止。请先查看执行记录", result.error)
+        assertEquals(0, executed)
+        val unknown = result.blocks.filterIsInstance<MessageBlock.Tool>().single()
+        assertEquals(ToolCallId("new-id"), unknown.invocation.id)
+        assertEquals(ModelHistory.UNKNOWN_TOOL_RESULT, unknown.result)
     }
 
     @Test fun pauseDuringBlockedOpenRejectsOldNextAndWaitsForExplicitResume() {

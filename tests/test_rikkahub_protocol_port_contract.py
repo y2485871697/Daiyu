@@ -16,10 +16,19 @@ class RikkaHubProtocolPortContractTest(unittest.TestCase):
 
     def test_only_explicit_save_grants_protocol_change_authority(self):
         route = (S/'ui/screens/settings/ProviderManagementRoute.kt').read_text()
-        self.assertIn('newProvider.draft === submitted', route)
+        creation_save = route.split('onSave = { submitted ->', 1)[1].split('controller.registerProvider(', 1)[0]
+        self.assertIn('if (current(p) && configurationEnabled && creating === newProvider && '
+                      'newProvider.draft === submitted && expected != null)', creation_save)
+        self.assertRegex(route, r'controller\.registerProvider\(expected\.revision, p\.save, '
+                                r'submitted\.providerName\.orEmpty\(\)\.trim\(\),\s*value\.getOrThrow\(\), '
+                                r'submitted\.protocol != submitted\.savedProtocol, submitted\.providerEnabled,')
+        self.assertEqual(route.count('controller.registerProvider('), 1)
         self.assertIn('submitted.savedProtocol == saved.protocol', route)
         self.assertIn('submitted.protocol != saved.protocol, submitted.requestOptionsReplacementAuthorized', route)
-        self.assertIn('submitted.protocol != submitted.savedProtocol, enabled =', route)
+        controller = (S / 'ChatController.kt').read_text()
+        register = controller.split('internal fun registerProvider(', 1)[1].split('internal val providerBalances', 1)[0]
+        self.assertIn('value: ModelSettings, protocolChangeAuthorized: Boolean, enabled: Boolean', register)
+        self.assertIn('providers.registerConfigured(expectedRevision, name, value, protocolChangeAuthorized, enabled, admit)', register)
         store = (S/'storage/ModelSettings.kt').read_text()
         self.assertIn('protocolChangeAuthorized: Boolean = false', store)
         self.assertIn('readProtocol() == settings.protocol || protocolChangeAuthorized', store)

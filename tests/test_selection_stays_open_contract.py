@@ -90,6 +90,12 @@ class SelectionStaysOpenContractTest(unittest.TestCase):
         self.assertIn("Lifecycle.Event.ON_PAUSE) expanded = false", provider)
         appearance = (SRC / "ui/screens/settings/AppearanceSettingsScreen.kt").read_text()
         self.assertNotIn("val finishSelection =", appearance)
-        self.assertIn("onDismiss = { choosingBlur = false }", appearance)
-        self.assertEqual(1, appearance.count("choosingBlur = false"))
+        blur = appearance.split('ProviderChoiceRow("顶栏模糊样式"', 1)[1].split('item(key = "appearance_gestures")', 1)[0]
+        self.assertNotIn('dismissOnSelection', blur)
+        row = provider.split('internal fun ProviderChoiceRow(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('dismissOnSelection: Boolean = false', row)
+        self.assertIn('onDismiss = { expanded = false }', row)
+        select = row.split('val select: () -> Unit = {', 1)[1].split('OptionSelectionItem(', 1)[0]
+        self.assertEqual(1, select.count('expanded = false'))
+        self.assertIn('if (dismissOnSelection) expanded = false onSelect(index)', ' '.join(select.split()))
 if __name__ == "__main__": unittest.main()

@@ -123,16 +123,22 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         self.assertIn("encoded.getAsString(column)", fallback)
 
     def test_backup_uses_chunked_raw_fields_and_preserves_budget_and_validation(self):
-        export = DATABASE.read_text().split("private fun exportBackup(conversationId:", 1)[1].split("private fun parseBackup", 1)[0]
+        database = DATABASE.read_text()
+        export, parser = database.split("private fun exportBackup(conversationId:", 1)[1].split("private fun parseBackup", 1)
+        parser = parser.split("\n    private fun ", 1)[0]
         self.assertIn("SELECT id,conversation_id,run_id,role,status,created_at FROM messages", export)
         self.assertNotIn("role,blocks", export)
         self.assertIn('SQLiteText.read(db, "messages", column, "id", c.getString(0), 16L*1024*1024)', export)
         self.assertIn('SQLiteText.read(db, "conversations", "draft", "id", c.getString(0), 16L*1024*1024)', export)
         self.assertIn('val draft=if(conversationId==null) composerDraft(db) else ""', export)
-        for guard in ("conversationCount<=1000 && messageCount<=50000", "rawBytes<=16*1024*1024",
-                      "encodedBytes<=16*1024*1024", "parseBackup(result)", "MessageHistoryCodec.validate(projection)",
-                      "MessageImages.validate(projection)", "JSONArray(rawSegments)"):
+        for guard in ("require(conversationCount<=2000 && messageCount<=100000)",
+                      "require(rawBytes<=32*1024*1024)", "require(encodedBytes<=32*1024*1024)",
+                      "encodedBytes+=Utf8Payload.byteCount(value.toString(), 16L*1024*1024)+1",
+                      "MessageHistoryCodec.validate(projection)", "MessageImages.validate(projection)", "JSONArray(rawSegments)"):
             self.assertIn(guard, export)
+        self.assertIn("Utf8Payload.byteCount(result, 32L*1024*1024)\n        parseBackup(result)\n        return result", export)
+        self.assertIn("Utf8Payload.byteCount(text, 32L*1024*1024)", parser)
+        self.assertIn("require(conversations.length()<=2000 && messages.length()<=100000)", parser)
 
     def test_import_large_existing_composer_keeps_original_conflict_gate(self):
         source = DATABASE.read_text().split("private fun importBackup(text: String, restoreUsageRetirements:", 1)[1]

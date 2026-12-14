@@ -28,8 +28,17 @@ class SidebarTaskEntryContractTest(unittest.TestCase):
             'R.string.action_rename', 'R.string.conversation_unpin',
             'R.string.conversation_export', 'R.string.drawer_move_to_folder', 'R.string.action_delete')]
         self.assertEqual(positions, sorted(positions))
-        for callback in ('onRename()', 'onTogglePin()', 'onExport()', 'onMoveToFolder()', 'onDelete()'):
+        for callback in ('onRename()', 'onTogglePin()', 'onExport()', 'onMoveToFolder()'):
             self.assertIn(callback, menu)
+        self.assertIn('var pendingDelete by remember(managing, conversation.id)', row)
+        delete_item = menu.rsplit('DropdownMenuItem(', 1)[1]
+        self.assertIn('enabled = deleteEnabled', delete_item)
+        self.assertIn('R.string.action_delete', delete_item)
+        self.assertRegex(delete_item, r'onClick = \{\s*pendingDelete = onDelete\s+showActionMenu = false\s*\}')
+        self.assertNotIn('onDelete()', menu)
+        self.assertRegex(menu, r'onExitFinished = pendingDelete\?\.let \{ delete ->\s*\{\s*pendingDelete = null\s+delete\(\)\s*\}')
+        self.assertEqual(1, menu.count('delete()'))
+        self.assertIn('onExitFinished = onExitFinished)', pane.split('private fun DrawerGlassMenu(', 1)[1])
         self.assertEqual(5, len(re.findall(r'\bDropdownMenuItem\(', menu)))
         self.assertNotIn('OptionSelectionSheet', menu)
 

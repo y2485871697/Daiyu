@@ -121,14 +121,21 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         self.assertIn('enabled = allowed', projection)
         composer = source('ui/screens/chat/conversation/ChatComposer.kt')
         self.assertIn('val visualEnabled = state.enabled || state.gptSpeedSaving', composer)
-        for unchanged in ('val toolbarEnabled = toolEntriesEnabled && !editing', 'enabled = state.enabled,',
+        self.assertEqual(composer.count('state.gptSpeedSaving'), 1)
+        field = composer.split('BasicTextField(', 1)[1].split('.testTag("chat-draft")', 1)[0]
+        self.assertIn('enabled = state.enabled || holdClosingEditor || exitEditor != null,', field)
+        self.assertIn('readOnly = !retainInputConnection,', field)
+        self.assertIn('!drawerBlocksInput && pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)', field)
+        self.assertIn('exitingTextEditor == null && mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled', field)
+        for unchanged in ('val toolEntriesEnabled = pageActive && (state.enabled || state.toolsAvailableDuringSend)',
+                          'val toolbarEnabled = toolEntriesEnabled && !editing',
                           '.controlGesture(actions, pageActive && primaryEnabled,', 'val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)', 'enabled = primaryClickable,',
-                          'mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled'):
+                          'val currentEditorEnabled by rememberUpdatedState(state.enabled)'):
             self.assertIn(unchanged, composer)
         self.assertIn('state.copy(enabled = visualEnabled).textActionEnabled()', composer)
         self.assertIn('visualEnabled = primaryVisualEnabled', composer)
         self.assertIn('if (compressionBlocked) actions.onCompressionSendBlocked()', composer)
-        model = composer.split('ComposerChip(state.modelLabel', 1)[1].split('if (editing) ComposerCancelEdit', 1)[0]
+        model = composer.split('ComposerChip(state.modelLabel', 1)[1].split('if (headerActionVisible)', 1)[0]
         self.assertIn('toolEntriesEnabled, actions.onModelClick', model)
         self.assertIn('visualEnabled = visualEnabled)', model)
         self.assertIn('val attachmentEnabled = if (editing) pageActive && state.enabled else toolEntriesEnabled', composer)
@@ -138,9 +145,10 @@ class ChatGptSpeedContractTest(unittest.TestCase):
             composer,
         )
         self.assertIn(
-            'owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision)',
+            'owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision,',
             composer,
         )
+        self.assertIn('imageLoader = quoteImageLoader, quoteImage = quoteImage) { reference ->', composer)
         model = source('ui/screens/chat/conversation/ChatScreenModels.kt')
         self.assertIn('val gptSpeedSaving: Boolean = false', model)
         self.assertIn('fun ComposerUi.textActionEnabled(): Boolean = enabled &&', model)

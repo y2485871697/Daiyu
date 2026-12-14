@@ -27,7 +27,14 @@ class StreamRefreshCostContract(unittest.TestCase):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
         self.assertIn("streamingHistoryRefresh.invalidate()", body)
         self.assertIn("val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null", body)
-        self.assertIn("reloadTail && it.target.conversationId == id && it.cutWithoutReply", body)
+        self.assertIn("val cutPreview = controller.regenerationPreview(id)?.takeIf { reloadTail && it.cutWithoutReply }", body)
+        controller = (SOURCE / "ChatController.kt").read_text()
+        self.assertIn("regenerationPreviews[target.conversationId] = preview", controller)
+        self.assertIn("fun regenerationPreview(owner: ConversationId?): RegenerationPreview? =\n"
+                      "        owner?.let { regenerationPreviews[it] }", controller)
+        acknowledge = controller.split("fun acknowledgeRegenerationPreview(", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("val owner = preview.target.conversationId", acknowledge)
+        self.assertIn("if (regenerationPreviews[owner] === preview) regenerationPreviews.remove(owner)", acknowledge)
         self.assertLess(body.index("if (prepared == null)"), body.index("cutPreview?.let(controller::acknowledgeRegenerationPreview)"))
         for guard in ("editorGeneration != generation", "acceptedRequest != historyRequestSerial", "content != chatState.contentRevision", "owner != loadedHistoryOwner(id)", "refreshHistoryPending", "Dispatchers.IO"):
             self.assertIn(guard, body)

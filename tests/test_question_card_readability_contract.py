@@ -145,10 +145,18 @@ class QuestionCardReadabilityContractTest(unittest.TestCase):
 
     def test_exact_cloud_scope_and_real_device_assertions_cover_new_behaviors(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn('message-actions, question-card]', workflow)
-        self.assertIn("patterns = ('test_question_card_readability_contract.py', 'test_stream_question_projection_contract.py', 'test_question_card_smoke_scope.py')", workflow)
-        self.assertIn('filters=(--tests app.daiyu.android.question.QuestionCheckpointEvidenceTest', workflow)
-        self.assertIn("expected = {'QuestionCheckpointEvidenceTest', 'QuestionToolBridgeTest'}", workflow)
+        scope_input = workflow.split('\n      check_scope:', 1)[1].split('\npermissions:', 1)[0]
+        options = re.search(r'^\s*options: \[([^\n]+)\]$', scope_input, re.M)[1].split(', ')
+        self.assertEqual(1, options.count('question-card'))
+        self.assertGreater(options.index('question-card'), 0)
+        self.assertEqual('message-actions', options[options.index('question-card') - 1])
+        patterns, expected = re.findall(r"if os\.environ\['WORKFLOW_CHECK_SCOPE'\] == 'question-card':\n([^\n]+)", workflow)
+        self.assertEqual("patterns = ('test_question_card_readability_contract.py', 'test_stream_question_projection_contract.py', 'test_question_card_smoke_scope.py')", patterns.strip())
+        self.assertEqual("expected = {'QuestionCheckpointEvidenceTest', 'QuestionToolBridgeTest'}", expected.strip())
+        gradle = workflow.split('if [[ "$WORKFLOW_CHECK_SCOPE" == question-card ]]; then', 1)[1].split('\n          fi', 1)[0]
+        self.assertEqual(['classes=()', 'filters=(--tests app.daiyu.android.question.QuestionCheckpointEvidenceTest',
+                          '--tests app.daiyu.android.integration.tools.QuestionToolBridgeTest)'],
+                         [line.strip() for line in gradle.strip().splitlines()])
         device = DEVICE.read_text()
         for token in ('assertArchived(0)', 'assertArchived(1)', 'assertArchived(2)',
                       'QuestionAnswer.Delegate(longText)', 'QuestionAnswer.Other(custom)',

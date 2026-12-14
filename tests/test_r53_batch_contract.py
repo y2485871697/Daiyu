@@ -21,7 +21,7 @@ class R53BatchContract(unittest.TestCase):
 
     def test_compose_parking_does_not_replace_native_transfer_veto(self):
         source = M.read_text()
-        common = source.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = { hideManagedInputIme(view) }): Boolean {', 1)[1].split('fun remove(entry:', 1)[0]
+        common = source.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = {', 1)[1].split('fun remove(entry:', 1)[0]
         self.assertLess(common.index('if (nativeBefore !is EditText)'), common.index('holdRestingFocus()'))
         self.assertLess(common.index('holdRestingFocus()'), common.index('root.requestFocus()'))
         self.assertLess(common.index('root.requestFocus()'), common.index('clear()'))

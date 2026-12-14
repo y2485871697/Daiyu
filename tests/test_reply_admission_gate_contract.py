@@ -1,5 +1,4 @@
 """New user admission waits for the exact drawn response; tools retain request serialization."""
-import re
 from pathlib import Path
 import unittest
 
@@ -39,11 +38,24 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         controller = (APP / 'ChatController.kt').read_text()
         wait = controller.index('replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) })')
         self.assertIn('if (preparationCancelled(token)) return null', controller[wait:wait + 250])
-        states = re.findall(r'pendingTextState = TextSendState\((.*?)(?=\n\s*(?:}|it\.|val |pending\b|token\b))',
-                            controller, flags=re.S)
-        self.assertEqual(7, len(states))
-        self.assertTrue(all('waitingForPresentation =' in args for args in states))
-        self.assertEqual(1, sum('survivesActivityDestroy = !voiceConversation' in args for args in states))
+        # The retired virtual-display sender is no longer a separate admission path.
+        owners = {
+            'sendText': 'conversation?.id',
+            'sendGui': 'entry.editor.conversationId',
+            'sendTerminalJob': 'owner.conversationId',
+            'sendTerminal': 'owner.conversationId',
+            'sendMcp': 'owner.conversationId',
+            'sendBrowser': 'owner.conversationId',
+        }
+        assignment = 'pendingTextState = TextSendState('
+        self.assertEqual(len(owners), controller.count(assignment))
+        for method, owner in owners.items():
+            with self.subTest(method=method):
+                body = controller.split(f'internal fun {method}(', 1)[1].split('\n    }', 1)[0]
+                self.assertEqual(1, body.count(assignment))
+                state = body.split(assignment, 1)[1].split(')\n', 1)[0]
+                self.assertIn(f'waitingForPresentation = {owner}?.let(replyAdmission::pending) == true', state)
+                self.assertEqual(method == 'sendText', 'survivesActivityDestroy = !voiceConversation' in state)
         mcp = controller.split('internal fun sendMcp(', 1)[1].split('try { executor.execute', 1)[0]
         self.assertIn('owner.conversationId?.let(replyAdmission::pending)', mcp)
         self.assertNotIn('= conversation?.id', mcp)

@@ -13,8 +13,8 @@ class R50BatchContract(unittest.TestCase):
   self.assertLess(helper.index('view.rootView.requestFocus()'),helper.index('action()'))
   self.assertIn('clearManagedInputFocus(view, hideIme = {',chat)
   self.assertIn('if (keyboard != null) keyboard.hide() else hideManagedInputIme(view)',chat)
-  self.assertIn('}) { focusManager.clearFocus(force = true) }',chat)
-  common=managed.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = { hideManagedInputIme(view) })',1)[1].split('fun remove(entry:',1)[0]
+  self.assertIn('clearManagedInputFocus(view, hideIme = { requestChatImeHide(keyboard, view, source) }) { focusManager.clearFocus(force = true) }', ' '.join(chat.split()))
+  common=managed.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = {',1)[1].split('fun remove(entry:',1)[0]
   self.assertLess(common.index('if (nativeBefore !is EditText)'),common.index('holdRestingFocus()'))
   self.assertLess(common.index('holdRestingFocus()'),common.index('clear()'))
   self.assertIn('if (entries.any { it.focused() } ||',common)

@@ -72,13 +72,18 @@ class SelectionSheetReferenceContractTest(unittest.TestCase):
 
     def test_reference_uses_the_same_row_and_only_original_change_callback(self):
         text = source("ui/screens/settings/AppearanceSettingsScreen.kt")
-        block = text.split("if (choosingBlur)", 1)[1].split("SettingsScaffoldPage(title", 1)[0]
-        self.assertIn("SettingsRadioRow(title, selected = state.topBarBlurStyle.ordinal == index)", block)
-        self.assertIn("onChange(state.copy(topBarBlurStyle = AppearanceTopBarBlurStyle.entries[index]))", block)
+        block = text.split('ProviderChoiceRow("顶栏模糊样式"', 1)[1].split('item(key = "appearance_gestures")', 1)[0]
+        self.assertIn('choices = blurStyles, optionTags = blurStyles.map { "settings-radio:$it" }', block)
+        self.assertIn('selectedIndex = state.topBarBlurStyle.ordinal) { index ->', block)
+        self.assertIn('val style = AppearanceTopBarBlurStyle.entries[index]', block)
+        self.assertIn('if (style != state.topBarBlurStyle) onChange(state.copy(topBarBlurStyle = style))', block)
         self.assertEqual(1, block.count("onChange("))
-        self.assertEqual(1, block.count("choosingBlur = false"))
-        self.assertNotIn("subtitle =", block)
-        self.assertNotIn("footer =", block)
+        row = source("ui/screens/settings/ProviderSettingsComponents.kt").split('internal fun ProviderChoiceRow(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('OptionSelectionSheet(title, onDismiss = { expanded = false }', row)
+        self.assertIn('OptionSelectionItem(choice, selected = index == selectedIndex', row)
+        self.assertIn('onClick = select)', row)
+        self.assertNotIn("subtitle =", block + row)
+        self.assertNotIn("footer =", block + row)
 
 
 if __name__ == "__main__":

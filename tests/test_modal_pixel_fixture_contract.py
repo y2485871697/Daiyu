@@ -7,7 +7,9 @@ TESTS = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class ModalPixelFixtureContractTest(unittest.TestCase):
     def test_thinking_picker_waits_for_real_entry_and_focus(self):
         text = (TESTS / 'ChatThinkingPickerActivityTest.kt').read_text()
-        opened = text.split('private fun openPicker()', 1)[1].split('private fun closePicker()', 1)[0]
+        opened = text.split('private fun openPicker(manualClock: Boolean = false)', 1)[1].split('private fun closePicker()', 1)[0]
+        self.assertLess(opened.index('awaitNodeTouchReady(reasoning)'), opened.index('reasoning.performClick()'))
+        self.assertLess(opened.index('if (manualClock) ui.mainClock.autoAdvance = false'), opened.index('reasoning.performClick()'))
         self.assertIn('awaitUniqueTag("chat-thinking-title")', opened)
         self.assertLess(opened.index('performClick()'), opened.index('awaitUniqueTag("chat-thinking-title")'))
         self.assertLess(opened.index('awaitDialogEnter(node("chat-thinking-title"))'), opened.index('assertIsDisplayed()'))

@@ -10,9 +10,10 @@ TEST = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class R48BatchContract(unittest.TestCase):
     def test_compose_dismissal_has_a_native_non_editor_focus_destination(self):
         source = (MAIN / 'ui/components/ManagedInput.kt').read_text()
-        clear = source.split('InputEntry(view, { state.focused }', 1)[1].split('DisposableEffect(entry)', 1)[0]
+        clear = source.split('InputEntry(view, { focusOwner && state.focused }', 1)[1].split('DisposableEffect(entry)', 1)[0]
         self.assertNotIn('root.requestFocus()', clear)
-        dismiss = source.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = { hideManagedInputIme(view) })', 1)[1].split('fun remove(entry:', 1)[0]
+        dismiss = source.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = {', 1)[1].split('fun remove(entry:', 1)[0]
+        self.assertIn('hideManagedInputIme(view) }): Boolean {', ' '.join(dismiss.split()))
         self.assertLess(dismiss.index('if (nativeBefore !is EditText)'), dismiss.index('root.requestFocus()'))
         self.assertLess(dismiss.index('root.requestFocus()'), dismiss.index('clear()'))
         self.assertIn('root.isFocusableInTouchMode = true', dismiss)

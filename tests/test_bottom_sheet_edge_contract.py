@@ -47,6 +47,10 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
             with self.subTest(path=path):
                 text = source(path)
                 shell = text.split("internal fun DaiyuChoiceSheet(", 1)[1] if path.endswith("DaiyuDialogs.kt") else text
+                if path.endswith("UsagePresentation.kt"):
+                    # Segmented cards have their own corner policy outside the dialog.
+                    shell = text.split("internal fun UsageGlassDialog(", 1)[1].split("internal fun UsageSurface(", 1)[0]
+                    self.assertIn('.testTag("usage-glass-dialog").clip(shape)', shell)
                 self.assertIn(f".padding({margin}.dp)", shell)
                 self.assertLess(shell.index(f".padding({margin}.dp)"), shell.index(".clip("))
                 self.assertIn(shape, shell)

@@ -338,9 +338,16 @@ class ContentRecoveryWitnessContract(unittest.TestCase):
                        "Type.ime()", "Type.navigationBars()", "getInsetsIgnoringVisibility"):
             self.assertIn(source, oracle)
         self.assertIn("maxOf(frame.imeBottom, frame.navigationBottom)", android)
-        for method in ("fun testStatusBarVisibilityKeepsEveryNativeChatDrawStableAndImeLive()",
-                       "fun testHomeReturnKeepsChatGeometryFromFirstNativeDraw()"):
-            self.assertNotIn("SDK_INT", body(android, method))
+        visibility = body(android, "fun testStatusBarVisibilityKeepsEveryNativeChatDrawStableAndImeLive()")
+        # Only the API 29+ contrast property is conditional, never the draw/IME regression.
+        contrast = ('if (Build.VERSION.SDK_INT >= 29) assertFalse("Chat status bar must not add a system scrim", '
+                    'activity.window.isStatusBarContrastEnforced)')
+        self.assertIn(contrast, ' '.join(visibility.split()))
+        self.assertEqual(visibility.count("SDK_INT"), 1)
+        self.assertIn('for (withIme in listOf(false, true))', visibility)
+        self.assertIn('for (visible in listOf(false, true))', visibility)
+        self.assertIn('assertNativeDraws(view, geometry, expected, withIme,', visibility)
+        self.assertNotIn("SDK_INT", body(android, "fun testHomeReturnKeepsChatGeometryFromFirstNativeDraw()"))
         flow = (root / "scripts/smoke_boot.sh").read_text()
         self.assertIn("app.daiyu.android.ChatStatusBarInsetsTest", flow)
         self.assertIn("chat_status_bar_only", flow)

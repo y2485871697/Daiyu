@@ -87,10 +87,24 @@ class DialogMotionContractTest(unittest.TestCase):
         self.assertEqual(1, len(re.findall(r"(?<![\w.])Dialog\s*\(", text)))
         self.assertEqual(1, len(re.findall(r"(?<![\w.])Dialog\s*\(", body)))
         self.assertNotIn("androidx.compose.ui.window.Dialog(", text)
-        for token in ("DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)",
-                      "ChatMediaPreviewHideStatusBars()", 'BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(contentInsets)', 'testTag("chat-media-preview-viewport")',
-                      "val dismiss = { if (landscape) landscape = false else onDismiss() }", "onDismissRequest = dismiss"):
+        self.assertRegex(body, r"if \(keepHostIme\) DraftMediaPreviewWindow\(viewer\) else Dialog\(\s*"
+                               r"onDismissRequest = dismiss,\s*"
+                               r"properties = DialogProperties\(usePlatformDefaultWidth = false, decorFitsSystemWindows = false\),\s*"
+                               r"content = viewer,\s*\)")
+        self.assertRegex(body, r'BoxWithConstraints\(Modifier\.fillMaxSize\(\)\.background\(Color\.Black\)\s*'
+                               r'\.testTag\("chat-media-preview-viewport"\)\)')
+        for token in ("draftPreviewKind != null &&",
+                      "ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true",
+                      "if (!keepHostIme) ChatMediaPreviewHideStatusBars()",
+                      "val controlInsets = if (keepHostIme) Modifier.statusBarsPadding() else Modifier",
+                      "val dismiss = { if (landscape) landscape = false else onDismiss() }",
+                      "BackHandler(onBack = dismiss)"):
             self.assertIn(token, body)
+        draft_window = self.text("ui/media/DraftMediaPreviewWindow.kt")
+        for token in ("ComponentDialog(host.context, app.daiyu.android.R.style.Theme_Daiyu_DraftMediaPreview)",
+                      "WindowCompat.setDecorFitsSystemWindows(window, false)",
+                      "window.setLayout(MATCH_PARENT, MATCH_PARENT)"):
+            self.assertIn(token, draft_window)
         for forbidden in ("DaiyuDialog", "DialogMotionProvider", "bottomSheet = true", "prepareDaiyuCenterMotion"):
             self.assertNotIn(forbidden, text)
 
@@ -135,8 +149,20 @@ class DialogMotionContractTest(unittest.TestCase):
         self.assertIn("skipPartiallyExpanded = true", sheet)
         self.assertIn("56.dp.toPx()", sheet)
         self.assertIn("125.dp.toPx()", sheet)
-        self.assertIn("modifier = Modifier.dialogEnterMotion()", sheet)
-        self.assertIn("dragHandle = { BottomSheetDefaults.DragHandle() }", sheet)
+        # The Material anchor stays still and unclipped; the glass content and handle move together.
+        shell, content = sheet.split("ModalBottomSheet(", 1)[1].split(") {", 1)
+        self.assertIn("shape = RectangleShape", shell)
+        self.assertIn("onDismissRequest = onDismiss", shell)
+        self.assertIn("sheetState = sheetState", shell)
+        self.assertNotIn(".clip(", shell)
+        self.assertNotIn("dialogEnterMotion()", shell)
+        self.assertIn("dragHandle = null", shell)
+        self.assertRegex(content, r'Column\(Modifier\.fillMaxWidth\(\)\.dialogEnterMotion\(\)\s*'
+                                  r'\.testTag\("subagent-preset-actions-sheet"\)\.clip\(shape\)')
+        self.assertEqual(sheet.count(".dialogEnterMotion()"), 1)
+        self.assertIn("onClick = dismissFromHandle", content)
+        self.assertIn('dismiss("关闭操作面板") { dismissFromHandle(); true }', content)
+        self.assertRegex(content, r"sheetState\.hide\(\)\s+if \(!sheetState\.isVisible\) latestDismiss\.value\(\)")
         self.assertNotIn("AssistantSheetMotion", sheet)
         self.assertNotIn("MotionScheme", self.text("ui/components/DialogMotion.kt"))
         self.assertNotIn(".motionScheme", self.text("ui/components/DialogMotion.kt"))

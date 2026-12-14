@@ -8,11 +8,14 @@ UI = MAIN / "ui/screens/settings"
 class OAuthCreationPageContractTest(unittest.TestCase):
     def test_oauth_choice_creates_a_draft_and_does_not_launch_login(self):
         route = (UI / "ProviderManagementRoute.kt").read_text()
-        choice = route.split("}, onOAuth = {", 1)[1].split("})", 1)[0]
-        self.assertIn("NewProviderDraft(ProviderProtocol.RESPONSES, oauthOnly = true)", choice)
+        authentication = route.split("} else if (authentication) {", 1)[1].split("} else {", 1)[0]
+        choice = authentication.split("}, onOAuth = {", 1)[1].split("})", 1)[0]
+        self.assertRegex(choice, r"if \(current\(p\) && configurationEnabled && oauthAttempt == null\) \{\s*"
+                                 r"notice = null\s*"
+                                 r"creating = NewProviderDraft\(ProviderProtocol.RESPONSES, oauthOnly = true\)")
         self.assertNotIn("oauthLauncher.launch", choice)
         self.assertNotIn("OAuth 登录已取消或页面已变化", route)
-        self.assertIn("ProviderAuthenticationPage(enabled && oauthAttempt == null, null", route)
+        self.assertIn("ProviderAuthenticationPage(configurationEnabled && oauthAttempt == null, null", authentication)
     def test_inline_login_and_create_require_real_auth_without_a_placeholder(self):
         screen = (UI / "ModelSettingsScreen.kt").read_text()
         for fragment in ('testTag("provider-oauth-login")', '"使用 OpenAI 登录"',

@@ -33,12 +33,17 @@ class MessageRevisionExitContract(unittest.TestCase):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         self.assertIn('revision?.regeneration == true -> projectedTurns', screen)
         rows = (CHAT / 'ChatMessageList.kt').read_text()
-        landing = rows.split('var placedRegeneration', 1)[1].split('LaunchedEffect(scrollRequest,', 1)[0]
+        # Search instrumentation and local-send failure positioning have separate effects.
+        placement = rows.split('var placedRegeneration', 1)[1]
+        landing = placement[:placement.index('\n    }\n', placement.index('SideEffect {'))]
+        self.assertIn('SideEffect {\n        val regenerationCanPlace =', landing)
         self.assertIn('revisionExit == null', landing)
         self.assertIn('touchEpoch == regenerationGesture', landing)
         self.assertIn('scrollRequest?.serial == regenerationNavigation', landing)
         self.assertIn('listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', landing)
+        self.assertIn('placedRegeneration = landedReply', landing)
         self.assertNotIn('withFrameNanos', landing)
+        self.assertNotIn('LaunchedEffect', landing)
         self.assertIn('pendingRegeneration || lastUser.pending', rows)
         self.assertIn('Stage.REPLY_WAIT_REASONING', rows)
         self.assertIn('Stage.REPLY_WAIT_ADMISSION', rows)

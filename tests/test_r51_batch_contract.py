@@ -10,14 +10,14 @@ class R51BatchContract(unittest.TestCase):
   self.assertIn('): Boolean {',helper)
   self.assertIn('if (host != null) return host.dismiss(view, action, hideIme)',helper)
   self.assertLess(helper.index('action()'),helper.index('return true'))
-  common=managed.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = { hideManagedInputIme(view) }): Boolean {',1)[1].split('fun remove(entry:',1)[0]
+  common=managed.split('fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = {',1)[1].split('fun remove(entry:',1)[0]
   self.assertIn('onCheckIsTextEditor() == true)) return false',common)
   self.assertLess(common.index('return false'),common.index('hideIme()'))
   self.assertLess(common.index('hideIme()'),common.index('return true'))
   body=chat.split('internal fun hideChatInputIme',1)[1].split('internal suspend fun showChatInputIme',1)[0]
   self.assertIn('clearManagedInputFocus(view, hideIme = {',body)
   self.assertIn('if (keyboard != null) keyboard.hide() else hideManagedInputIme(view)',body)
-  self.assertIn('}) { focusManager.clearFocus(force = true) }',body)
+  self.assertIn('clearManagedInputFocus(view, hideIme = { requestChatImeHide(keyboard, view, source) }) { focusManager.clearFocus(force = true) }', ' '.join(body.split()))
   fallback=managed.split('internal fun clearManagedInputFocus(',1)[1].split('internal fun hideManagedInputIme',1)[0]
   self.assertIn('if (next !== before && next?.onCheckIsTextEditor() == true) return false',fallback)
   self.assertEqual(1,fallback.count('hideIme()'))

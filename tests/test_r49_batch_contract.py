@@ -10,7 +10,7 @@ TEST = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class R49BatchContract(unittest.TestCase):
     def test_focus_order_is_held_by_window_until_real_child_focus_or_final_dispose(self):
         source = (MAIN / 'ui/components/ManagedInput.kt').read_text()
-        clear = source.split('InputEntry(view, { state.focused }', 1)[1].split('DisposableEffect(entry)', 1)[0]
+        clear = source.split('InputEntry(view, { focusOwner && state.focused }', 1)[1].split('DisposableEffect(entry)', 1)[0]
         self.assertNotIn('descendantFocusability', clear)
         self.assertIn('if (state.focused) focus.clearFocus(force = true)', clear)
         host = source.split('private class InputWindow', 1)[1]

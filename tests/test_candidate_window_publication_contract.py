@@ -10,7 +10,12 @@ TEST = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class CandidateWindowPublicationContract(unittest.TestCase):
     def test_video_disposes_only_its_own_publication_and_keeps_callback_fence(self):
         source = (MAIN / 'ui/screens/chat/attachments/VideoAttachments.kt').read_text()
-        self.assertIn('onControls, onControlsDisposed, hideDraft)', source)
+        self.assertRegex(source, r'VideoAttachmentsContent\(host, state, text, onHandoff, picker, modifier,\s*'
+                                 r'enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, '
+                                 r'onControls, onControlsDisposed, hideDraft,\s*composerStrip\)')
+        source = source.split('private fun VideoAttachmentsContent(', 1)[1]
+        self.assertIn('val controls by rememberUpdatedState(onControls)', source)
+        self.assertIn('val releaseControls by rememberUpdatedState(onControlsDisposed)', source)
         self.assertLess(source.index('controls(published)'), source.index('if (hideDraft) return'))
         self.assertIn('val published = VideoComposerControls(', source)
         self.assertIn('controls(published)', source)

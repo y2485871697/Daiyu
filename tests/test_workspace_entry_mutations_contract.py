@@ -79,7 +79,14 @@ class WorkspaceEntryMutationsContract(unittest.TestCase):
         for token in ['parentVisit.get()', 'epoch.get() != at', 'onOccupied(true)', 'onOccupied(false)', 'sharedBusy()']:
             self.assertIn(token, rootfs)
         host = source('ui/screens/settings/WorkspaceSettingsScreen.kt')
-        self.assertIn('rememberLinuxRootfsPanel(rootfs?.rootfs, parentVisit = visit', host)
+        self.assertIn('rootfs.environmentId == expectedRootfs.environmentId &&', host)
+        self.assertIn('rootfs.generation == expectedRootfs.generation && rootfs.rootfs == expectedRootfs.rootfs', host)
+        panel = host.split('val rootfsPanel =', 1)[1].split('\n    } else null', 1)[0]
+        self.assertIn('rememberLinuxRootfsPanel(rootfs?.rootfs?.takeIf { rootfsMatches }, parentVisit = visit', panel)
+        self.assertIn('ownerCurrent = { ownerCurrent() && fileScope === renderedScope }', panel)
+        self.assertIn('sharedBusy = { busy || pendingTree != null }, onOccupied = { privateOccupied = it; onFileOccupied(it) }', panel)
+        self.assertIn('LinuxFileLocationTabs(location, !busy && !privateOccupied && pendingTree == null)', host)
+        self.assertIn('if (current() && !busy && !privateOccupied && pendingTree == null) onOpenTerminal()', host)
     def test_file_mutation_does_not_save_workspace_bindings(self):
         method = source('MainActivity.kt').split('private fun modifyConversationWorkspaceEntry(',1)[1].split('private fun editConversationWorkspace(',1)[0]
         self.assertIn('workspaceCurrent(changing)', method)

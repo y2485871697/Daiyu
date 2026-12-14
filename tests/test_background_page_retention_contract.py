@@ -130,13 +130,21 @@ class HostBackgroundRetentionContractTest(unittest.TestCase):
         body = main.split('private fun resumeBrowserVisualPage(', 1)[1].split('private fun resumeContextManagementPage(', 1)[0]
         for guard in ('browserResumeTarget !== target', 'epoch != browserVisualEpoch',
                       'selected?.id != target.conversationId', '!generationResumed()',
-                      'controller.openBrowserVisual(checkNotNull(target.conversationId), target.owner)'):
+                      'browserVisualVisit != null) return'):
             self.assertIn(guard, body)
+        task, human = body.split('val next = if (target.owner != null) {', 1)[1].split('} else ', 1)
+        self.assertEqual(task.strip(), 'controller.openBrowserVisual(checkNotNull(target.conversationId), target.owner, ::showBrowserTakeoverToast)')
+        self.assertEqual(human.splitlines()[0], 'openHumanBrowserVisit()')
+        self.assertEqual(body.count('openHumanBrowserVisit()'), 1)
         self.assertIn('if (next == null) toast(', body)
         self.assertNotIn('next ?: openHumanBrowserVisit()', body)
         self.assertNotIn('.restore()', body)
-        self.assertIn('Modifier.testTag("browser-resume")', main)
-        self.assertIn('if (original != null) key(original)', main)
+        paused = main.split('else if (original != null) key(original)', 1)[1].split('TerminalTasksSurface()', 1)[0]
+        self.assertIn('val target = browserResumeTarget', paused)
+        self.assertIn('val epoch = browserVisualEpoch', paused)
+        self.assertIn('val resume = { resumeBrowserVisualPage(target, epoch) }', paused)
+        self.assertIn('UsageAction("继续查看", resume,', paused)
+        self.assertIn('Modifier.testTag("browser-resume")', paused)
         tests = (ANDROID / 'BrowserPageLifecycleActivityTest.kt').read_text()
         self.assertIn('fun testTaskTargetDoesNotAutoReconnectOrFallBackToHuman()', tests)
         self.assertIn('oldContinue(); assertNull(visit())', tests)

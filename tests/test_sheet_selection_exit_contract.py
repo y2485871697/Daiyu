@@ -44,7 +44,11 @@ class SheetSelectionExitContractTest(unittest.TestCase):
 
     def test_attachment_and_workspace_replacement_wait_before_next_action(self):
         text = (UI / 'screens/chat/conversation/ChatMenus.kt').read_text()
-        self.assertIn('finishSelection { onDismiss(); onAction(entry.action) }', text)
+        text = text.split('internal fun ChatAttachmentSheet(', 1)[1].split('\n}', 1)[0]
+        finish = text.split('finishSelection {', 1)[1].split('\n                        }', 1)[0]
+        self.assertIn('EntryPhase.SHEET_DELIVER', finish)
+        self.assertTrue(finish.rstrip().endswith('onDismiss(); onAction(entry.action)'))
+        self.assertEqual(1, text.count('onAction(entry.action)'))
         text = (UI / 'components/WorkspaceEntryDialogs.kt').read_text()
         self.assertIn('finishSelection {\n                                if (enabled()) when (id)', text)
         self.assertIn('isFailure) invalidName = true', text)

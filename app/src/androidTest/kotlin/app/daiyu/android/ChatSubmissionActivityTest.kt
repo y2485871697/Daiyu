@@ -287,7 +287,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         }
         val regenerate = ui.onNodeWithTag("message-regenerate:${selected.actionKey}")
         list.performScrollToIndex(3)
-        regenerate.performScrollTo().assertIsDisplayed().assertIsEnabled()
+        regenerate.scrollToVisible().assertIsDisplayed().assertIsEnabled()
         val automatic = ui.mainClock.autoAdvance
         ui.mainClock.autoAdvance = false
         try {

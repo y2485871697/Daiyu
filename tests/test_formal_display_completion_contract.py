@@ -14,7 +14,10 @@ def method(source, name):
 class FormalDisplayCompletionContractTest(unittest.TestCase):
     def test_explicit_stop_uses_only_its_own_exact_visible_publication(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
-        for token in ('it.matches(turn) && it.stopped',
+        for token in ('actionTurn: ChatTurnUi.Assistant = turn',
+                      'showActions = showActions && last, actionTurn = actionTurn',
+                      'val bodyControl = LocalReplyPlayback.current?.control',
+                      'val stoppedAtVisible = bodyControl?.let { it.matches(actionTurn) && it.stopped } == true',
                       'if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()',
                       'else reveal.settled &&', 'generationComplete && reveal.bodyInkComplete()',
                       'textSettled && reasoningReady', '(!requestComplete || workflowSettled.value)',

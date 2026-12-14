@@ -48,9 +48,17 @@ class ResumeLayoutContractTest(unittest.TestCase):
         self.assertIn("!checkingRegistry", route)
         self.assertIn("resumed = false; permit.revoke()", route)
         self.assertIn("permit = ProviderPagePermit(); resumed = true", route)
+        self.assertRegex(route, r"fun current\(p: ProviderPagePermit\) = visit\.get\(\) && p\.live\.get\(\) && "
+                                r"permit === p && resumed &&\s*"
+                                r"lifecycle\.currentState\.isAtLeast\(Lifecycle\.State\.RESUMED\) && ownerCheck\(\)")
+        self.assertRegex(route, r"val configurationEnabled = version\.let \{ current\(p\) && "
+                                r"controller\.providerConfigurationAvailable\(\) &&\s*busy == null && !loading && !checkingRegistry")
+        directory = route.split("ProviderDirectoryPage(", 1)[1].split("if (d != null", 1)[0]
+        self.assertIn("addEnabled = configurationEnabled && registry != null", directory)
         page = (SRC / "ui/screens/settings/ProviderDirectoryPage.kt").read_text()
         for action in ("onAddOpenAi", "onAddAnthropic", "onAddSpeech"):
-            self.assertIn(f"showChevron = true, onClick = if (enabled && selectedSlots == null) {action} else null", page)
+            self.assertIn(f"showChevron = true, onClick = if (addEnabled && selectedSlots == null) {action} else null", page)
+            self.assertIn(f"{action} = {{ if (current(p) && configurationEnabled)", directory)
         self.assertIn("showChevron = true, onClick = if (enabled) onApiKey else null", page)
 
     def test_permanent_read_only_rows_do_not_gain_navigation_arrows(self):

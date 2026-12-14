@@ -11,6 +11,20 @@ class MarkdownSourceCoordinates private constructor(private val offsets: IntArra
     override fun hashCode(): Int = hash
     override fun equals(other: Any?): Boolean = this === other || other is MarkdownSourceCoordinates && offsets.contentEquals(other.offsets)
     companion object {
+        /** Compose sorted, disjoint display omissions with an existing full-source projection. */
+        internal fun removing(window: MarkdownSourceWindow, hidden: List<IntRange>): MarkdownSourceCoordinates {
+            var next = 0
+            var removed = 0
+            return MarkdownSourceCoordinates(IntArray((window.coordinates?.rawLength ?: window.source.length) + 1) { raw ->
+                val at = window.coordinates?.at(raw) ?: raw
+                while (next < hidden.size && hidden[next].last < at) {
+                    val range = hidden[next++]
+                    removed += range.last - range.first + 1
+                }
+                minOf(at, hidden.getOrNull(next)?.first ?: at) - removed
+            })
+        }
+
         internal fun from(values: List<Int>, sourceLength: Int): MarkdownSourceCoordinates {
             require(values.isNotEmpty() && values.first() == 0 && values.last() == sourceLength)
             require(values.zipWithNext().all { (left, right) -> left <= right && left >= 0 })

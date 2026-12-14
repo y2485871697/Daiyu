@@ -388,7 +388,11 @@ object ChatTurnMapper {
                 reasoning[index].orEmpty().forEach { add(MessageContentUi.Reasoning(it)) }
                 val block = message.blocks.getOrNull(index) ?: continue
                 add(when (block) {
-                    is MessageBlock.Text -> MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block))
+                    is MessageBlock.Text -> {
+                        val item = MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block))
+                        if (message.role == Message.ASSISTANT_ROLE) item.withoutCitationMarkers(
+                            streaming = message.status == RunStatus.RUNNING, reconnect = forceOrdered) else item
+                    }
                     is MessageBlock.Video -> app.daiyu.android.storage.MessageVideoBlockCodec.toAsset(block).let {
                         MessageContentUi.Video(MessageVideoUi(it.owner, it))
                     }
@@ -477,10 +481,12 @@ object ChatTurnMapper {
             (message.blocks.getOrNull(index) as? MessageBlock.Text)?.text?.isNotBlank() == true
         }
         val leadingContent = if (hasWorkflow) message.blocks.take(firstStep).filterIsInstance<MessageBlock.Text>()
-            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it)) } else emptyList()
+            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))
+                .withoutCitationMarkers(message.status == RunStatus.RUNNING) } else emptyList()
         val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)
             .filterIsInstance<MessageBlock.Text>()
-            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it)) }
+            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))
+                .withoutCitationMarkers(message.status == RunStatus.RUNNING) }
         val finalText = finalContent.joinToString("\n\n") { it.text }
         val segments = mutableListOf<WorkSegmentUi>()
         if (hasWorkflow) {

@@ -23,6 +23,55 @@ class ChatTurnMapperTest {
     )
     private fun mapped(message: Message) = ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant
 
+    private val citation = "\uE200cite\uE202turn691462view0\uE202turn691462view1\uE201"
+
+    @Test fun hiddenCitationsKeepMarkdownSourcesHistoryAndUserTextIntact() {
+        val body = "**已确认**。"
+        val links = "\n\n来源：\n\n1. [Releases](<https://example.org/releases>)"
+        val raw = body + citation + links
+        val reply = message(text("body", raw))
+        val row = app.daiyu.android.storage.MessageDisplayRow(reply.id, reply.conversationId, reply.runId,
+            reply.role, reply.blocks, reply.status, null, null, emptyList())
+        val history = app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row))
+        val loaded = ChatTurnMapper.mapDisplay(history).single() as ChatTurnUi.Assistant
+        for (turn in listOf(mapped(reply), loaded)) {
+            assertEquals(body + links, turn.finalText)
+            assertEquals(body + links, turn.finalContent.single().text)
+        }
+        assertEquals(raw, (reply.blocks.single() as MessageBlock.Text).text)
+        val user = ChatTurnMapper.map(listOf(reply.copy(role = Message.USER_ROLE))).single() as ChatTurnUi.User
+        assertEquals(raw, user.text)
+    }
+
+    @Test fun streamingHidesEveryCitationPrefixWithoutSwallowingFollowingProse() {
+        for (end in 1..citation.length) {
+            val turn = mapped(message(text("part", "答复" + citation.take(end)), status = RunStatus.RUNNING))
+            assertEquals("prefix $end", "答复", turn.finalContent.single().text)
+        }
+        val more = "\uE200cite\uE202turn2search12\uE201"
+        val reply = mapped(message(text("a", "前$citation"), tool("one"), text("b", "中$more$citation"),
+            tool("two"), text("c", "后${citation}续")))
+        assertEquals(listOf("前", "中", "后续"), reply.content.filterIsInstance<MessageContentUi.Text>().map { it.text })
+        assertEquals("前", reply.leadingContent.single().text)
+        val literal = "cite turn2view0 \uE200other\uE201 \uE200cite\uE202turn2view0 普通文字"
+        assertEquals(literal, mapped(message(text("literal", literal + citation))).finalText)
+    }
+
+    @Test fun reconnectCutsInsideCitationsKeepRawPositionsAndVisibleSuffix() {
+        val raw = "甲${citation}乙${citation}丙"
+        val events = listOf(4, 2 + citation.length, raw.length - 3).mapIndexed { index, cut ->
+            app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("cut-$index",
+                app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0),
+                index.toLong(), "running", 10, "network", 0, "model", app.daiyu.android.timeline.ReconnectPosition(cut.toLong()))
+        }
+        val turn = ChatTurnMapper.map(listOf(message(text("body", raw))), reconnects = events).single() as ChatTurnUi.Assistant
+        val parts = reconnectParts(turn, events)
+        assertEquals(events.map { it.id }.toSet(), parts.placedIds)
+        assertEquals(listOf("甲", "乙", "", "丙"), parts.parts.map { part ->
+            part.turn.content.filterIsInstance<MessageContentUi.Text>().joinToString("") { it.text }
+        })
+    }
+
     @Test fun liveWaitTimingBelongsToTheCurrentCallAndEndsBeforeItsReceiptArrives() {
         val call = ToolInvocation(ToolCallId("wait"), "wait_seconds", """{"seconds":5}""")
         val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)

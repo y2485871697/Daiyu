@@ -174,17 +174,22 @@ class MessageHistoryRegenerationTest {
             val targets = actions.snapshot(seed.id).targets
             val regenerate = actions.prepareRegeneration(targets.getValue(seed.answer.id.value))
             val edit = actions.prepareRegeneration(targets.getValue(seed.user.id.value), "edited later question")
-            assertEquals(regenerate.prefix, edit.prefix)
-            assertEquals(before, regenerate.original)
-            val regenerationContext = context.prepareActionSend(seed.id, regenerate.prefix,
-                CompressionPolicy(), listOf(regenerate.user)).messages
+            // Regeneration reuses the stored user turn; editing supplies its replacement separately.
+            val retained = checkNotNull(regenerate.regenerationRetained)
+            assertEquals(before.dropLast(1), retained)
+            assertEquals(edit.prefix + regenerate.user, retained)
+            assertEquals(before, edit.original)
+            val regenerationContext = context.prepareActionSend(seed.id, retained,
+                CompressionPolicy(), emptyList(), keepUser = regenerate.user.id).messages
             val editContext = context.prepareActionSend(seed.id, edit.prefix,
                 CompressionPolicy(), listOf(edit.user)).messages
             val ordinaryContext = context.prepareSend(seed.id).messages
             val regenerated = runHistory(regenerationContext, seed.id)
             val edited = runHistory(editContext, seed.id)
             val ordinary = runHistory(ordinaryContext, seed.id)
-            assertEquals(regenerated, edited)
+            assertEquals(seed.user.id, regenerated.last().id)
+            assertEquals(1, regenerated.count { it.id == seed.user.id })
+            assertEquals(regenerated.dropLast(1), edited)
             assertEquals(regenerated, ordinary.take(regenerated.size))
             listOf(regenerated, edited, ordinary).forEach(::assertWirePairs)
             assertEquals(before, context.displayHistory(seed.id))

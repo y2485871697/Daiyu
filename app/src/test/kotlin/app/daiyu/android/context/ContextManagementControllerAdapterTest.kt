@@ -287,7 +287,7 @@ class ContextManagementControllerAdapterTest {
         val f = Fixture(); f.load(); f.backend.failure = true
         f.startCompression(); f.worker.runOne(); f.ui.runOne()
         assertTrue(f.adapter.state.value.requiresRefresh)
-        assertTrue(f.adapter.state.value.notice!!.contains("未确认"))
+        assertEquals("压缩结果未知，请刷新查看档案状态。", f.adapter.state.value.notice)
         f.startCompression(); f.adapter.openArchive()
         assertEquals(0, f.worker.size)
         assertEquals(1, f.backend.compressions)

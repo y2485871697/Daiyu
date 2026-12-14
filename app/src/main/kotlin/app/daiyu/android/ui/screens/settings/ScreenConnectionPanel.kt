@@ -115,14 +115,21 @@ internal class ScreenConnection(private val context: Context, private val scope:
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    VirtualScreenMcp(server).use { client ->
-                        client.connect()
-                        check(client.call("get_status", JSONObject(), "测试代鱼与虚拟屏的本机连接").data.getBoolean("ok"))
-                    }
+                    var phase = ScreenPhase.CONNECT
+                    try {
+                        VirtualScreenMcp(server).use { client ->
+                            client.connect()
+                            phase = ScreenPhase.STATUS
+                            check(client.call("get_status", JSONObject(), "测试代鱼与虚拟屏的本机连接").data.getBoolean("ok"))
+                            phase = ScreenPhase.CLEANUP
+                        }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (failure: Exception) { throw screenDiagnostic(phase, failure) }
                 }
                 if (revision == requested) notice("连接成功")
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (revision == requested) notice("连接失败，请检查服务和令牌") }
+            catch (failure: ScreenDiagnostic) { if (revision == requested) notice(failure.hint) }
+            catch (_: Exception) { if (revision == requested) notice("连接测试失败") }
             finally { testing = false }
         }
     }

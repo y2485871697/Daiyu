@@ -188,13 +188,18 @@ class GuiAppLaunchTest {
         var lost = false
         var node: String? = null
         val closed = java.util.concurrent.CountDownLatch(1)
-        override fun connect() { calls += "connect" }
+        var failAt: String? = null
+        override fun connect() {
+            calls += "connect"
+            if (failAt == "connect") throw java.net.ConnectException("private-endpoint")
+        }
         override fun abort() {}
         override fun cleanup() {}
         override fun redact(text: String) = text
         override fun close() { closed.countDown() }
         override fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean): ScreenReply {
             calls += name
+            if (name == failAt) throw java.net.SocketTimeoutException("private-response")
             val result = JSONObject().put("ok", true)
             if (name !in listOf("get_status", "acquire_control")) assertEquals(token, args.getString("lease_token"))
             when (name) {
@@ -395,6 +400,35 @@ class GuiAppLaunchTest {
         external.generation++
         assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_HANDOFF_REOBSERVE_REQUIRED"), f.call("second"))
         assertEquals(1, external.calls.count { it == "launch_app" }); assertEquals(0,external.waits)
+    }
+    @Test fun connectionFailureKeepsFirstReasonWithoutReconnectOrPhysicalFallback() {
+        val external = External().apply { failAt = "connect" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        val expected = DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_CONNECT_UNREACHABLE")
+        assertEquals(expected,f.call()); assertEquals(expected,f.call("again"))
+        assertEquals(listOf("connect"),external.calls); assertEquals(0,platform.launches)
+    }
+    @Test fun appListTimeoutDoesNotCreateOrLaunchAndHidesPrivateDetails() {
+        val external = External().apply { failAt = "list_apps" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_APPS_TIMEOUT"),f.call())
+        assertFalse("create_screen" in external.calls); assertFalse("launch_app" in external.calls)
+    }
+    @Test fun handshakeDiagnosticsAreBoundedAndPreserveSpecificPhase() {
+        val auth = screenDiagnostic(ScreenPhase.INITIALIZE, app.daiyu.android.mcp.McpHttpRejected(401))
+        assertEquals("VIRTUAL_SCREEN_INITIALIZE_AUTH",screenDiagnostic(ScreenPhase.CONNECT,auth).code)
+        assertEquals(ScreenIssue.FORBIDDEN,screenDiagnostic(ScreenPhase.READY,app.daiyu.android.mcp.McpHttpRejected(403)).issue)
+        assertEquals(ScreenIssue.BUSY,screenDiagnostic(ScreenPhase.STATUS,app.daiyu.android.mcp.McpHttpRejected(503)).issue)
+        val malformed = screenDiagnostic(ScreenPhase.TOOLS,IllegalArgumentException("private-response"))
+        assertEquals("VIRTUAL_SCREEN_TOOLS_RESPONSE",malformed.code)
+        assertFalse(malformed.hint.contains("private-response")); assertNull(malformed.cause)
+    }
+    @Test fun launchTimeoutStillReturnsUnknownAndNeverReplays() {
+        val external = External().apply { failAt = "launch_app" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Unknown)
+        f.call("second")
+        assertEquals(1,external.calls.count { it == "launch_app" }); assertEquals(0,platform.launches)
     }
     @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {
         val external = External().apply { lost = true }

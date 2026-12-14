@@ -41,6 +41,8 @@ internal class McpRemoteTool(val name: String, val description: String,
     }
 }
 
+internal class McpHttpRejected(val status: Int) : java.io.IOException("mcp_http_rejected")
+
 /** One frozen endpoint, one HTTP session, no background GET, reconnect, redirect or retry.
  * JSON response subset of Streamable HTTP 2025-03-26. SSE/batches/server requests are rejected.
  * Close cancels the REAL okhttp Call and keeps handles until execute/body drain has returned.
@@ -192,7 +194,7 @@ internal class McpHttpSession(
             .addNetworkInterceptor { chain ->
                 val response = chain.proceed(chain.request())
                 if (response.code !in 200..299) {
-                    response.close(); throw java.io.IOException("mcp_http_rejected")
+                    response.close(); throw McpHttpRejected(response.code)
                 }
                 response
             }

@@ -48,15 +48,25 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
     private var lease: String? = null
     private var uncertain = false
     private var stopped = false
+    private var phase = ScreenPhase.CONNECT
+    private var firstFailure: ScreenDiagnostic? = null
     private val closing = AtomicBoolean()
     private val drained = CompletableFuture<RunCatalogCloseResult>()
     private var current: () -> Boolean = { false }
     private fun admit() {
-        if (closing.get() || stopped || !valid() || !current()) throw Denied("VIRTUAL_SCREEN_STOPPED")
+        if (closing.get() || !current() || !valid()) throw Denied("VIRTUAL_SCREEN_STOPPED")
+        if (stopped) throw Denied(firstFailure?.code ?: "VIRTUAL_SCREEN_STOPPED")
     }
     private fun request(name: String, purpose: String, args: JSONObject = JSONObject(), write: Boolean = false): ScreenReply {
         admit()
         if (name !in setOf("get_status", "acquire_control")) args.put("lease_token", checkNotNull(lease))
+        phase = when (name) {
+            "acquire_control" -> ScreenPhase.CONTROL
+            "list_apps" -> ScreenPhase.APPS
+            "get_status" -> ScreenPhase.STATUS
+            "observe" -> ScreenPhase.OBSERVE
+            else -> ScreenPhase.OPERATION
+        }
         uncertain = write
         val reply = backend.call(name, args, purpose, write)
         if (!reply.data.getBoolean("ok")) {
@@ -103,8 +113,12 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                 stopped = true
                 return ExecutionReceipt.Unknown("VIRTUAL_SCREEN_UNKNOWN_NO_REPLAY")
             }
-            if (failure !is Denied) stopped = true
-            return ExecutionReceipt.NotExecuted((failure as? Denied)?.code ?: "VIRTUAL_SCREEN_CONNECTION_OR_RESPONSE_FAILED")
+            if (failure is Denied) return ExecutionReceipt.NotExecuted(failure.code)
+            stopped = true
+            if (closing.get() || !runCatching { live() }.getOrDefault(false)) return ExecutionReceipt.NotExecuted("VIRTUAL_SCREEN_STOPPED")
+            val diagnostic = screenDiagnostic(phase, failure)
+            firstFailure = diagnostic
+            return ExecutionReceipt.NotExecuted(diagnostic.code)
         } finally { current = { false } }
     }
     private fun checkController(status: JSONObject) {
@@ -135,6 +149,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         if (next <= generation || status.opt("controller") != controller || status.optString("handoff_state") != "remote")
             stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")
         admit()
+        phase = ScreenPhase.CONTROL
         val granted = backend.call("acquire_control", JSONObject(), "确认本次任务的小窗交还").data
         if (!granted.optBoolean("ok") || granted.opt("client_id") != controller || granted.optLong("generation", -1L) != next)
             stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")

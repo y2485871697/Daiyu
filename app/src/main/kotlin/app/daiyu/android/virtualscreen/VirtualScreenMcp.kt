@@ -14,6 +14,39 @@ internal const val SCREEN_PACKAGE = "app.daiyu.virtualscreen"
 internal const val LEGACY_SCREEN_PACKAGE = "io.github.lejw0925.virtualscreen"
 internal const val SCREEN_ENDPOINT = "http://127.0.0.1:8732/mcp"
 
+// Fixed labels only: never propagate exception messages, headers, response bodies or tool arguments.
+internal enum class ScreenPhase(val label: String) {
+    CONNECT("连接"), INITIALIZE("初始化"), READY("初始化确认"), TOOLS("工具列表"),
+    CONTROL("申请控制"), APPS("应用列表"), STATUS("屏幕状态"), OBSERVE("读取界面"),
+    OPERATION("操作回执"), CLEANUP("结束连接")
+}
+internal enum class ScreenIssue(val hint: String) {
+    UNREACHABLE("无法连接本机服务，请检查虚拟屏 APP 的 MCP 开关"),
+    TIMEOUT("本机服务响应超时"), AUTH("访问令牌未通过验证"), FORBIDDEN("本机服务拒绝访问"),
+    NOT_FOUND("服务地址或会话不存在"), BUSY("本机服务暂不可用"), HTTP("请求被服务拒绝"),
+    IO("通信中断"), RESPONSE("服务响应不符合预期")
+}
+internal class ScreenDiagnostic(val phase: ScreenPhase, val issue: ScreenIssue) : Exception() {
+    val code get() = "VIRTUAL_SCREEN_${phase.name}_${issue.name}"
+    val hint get() = "${phase.label}：${issue.hint}"
+}
+internal fun screenDiagnostic(phase: ScreenPhase, failure: Exception): ScreenDiagnostic {
+    if (failure is ScreenDiagnostic) return failure
+    return ScreenDiagnostic(phase, when (failure) {
+        is java.net.ConnectException, is java.net.NoRouteToHostException -> ScreenIssue.UNREACHABLE
+        is java.net.SocketTimeoutException -> ScreenIssue.TIMEOUT
+        is McpHttpRejected -> when (failure.status) {
+            401 -> ScreenIssue.AUTH
+            403 -> ScreenIssue.FORBIDDEN
+            404 -> ScreenIssue.NOT_FOUND
+            429, 503 -> ScreenIssue.BUSY
+            else -> ScreenIssue.HTTP
+        }
+        is java.io.IOException -> ScreenIssue.IO
+        else -> ScreenIssue.RESPONSE
+    })
+}
+
 internal class ScreenReply(val data: JSONObject, val jpeg: String? = null)
 internal interface ScreenBackend : AutoCloseable {
     fun connect()
@@ -39,14 +72,22 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
         "long_press_at", "swipe_path", "press_key", "wait")
     override fun redact(text: String) = text.replace(server.bearer, "[redacted]")
         .let { value -> session?.let { value.replace(it, "[redacted]") } ?: value }
+    private inline fun <T> handshake(phase: ScreenPhase, block: () -> T): T = try { block() }
+        catch (failure: Exception) { throw screenDiagnostic(phase, failure) }
     override fun connect() {
-        val init = rpc("initialize", JSONObject().put("protocolVersion", McpHttpSession.VERSION)
-            .put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "Daiyu").put("version", "1")))
-        require(init.getString("protocolVersion") == McpHttpSession.VERSION &&
-            init.getJSONObject("serverInfo").getString("name") == "android-virtual-screen")
-        exchange(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), notify = true)
-        val tools = rpc("tools/list", JSONObject()).getJSONArray("tools")
-        require(tools.length() <= 64 && (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.containsAll(required))
+        handshake(ScreenPhase.INITIALIZE) {
+            val init = rpc("initialize", JSONObject().put("protocolVersion", McpHttpSession.VERSION)
+                .put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "Daiyu").put("version", "1")))
+            require(init.getString("protocolVersion") == McpHttpSession.VERSION &&
+                init.getJSONObject("serverInfo").getString("name") == "android-virtual-screen")
+        }
+        handshake(ScreenPhase.READY) {
+            exchange(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), notify = true)
+        }
+        handshake(ScreenPhase.TOOLS) {
+            val tools = rpc("tools/list", JSONObject()).getJSONArray("tools")
+            require(tools.length() <= 64 && (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.containsAll(required))
+        }
     }
     private fun exchange(body: JSONObject?, notify: Boolean = false, seconds: Long = 0): JSONObject {
         val request = Request.Builder().url(SCREEN_ENDPOINT).header("Authorization", "Bearer ${server.bearer}")

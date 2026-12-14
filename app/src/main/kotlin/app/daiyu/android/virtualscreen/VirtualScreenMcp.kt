@@ -12,20 +12,6 @@ import java.util.concurrent.TimeUnit
 
 internal const val SCREEN_PACKAGE = "io.github.lejw0925.virtualscreen"
 internal const val SCREEN_ENDPOINT = "http://127.0.0.1:8732/mcp"
-internal data class ScreenOptions(
-    val screenshots: Boolean = true,
-    val reuse: Boolean = false,
-    val closeCreated: Boolean = false
-) {
-    fun encode() = JSONObject().put("screenshots", screenshots).put("reuse", reuse).put("close", closeCreated).toString()
-    companion object {
-        fun decode(saved: String?): ScreenOptions {
-            val o = saved?.let { JSONObject(it) } ?: return ScreenOptions()
-            // Ignore legacy display overrides, including allow_screen_off, even before the next save.
-            return ScreenOptions(o.getBoolean("screenshots"), o.getBoolean("reuse"), o.getBoolean("close"))
-        }
-    }
-}
 
 internal class ScreenReply(val data: JSONObject, val jpeg: String? = null)
 internal interface ScreenBackend : AutoCloseable {

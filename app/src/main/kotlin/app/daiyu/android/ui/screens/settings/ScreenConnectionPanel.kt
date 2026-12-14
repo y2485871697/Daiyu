@@ -26,15 +26,12 @@ internal class ScreenConnection(private val context: Context, private val scope:
     var enabled by mutableStateOf(false)
     var configured by mutableStateOf(false)
     var token by mutableStateOf("")
-    var options by mutableStateOf(ScreenOptions())
     var busy by mutableStateOf(true)
     var status by mutableStateOf("")
     private fun apply(value: McpSettings) {
-        val saved = ScreenOptions.decode(value.options)
         snapshot = value
         val server = value.servers.singleOrNull()
         configured = server != null; enabled = server?.enabled == true; token = ""
-        options = saved
     }
     suspend fun load() {
         try { apply(withContext(Dispatchers.IO) { store.snapshot() }) }
@@ -66,8 +63,10 @@ internal class ScreenConnection(private val context: Context, private val scope:
                         }
                         status = "连接成功。测试未申请控制权，也未创建虚拟屏。"
                     } else {
-                        val saved = options.encode()
-                        apply(withContext(Dispatchers.IO) { store.save(listOf(server), owner, checkNotNull(before), saved)) })
+                        val saved = withContext(Dispatchers.IO) {
+                            store.save(listOf(server), owner, checkNotNull(before))
+                        }
+                        apply(saved)
                         status = if (enabled) "已保存，选择后台执行后生效。" else "已保存，虚拟屏连接未启用。"
                     }
                 }
@@ -93,7 +92,7 @@ internal class ScreenConnection(private val context: Context, private val scope:
     val editable = supported && !busy
     val cursor = SolidColor(MiuixTheme.colorScheme.onSurface)
     Column {
-        SettingsNote("后台执行使用独立虚拟屏，连接不可用时不会改用实体屏。执行位置自动保存，修改下方设置后请点「保存虚拟屏设置」。")
+        SettingsNote("后台执行使用独立虚拟屏，连接不可用时不会改用实体屏。执行位置自动保存，修改连接后请点「保存连接配置」。")
         SettingsSectionTitle("本机连接")
         SettingsCard {
             SettingsRow("打开 Android Virtual Screen", summary = "在应用内开启 MCP 服务并复制访问令牌。分辨率、DPI 和熄屏运行也在该应用内设置。", onClick = {
@@ -115,16 +114,10 @@ internal class ScreenConnection(private val context: Context, private val scope:
                 visualTransformation = PasswordVisualTransformation()
             )
             SettingsRow("测试连接", onClick = if (editable) ({ submit(test = true) }) else null)
+            SettingsRow("保存连接配置", onClick = if (editable) ({ submit() }) else null)
+            if (configured || status.contains("读取失败")) SettingsRow("清除连接配置", onClick = if (!busy) ({ submit(clear = true) }) else null)
         }
         if (!supported) SettingsNote("当前系统低于 Android 13，无法使用后台虚拟屏。", error = true)
         if (status.isNotEmpty()) SettingsNote(status)
-        SettingsSectionTitle("任务与隐私")
-        SettingsCard {
-            SettingsSwitchRow("允许读取截图", options.screenshots, editable, summary = "默认读取节点，仅在明确请求截图时向模型发送画面。") { options = options.copy(screenshots = it) }
-            SettingsSwitchRow("允许使用已有虚拟屏", options.reuse, editable, summary = "可能读到上个任务的画面。关闭时需先在虚拟屏应用中关闭已有屏幕。") { options = options.copy(reuse = it) }
-            SettingsSwitchRow("结束时关闭本次新建的屏幕", options.closeCreated, editable, summary = "关闭此选项时仅释放控制权。人工接管后不会自动抢回。") { options = options.copy(closeCreated = it) }
-            SettingsRow("保存虚拟屏设置", onClick = if (editable) ({ submit() }) else null)
-            if (configured || status.contains("读取失败")) SettingsRow("清除连接配置", onClick = if (!busy) ({ submit(clear = true) }) else null)
-        }
     }
 }

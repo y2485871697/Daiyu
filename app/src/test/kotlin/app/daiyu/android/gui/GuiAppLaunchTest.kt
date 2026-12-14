@@ -3,6 +3,7 @@ package app.daiyu.android.gui
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Looper
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityWindowInfo
 import org.robolectric.util.ReflectionHelpers
@@ -174,6 +175,7 @@ class GuiAppLaunchTest {
     private inner class External : ScreenBackend {
         val calls = mutableListOf<String>()
         var active = false
+        var currentSession = "own"
         var taken = false
         var lost = false
         var node: String? = null
@@ -196,24 +198,46 @@ class GuiAppLaunchTest {
                     active = true
                     result.put("display_id", 7).put("session_id", "own")
                 }
-                "get_status" -> if (active) result.put("display_id", 7).put("session_id", "own")
+                "get_status" -> if (active) result.put("display_id", 7).put("session_id", currentSession)
+                "close_screen" -> active = false
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
                 "node_action" -> { node = args.getString("node_id"); assertEquals("upstream", args.getString("observation_id")) }
                 "launch_app" -> if (lost) throw java.io.IOException()
             }
+            if (name == "observe" && !taken && args.getString("mode") == "both") {
+                val bitmap = Bitmap.createBitmap(8, 16, Bitmap.Config.ARGB_8888)
+                val bytes = java.io.ByteArrayOutputStream()
+                try { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, bytes)) }
+                finally { bitmap.recycle() }
+                result.put("width", 8).put("height", 16).put("image_width", 8).put("image_height", 16)
+                return ScreenReply(result, java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()))
+            }
             return ScreenReply(result)
         }
-        fun session() = VirtualScreenSession(this, ScreenOptions(), { true }, service.packageName)
+        fun session() = VirtualScreenSession(this, { true }, service.packageName)
     }
-    @Test fun externalScreenIgnoresLegacyDisplayOverridesAndPreservesTaskPolicy() {
-        val saved = ScreenOptions.decode("""{"width":720,"height":1600,"density":300,"allow_screen_off":true,
-            "screenshots":false,"reuse":true,"close":true}""")
-        assertEquals(ScreenOptions(screenshots = false, reuse = true, closeCreated = true), saved)
-        val encoded = saved.encode()
-        assertEquals(setOf("screenshots", "reuse", "close"), JSONObject(encoded).keys().asSequence().toSet())
-        assertEquals(saved, ScreenOptions.decode(encoded))
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun externalScreenAllowsExplicitScreenshotsWithoutPhysicalCapture() {
+        val external = External()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        val shot = f.callTool("screen", """{"operation":"screenshot"}""", "shot") as DispatchOutcome.Confirmed
+        val data = JSONObject(shot.payload)
+        assertTrue(data.getString("capture_id").isNotBlank())
+        assertEquals("image/png", data.getString("mime_type"))
+        assertEquals(0, platform.captures)
+    }
+    @Test fun externalScreenNeverClosesAReplacementDisplay() {
+        val external = External()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        external.currentSession = "replacement"
+        f.scope.close()
+        assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        assertFalse("close_screen" in external.calls)
+        assertEquals("release_control", external.calls.last())
     }
     @Test fun externalScreenRoutesOneRunAndConsumesNodeIdentityWithoutPhysicalAccess() {
         val external = External()
@@ -228,7 +252,9 @@ class GuiAppLaunchTest {
         assertEquals(1, f.questions); assertEquals(0, platform.launches); assertEquals(0, platform.rootReads)
         f.scope.close()
         assertTrue(external.closed.await(5, TimeUnit.SECONDS))
-        assertEquals("release_control", external.calls.last()); assertFalse("close_screen" in external.calls)
+        assertEquals(listOf("get_status", "close_screen", "release_control"), external.calls.takeLast(3))
+        assertEquals(1, external.calls.count { it == "close_screen" })
+        assertFalse(external.active)
     }
     @Test fun externalScreenNeverStealsExistingDisplayOrReacquiresOnTakeover() {
         val external = External().apply { active = true }
@@ -239,6 +265,9 @@ class GuiAppLaunchTest {
         assertTrue(f.call("second") is DispatchOutcome.Confirmed)
         external.taken = true
         repeat(2) { assertTrue(f.callTool("screen", """{"operation":"observe"}""", "obs$it") is DispatchOutcome.NotExecuted) }
+        f.scope.close()
+        assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        assertFalse("close_screen" in external.calls)
         assertEquals(1, external.calls.count { it == "acquire_control" }); assertEquals(0, platform.launches)
     }
     @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {

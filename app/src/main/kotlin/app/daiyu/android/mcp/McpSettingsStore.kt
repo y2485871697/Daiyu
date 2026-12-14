@@ -44,7 +44,7 @@ internal class McpServer(val id: String, val label: String, val endpoint: String
     }
     override fun toString() = "McpServer(redacted)"
 }
-internal class McpSettings(val revision: String, servers: List<McpServer>, internal val stamp: Any = Any(), internal val options: String? = null) {
+internal class McpSettings(val revision: String, servers: List<McpServer>, internal val stamp: Any = Any()) {
     val servers = java.util.Collections.unmodifiableList(servers.toList())
     init { require(servers.size <= 8 && servers.map { it.id }.distinct().size == servers.size) }
     override fun toString() = "McpSettings(redacted)"
@@ -116,7 +116,7 @@ internal class McpSettingsStore private constructor(context: Context, private va
             val value = read()
             if (revisions[path] != value.revision || stamps[path] == null) stamps[path] = Any()
             revisions[path] = value.revision
-            McpSettings(value.revision, value.servers, checkNotNull(stamps[path]), value.options).also { snapshots[path] = it }
+            McpSettings(value.revision, value.servers, checkNotNull(stamps[path])).also { snapshots[path] = it }
         } catch (failure: Exception) {
             revisions[path] = UUID.randomUUID().toString(); stamps[path] = Any(); throw failure
         }
@@ -125,17 +125,16 @@ internal class McpSettingsStore private constructor(context: Context, private va
     fun isCurrent(snapshot: McpSettings): Boolean = synchronized(lock) {
         revisions[path] == snapshot.revision && stamps[path] === snapshot.stamp
     }
-    fun save(servers: List<McpServer>, owner: McpSettingsOwner, expected: McpSettings, options: String? = null): McpSettings = access {
+    fun save(servers: List<McpServer>, owner: McpSettingsOwner, expected: McpSettings): McpSettings = access {
         check(owner.current() && isCurrent(expected) && read().revision == expected.revision) { "mcp_settings_stale" }
-        require(screen || options == null)
-        val value = McpSettings(UUID.randomUUID().toString(), servers, options = options)
+        val value = McpSettings(UUID.randomUUID().toString(), servers)
         val array = JSONArray()
         value.servers.forEach { array.put(JSONObject().put("id", it.id).put("label", it.label)
             .put("endpoint", it.endpoint).put("bearer", it.bearer).put("enabled", it.enabled)
             .put("catalog", JSONArray().also { tools -> it.catalog.forEach { tool -> tools.put(tool.json()) } })
             .put("allowed_tools", JSONArray(it.allowedTools.sorted()))
             .put("disabled_tools", JSONArray(it.disabledTools.sorted()))) }
-        val bytes = JSONObject().put("revision", value.revision).put("servers", array).put("options", options).toString().toByteArray(Charsets.UTF_8)
+        val bytes = JSONObject().put("revision", value.revision).put("servers", array).toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= McpJson.Limit.SETTINGS.bytes)
         McpJson.objectValue(bytes.toString(Charsets.UTF_8), McpJson.Limit.SETTINGS)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -196,7 +195,7 @@ internal class McpSettingsStore private constructor(context: Context, private va
                 require(!hasPolicy || item.get("enabled") is Boolean)
                 McpServer(McpJson.text(item, "id"), McpJson.text(item, "label"), McpJson.text(item, "endpoint"), McpJson.text(item, "bearer"),
                     hasPolicy && item.getBoolean("enabled"), tools, allowed, disabled)
-            }, options = if (screen && json.has("options")) json.getString("options") else null)
+            })
         } catch (_: Exception) { throw IllegalStateException("MCP 私有配置不可读；未执行，请修复服务器配置") }
     }
     private fun key(): SecretKey {

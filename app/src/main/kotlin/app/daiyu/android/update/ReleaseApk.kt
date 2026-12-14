@@ -10,19 +10,22 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-internal data class ReleaseApk(val url: HttpUrl, val size: Long, val sha256: String?)
+internal data class ReleaseApk(val url: HttpUrl, val size: Long, val sha256: String?,
+    val repo: ReleaseRepo = ReleaseRepo.APP)
 
 // Build the URL from the same repository as the checker, never from release text or html_url.
-internal fun selectReleaseApk(json: JSONObject, tag: String): ReleaseApk? {
+internal fun selectReleaseApk(json: JSONObject, tag: String, repo: ReleaseRepo = ReleaseRepo.APP): ReleaseApk? {
     val assets = json.optJSONArray("assets") ?: return null
-    val main = Regex("(?:代鱼|daiyu|app-release)(?:[-_.+][^/\\\\]*)?\\.apk", RegexOption.IGNORE_CASE)
-    val excluded = Regex("虚拟屏|virtual|debug|unsigned|androidtest|synthetic|diagnostic|诊断|测试|(?:^|[-_.])test(?:[-_.]|$)", RegexOption.IGNORE_CASE)
+    val main = if (repo == ReleaseRepo.SCREEN) {
+        Regex("""daiyu-screen-release(?:-[0-9a-f]{7,40})?\.apk""", RegexOption.IGNORE_CASE)
+    } else Regex("(?:代鱼|daiyu|app-release)(?:[-_.+][^/\\\\]*)?\\.apk", RegexOption.IGNORE_CASE)
+    val excluded = Regex("虚拟屏|virtual|daiyu-screen-release|debug|unsigned|androidtest|synthetic|diagnostic|诊断|测试|(?:^|[-_.])test(?:[-_.]|$)", RegexOption.IGNORE_CASE)
     val candidates = buildList {
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.opt("name") as? String ?: continue
             if (name.length !in 5..240 || name.any { it.isISOControl() } || !main.matches(name) ||
-                excluded.containsMatchIn(name) || asset.optString("state") != "uploaded") continue
+                (repo == ReleaseRepo.APP && excluded.containsMatchIn(name)) || asset.optString("state") != "uploaded") continue
             val size = asset.optLong("size", -1)
             if (size !in 1L..512L * 1024 * 1024) continue
             val digest = if (asset.isNull("digest")) null else {
@@ -30,9 +33,10 @@ internal fun selectReleaseApk(json: JSONObject, tag: String): ReleaseApk? {
                 if (!Regex("sha256:[0-9a-fA-F]{64}").matches(text)) continue
                 text.substringAfter(':').lowercase()
             }
-            val url = RELEASE_WEB_URL.toHttpUrl().newBuilder().addPathSegment("download")
+            if (repo == ReleaseRepo.SCREEN && digest == null) continue
+            val url = repo.web.toHttpUrl().newBuilder().addPathSegment("download")
                 .addPathSegment(tag).addPathSegment(name).build()
-            add(ReleaseApk(url, size, digest))
+            add(ReleaseApk(url, size, digest, repo))
         }
     }
     return candidates.singleOrNull()
@@ -58,7 +62,7 @@ internal class ApkTransfer(private val asset: ReleaseApk, private val calls: okh
         val offset = file.length().takeIf { it in 1 until asset.size } ?: 0L
         var url = asset.url
         require(url.isHttps && url.host == "github.com" && url.port == 443 &&
-            url.toString().startsWith("$RELEASE_WEB_URL/download/"))
+            url.toString().startsWith("${asset.repo.web}/download/"))
         repeat(4) {
             val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
                 .header("User-Agent", "Daiyu-update-checker").apply {

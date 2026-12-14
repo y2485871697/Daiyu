@@ -17,6 +17,11 @@ import kotlin.coroutines.resume
 
 internal const val RELEASE_API_URL = "https://api.github.com/repos/y2485871697/Daiyu/releases/latest"
 internal const val RELEASE_WEB_URL = "https://github.com/y2485871697/Daiyu/releases"
+internal enum class ReleaseRepo(val api: String, val web: String) {
+    APP(RELEASE_API_URL, RELEASE_WEB_URL),
+    SCREEN("https://api.github.com/repos/y2485871697/android-virtual-screen/releases/latest",
+        "https://github.com/y2485871697/android-virtual-screen/releases"),
+}
 internal const val MAX_RELEASE_BYTES = 256 * 1024
 
 internal sealed interface ReleaseCheckResult {
@@ -28,8 +33,11 @@ internal enum class ReleaseCheckFailure { NETWORK, NOT_FOUND, RATE_LIMITED, HTTP
 internal fun interface ReleaseCheck { suspend fun check(currentVersion: String): ReleaseCheckResult }
 
 internal class GithubReleaseChecker(private val calls: Call.Factory = client) : ReleaseCheck {
-    override suspend fun check(currentVersion: String): ReleaseCheckResult {
-        val request = Request.Builder().url(RELEASE_API_URL).get()
+    override suspend fun check(currentVersion: String) = latest(ReleaseRepo.APP, currentVersion)
+    suspend fun latestScreen() = latest(ReleaseRepo.SCREEN, null)
+
+    private suspend fun latest(repo: ReleaseRepo, currentVersion: String?): ReleaseCheckResult {
+        val request = Request.Builder().url(repo.api).get()
             .header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "Daiyu-update-checker").header("Cache-Control", "no-store")
             .tag(OneShot::class.java, OneShot()).build()
@@ -41,7 +49,7 @@ internal class GithubReleaseChecker(private val calls: Call.Factory = client) : 
                     if (continuation.isActive) continuation.resume(ReleaseCheckResult.Failed(ReleaseCheckFailure.NETWORK))
                 }
                 override fun onResponse(call: Call, response: Response) {
-                    val result = try { response.use { read(it, currentVersion) } }
+                    val result = try { response.use { read(it, currentVersion, repo) } }
                     catch (_: TooLarge) { ReleaseCheckResult.Failed(ReleaseCheckFailure.TOO_LARGE) }
                     catch (_: CharacterCodingException) { ReleaseCheckResult.Failed(ReleaseCheckFailure.INVALID_RESPONSE) }
                     catch (_: IOException) { ReleaseCheckResult.Failed(ReleaseCheckFailure.NETWORK) }
@@ -51,7 +59,7 @@ internal class GithubReleaseChecker(private val calls: Call.Factory = client) : 
             })
         }
     }
-    private fun read(response: Response, currentVersion: String): ReleaseCheckResult {
+    private fun read(response: Response, currentVersion: String?, repo: ReleaseRepo): ReleaseCheckResult {
         if (response.code != 200) return ReleaseCheckResult.Failed(when {
             response.code == 404 -> ReleaseCheckFailure.NOT_FOUND
             response.code == 429 || (response.code == 403 && response.header("X-RateLimit-Remaining") == "0") -> ReleaseCheckFailure.RATE_LIMITED
@@ -69,7 +77,7 @@ internal class GithubReleaseChecker(private val calls: Call.Factory = client) : 
                 bytes.write(chunk, 0, count)
             }
         }
-        return decodeStableRelease(bytes.toByteArray(), currentVersion)
+        return decodeStableRelease(bytes.toByteArray(), currentVersion, repo)
     }
     private class TooLarge : IOException()
     private class OneShot { val used = AtomicBoolean() }
@@ -90,7 +98,8 @@ internal class GithubReleaseChecker(private val calls: Call.Factory = client) : 
     }
 }
 
-internal fun decodeStableRelease(bytes: ByteArray, currentVersion: String): ReleaseCheckResult.Available {
+internal fun decodeStableRelease(bytes: ByteArray, currentVersion: String?,
+    repo: ReleaseRepo = ReleaseRepo.APP): ReleaseCheckResult.Available {
     require(bytes.size <= MAX_RELEASE_BYTES)
     val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
@@ -100,8 +109,14 @@ internal fun decodeStableRelease(bytes: ByteArray, currentVersion: String): Rele
     require(json.get("draft") == false && json.get("prerelease") == false)
     val tag = json.get("tag_name") as? String ?: error("release_tag_required")
     require(tag.length in 1..128 && tag.isNotBlank() && tag.none { it.isISOControl() })
-    val page = RELEASE_WEB_URL.toHttpUrl().newBuilder().addPathSegment("tag").addPathSegment(tag).build().toString()
-    val comparison = compareStableVersions(currentVersion, tag)
+    val page = repo.web.toHttpUrl().newBuilder().addPathSegment("tag").addPathSegment(tag).build().toString()
+    if (repo == ReleaseRepo.SCREEN) {
+        // A separate app: do not compare its release suffix with Daiyu's version.
+        require(screenVersion(tag) != null)
+        val apk = requireNotNull(selectReleaseApk(json, tag, repo))
+        return ReleaseCheckResult.Available(tag, page, comparison = null, apk = apk)
+    }
+    val comparison = compareStableVersions(requireNotNull(currentVersion), tag)
     val notes = (json.opt("body") as? String).orEmpty().trim()
     return ReleaseCheckResult.Available(tag, page, comparison, notes,
         if (comparison != null && comparison > 0) selectReleaseApk(json, tag) else null)
@@ -115,4 +130,15 @@ internal fun compareStableVersions(current: String, release: String): Int? {
     val installed = parts(current) ?: return null
     val published = parts(release) ?: return null
     return published.zip(installed).firstNotNullOfOrNull { (latest, local) -> latest.compareTo(local).takeIf { it != 0 } } ?: 0
+}
+
+// The official virtual-screen versionName adds a numeric Daiyu build to the upstream version.
+private val screenTag = Regex("""v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-daiyu\.([0-9]+))?""")
+private fun screenVersion(value: String): List<BigInteger>? = value.takeIf { it.length in 1..128 }
+    ?.let { screenTag.matchEntire(it) }?.groupValues?.drop(1)?.map { BigInteger(it.ifEmpty { "0" }) }
+
+internal fun compareScreenVersions(installed: String, published: String): Int? {
+    val current = screenVersion(installed) ?: return null
+    val latest = screenVersion(published) ?: return null
+    return latest.zip(current).firstNotNullOfOrNull { (a, b) -> a.compareTo(b).takeIf { it != 0 } } ?: 0
 }

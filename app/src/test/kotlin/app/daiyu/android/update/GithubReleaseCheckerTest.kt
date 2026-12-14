@@ -101,4 +101,48 @@ class GithubReleaseCheckerTest {
         assertSame(CookieJar.NO_COOKIES, client.cookieJar); assertNull(client.cache)
         assertEquals(15000, client.callTimeoutMillis); assertTrue(client.interceptors.isEmpty())
     }
+    private val screenAsset = """{"state":"uploaded","size":7,"name":"daiyu-screen-release-1234abcd.apk",
+        "browser_download_url":"https://untrusted.invalid/","digest":"sha256:${"a".repeat(64)}"}"""
+    private fun screenMetadata(assets: String = screenAsset) =
+        """{"draft":false,"prerelease":false,"tag_name":"v0.2.1-daiyu.10","assets":[$assets]}"""
+
+    @Test fun screenChecksLatestEachTimeWithoutStartingOrTrustingAnAssetUrl() = runBlocking {
+        val fixture = Fixture(screenMetadata().toByteArray())
+        val checker = GithubReleaseChecker(fixture)
+        val first = checker.latestScreen() as ReleaseCheckResult.Available
+        assertEquals(1, fixture.calls.size)
+        val request = fixture.calls.single().request()
+        assertEquals("https://api.github.com/repos/y2485871697/android-virtual-screen/releases/latest", request.url.toString())
+        assertEquals("no-store", request.header("Cache-Control"))
+        assertNull(request.header("Authorization"))
+        val apk = requireNotNull(first.apk)
+        assertEquals(ReleaseRepo.SCREEN, apk.repo)
+        assertEquals("https://github.com/y2485871697/android-virtual-screen/releases/download/v0.2.1-daiyu.10/daiyu-screen-release-1234abcd.apk", apk.url.toString())
+        assertEquals(7L, apk.size)
+        assertEquals("a".repeat(64), apk.sha256)
+        fixture.body = screenMetadata().replace("daiyu.10", "daiyu.11").toByteArray()
+        assertEquals("v0.2.1-daiyu.11", (checker.latestScreen() as ReleaseCheckResult.Available).tag)
+        assertEquals(2, fixture.calls.size)
+    }
+
+    @Test fun screenVersionsUseNumericBuildAndNeverCompareAgainstMainApp() {
+        assertEquals(1, compareScreenVersions("0.2.1-daiyu.9", "v0.2.1-daiyu.10"))
+        assertEquals(0, compareScreenVersions("0.2.1-daiyu.10", "v0.2.1-daiyu.10"))
+        assertEquals(-1, compareScreenVersions("0.2.1-daiyu.11", "v0.2.1-daiyu.10"))
+        assertEquals(1, compareScreenVersions("0.2.1-daiyu.30", "v0.3.0"))
+        assertNull(compareScreenVersions("unknown", "v0.2.1-daiyu.10"))
+        assertNull(compareStableVersions("0.1.0", "v0.2.1-daiyu.10"))
+        assertNull(decodeStableRelease(screenMetadata().replace("-daiyu.10", "").toByteArray(), "0.1.0").apk)
+    }
+
+    @Test fun screenRejectsDraftAmbiguousWrongOrUnverifiedPackages() = runBlocking {
+        listOf(screenMetadata(""), screenMetadata("$screenAsset,$screenAsset"),
+            screenMetadata().replace("release-", "debug-"), screenMetadata().replace("sha256:", "sha1:"),
+            screenMetadata().replace("digest", "other"), screenMetadata().replace("false", "true"),
+            screenMetadata().replace("daiyu-screen-release", "daiyu"), screenMetadata().replace("daiyu.10", "rc.1"))
+            .forEach { body ->
+                assertEquals(ReleaseCheckResult.Failed(ReleaseCheckFailure.INVALID_RESPONSE),
+                    GithubReleaseChecker(Fixture(body.toByteArray())).latestScreen())
+            }
+    }
 }

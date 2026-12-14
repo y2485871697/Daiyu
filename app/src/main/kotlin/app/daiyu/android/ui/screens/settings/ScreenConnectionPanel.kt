@@ -1,8 +1,6 @@
 package app.daiyu.android.ui.screens.settings
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
@@ -158,11 +156,13 @@ internal class ScreenConnection(private val context: Context, private val scope:
                     activity.startActivity(launch)
                 }.onFailure { notice("未找到代鱼虚拟屏，请先安装新版") }
             })
-            SettingsRow("安装虚拟屏APP", onClick = {
-                focus.clearFocus()
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/y2485871697/android-virtual-screen/actions/workflows/build.yml"))) }
-                    .onFailure { notice("没有可用的浏览器") }
-            })
+            val release = rememberScreenRelease { notice(it) }
+            val openRelease = { focus.clearFocus(); release.open() }
+            if (release.installed) {
+                SettingsRow("检查虚拟屏更新", onClick = openRelease, trailing = release.trailing)
+            } else {
+                SettingsRow("安装虚拟屏APP", onClick = openRelease, trailing = release.trailing)
+            }
             SettingsSwitchRow("启用虚拟屏", enabled, editable) {
                 toggle(it)
                 focus.clearFocus()

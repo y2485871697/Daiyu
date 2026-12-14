@@ -25,6 +25,10 @@ internal class ScrollTextTiming {
     private val leafOffsets = IntArray(starts.size)
     private var next = 0
     private var size = 0
+    private var inlineWidthCompositions = 0
+
+    @Synchronized fun inlineWidthComposition() { inlineWidthCompositions++ }
+    @Synchronized fun inlineWidthCompositionCount(): Int = inlineWidthCompositions
 
     @Synchronized fun add(part: Part, start: Long, end: Long, path: MeasurePath? = null, cpuNs: Long = -1,
         inputChange: InputChange? = null, textLength: Int = -1, maxWidthPx: Int = -1, leafOffset: Int = -1) {

@@ -277,7 +277,12 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('body.subSequence(0, boundaries.next(end))', inline)
         self.assertIn('nextLineText = nextLineText', inline)
         self.assertNotIn('nextLineText = body.takeIf', inline)
-        self.assertIn('if (limit <= 0) { Box(modifier); return }', inline)
+        self.assertIn('derivedStateOf { visibility.value > 0 }', inline)
+        self.assertIn('if (!shown) { Box(modifier); return }', inline)
+        width_scope, prefix = inline.split('private fun MarkdownInlinePrefix(', 1)
+        self.assertNotIn('val limit = visibility?.value', width_scope)
+        self.assertIn('MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)', width_scope)
+        self.assertIn('val limit = visibility?.value ?: visibleCharacters', prefix)
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]
         self.assertIn("val latestCandidateText by rememberUpdatedState(text)", clearance)
         native_input = clearance.split('val displayedText by remember(', 1)[1].split('val candidateText =', 1)[0]

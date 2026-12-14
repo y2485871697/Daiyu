@@ -575,8 +575,9 @@ private fun MarkdownInlineText(
     visibility: State<Int>? = null,
     paintOffset: Int = 0,
 ) {
-    val limit = visibility?.value ?: visibleCharacters
-    if (limit <= 0) { Box(modifier); return }
+    val shown = if (visibility == null) visibleCharacters > 0 else
+        remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
+    if (!shown) { Box(modifier); return }
     val linkColor = conversationColors().accent
     val body = remember(content, linkColor, openLink) {
         val plain = content.singleOrNull() as? MarkdownInline.Text
@@ -588,7 +589,8 @@ private fun MarkdownInlineText(
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
     if (ink != null) {
-        androidx.compose.foundation.layout.BoxWithConstraints(modifier, propagateMinConstraints = true) {
+        BoxWithConstraints(modifier, propagateMinConstraints = true) {
+            ScrollTextTiming.active?.inlineWidthComposition()
             val width = constraints.maxWidth
             val measurer = rememberTextMeasurer(cacheSize = 1)
             val direction = LocalLayoutDirection.current
@@ -601,13 +603,17 @@ private fun MarkdownInlineText(
                     }
                 }
             }
-            MarkdownInlinePrefix(planned, limit, paintOffset, Modifier, style)
+            // Changing the admitted prefix must invalidate only the native text leaf,
+            // not the scope that owns its width and wrap plan.
+            MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
         }
-    } else MarkdownInlinePrefix(body, limit, paintOffset, modifier, style)
+    } else MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, modifier, style)
 }
 
 @Composable
-private fun MarkdownInlinePrefix(body: AnnotatedString, limit: Int, paintOffset: Int, modifier: Modifier, style: TextStyle) {
+private fun MarkdownInlinePrefix(body: AnnotatedString, visibility: State<Int>?, visibleCharacters: Int,
+    paintOffset: Int, modifier: Modifier, style: TextStyle) {
+    val limit = visibility?.value ?: visibleCharacters
     val end = if (limit >= body.length) body.length else {
         val boundaries = remember(body.text) { MarkdownTextBoundaries(body.text) }
         boundaries.end(limit)

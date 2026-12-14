@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
@@ -53,6 +54,41 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                 ink.acknowledgeDraw(12, 1, active.read(4, 1))
                 assertEquals(13, ink.layoutEnd(24, stopped = true))
             } finally { reads.stop(); reads.clear() }
+        }
+    }
+
+    fun testGlyphProgressDoesNotReenterInlineWidthComposition() {
+        val source = "Width stays constant while the native prefix grows. This is synthetic text."
+        val blocks = MarkdownParser.parse(source)
+        val ink = MarkdownInk(1)
+        val width = mutableStateOf(260.dp)
+        val timing = ScrollTextTiming()
+        val previous = ScrollTextTiming.active
+        try {
+            mainThread {
+                ScrollTextTiming.active = timing
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalMarkdownInk provides ink) {
+                            Box(Modifier.width(width.value)) { ParsedMessageMarkdown(source, blocks) }
+                        }
+                    }
+                }
+            }
+            ui.onNodeWithText(source.take(1)).assertExists()
+            val mounted = timing.inlineWidthCompositionCount()
+            assertTrue("The width scope must have mounted", mounted > 0)
+            for (end in 2..12) {
+                mainThread { ink.restorePrefix(end) }
+                ui.onNodeWithText(source.take(end)).assertExists()
+            }
+            assertEquals("Progress must recompose the native text, not the width scope", mounted,
+                timing.inlineWidthCompositionCount())
+            mainThread { width.value = 180.dp }
+            ui.onNodeWithText(source.take(12)).assertExists()
+            assertTrue("A real constraint change must still reenter the width scope", timing.inlineWidthCompositionCount() > mounted)
+        } finally {
+            mainThread { ScrollTextTiming.active = previous }
         }
     }
 
@@ -111,6 +147,7 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                         "measure_first_changed_same=${capture.measureCounts?.joinToString(",")} " +
                         "changed_leaf_offsets=${capture.changedMeasureOffsets?.toSortedMap()?.entries?.take(12)} " +
                         "changed_leaf_count=${capture.changedMeasureOffsets?.size} " +
+                        "inline_width_compositions=${timing.inlineWidthCompositionCount()} " +
                         "maxMeasure=${capture.longestMeasure} captureStillActive=${ScrollTextTiming.active === timing}")
                 }
             }

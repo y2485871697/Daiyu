@@ -2,6 +2,8 @@ package app.daiyu.android.backup
 
 import android.content.ContextWrapper
 import android.system.Os
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.test.InstrumentationTestCase
 import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.*
@@ -85,7 +87,17 @@ class BackupDeliveryFilesTest : InstrumentationTestCase() {
         Os.symlink(secret.path, File(f.workspace, "link.txt").path)
         val hard = File(outside, "hard").apply { writeText("hard.txt") }
         check(File(f.workspace, "hard.txt").delete())
-        Os.link(hard.path, File(f.workspace, "hard.txt").path)
+        val alias = File(f.workspace, "hard.txt")
+        try {
+            Os.link(hard.path, alias.path)
+            assertTrue(Os.stat(alias.path).st_nlink > 1L)
+        } catch (denied: ErrnoException) {
+            // Some Android app domains prohibit link(2). Leave this receipt missing;
+            // keep exercising both symlinks, changed content and the verified original.
+            if (denied.errno != OsConstants.EACCES && denied.errno != OsConstants.EPERM) throw denied
+            assertFalse(alias.exists())
+            android.util.Log.i("DeliveryBackupTest", "hardlink fixture denied errno=${denied.errno}")
+        }
         check(File(f.workspace, "sub").deleteRecursively())
         Os.symlink(outside.path, File(f.workspace, "sub").path)
         val included = mutableMapOf<String, ByteArray>()

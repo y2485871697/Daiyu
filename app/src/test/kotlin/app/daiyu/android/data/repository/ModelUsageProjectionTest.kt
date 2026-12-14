@@ -32,6 +32,10 @@ class ModelUsageProjectionTest {
         fun metrics(vararg models: ModelUsageModelUi) = stats.modelTokens(ModelUsageSnapshot(
             listOf(ModelUsageProviderUi("p", "Provider", models.toList()))))
         val both = source.filtered(100, 200)!!
+        assertFalse(both.freshInputAvailable)
+        assertNull(metrics(both).freshInput)
+        assertEquals(293L, both.dailyAverageTokens)
+        assertEquals(0L, both.conversationAverageTokens)
         assertEquals(40L, both.reportedCachedTokens)
         assertEquals(10L, both.reportedCreationTokens)
         assertFalse(both.cachedComplete)
@@ -72,8 +76,30 @@ class ModelUsageProjectionTest {
     @Test fun cachesAreSubsetsAndNeverCountedAgainInTotal() {
         val model = ModelUsageModelUi("m", "Model", 100, 20, 2, 4, cachedTokens = 40, cacheCreationTokens = 10)
         assertEquals(120L, model.totalTokens); assertEquals(50L, model.freshInputTokens)
-        assertEquals(12L, model.dailyAverageTokens); assertEquals(25L, model.conversationAverageTokens)
+        assertEquals(30L, model.dailyAverageTokens); assertEquals(60L, model.conversationAverageTokens)
     }
+    @Test fun missingCacheCreationDoesNotHideFreshInputOrTotalAverages() {
+        val events = (1..29).map { n ->
+            ModelUsageEvent(n.toLong(), 5_000_000, 20_000, 4_100_000,
+                conversationId = "c$n", creationReported = false)
+        } + ModelUsageEvent(30, 22_844_900, 25_100, 21_450_000, conversationId = "c1", creationReported = false)
+        val filtered = ModelUsageModelUi("m", "Model", 0, 0, 0, 0, events).filtered(1, 30)!!
+        assertFalse(filtered.creationComplete)
+        assertTrue(filtered.freshInputAvailable)
+        assertEquals(27_494_900L, filtered.freshInputTokens)
+        assertEquals(168_450_000L, filtered.dailyAverageTokens)
+        assertEquals(5_808_620L, filtered.conversationAverageTokens)
+        val metrics = UsageStatsSnapshot(tokenAccountingAvailable = true).modelTokens(ModelUsageSnapshot(
+            listOf(ModelUsageProviderUi("p", "Provider", listOf(filtered)))))
+        assertNull(metrics.creation)
+        assertEquals(filtered.freshInputTokens, metrics.freshInput)
+        val withWrites = metrics.copy(reportedCreation = 100)
+        assertEquals(27_494_800L, withWrites.freshInput)
+        assertNull(metrics.copy(reportedCreation = null).freshInput)
+        assertEquals(0L, filtered.copy(outputComplete = false).dailyAverageTokens)
+        assertEquals(0L, filtered.copy(inputTokens = Long.MAX_VALUE).conversationAverageTokens)
+    }
+
     @Test fun dateFilterIncludesEveryRequestBeyondTheOldEventWindow() {
         val events = (0..4000).map { ModelUsageEvent(it.toLong(), 1, 0, requestId = "request:$it") }
         val model = ModelUsageModelUi("m", "Model", 4001, 0, 0, 1, events)

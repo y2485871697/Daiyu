@@ -228,13 +228,33 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         ui.onNode(hasText("Incomplete model") and hasClickAction()).performClick()
         awaitVisualIdle()
         for (label in listOf(R.string.stats_model_daily_avg, R.string.stats_model_conversation_avg)) {
-            val metric = hasText("0") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(label)}"))
+            val metric = hasText("303") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(label)}"))
             usagePage().scrollToDescendant(metric)
             ui.onNode(metric, useUnmergedTree = true).assertIsDisplayed()
         }
         assertModelValues(!totals)
         ui.onAllNodesWithText("—").assertCountEquals(0)
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testCacheReadsWithoutWritesDisplayFreshInputAndTotalAverages() {
+        val model = ModelUsageModelUi("m", "Read only cache", 250, 70, 2, 1,
+            cachedTokens = 60, creationComplete = false)
+        val usage = ModelUsageSnapshot(listOf(ModelUsageProviderUi("p", "Provider", listOf(model))))
+        val stats = empty().copy(tokenAccountingAvailable = true, modelUsage = usage)
+        show { stats.copy(lifetimeAccountingTokens = stats.modelTokens(usage)) }
+        assertMetric(R.string.stats_page_fresh_input_tokens, "190")
+        selectTab(R.string.stats_tab_models)
+        usagePage().scrollToDescendant(hasText("Read only cache"))
+        ui.onNode(hasText("Read only cache") and hasClickAction()).performClick()
+        awaitVisualIdle()
+        val expanded = !hasAnyAncestor(hasTestTag("usage-model-total"))
+        for ((label, value) in listOf(R.string.stats_page_fresh_input_tokens to "190",
+            R.string.stats_model_daily_avg to "320", R.string.stats_model_conversation_avg to "160")) {
+            val row = hasTestTag("usage-model-metric:${activity.getString(label)}") and expanded
+            usagePage().scrollToDescendant(row)
+            ui.onNode(hasText(value) and hasAnyAncestor(row), useUnmergedTree = true).assertIsDisplayed()
+        }
     }
 
     fun testZeroInputModelCacheRateDisplaysZero() {

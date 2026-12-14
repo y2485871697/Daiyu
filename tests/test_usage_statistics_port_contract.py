@@ -108,15 +108,15 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertNotIn('formatUsageTokens', source)
         self.assertNotIn('"—"', source)
         self.assertIn('value?.let(::formatTokenCount) ?: "—"', read('data/repository/RecordedUsageProjection.kt'))
-        for value in ('model.totalTokens', 'model.freshInputTokens', 'model.outputTokens',
-                      'model.dailyAverageTokens', 'model.conversationAverageTokens'):
-            self.assertIn('formatStatsTokens(' + value + '.takeIf {', source)
+        self.assertIn('formatStatsTokens(model.totalTokens.takeIf { model.totalAvailable })', source)
+        self.assertIn('formatStatsTokens(model.freshInputTokens.takeIf { model.freshInputAvailable })', source)
+        self.assertIn('formatStatsTokens(model.outputTokens.takeIf { model.outputComplete })', source)
+        for value in ('model.dailyAverageTokens', 'model.conversationAverageTokens', 'tokens.freshInput'):
+            self.assertIn(f'formatStatsTokens({value})', source)
+        self.assertIn('scoped(currentTokens?.freshInput, tokens.freshInput)', source)
         for value in ('model.reportedCachedTokens', 'model.reportedCreationTokens',
                       'tokens.reportedCached', 'tokens.reportedCreation'):
             self.assertIn(f'formatStatsTokens({value})', source)
-        self.assertIn('val input = tokens.input ?: return null', source)
-        self.assertIn('val cached = tokens.cached ?: return null', source)
-        self.assertIn('val creation = tokens.creation ?: return null', source)
 
     def test_statistics_unavailable_counts_display_zero(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')

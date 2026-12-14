@@ -615,11 +615,11 @@ private fun ModelUsageRow(
             ) {
                 ModelMetricRow(
                     label = stringResource(R.string.stats_page_token_total),
-                    value = formatStatsTokens(model.totalTokens.takeIf { model.inputComplete && model.outputComplete }),
+                    value = formatStatsTokens(model.totalTokens.takeIf { model.totalAvailable }),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_page_fresh_input_tokens),
-                    value = formatStatsTokens(model.freshInputTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
+                    value = formatStatsTokens(model.freshInputTokens.takeIf { model.freshInputAvailable }),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_page_output_tokens),
@@ -639,11 +639,11 @@ private fun ModelUsageRow(
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_daily_avg),
-                    value = formatStatsTokens(model.dailyAverageTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
+                    value = formatStatsTokens(model.dailyAverageTokens),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_conversation_avg),
-                    value = formatStatsTokens(model.conversationAverageTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
+                    value = formatStatsTokens(model.conversationAverageTokens),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_conversations),
@@ -807,7 +807,7 @@ private fun HeatmapCell(
 private fun UsageTokenRows(tokens: UsageTokenMetrics) {
     ModelMetricRow(stringResource(R.string.stats_page_token_total), formatStatsTokens(tokens.total))
     ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
-    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatStatsTokens(freshInput(tokens)))
+    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatStatsTokens(tokens.freshInput))
     ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatStatsTokens(tokens.output))
     ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.reportedCached))
     ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.reportedCreation))
@@ -854,7 +854,7 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
                 stringResource(R.string.stats_page_output_tokens), scoped(currentTokens?.output, tokens.output))
         }
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Keyboard,
-            stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.let(::freshInput), freshInput(tokens)))
+            stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.freshInput, tokens.freshInput))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Bolt,
             stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.reportedCached, tokens.reportedCached))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,
@@ -869,13 +869,6 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
 }
 
 private fun formatStatsTokens(value: Long?): String = formatTokenCount(value ?: 0L)
-
-private fun freshInput(tokens: UsageTokenMetrics): Long? {
-    val input = tokens.input ?: return null
-    val cached = tokens.cached ?: return null
-    val creation = tokens.creation ?: return null
-    return (input - cached).coerceAtLeast(0L).let { (it - creation).coerceAtLeast(0L) }
-}
 
 private fun formatCurrentLifetime(current: String, lifetime: String): String =
     if (current == lifetime) current else "$current / $lifetime"

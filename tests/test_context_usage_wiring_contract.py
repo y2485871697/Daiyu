@@ -23,7 +23,8 @@ class ContextUsageWiringContractTest(unittest.TestCase):
         self.assertLess(commit.index('拒绝过期或异主检查点'), commit.index('CloudContextUsageStore.record'))
         self.assertLess(commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'), commit.index('CloudContextUsageStore.record'))
         self.assertIn('if (contextChanged) contextUsageRevision++', commit)
-        self.assertIn('it.first.id == m.id && it.first.runId == m.runId', commit)
+        self.assertIn('it.first.id == m.id && it.first.runId == m.runId && it.first.conversationId == m.conversationId',
+                      ' '.join(commit.split()))
 
     def test_only_latest_admitted_main_request_can_advance_actual(self):
         source = text('storage/CloudContextUsageStore.kt')

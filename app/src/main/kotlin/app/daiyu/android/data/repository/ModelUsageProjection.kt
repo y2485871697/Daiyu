@@ -73,16 +73,23 @@ internal data class ModelUsageModelUi(
     val reportedCreationTokens: Long? get() =
         cacheCreationTokens.takeIf { creationComplete || events.tokenSumAvailable { it.cacheCreationTokens } }
 
+    // Responses includes cache reads in input, but has no separate write counter.
+    // Subtract any reported writes without requiring every provider to send that field.
+    val freshInputAvailable: Boolean
+        get() = inputComplete && cachedComplete && reportedCreationTokens != null
+    val totalAvailable: Boolean
+        get() = inputComplete && outputComplete && inputTokens <= Long.MAX_VALUE - outputTokens
+
     /** Uncached prefix: full prompt minus reads and writes. */
     val freshInputTokens: Long
-        get() = ((inputTokens - cachedTokens).coerceAtLeast(0L) - cacheCreationTokens).coerceAtLeast(0L)
+        get() = uncachedInput(inputTokens, cachedTokens, cacheCreationTokens)
     /** Fresh input, output, cache reads and cache writes. */
     val totalTokens: Long
         get() = listOf(inputTokens, outputTokens).safeTokenSum { it }
     val dailyAverageTokens: Long
-        get() = if (activeDays <= 0) 0L else freshInputTokens / activeDays
+        get() = if (activeDays <= 0 || !totalAvailable) 0L else totalTokens / activeDays
     val conversationAverageTokens: Long
-        get() = if (conversationCount <= 0) 0L else freshInputTokens / conversationCount
+        get() = if (conversationCount <= 0 || !totalAvailable) 0L else totalTokens / conversationCount
 
     fun filtered(startMillis: Long?, endMillis: Long?): ModelUsageModelUi? {
         if (startMillis == null && endMillis == null) return this
@@ -107,6 +114,9 @@ internal data class ModelUsageModelUi(
         )
     }
 }
+
+internal fun uncachedInput(input: Long, cached: Long, creation: Long): Long =
+    ((input - cached).coerceAtLeast(0L) - creation).coerceAtLeast(0L)
 
 private fun eventDay(atMillis: Long): LocalDate =
     Instant.ofEpochMilli(atMillis).atZone(ZoneId.systemDefault()).toLocalDate()

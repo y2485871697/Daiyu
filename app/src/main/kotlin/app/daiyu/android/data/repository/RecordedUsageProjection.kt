@@ -21,6 +21,7 @@ internal data class RecordedUsageProjection(val attributed: AttributedUsageStats
     val tokens: UsageTokenMetrics get() = UsageTokenMetrics(
         input = combined.input.reportedTokens, output = combined.output.reportedTokens,
         cached = combined.cached.reportedTokens, creation = combined.creation.reportedTokens,
+        reportedCreation = combined.creation.reportedTokens ?: 0L.takeIf { combined.requestSnapshotCount > 0L },
         total = if (combined.input.unknownRequestCount == 0L && combined.output.unknownRequestCount == 0L)
             sumKnownTokens(combined.input.reportedTokens, combined.output.reportedTokens) else null,
     )
@@ -61,6 +62,11 @@ internal data class UsageTokenMetrics(
     // Cache rows can show the reported sum without treating it as a complete metric for ratios.
     val reportedCached: Long? = cached, val reportedCreation: Long? = creation,
 ) {
+    val freshInput: Long?
+        get() {
+            return uncachedInput(input ?: return null, cached ?: return null, reportedCreation ?: return null)
+        }
+
     operator fun plus(other: UsageTokenMetrics) = UsageTokenMetrics(
         sumKnownTokens(input, other.input), sumKnownTokens(output, other.output),
         sumKnownTokens(cached, other.cached), sumKnownTokens(creation, other.creation),

@@ -1,11 +1,15 @@
 package app.daiyu.android
 
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.delivery.DeliveryHtmlDocument
 import app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -13,12 +17,28 @@ import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.browser.DeliveryHtmlBrowser
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
 
 /** Replays the reported file in the production delivery sheet, not in a standalone browser. */
 class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
     fun testReportedNavPreviewPaintsMoreThanAFlatBackground() {
         val name = "Daiyu-Nav-Line-Preview.html"
         val markup = instrumentation.context.assets.open("delivery/$name").bufferedReader().use { it.readText() }
+        assertDocumentPaints(name, markup, selector = "#phone h1", text = "末班车经过的海")
+    }
+
+    fun testMinimalOfflineHtmlPaintsInTheSameSheet() {
+        assertDocumentPaints(
+            name = "paint-control.html",
+            markup = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>body{background:white}h1{color:white;background:#222;padding:24px}</style>
+                <h1>Offline control</h1>""".trimIndent(),
+            selector = "h1",
+            text = "Offline control",
+        )
+    }
+
+    private fun assertDocumentPaints(name: String, markup: String, selector: String, text: String) {
         val phases = ConcurrentLinkedQueue<JSONObject>()
         val observer = ChatGeometryTrace.observe { row ->
             if (row.optString("event") == "delivery_html_preview") phases.add(row)
@@ -41,7 +61,9 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
             assertTrue("WebView did not reach a drawable state: $phases",
                 phases.any { it.optString("phase") == "visual_state_ready" })
             val webView = node("delivery-html-webview").assertIsDisplayed()
-            val pixels = webView.captureToImage().toPixelMap()
+            val dom = readFixtureGeometry(webView, selector, text)
+            Log.i("DaiyuDeliveryHtmlTest", "fixture=$name dom=$dom")
+            val pixels = captureScreenNode(webView).toPixelMap()
             var light = 0
             var ink = 0
             // The fixture has a light surface and dark text. Exclude the edges, which may clip at the sheet.
@@ -52,11 +74,56 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
                     if (maxOf(pixel.red, pixel.green, pixel.blue) < 0.55f) ink++
                 }
             }
-            Log.i("DaiyuDeliveryHtmlTest", "viewport=${pixels.width}x${pixels.height} light=$light ink=$ink")
-            assertTrue("Sheet opened but fixture content did not paint: light=$light ink=$ink", light > 100 && ink > 20)
+            Log.i("DaiyuDeliveryHtmlTest", "fixture=$name viewport=${pixels.width}x${pixels.height} light=$light ink=$ink")
+            assertTrue("Expected fixture content was not parsed: $dom", dom.optBoolean("expectedText"))
+            assertTrue("Expected heading has no layout: $dom",
+                dom.optDouble("headingWidth", 0.0) > 0 && dom.optDouble("headingHeight", 0.0) > 0)
+            assertTrue("Sheet opened but fixture content did not paint: light=$light ink=$ink DOM=$dom",
+                light > 100 && ink > 20)
         } finally {
-            Log.i("DaiyuDeliveryHtmlTest", "webview=$webViewVersion phases=$phases")
+            Log.i("DaiyuDeliveryHtmlTest", "fixture=$name webview=$webViewVersion phases=$phases")
             observer.close()
         }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun readFixtureGeometry(target: SemanticsNodeInteraction, selector: String, text: String): JSONObject {
+        val root = (target.fetchSemanticsNode().root as ViewRootForTest).view
+        val result = AtomicReference<String>()
+        // This only inspects the two bundled fixtures, never user HTML.
+        val script = """
+            (function() {
+                var heading = document.querySelector(${JSONObject.quote(selector)});
+                var rect = heading && heading.getBoundingClientRect();
+                var style = heading && getComputedStyle(heading);
+                var phone = document.getElementById('phone');
+                return {
+                    ready: document.readyState,
+                    expectedText: !!heading && heading.textContent.trim() === ${JSONObject.quote(text)},
+                    headingX: rect && rect.x, headingY: rect && rect.y,
+                    headingWidth: rect && rect.width, headingHeight: rect && rect.height,
+                    headingDisplay: style && style.display, headingVisibility: style && style.visibility,
+                    headingColor: style && style.color,
+                    viewportWidth: innerWidth, viewportHeight: innerHeight,
+                    phoneHeight: phone && phone.clientHeight,
+                    styles: document.styleSheets.length,
+                    scriptedRows: document.querySelectorAll('.by').length
+                };
+            })()
+        """.trimIndent()
+        mainThread {
+            val webView = checkNotNull(findWebView(root)) { "No native WebView under the delivery sheet" }
+            webView.evaluateJavascript(script) { result.set(it ?: "null") }
+        }
+        ui.waitUntil(5_000) { result.get() != null }
+        return JSONObject(checkNotNull(result.get()))
+    }
+
+    private fun findWebView(view: View): WebView? {
+        if (view is WebView) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            findWebView(view.getChildAt(i))?.let { return it }
+        }
+        return null
     }
 }

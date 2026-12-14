@@ -134,6 +134,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(count) }
     }
     private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
+    val diagnosticDrawCursor: Double get() = lastDrawnProgress
     private var lastReceiptStart = -1
     private var lastReceiptLength = -1
 

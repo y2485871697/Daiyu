@@ -958,6 +958,38 @@ internal fun ChatMessageList(
                 "paused" to replyPlayback?.paused, "finished" to replyPlayback?.control?.finished,
                 "bounded" to nestedTail.bounded)
     }
+    // Native recovery frames end quickly on high-refresh displays. Sample even if no new draw
+    // arrives, and capture the last state before a touch can change cursor ownership.
+    val terminalProbe by rememberUpdatedState<(String) -> Unit> { phase ->
+        if (ChatGeometryTrace.active && pageActive && scrollResumed && presentationActive && !currentRetainingRows &&
+            tailAssistant?.status == RunStatus.COMPLETED && replyPlayback != null &&
+            replyPlayback.control.needsComposerControls(tailAssistant)) {
+            val control = replyPlayback.control
+            val layout = listState.layoutInfo
+            val item = layout.visibleItemsInfo.firstOrNull { it.key == tailAssistant.listKey }
+            val bottom = layout.viewportEndOffset - currentOcclusionPx
+            ChatGeometryTrace.sample("reply_terminal_viewport", "reply" to control.diagnosticId,
+                "row" to ChatGeometryTrace.replayOwnerId(tailAssistant.listKey), "phase" to phase,
+                "gesture" to touchEpoch, "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
+                "follow" to followBottom, "detached" to detachedBody.value, "paused" to replyPlayback.paused,
+                "projected" to projectionReady(tailAssistant), "settled" to revealSettled(tailAssistant),
+                "typing_pending" to nestedTail.textClearance.typingPending, "clearance_held" to nestedTail.textClearance.held,
+                "item_height_px" to item?.size, "below_edge_px" to item?.let { it.offset + it.size - bottom },
+                "inner_remaining_px" to (nestedTail.maxOffset - nestedTail.scrollOffset))
+            control.traceTerminalBody(phase, touchEpoch)
+        }
+    }
+    if (tailAssistant?.status == RunStatus.COMPLETED && replyPlayback != null &&
+        pageActive && scrollResumed && presentationActive && !retainingRows) {
+        LaunchedEffect(replyPlayback.control, tailAssistant.listKey, resumeFollowEpoch) {
+            if (!ChatGeometryTrace.active || !replyPlayback.control.needsComposerControls(tailAssistant)) return@LaunchedEffect
+            for (interval in listOf(200L, 600L, 1200L, 2000L)) {
+                kotlinx.coroutines.delay(interval)
+                if (!ChatGeometryTrace.active || !replyPlayback.control.needsComposerControls(tailAssistant)) break
+                terminalProbe("timer")
+            }
+        }
+    }
     // The retained foreground row can still recompose while the Activity is paused.
     // Give the same tail cursor to exactly one owner in either detached mode.
     fun detachedReplyOwnsCursor() = detachedBody.value || !scrollResumed && pageInputOwned && !currentRetainingRows
@@ -2766,6 +2798,7 @@ internal fun ChatMessageList(
                         ?.let { it.offset + it.size <= safeBottomAtDown + 1 } == true
                 var released = false
                 // A downward disclosure stays detached; an upward one may restore this press's follow intent.
+                terminalProbe("before_press")
                 disclosureViewport.pointerDown(followBottom)
                 if (ChatGeometryTrace.active) ChatGeometryTrace.record("chat_tail_follow_press",
                     "row" to ChatGeometryTrace.replayOwnerId(currentTurns.lastOrNull()?.listKey),

@@ -124,6 +124,29 @@ internal class ReplyPresentationControl(
         return inks.size to inks.sumOf { it.position.toLong() }
     }
 
+    // Inspect the first unfinished answer part without creating a lane, admitting text or acknowledging draw.
+    fun traceTerminalBody(phase: String, gesture: Long) {
+        if (!ChatGeometryTrace.active) return
+        val bodies = lanes.filterKeys { (it.slot as? String)?.startsWith("body:") == true }.values
+        fun firstPending(body: ReplyTypingLane) = body.motion.target?.parts?.indexOfFirst { part ->
+            part.length > 0 && (body.inks[part.source.id]?.position ?: 0.0) < part.length
+        } ?: -1
+        val lane = bodies.firstOrNull { firstPending(it) >= 0 } ?: bodies.lastOrNull()
+        val target = lane?.motion?.target
+        val index = lane?.let { firstPending(it) }?.takeIf { it >= 0 } ?: target?.parts?.lastIndex
+        val part = index?.let { target?.parts?.getOrNull(it) }
+        val ink = part?.let { lane?.inks?.get(it.source.id) }
+        val admitted = if (target != null && part != null && lane != null)
+            target.limit(part.source.id, lane.motion.visible(target)) else null
+        ChatGeometryTrace.sample("reply_terminal_body", "reply" to diagnosticId, "phase" to phase,
+            "gesture" to gesture, "body_lanes" to bodies.size, "lane_instance" to lane?.diagnosticId,
+            "part_index" to index, "part_chars" to part?.length,
+            "admitted_chars" to admitted, "cursor_chars" to ink?.position, "layout_chars" to ink?.layoutPosition,
+            "last_drawn_chars" to ink?.diagnosticDrawCursor, "ink_detached" to ink?.detached,
+            "can_step" to if (ink != null && part != null && admitted != null) ink.canStep(part.displayed, admitted) else null,
+            "pending_lanes" to pendingLanes.size)
+    }
+
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
     fun skipLane(slot: Any, reason: ReplyLaneSkip) {

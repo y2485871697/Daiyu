@@ -387,7 +387,10 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                 val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
                                 try { writeRow(bytes, "frames", maxFileBytes) }
                                 catch (_: Exception) { writeFailures.incrementAndGet() }
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") in workflowMotionEvents)
+                                // Keep terminal ownership changes with the sparse motion evidence. Streaming
+                                // acquire/release pairs can occur on every chunk and would evict the incident.
+                                if (row.optString("kind") == "chat_geometry" && (row.optString("event") in workflowMotionEvents ||
+                                    row.optString("event") == "background_reply_handoff" && !row.optBoolean("running")))
                                     writeRow(bytes, "workflow-motion", motionFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_text_selection_press")
                                     writeRow(bytes, "chat-text-selection", selectionFileBytes)
@@ -523,6 +526,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             "chat_tail_follow_press", "reply_body_blocked", "chat_tail_scroll_transfer",
             "chat_tail_edge_handoff", "chat_tail_inner_edge")
         val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
-            "follow", "list_anchor_correction", "workflow_terminal_tail", "reply_ink_wait", "reply_body_blocked")
+            "follow", "list_anchor_correction", "workflow_terminal_tail", "reply_ink_wait", "reply_body_blocked",
+            "background_reply_lifecycle", "reply_terminal_viewport", "reply_terminal_body", "reply_detached_state")
     }
 }

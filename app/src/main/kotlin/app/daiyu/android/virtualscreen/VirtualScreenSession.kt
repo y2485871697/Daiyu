@@ -11,6 +11,7 @@ import app.daiyu.android.domain.tools.ToolExecutionContext
 import app.daiyu.android.gui.*
 import app.daiyu.android.integration.tools.RunCatalogCloseResult
 import app.daiyu.android.mcp.McpSettingsStore
+import app.daiyu.android.media.NativeScreenImage
 import app.daiyu.android.media.ScreenToolImageStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -295,15 +296,19 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         require(width in 1..4096 && height in 1..4096)
         val id = UUID.randomUUID().toString()
         val remote = data.getString("observation_id")
-        if (screenshot) {
-            val png = image(checkNotNull(result.jpeg), data, width, height)
+        fun visual(reply: ScreenReply, failure: String? = null): String {
+            val source = reply.data
+            val captureRemote = source.getString("observation_id").also { require(it.isNotBlank()) }
+            val png = image(checkNotNull(reply.jpeg), source, width, height)
+            admit()
             val receipt = GuiScreenToolFactory.screenshotReceipt(GuiScreenshot(id, width, height, png,
-                observationBound = false, visualPackage = pkg ?: "virtual-display"), null, context, images)
+                observationBound = false, visualPackage = pkg ?: "virtual-display"), failure, context, images)
             RuntimeDiagnostics.screenTrace(Code.SCREEN_CAPTURE_READY, trace, (System.nanoTime() - started) / 1_000_000,
                 size = png.size.toLong())
-            frame = Frame(id, remote, pkg, emptyList(), width, height, true)
+            frame = Frame(id, captureRemote, pkg, emptyList(), width, height, true)
             return afterRead(receipt)
         }
+        if (screenshot) return visual(result)
         val nodes = data.getJSONArray("nodes")
         val ids = mutableListOf<String>(); val output = JSONArray()
         var budget = 48000
@@ -321,6 +326,19 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             nodes.length(), ids.size, max, data.optInt("time_budget_ms", -1).coerceIn(-1, 60_000), limits)
         RuntimeDiagnostics.screenTrace(if (truncated) Code.SCREEN_TREE_TRUNCATED else Code.SCREEN_TREE,
             trace, (System.nanoTime() - started) / 1_000_000, count = ids.size, tree = stats)
+        if (TreeLimit.CYCLE_DETECTED in limits) {
+            // Exactly one read, never a write or another call to observe(). The picture-only
+            // MCP response has no package witness; "both" binds the picture to a fresh tree.
+            if (pkg == null || !GuiUserActionRequest.validTargetPackage(pkg)) throw Denied("VIRTUAL_SCREEN_TARGET_MISMATCH")
+            val capture = request("observe", "节点循环，读取一次同应用虚拟屏截图",
+                JSONObject().put("mode", "both").put("max_image_width", 1280))
+            val fresh = capture.data
+            if (fresh.opt("session_id") != display || fresh.opt("generation") != data.opt("generation") ||
+                fresh.opt("rotation") != data.opt("rotation") || fresh.optInt("width") != width || fresh.optInt("height") != height ||
+                fresh.opt("observation_id") == remote || fresh.has("nodes_error")) throw Denied("VIRTUAL_SCREEN_CHANGED")
+            if (fresh.opt("package") != pkg) throw Denied("VIRTUAL_SCREEN_TARGET_MISMATCH")
+            return visual(capture, NativeScreenImage.VIRTUAL_CYCLE)
+        }
         frame = Frame(id, remote, pkg, if (truncated) emptyList() else ids, width, height, false)
         return afterRead(JSONObject().put("surface", "virtual").put("observation_id", id).put("package_name", pkg)
             .put("width", width).put("height", height).put("truncated", truncated).put("nodes", output)

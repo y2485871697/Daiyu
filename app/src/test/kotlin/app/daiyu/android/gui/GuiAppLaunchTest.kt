@@ -189,6 +189,10 @@ class GuiAppLaunchTest {
         var lost = false
         var node: String? = null
         val closed = java.util.concurrent.CountDownLatch(1)
+        val modes = mutableListOf<String>()
+        var picturePackage = target
+        var pictureSession = "own"
+        var denyPicture = false
         var truncation: String? = null
         var failAt: String? = null
         override fun connect() {
@@ -237,14 +241,21 @@ class GuiAppLaunchTest {
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
+                "tap_at" -> assertEquals("photo-upstream", args.getString("observation_id"))
                 "node_action" -> { node = args.getString("node_id"); assertEquals("upstream", args.getString("observation_id")) }
                 "launch_app" -> if (lost) throw java.io.IOException()
+            }
+            if (name == "observe") {
+                modes += args.getString("mode")
+                result.put("width", 8).put("height", 16).put("rotation", 0).put("generation", generation)
             }
             if (name == "observe") truncation?.let {
                 result.put("truncated", true).put("truncation_reasons", org.json.JSONArray().put(it))
                     .put("node_count", 80).put("time_budget_ms", 1500)
             }
             if (name == "observe" && !taken && args.getString("mode") == "both") {
+                if (denyPicture) return ScreenReply(result.put("ok",false).put("code","LEASE_REQUIRED"))
+                result.put("observation_id", "photo-upstream").put("package", picturePackage).put("session_id", pictureSession)
                 val bitmap = Bitmap.createBitmap(8, 16, Bitmap.Config.ARGB_8888)
                 val bytes = java.io.ByteArrayOutputStream()
                 try { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, bytes)) }
@@ -435,6 +446,54 @@ class GuiAppLaunchTest {
         assertTrue(f.call() is DispatchOutcome.Unknown)
         f.call("second")
         assertEquals(1,external.calls.count { it == "launch_app" }); assertEquals(0,platform.launches)
+    }
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun virtualCycleReturnsOneFreshVisualFrameThenReturnsToNodes() {
+        val external = External()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        fun observe(id: String) = JSONObject((f.callTool("screen", """{"operation":"observe"}""", id) as DispatchOutcome.Confirmed).payload)
+        val old = observe("first").getString("observation_id")
+        external.truncation = "cycle_detected"
+        val fallback = observe("cycle")
+        assertEquals(listOf("tree", "tree", "both"), external.modes)
+        assertEquals("virtual", fallback.getString("surface"))
+        assertEquals("VIRTUAL_SCREEN_CYCLE_DETECTED", fallback.getString("node_failure_code"))
+        assertFalse(fallback.getBoolean("node_tree_available")); assertTrue(fallback.getBoolean("visual_actions_available"))
+        assertFalse(fallback.has("observation_id")); assertFalse(fallback.has("nodes"))
+        assertNotNull(app.daiyu.android.media.NativeScreenImage.parse("screen", """{"operation":"observe"}""", fallback.toString()))
+        val capture = fallback.getString("capture_id")
+        val tap = """{"operation":"coordinate_tap","capture_id":"$capture","x":3,"y":6}"""
+        assertFalse("tap_at" in external.calls)
+        assertTrue(f.callTool("screen_action", tap, "tap-photo") is DispatchOutcome.Confirmed)
+        assertTrue(f.callTool("screen_action", tap, "again") is DispatchOutcome.NotExecuted)
+        assertTrue(f.callTool("screen_action", """{"operation":"tap","observation_id":"$old","node_id":0}""", "expired") is DispatchOutcome.NotExecuted)
+        external.truncation = null
+        val healthy = observe("healthy")
+        assertTrue(healthy.has("observation_id")); assertFalse(healthy.has("capture_id"))
+        assertEquals(listOf("tree", "tree", "both", "tree"), external.modes)
+        assertEquals(1, external.calls.count { it == "tap_at" }); assertEquals(0, platform.captures)
+    }
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun virtualCycleCannotReturnAnImageAcrossTargetOrSessionChanges() {
+        for (changePackage in listOf(true,false)) {
+            val external = External().apply {
+                truncation = "cycle_detected"
+                if (changePackage) picturePackage = "other.app" else pictureSession = "another"
+            }
+            val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+            assertTrue(f.call() is DispatchOutcome.Confirmed)
+            assertTrue(f.callTool("screen", """{"operation":"observe"}""", "mismatch") is DispatchOutcome.NotExecuted)
+            assertEquals(listOf("tree", "both"), external.modes)
+        }
+        assertEquals(0, platform.captures)
+    }
+    @Test fun virtualCycleDoesNotRetryOrSwitchSurfacesAfterLeaseRejection() {
+        val external = External().apply { truncation = "cycle_detected"; denyPicture = true }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        assertTrue(f.callTool("screen", """{"operation":"observe"}""", "denied") is DispatchOutcome.NotExecuted)
+        assertEquals(listOf("tree", "both"), external.modes); assertEquals(0, platform.captures)
     }
     @Test fun truncatedRemoteTreeReportsExactReasonAndStillRefusesNodeInput() {
         val external = External().apply { truncation = "time_limit" }

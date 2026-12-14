@@ -15,6 +15,7 @@ internal class NativeScreenImage private constructor(
         "screen工具图像（call_id=$callId），坐标使用原始${width}×${height}像素。"
 
     companion object {
+        const val VIRTUAL_CYCLE = "VIRTUAL_SCREEN_CYCLE_DETECTED"
         const val MAX_BYTES = 8 * 1024 * 1024
         const val MAX_RESULT_CHARS = MAX_BYTES * 4 / 3 + 4096
         private val signature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
@@ -26,7 +27,10 @@ internal class NativeScreenImage private constructor(
 
         private fun isVisualFallback(data: JSONObject): Boolean =
             data.opt("screen_read_mode") == "visual_fallback" && data.opt("node_tree_available") == false &&
-                data.opt("node_failure_code") in missingRoots && data.opt("visual_actions_available") == true &&
+                (data.opt("node_failure_code") in missingRoots ||
+                    (data.opt("node_failure_code") == VIRTUAL_CYCLE && data.opt("surface") == "virtual" &&
+                        (data.opt("package_name") as? String)?.isNotBlank() == true)) &&
+                data.opt("visual_actions_available") == true &&
                 data.opt("mime_type") == "image/png" && !data.has("nodes") && !data.has("observation_id") &&
                 (data.opt("capture_id") as? String)?.isNotBlank() == true &&
                 ((data.opt("data_base64") as? String)?.isNotEmpty() == true || data.optJSONObject("image_asset") != null)

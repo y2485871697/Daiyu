@@ -147,6 +147,15 @@ class ScreenToolImageInputTest {
             assertTrue(sent.contains("image_attached"))
         }
     }
+    @Test fun virtualCycleFallbackCarriesOneImageAcrossAllThreeProtocolsAndRejectsMixedIds() {
+        val data = JSONObject(receipt()).put("node_failure_code", "VIRTUAL_SCREEN_CYCLE_DETECTED").put("package_name", "test.app")
+        assertFalse(NativeScreenImage.isVisualFallback(data.toString()))
+        data.put("surface", "virtual")
+        protocols.forEach { protocol -> assertTrue(live(protocol, data.toString()).last().sent.toString("UTF-8").contains("image_attached")) }
+        assertFalse(NativeScreenImage.isVisualFallback(data.put("observation_id", "stale").toString()))
+        data.remove("observation_id")
+        assertFalse(NativeScreenImage.isVisualFallback(data.put("nodes", JSONArray()).toString()))
+    }
     @Test fun explicitNodeBoundScreenshotUsesTheSameNativeImagePath() {
         protocols.forEach { protocol ->
             val output = JSONObject(receipt()).apply {

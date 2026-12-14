@@ -72,6 +72,7 @@ internal object GuiScreenToolFactory {
                 put("screen_read_mode", "visual_fallback")
                 put("node_tree_available", false)
                 put("node_failure_code", nodeFailureCode)
+                if (nodeFailureCode == app.daiyu.android.media.NativeScreenImage.VIRTUAL_CYCLE) put("surface", "virtual")
             }
         }
 

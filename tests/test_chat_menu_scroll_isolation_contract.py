@@ -59,6 +59,17 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
         """), normalized_code(host))
         self.assertEqual(1, host.count('finishChatReturn('))
 
+    def test_covered_navigation_does_not_subscribe_chat_actions_to_each_pop(self):
+        activity = (APP / 'MainActivity.kt').read_text()
+        self.assertIn('chatActionRoute by retainedChatActionRoute({ retainedPageState }, { contextManagementEntryEpoch })', activity)
+        build = activity.split('internal fun buildChatActions(', 1)[1].split('return ChatScreenActions(', 1)[0]
+        self.assertIn('val actionRoute = chatActionRoute', build)
+        self.assertIn('val renderedContextEntryEpoch = actionRoute.entryEpoch', build)
+        self.assertIn('val behindCompressionDialog = actionRoute.behindCompressionDialog', build)
+        self.assertIn('renderedContextEntryEpoch != null && renderedContextEntryEpoch == contextManagementEntryEpoch', build)
+        self.assertNotIn('val renderedContextEntryEpoch = contextManagementEntryEpoch', build)
+        self.assertNotIn('val behindCompressionDialog = retainedPage', build)
+
     def test_retained_overflow_loses_ownership_on_navigation_not_lifecycle_pause(self):
         activity = (APP / 'MainActivity.kt').read_text()
         call = activity.split('DaiyuChatScreen(pageState, pageActions,', 1)[1].split('readAutomaticCompression = {', 1)[0]

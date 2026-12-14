@@ -472,6 +472,39 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "navigation-frames-0.jsonl").exists())
     }
 
+    @Test fun navigationLeadIsBoundedSeparateAndNeverCarriesRoutesOrOldEpochs() {
+        val rows = mutableListOf<JSONObject>()
+        val stacks = ScrollStackSamples()
+        val batch = PerformanceFrameBatch({ _, row -> rows.add(row) }, navigationSamples = stacks)
+        fun miss(ms: Long) = frame(ms * 1_000_000L, 22_000_000L)
+        fun motion(epoch: Long, ms: Long, phase: String): JSONObject {
+            batch.add(epoch, "settings/navigation=$phase", frame(ms * 1_000_000L))
+            batch.flush("context")
+            return rows.last()
+        }
+        repeat(8) { batch.add(1, "private-page", miss(100L + it * 10L)) }
+        batch.flush("route")
+        stacks.observe(1, JSONObject().put("kind", "main_slow_stack").put("seq", 2)
+            .put("start_ns", 170_000_000L).put("at_ns", 185_000_000L)
+            .put("symbols", org.json.JSONArray().put("private-canary.ChatComposerKt#invoke")))
+        val entry = motion(1, 200L, "forward")
+        val prior = entry.getJSONArray("navigation_lead_frames")
+        assertEquals(6, prior.length())
+        assertEquals(-80_000L, prior.getJSONArray(0).getLong(0))
+        assertEquals(-30_000L, prior.getJSONArray(5).getLong(0))
+        assertEquals(1, entry.getInt("frame_count"))
+        assertEquals(0, entry.getInt("over_budget_frames"))
+        assertTrue(entry.getJSONArray("navigation_slow_samples").toString().contains("composer"))
+        assertFalse(entry.toString().contains("private"))
+        assertFalse(motion(1, 210L, "return").has("navigation_lead_frames"))
+        batch.add(1, "chat", miss(220L))
+        assertFalse(motion(1, 350L, "drag").has("navigation_lead_frames"))
+        batch.add(1, "settings", miss(360L))
+        assertFalse(motion(2, 380L, "return").has("navigation_lead_frames"))
+        batch.add(2, "settings", miss(400L))
+        assertTrue(motion(2, 425L, "return").has("navigation_lead_frames"))
+    }
+
     @Test fun unavailableBudgetIsNotReportedAsSmooth() {
         var result: JSONObject? = null
         val batch = PerformanceFrameBatch({ _, row -> result = row })

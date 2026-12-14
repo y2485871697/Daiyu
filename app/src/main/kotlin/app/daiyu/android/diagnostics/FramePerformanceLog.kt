@@ -74,6 +74,8 @@ internal class ScrollStackSamples {
                 ".QuestionCardKt#" in s -> return "question"
                 ".DeliveryCardKt#" in s -> return "delivery"
                 ".ChatComposerKt#" in s -> return "composer"
+                ".UsageStatsScreenKt#" in s -> return "usage"
+                ".MarkdownTypingState#" in s || ".MarkdownTextBoundaries#" in s -> return "markdown_cursor"
                 ".IndexedHistoryRowKt#" in s -> return "indexed"
                 ".ChatMessageListKt#AssistantTurn" in s -> return "assistant"
                 ".ChatMessageListKt#UserTurn" in s -> return "user_row"
@@ -101,6 +103,8 @@ internal class ScrollStackSamples {
         for (i in 0 until symbols.length()) {
             val symbol = symbols.optString(i)
             stage = when {
+                ".HardwareRenderer#nCreateHardwareBitmap" in symbol -> "hardware_bitmap"
+                ".RetainedPageLifecycle#" in symbol -> "retained_lifecycle"
                 ".SQLiteRuntimeStore#releaseRunBindings" in symbol -> "binding_release"
                 ".ChatController#cleanupRun" in symbol -> "run_cleanup"
                 ".SQLiteRuntimeStore#" in symbol || ".SQLiteConnection#" in symbol -> "runtime_store"
@@ -172,7 +176,11 @@ internal data class PerformanceFrame(
 internal class PerformanceFrameBatch(
     private val emit: (Long, JSONObject) -> Unit,
     private val wallClock: () -> Long = System::currentTimeMillis,
+    private val navigationSamples: ScrollStackSamples? = null,
 ) {
+    // The route mark can be published after the costly handoff frame's intended vsync.
+    // Keep only nearby misses, separate from the motion's counts and pacing series.
+    private val lead = ArrayDeque<PerformanceFrame>(6)
     private val frames = ArrayList<PerformanceFrame>(144)
     private var page = "startup"
     private var epoch = -1L
@@ -188,6 +196,7 @@ internal class PerformanceFrameBatch(
         if (frames.isNotEmpty() && (captureEpoch != epoch || page != route ||
                 frame.refreshHz != frames.first().refreshHz || frame.vsyncNs - startedNs >= 1_000_000_000L ||
                 frames.size >= 240)) flush("boundary")
+        if (captureEpoch != previousEpoch) lead.clear()
         if (frames.isEmpty()) {
             epoch = captureEpoch; page = route; startedNs = frame.vsyncNs; startedWallMs = wallClock()
         }
@@ -205,13 +214,12 @@ internal class PerformanceFrameBatch(
         if (frames.isEmpty()) return
         val durations = frames.map { it.totalNs }.sorted()
         fun percentile(p: Double) = durations[(ceil(p * durations.size).toInt() - 1).coerceAtLeast(0)] / 1_000.0
+        fun rawFrame(f: PerformanceFrame) = JSONArray().put((f.vsyncNs - startedNs) / 1_000L).put(f.totalNs / 1_000L)
+            .put(if (f.budgetNs > 0) f.budgetNs / 1_000L else -1L).also { row ->
+                f.stagesNs.forEach { row.put(if (it >= 0) it / 1_000L else -1L) }
+            }.put(f.callbackDrops).put(if (f.firstDraw) 1 else 0)
         val raw = JSONArray()
-        frames.forEach { f ->
-            raw.put(JSONArray().put((f.vsyncNs - startedNs) / 1_000L).put(f.totalNs / 1_000L)
-                .put(if (f.budgetNs > 0) f.budgetNs / 1_000L else -1L).also { row ->
-                    f.stagesNs.forEach { row.put(if (it >= 0) it / 1_000L else -1L) }
-                }.put(f.callbackDrops).put(if (f.firstDraw) 1 else 0))
-        }
+        frames.forEach { raw.put(rawFrame(it)) }
         val paced = frames.filterNot { it.firstDraw }
         val judged = paced.filter { it.budgetNs > 0 }
         val overBudget = judged.count { it.totalNs > it.budgetNs }
@@ -236,6 +244,28 @@ internal class PerformanceFrameBatch(
                 pacing.put(JSONArray().put(index).put(f.navigationStartDelayUs).put(f.navigationVsyncGapUs))
             }
             summary.put("navigation_vsync_us_frame_start_delay_gap", pacing)
+            if (navigationSamples != null) {
+                val prior = JSONArray()
+                val hits = JSONArray()
+                fun sample(f: PerformanceFrame) {
+                    if (hits.length() >= 12) return
+                    val stack = navigationSamples.overlaps(epoch, f.vsyncNs, f.vsyncNs + f.totalNs) ?: return
+                    hits.put(JSONArray().put((f.vsyncNs - startedNs) / 1_000L).put(stack))
+                }
+                for (f in lead) if (startedNs - f.vsyncNs in 1L..120_000_000L) {
+                    prior.put(rawFrame(f))
+                    sample(f)
+                }
+                lead.clear()
+                for (f in judged) if (f.totalNs > f.budgetNs) sample(f)
+                if (prior.length() > 0) summary.put("navigation_lead_frames", prior)
+                if (hits.length() > 0) summary.put("navigation_slow_samples", hits)
+            }
+        } else if (navigationSamples != null) {
+            for (f in judged) if (f.totalNs > f.budgetNs) {
+                if (lead.size == 6) lead.removeFirst()
+                lead.addLast(f)
+            }
         }
         if (frames.any { it.scrollText != null }) {
             val costs = JSONArray()
@@ -467,6 +497,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("accessibility_activity", accessibility).put("accessibility_activity_max_retained_bytes", accessibilityFileBytes * 3)
                 .put("accessibility_activity_note", "Sampled app-side evidence on the frame monotonic clock. Dispatch intervals are not accessibility CPU time. Absence is not proof of no activity.")
                 .put("navigation_vsync_columns", JSONArray(listOf("frame_index", "actual_minus_intended_us", "since_previous_callback_vsync_us")))
+                .put("navigation_lead_note", "Up to six non-motion misses within 120ms before the first motion vsync, same columns as frames. Context only, not attributed to navigation or counted again.")
+                .put("navigation_samples_note", "[frame_offset_us, [[seq, dispatch_start_offset_ns, sample_offset_ns, stage]]]; offsets inside samples relative to that frame. Overlap, not CPU attribution.")
                 .put("navigation_vsync_note", "App Choreographer vsync timestamps, not display presentation. -1 means unavailable or incomparable.")
         }
     }

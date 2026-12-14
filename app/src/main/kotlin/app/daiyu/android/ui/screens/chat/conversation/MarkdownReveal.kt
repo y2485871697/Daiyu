@@ -141,10 +141,14 @@ private fun mappedMarkdownPosition(previous: MarkdownTypingTarget, next: List<Ma
 }
 
 internal class MarkdownTextBoundaries(private val text: String) {
-    private val characters = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(this@MarkdownTextBoundaries.text) }
+    // Restored, fully visible parts need offsets but no interior grapheme lookup.
+    private val characters by lazy(LazyThreadSafetyMode.NONE) {
+        BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(this@MarkdownTextBoundaries.text) }
+    }
 
     fun floor(limit: Int): Int {
         val end = limit.coerceIn(0, text.length)
+        if (end == 0 || end == text.length) return end
         return if (characters.isBoundary(end)) end else characters.preceding(end).coerceAtLeast(0)
     }
 

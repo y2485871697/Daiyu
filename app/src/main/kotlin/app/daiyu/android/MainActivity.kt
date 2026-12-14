@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
+import app.daiyu.android.ui.screens.chat.conversation.retainedChatActionRoute
 import app.daiyu.android.ui.screens.chat.conversation.traceDeleteDown
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
@@ -1557,6 +1558,7 @@ class MainActivity : ComponentActivity() {
     private var retainedPageState by mutableStateOf("chat")
     // Covered settings routes all have the same retained-chat ownership.
     private val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }
+    private val chatActionRoute by retainedChatActionRoute({ retainedPageState }, { contextManagementEntryEpoch })
     private var offlineSpeechReturnPage = "chat"
     private var usageReturnPage = "chat"
     private var providersReturnPage = "chat"
@@ -3821,7 +3823,10 @@ class MainActivity : ComponentActivity() {
         val renderedRevealOwner = controller.activeForKey(renderedConversation)
         val renderedRevealAdvance = hapticsHost?.revealAdvance(renderedConversation)
         val renderedEditorGeneration = editorGeneration
-        val renderedContextEntryEpoch = contextManagementEntryEpoch
+        // Do not subscribe the retained conversation to every settings push/pop. The callbacks
+        // below still check the live page and revocation epoch, not this presentation snapshot.
+        val actionRoute = chatActionRoute
+        val renderedContextEntryEpoch = actionRoute.entryEpoch
         val renderedDraftRevision = draftRevision
         val renderedInlineVisit = inlineMessageEditor?.visit
         val renderedActionVisit = messageActionVisit
@@ -3982,7 +3987,7 @@ class MainActivity : ComponentActivity() {
         fun openContextPage() {
             val conversation = selected
             if (editorMatches() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-                renderedContextEntryEpoch == contextManagementEntryEpoch && conversation != null &&
+                renderedContextEntryEpoch != null && renderedContextEntryEpoch == contextManagementEntryEpoch && conversation != null &&
                 !renderedConversation.isNullOrBlank() && conversation.id.value == renderedConversation &&
                 editorGeneration == renderedEditorGeneration) {
                 val owner = ContextManagementOwner(conversation.id, renderedContextEntryEpoch)
@@ -3998,7 +4003,7 @@ class MainActivity : ComponentActivity() {
         }
         val renderedSpeed = confirmedGptSpeed
         val renderedSpeedConversation = selected?.id?.value
-        val behindCompressionDialog = retainedPage == "context-management"
+        val behindCompressionDialog = actionRoute.behindCompressionDialog
         val replyTarget = controller.replyAdmission.displayTarget()?.takeIf { target ->
             target.conversation.value == renderedConversation && shown.any { target.matches(it.second) }
         }

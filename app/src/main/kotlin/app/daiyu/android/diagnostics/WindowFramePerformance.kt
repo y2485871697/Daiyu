@@ -140,7 +140,7 @@ internal class WindowFramePerformance private constructor(
             row.put("version_code", app.daiyu.android.BuildConfig.VERSION_CODE)
             row.put("budget_source", if (Build.VERSION.SDK_INT >= 31) "deadline_or_observed_refresh_period" else "observed_refresh_period")
             log.append(epoch, row)
-        })
+        }, navigationSamples = scrollStacks.takeIf { kind == "main" })
         @Volatile var refreshHz = refreshRate(window)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
             val epoch = log.captureEpoch()

@@ -60,6 +60,40 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun coveredSettingsPushAndPopDoNotInvalidateChatActionsOrReuseAnEntryEpoch() = runBlocking {
+        val host = Host(this)
+        val page = mutableStateOf("chat")
+        val epoch = mutableStateOf(1L)
+        val route = retainedChatActionRoute({ page.value }, { epoch.value })
+        val commits = mutableListOf<RetainedChatActionRoute>()
+        suspend fun navigate(to: String) {
+            epoch.value++
+            page.value = to
+            host.settle()
+        }
+        try {
+            host.composition.setContent {
+                val snapshot = route.value
+                SideEffect { commits.add(snapshot) }
+            }
+            host.settle()
+            navigate("settings")
+            navigate("providers")
+            navigate("settings")
+            assertEquals(listOf(RetainedChatActionRoute(1L, false), RetainedChatActionRoute(null, false)), commits)
+            navigate("chat")
+            assertEquals(RetainedChatActionRoute(5L, false), commits.last())
+            epoch.value++
+            host.settle()
+            assertEquals(RetainedChatActionRoute(6L, false), commits.last())
+            navigate("context-management")
+            assertEquals(RetainedChatActionRoute(null, true), commits.last())
+            navigate("settings")
+            assertEquals(RetainedChatActionRoute(null, false), commits.last())
+            assertEquals(6, commits.size)
+        } finally { host.close() }
+    }
+
     private class Menu(val readState: () -> ChatAutomaticCompressionState)
 
     @Test fun pendingAndReadbackRecomposeOnlyTheProductionMenuLeaf() = runBlocking {

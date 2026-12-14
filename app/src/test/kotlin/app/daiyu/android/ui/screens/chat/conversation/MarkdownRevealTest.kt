@@ -6,6 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealTest {
+    @Test fun restoredEndpointsAndSubsequentInteriorGraphemesUseTheSameOffsets() {
+        val text = "a\u0301😀b"
+        val bounds = MarkdownTextBoundaries(text)
+        assertEquals(text.length, bounds.floor(Int.MAX_VALUE))
+        assertEquals(0, bounds.floor(-1))
+        assertEquals(0, bounds.floor(1))
+        assertEquals(2, bounds.next(0))
+        assertEquals(2, bounds.floor(3))
+        assertEquals(4, bounds.end(3))
+        assertEquals(text.length, bounds.next(4))
+        assertEquals(0, MarkdownTextBoundaries("").floor(1))
+    }
+
     @Test fun nativeLeafBoundaryMustDrawBeforeTheFollowingHeadingIsAdmitted() {
         val text = "字".repeat(103)
         val ink = MarkdownInk(0)

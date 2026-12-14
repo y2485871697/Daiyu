@@ -9934,7 +9934,15 @@ class MainActivity : ComponentActivity() {
         }
         backupGuard { showOpenedBackup(openedBackupUri(open)) }
     }
-    private fun backupMenu() { checkBackupAvailable(); lastOpenedBackupUri = null; retainedPage = "backup" }
+    private fun backupMenu() {
+        if (controller.activeRunOwners().isNotEmpty()) {
+            toast("会话运行中，暂时无法备份数据")
+            return
+        }
+        checkBackupAvailable()
+        lastOpenedBackupUri = null
+        retainedPage = "backup"
+    }
     @Suppress("DEPRECATION") private fun pickConversationExports(ids: List<String>) {
         checkBackupAvailable()
         check(!controller.hasLiveChildTasks()) { "子任务运行中，暂不能导出" }

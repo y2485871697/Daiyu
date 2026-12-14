@@ -48,7 +48,22 @@ internal fun screenDiagnostic(phase: ScreenPhase, failure: Exception): ScreenDia
 }
 
 internal class ScreenReply(val data: JSONObject, val jpeg: String? = null)
+// Session-local response metadata only. Never store bodies, URLs or identifiers in this trace.
+internal class ScreenCleanupHttp {
+    private var lastResponseNs: Long? = null
+    var releaseStatus = -1; private set
+    var deleteStatus = -1; private set
+    fun response(cleaning: Boolean, delete: Boolean, status: Int, nowNs: Long = System.nanoTime()) {
+        when {
+            !cleaning -> lastResponseNs = nowNs
+            delete -> deleteStatus = status
+            else -> releaseStatus = status
+        }
+    }
+    fun ageAt(startNs: Long) = lastResponseNs?.let { TimeUnit.NANOSECONDS.toMillis(startNs - it) } ?: -1L
+}
 internal interface ScreenBackend : AutoCloseable {
+    val cleanupHttp: ScreenCleanupHttp? get() = null
     fun connect()
     fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean = false): ScreenReply
     fun abort()
@@ -67,6 +82,7 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
     @Volatile private var active: Call? = null
     @Volatile private var stopped = false
     private var cleaning = false
+    override val cleanupHttp = ScreenCleanupHttp()
     private val required = setOf("acquire_control", "release_control", "get_status", "get_request_receipt",
         "create_screen", "list_apps", "launch_app", "observe", "node_action", "tap_at",
         "long_press_at", "swipe_path", "press_key", "wait")
@@ -102,6 +118,7 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
         try {
             check(!stopped || cleaning)
             call.execute().use { response ->
+                cleanupHttp.response(cleaning, body == null, response.code)
                 if (initial) session = response.headers.values("Mcp-Session-Id").single().also {
                     require(it.length in 1..200 && it.all { c -> c.code in 33..126 })
                 }

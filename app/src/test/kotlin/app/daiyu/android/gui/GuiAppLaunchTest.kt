@@ -1,6 +1,8 @@
 package app.daiyu.android.gui
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.TreeLimit
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.integration.tools.RunCatalogCloseResult
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Looper
@@ -277,6 +279,61 @@ class GuiAppLaunchTest {
         assertTrue(data.getString("capture_id").isNotBlank())
         assertEquals("image/png", data.getString("mime_type"))
         assertEquals(0, platform.captures)
+    }
+    @Test fun virtualCleanupKeepsBothFailureStagesPrivateAndNeverReplays() {
+        RuntimeDiagnostics.install(java.nio.file.Files.createTempDirectory("virtual-cleanup").toFile())
+        val wasEnabled = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try {
+            fun checkClose(releaseFails: Boolean, deleteFails: Boolean) {
+                RuntimeDiagnostics.clear()
+                val external = External().apply { if (releaseFails) failAt = "release_control" }
+                var closes = 0
+                val backend = object : ScreenBackend by external {
+                    override val cleanupHttp = ScreenCleanupHttp().apply {
+                        response(false, false, 200, System.nanoTime() - TimeUnit.MINUTES.toNanos(6))
+                    }
+                    override fun close() {
+                        closes++
+                        if (!releaseFails) cleanupHttp.response(true, false, 200)
+                        cleanupHttp.response(true, true, if (deleteFails) 404 else 204)
+                        if (deleteFails) error("private-close-canary")
+                    }
+                }
+                val session = VirtualScreenSession(backend, { true }, service.packageName)
+                assertTrue(session.execute({ true }) { "ready" } is ExecutionReceipt.Confirmed)
+                val result = java.util.concurrent.CompletableFuture<RunCatalogCloseResult>()
+                session.observeClose { result.complete(it) }
+                session.close(); session.close()
+                val failed = releaseFails || deleteFails
+                assertEquals(if (failed) RunCatalogCloseResult.Unknown("virtual_screen_cleanup_unknown")
+                    else RunCatalogCloseResult.Drained, result.get(5, TimeUnit.SECONDS))
+                assertEquals(listOf("connect", "acquire_control", "release_control"), external.calls)
+                assertEquals(1, closes)
+                val rows = RuntimeDiagnostics.export()
+                val events = (0 until rows.length()).map { rows.getJSONObject(it) }
+                    .filter { it.optString("code") == "VIRTUAL_CLEANUP_DETAIL" }
+                if (!failed) { assertTrue(events.isEmpty()); return }
+                val event = events.single()
+                assertEquals("RUN_CLEANUP", event.getString("stage"))
+                assertFalse(event.toString().contains("private"))
+                val detail = event.getJSONObject("virtual_cleanup")
+                assertEquals("OK", detail.getString("prepare"))
+                assertEquals(if (releaseFails) "TIMEOUT" else "OK", detail.getString("release_control"))
+                assertEquals(if (deleteFails) "RESPONSE" else "OK", detail.getString("backend_close"))
+                assertEquals(if (releaseFails) -1 else 200, detail.getInt("release_http"))
+                assertEquals(if (deleteFails) 404 else 204, detail.getInt("delete_http"))
+                assertTrue(detail.getLong("last_response_age_ms") >= 360_000L)
+            }
+            checkClose(true, true)
+            checkClose(true, false)
+            checkClose(false, true)
+            checkClose(false, false)
+        } finally {
+            RuntimeDiagnostics.clear()
+            RuntimeDiagnostics.enabled = wasEnabled
+        }
     }
     @Test fun externalScreenNeverClosesAReplacementDisplay() {
         val external = External()

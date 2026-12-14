@@ -2,6 +2,7 @@ package app.daiyu.android.virtualscreen
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.CleanupStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.TreeLimit
 import android.content.Context
 import android.graphics.Bitmap
@@ -382,22 +383,51 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             .put("observe_after", "none"), true)
         return """{"surface":"virtual","status":"accepted","verified_ui_result":false,"next_action":"screen observe"}"""
     }
+    private fun cleanupIssue(e: Exception) = when (e) {
+        is java.net.SocketTimeoutException -> CleanupStep.TIMEOUT
+        is java.net.ConnectException, is java.net.NoRouteToHostException -> CleanupStep.UNREACHABLE
+        is java.io.IOException -> CleanupStep.IO
+        else -> CleanupStep.RESPONSE
+    }
     override fun close() {
         if (!closing.compareAndSet(false, true)) return
         backend.abort()
         CompletableFuture.runAsync {
             val result = synchronized(this) {
+                val startNs = System.nanoTime()
+                var prepare = CleanupStep.SKIPPED
+                var release = CleanupStep.SKIPPED
+                var close = CleanupStep.SKIPPED
                 try {
                     try {
-                        backend.cleanup()
+                        try { backend.cleanup(); prepare = CleanupStep.OK }
+                        catch (e: Exception) { prepare = cleanupIssue(e); throw e }
                         // A run owns its control lease, not the window. Only the user ends the display.
                         frame = null
                         lease?.let { token ->
-                            backend.call("release_control", JSONObject().put("lease_token", token), "释放本次控制，保留虚拟屏")
+                            try {
+                                val reply = backend.call("release_control", JSONObject().put("lease_token", token), "释放本次控制，保留虚拟屏")
+                                release = when {
+                                    reply.data.optBoolean("ok") -> CleanupStep.OK
+                                    reply.data.optString("code") == "LEASE_REQUIRED" -> CleanupStep.LEASE_REQUIRED
+                                    else -> CleanupStep.REJECTED
+                                }
+                            } catch (e: Exception) { release = cleanupIssue(e); throw e }
                         }
-                    } finally { backend.close() }
+                    } finally {
+                        try { backend.close(); close = CleanupStep.OK }
+                        catch (e: Exception) { close = cleanupIssue(e); throw e }
+                    }
                     RunCatalogCloseResult.Drained
-                } catch (_: Exception) { RunCatalogCloseResult.Unknown("virtual_screen_cleanup_unknown") }
+                } catch (_: Exception) {
+                    // Record both outcomes even when the finally block supersedes the first failure.
+                    runCatching {
+                        val http = backend.cleanupHttp
+                        RuntimeDiagnostics.virtualCleanup(RuntimeDiagnostics.VirtualCleanup(prepare, release, close,
+                            http?.releaseStatus ?: -1, http?.deleteStatus ?: -1, http?.ageAt(startNs) ?: -1L))
+                    }
+                    RunCatalogCloseResult.Unknown("virtual_screen_cleanup_unknown")
+                }
             }
             drained.complete(result)
         }

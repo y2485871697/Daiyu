@@ -62,7 +62,7 @@ internal object RuntimeDiagnostics {
         CLEANUP_TERMINAL_JOB, CLEANUP_BROWSER, CLEANUP_SKILL, CLEANUP_REFERENCE,
         ROOT_SCOPE_LAUNCHER_WAIT, ROOT_SCOPE_READER_WAIT, ROOT_SCOPE_PROTOCOL_INVALID,
         ROOT_SCOPE_DRAIN_ERROR, ROOT_SCOPE_RECEIPT_MISSING,
-        CLEANUP_FIXED_COMMAND, CLEANUP_BACKGROUND, CLEANUP_GENERATION, CLEANUP_VIRTUAL_DISPLAY,
+        CLEANUP_FIXED_COMMAND, CLEANUP_BACKGROUND, CLEANUP_GENERATION, CLEANUP_VIRTUAL_DISPLAY, VIRTUAL_CLEANUP_DETAIL,
         CLEANUP_ORDINARY, CLEANUP_WORKSPACE, CLEANUP_OTHER,
         TERMINAL_DRAIN_STOP_PENDING, TERMINAL_DRAIN_BUDGET_EXHAUSTED, TERMINAL_DRAIN_OWNER_PENDING,
         TERMINAL_DRAIN_DISPATCH_PENDING,
@@ -570,6 +570,17 @@ internal object RuntimeDiagnostics {
             sourceEpoch = sourceEpoch)
 
     // Only bounded metrics and categorical reasons; no display, call, user or asset identifiers.
+    internal enum class CleanupStep { SKIPPED, OK, LEASE_REQUIRED, REJECTED, TIMEOUT, UNREACHABLE, IO, RESPONSE }
+    internal data class VirtualCleanup(val prepare: CleanupStep, val release: CleanupStep, val close: CleanupStep,
+        val releaseHttp: Int, val deleteHttp: Int, val lastResponseAgeMs: Long) {
+        fun json() = JSONObject().put("prepare", prepare.name).put("release_control", release.name)
+            .put("backend_close", close.name).put("release_http", releaseHttp.takeIf { it in 100..599 } ?: -1)
+            .put("delete_http", deleteHttp.takeIf { it in 100..599 } ?: -1)
+            .put("last_response_age_ms", lastResponseAgeMs.coerceIn(-1L, 86_400_000L))
+    }
+    internal fun virtualCleanup(detail: VirtualCleanup) =
+        emit(Stage.RUN_CLEANUP, Code.VIRTUAL_CLEANUP_DETAIL, 0, 0, -1, -1, virtualCleanup = detail)
+
     enum class TreeLimit { TIME_LIMIT, NODE_LIMIT, DEPTH_LIMIT, CHILD_LIMIT, CYCLE_DETECTED,
         OUTPUT_LIMIT, REMOTE_UNSPECIFIED, LOCAL_MAX_NODES, LOCAL_CHAR_BUDGET }
     internal data class TreeStats(val collected: Int, val received: Int, val returned: Int,
@@ -881,13 +892,13 @@ internal object RuntimeDiagnostics {
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null, tree: TreeStats? = null) {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
-                sendCancellation = sendCancellation, tree = tree)
+                sendCancellation = sendCancellation, tree = tree, virtualCleanup = virtualCleanup)
             val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
                 app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
@@ -935,13 +946,14 @@ internal object RuntimeDiagnostics {
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null, tree: TreeStats? = null): String {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (virtualCleanup != null) value.put("virtual_cleanup", virtualCleanup.json())
         if (tree != null) value.put("tree", tree.json())
         if (attachment != null) value.put("attachment", attachment)
         if (presentation != null) value.put("presentation", presentation)

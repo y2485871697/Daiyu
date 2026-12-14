@@ -13,6 +13,15 @@ import org.junit.Test
 
 @OptIn(ExperimentalFoundationApi::class)
 class ChatRowPrefetchStrategyTest {
+    @Test fun onlyTheVisitedTailGetsAGraceWindowAcrossThePreviousQuestion() {
+        assertEquals(ReplyPinWindow.VISIBLE, replyPinWindow(true, 5, 5))
+        assertEquals(ReplyPinWindow.NEAR, replyPinWindow(false, 4, 5))
+        assertEquals(ReplyPinWindow.NEAR, replyPinWindow(false, 3, 5))
+        assertEquals(ReplyPinWindow.RELEASE, replyPinWindow(false, 2, 5))
+        assertEquals(ReplyPinWindow.RELEASE, replyPinWindow(false, -1, 0))
+        assertEquals(ReplyPinWindow.RELEASE, replyPinWindow(false, 5, 5))
+    }
+
     private inline fun <reified T> stub(crossinline invoke: (String, Array<out Any?>) -> Any?): T =
         T::class.java.cast(Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
             invoke(method.name, args.orEmpty())

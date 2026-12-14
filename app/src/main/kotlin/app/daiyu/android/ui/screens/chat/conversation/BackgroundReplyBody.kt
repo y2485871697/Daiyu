@@ -272,7 +272,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             }
                             // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
                             val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
-                            val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
+                            val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds,
+                                viewportBody = detachedAtAcquire && turn.status == RunStatus.COMPLETED &&
+                                    pending.kind == DetachedLane.BODY)
                             if (credits > 0) {
                                 if (pending.kind == DetachedLane.BODY) {
                                     viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())

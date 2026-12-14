@@ -6,7 +6,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 
 /** One already visible history row per live reply. Never request offscreen composition or
  * take ownership of a pin held by focus/selection. The lazy list still owns all placement. */
@@ -48,5 +50,41 @@ internal fun RetainVisitedLongHistory(pin: LongHistoryPin, list: LazyListState, 
         } finally {
             pin.leave(token)
         }
+    }
+}
+
+// A reversal over the preceding question can otherwise rebuild every revealed paragraph.
+// Only keep a previously visible tail for the brief crossing, never precompose a new item.
+internal enum class ReplyPinWindow { VISIBLE, NEAR, RELEASE }
+
+internal fun replyPinWindow(visible: Boolean, lastVisible: Int, tail: Int): ReplyPinWindow = when {
+    visible -> ReplyPinWindow.VISIBLE
+    lastVisible >= 0 && tail - lastVisible in 1..2 -> ReplyPinWindow.NEAR
+    else -> ReplyPinWindow.RELEASE
+}
+
+@Composable
+internal fun RetainNearbyReply(list: LazyListState, key: String) {
+    val container = LocalPinnableContainer.current ?: return
+    LaunchedEffect(list, key, container) {
+        var handle: PinnableContainer.PinnedHandle? = null
+        try {
+            snapshotFlow {
+                val layout = list.layoutInfo
+                val items = layout.visibleItemsInfo
+                val row = items.lastOrNull { it.key == key }
+                val visible = row != null && row.size > 0 && row.offset < layout.viewportEndOffset &&
+                    row.offset.toLong() + row.size > layout.viewportStartOffset
+                replyPinWindow(visible, items.lastOrNull()?.index ?: -1, layout.totalItemsCount - 1)
+            }.collectLatest { window ->
+                if (window == ReplyPinWindow.VISIBLE) {
+                    if (handle == null) handle = container.pin()
+                } else if (handle != null) {
+                    if (window == ReplyPinWindow.NEAR) delay(400)
+                    handle?.release()
+                    handle = null
+                }
+            }
+        } finally { handle?.release() }
     }
 }

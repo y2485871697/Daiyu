@@ -244,6 +244,15 @@ internal class StreamingTextClearance {
             list.localPositionOf(leaf, Offset.Zero).y
     }
 
+    // The editor can be translucent. Use the physical list edge and keep a return buffer.
+    fun bodyBelowViewport(body: LayoutCoordinates): Boolean {
+        val current = viewportGeometry ?: return false
+        val list = current.list?.takeIf { it.isAttached } ?: return false
+        if (geometry != null || !body.isAttached || current.viewport?.isAttached != true || body.size.height <= 0) return false
+        val bottom = list.localPositionOf(body, Offset.Zero).y + body.size.height
+        return list.size.height > 0 && bottom > list.size.height * 1.25f
+    }
+
     fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int): Boolean {
         if (!positioned || height <= 0) return false
         val current = viewportGeometry ?: return false
@@ -2823,6 +2832,11 @@ internal fun ChatMessageList(
                     !turn.isStreaming && !turn.workflowPrefixSealed && !turn.stopRequested) {
                     RetainVisitedLongHistory(historyPin, listState, turn.listKey)
                 }
+                if (historyPin != null && isTailRow && turn is ChatTurnUi.Assistant &&
+                    turn.status == RunStatus.COMPLETED && replyPlayback?.control?.matches(turn) == true &&
+                    !turn.stopRequested && !turn.workflowPrefixSealed) {
+                    RetainNearbyReply(listState, turn.listKey)
+                }
                 val turnContent: @Composable () -> Unit = turnContent@{
                     // Do not let the candidate row claim live entrances before the snapshot applies.
                     if (restoreOnEntry && !reopenBaselineApplied && turn.listKey == reopenedSnapshot?.listKey) return@turnContent
@@ -3576,6 +3590,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 val ink = current.publication.inks[text.itemId]
+                val cursor = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { ink?.position }
                 val drawSource = replyDrawSourceId(traceRow, if (streamAnswer) "body" else "workflow", text.itemId)
                 val sourceDrawn = current.wasDrawn(text.itemId, text.text, text.markdownWindow)
                 if (streamAnswer && drawSource != null && RuntimeDiagnostics.enabled &&
@@ -3583,13 +3598,14 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                     val window = text.markdownWindow
                     RuntimeDiagnostics.recordReplyBodyDraw(drawSource,
                         current.diagnosticOwner, text.text.length, window?.start ?: 0, window?.end ?: text.text.length,
-                        ink?.position?.toInt(), sourceDrawn)
+                        ink?.layoutPosition?.toInt(), sourceDrawn)
                 }
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_text_draw",
                     "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
                     "draw_source" to drawSource,
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
-                    "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
+                    "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to cursor,
+                    "layout_cursor_chars" to ink?.layoutPosition,
                     "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
                     "table_count" to tableCount, "feedback_frontier" to ink?.feedbackFrontier,
                     "feedback_bound" to (ink?.onGlyphDrawn != null), "detached_cursor" to ink?.detached,

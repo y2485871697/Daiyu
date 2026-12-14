@@ -7,6 +7,68 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealInvalidationTest {
+    @Test fun detachedBodyBatchesOnlyNativePublicationAndFlushesOnApproachAndRelease() {
+        val text = "字".repeat(180) + "😀末"
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(8)
+        val reference = MarkdownInk(8)
+        val draw = MarkdownInkDrawCursor(ink, 0)
+        ink.detached = true
+        reference.detached = true
+        ink.bodyBelowViewport(true)
+        var changes = 0
+        val observer = SnapshotStateObserver { it() }
+        val changed: (String) -> Unit = { changes++ }
+        fun step() {
+            assertEquals(reference.advanceDetachedGraphemes(text, bounds, .008),
+                ink.advanceDetachedGraphemes(text, bounds, .008, viewportBody = true))
+            assertEquals(reference.position, ink.position, 0.0)
+            assertEquals(reference.feedbackFrontier, ink.feedbackFrontier)
+            Snapshot.sendApplyNotifications()
+        }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observer.observeReads("native", changed) {
+                assertEquals(8, ink.layoutEnd(text.length, false))
+                assertEquals(8.0, draw.read(text.length, 0), 0.0)
+            }
+            repeat(6) { step() }
+            assertTrue(ink.position > 18.0)
+            assertEquals(0, changes)
+            repeat(3) { step() }
+            assertEquals(1, changes)
+            step()
+            assertTrue(ink.layoutPosition < ink.position)
+            ink.bodyBelowViewport(false)
+            assertEquals(ink.position, draw.read(text.length, 0), 0.0)
+            step()
+            assertEquals(ink.position, ink.layoutPosition, 0.0)
+            ink.bodyBelowViewport(true)
+            step()
+            ink.detached = false
+            assertEquals(ink.position, ink.layoutPosition, 0.0)
+            assertEquals(0, ink.layoutEnd(text.length, true))
+            assertFalse(ink.hasPaintedGlyph)
+            ink.detached = true
+            ink.bodyBelowViewport(true)
+            repeat(300) { step() }
+            assertEquals(text.length.toDouble(), ink.layoutPosition, 0.0)
+            assertEquals(text.length, ink.layoutEnd(text.length, false))
+        } finally { observer.stop(); observer.clear() }
+    }
+
+    @Test fun backgroundAndReasoningDoNotBatchEvenWithOldBodyGeometry() {
+        val text = "字".repeat(100)
+        val ink = MarkdownInk(0)
+        ink.detached = true
+        ink.bodyBelowViewport(true)
+        ink.advanceDetachedGraphemes(text, MarkdownTextBoundaries(text), .016)
+        assertEquals(3.84, ink.layoutPosition, .00001)
+        ink.restorePrefix(25)
+        assertEquals(25, ink.layoutEnd(100, false))
+    }
+
     @Test fun paintPublicationCommandsDoNotSubscribeTheDrawCallerToOtherOwners() {
         val publication = MarkdownPaintPublication()
         val target = MarkdownTypingTarget(listOf(

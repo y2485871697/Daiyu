@@ -180,7 +180,13 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
     }
     val ink = rememberPartInk(reveal, partId, bodyPaintFeedback)
     CompositionLocalProvider(LocalMarkdownPaintPublication provides publication, LocalMarkdownInk provides ink) {
-        val presented = modifier
+        val clearance = LocalStreamingTextClearance.current
+        val presented = if (ink != null && bodyPaintFeedback && clearance != null && LocalReplyCursorDetached.current) {
+            DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }
+            modifier.onGloballyPositioned { body ->
+                ink.bodyBelowViewport(clearance.bodyBelowViewport(body))
+            }
+        } else modifier
         if (deferBlockReveal) ProjectedMessageMarkdown(text, blocks, presented,
             generationComplete = generationComplete, visibility = reveal.visibility(partId), sourceWindow = sourceWindow,
             onCurrentBodyInstalled = { MarkdownPaintApplied(reveal, partId) })

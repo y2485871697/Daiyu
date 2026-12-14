@@ -43,9 +43,18 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     val baselineEnd = start
     var position by mutableDoubleStateOf(start.toDouble()); private set
+    // Only layout and paint may lag. Progress, completion and feedback always use position.
+    private var published by mutableDoubleStateOf(start.toDouble())
+    val layoutPosition: Double get() = published
+    private var belowViewport = false
+    fun bodyBelowViewport(below: Boolean) {
+        belowViewport = below
+        if (!below) published = position
+    }
+
     private val paintedEnds = mutableMapOf<Int, Double>()
     fun paintCursor(offset: Int, end: Double): State<Double> = derivedStateOf(structuralEqualityPolicy()) {
-        val cursor = position
+        val cursor = layoutPosition
         when {
             cursor < offset -> Double.NEGATIVE_INFINITY
             cursor > end -> Double.POSITIVE_INFINITY
@@ -76,7 +85,10 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     /** Restored received ink isn't a newly drawn glyph or a new feedback pulse. */
     fun restorePrefix(end: Int) {
         tickFrontier = maxOf(tickFrontier, end)
-        if (position < end) position = end.toDouble()
+        if (position < end) {
+            position = end.toDouble()
+            published = position
+        }
     }
     // Keep provenance on the retained cursor so a remount can report how it reached its first glyph.
     private var lastAdvanceRoute: String? = null
@@ -148,7 +160,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     // Layout may include the first glyph to bootstrap draw, never an entire unpainted batch.
     fun layoutEnd(admitted: Int, stopped: Boolean): Int {
-        val frontier = if (stopped) lastDrawnProgress.coerceAtLeast(0.0) else position
+        val frontier = if (stopped) lastDrawnProgress.coerceAtLeast(0.0) else layoutPosition
         val bootstrap = if (!stopped && frontier == 0.0) 1 else 0
         return maxOf(bootstrap, kotlin.math.ceil(frontier).toInt()).coerceAtMost(admitted)
     }
@@ -169,17 +181,24 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
-    var detached by mutableStateOf(false)
+    private var detachedOwner by mutableStateOf(false)
+    var detached: Boolean
+        get() = detachedOwner
+        set(value) {
+            detachedOwner = value
+            if (!value) bodyBelowViewport(false)
+        }
     // This is the same cursor the next on-screen layout will read, not a motor queue.
     fun advanceDetached(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Boolean =
         advanceDetachedByRoute(text, boundaries, seconds, "offscreen") > 0
 
-    fun advanceDetachedGraphemes(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Int =
-        advanceDetachedByRoute(text, boundaries, seconds, "background")
+    fun advanceDetachedGraphemes(text: String, boundaries: MarkdownTextBoundaries, seconds: Double,
+        viewportBody: Boolean = false): Int =
+        advanceDetachedByRoute(text, boundaries, seconds, "background", viewportBody && belowViewport)
 
-    private fun advanceDetachedByRoute(text: String, boundaries: MarkdownTextBoundaries, seconds: Double, route: String): Int {
+    private fun advanceDetachedByRoute(text: String, boundaries: MarkdownTextBoundaries, seconds: Double, route: String, batchLayout: Boolean = false): Int {
         if (!detached || position >= text.length) return 0
-        step(text, boundaries, text.length, seconds, route)
+        step(text, boundaries, text.length, seconds, route, batchLayout)
         val end = boundaries.floor(position.toInt())
         if (end <= tickFrontier) return 0
         var start = boundaries.floor(tickFrontier)
@@ -193,7 +212,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return count
     }
 
-    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String) {
+    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String, batchLayout: Boolean = false) {
         val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
         val leafIndex = leafEnds.binarySearch(position.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
         val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd)
@@ -218,6 +237,8 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         val normalized = if (kotlin.math.abs(cursor - integer) <= Math.ulp(cursor) * 4) integer else cursor
         if (normalized > position) lastAdvanceRoute = route
         position = normalized
+        // Bound the catch-up work on reversal; never hold a final prefix or synthesize a draw.
+        if (!batchLayout || normalized >= admittedEnd || normalized - published >= 16.0) published = normalized
     }
 }
 

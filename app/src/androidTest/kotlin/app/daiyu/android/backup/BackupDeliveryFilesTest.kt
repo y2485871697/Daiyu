@@ -56,7 +56,7 @@ class BackupDeliveryFilesTest : InstrumentationTestCase() {
             sql.beginTransaction()
             try {
                 sql.execSQL("INSERT INTO runtime_checkpoints(message_id,conversation_id,run_id,owner,revision,phase,process_owner,payload) VALUES(?,?,?,?,?,?,?,?)",
-                    arrayOf(complete.id.value, id.value, complete.runId.value, checkpoint.owner, 1, "TERMINAL", "process", RunCheckpointCodec.encode(checkpoint)))
+                    arrayOf<Any>(complete.id.value, id.value, complete.runId.value, checkpoint.owner, 1, "TERMINAL", "process", RunCheckpointCodec.encode(checkpoint)))
                 CheckpointDisplayEvidence.write(sql, checkpoint, null)
                 sql.setTransactionSuccessful()
             } finally { sql.endTransaction() }

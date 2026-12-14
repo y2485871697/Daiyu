@@ -22,9 +22,20 @@ import java.util.concurrent.atomic.AtomicReference
 /** Replays the reported file in the production delivery sheet, not in a standalone browser. */
 class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
     fun testReportedNavPreviewPaintsMoreThanAFlatBackground() {
-        val name = "Daiyu-Nav-Line-Preview.html"
+        assertBundledPreviewPaints("Daiyu-Nav-Line-Preview.html", requirePhoneHeight = true)
+    }
+
+    fun testReportedContourOriginalPaints() {
+        assertBundledPreviewPaints("Daiyu-Nav-Contour.html", requirePhoneHeight = true)
+    }
+
+    fun testReportedContourWithExplicitHeightPaints() {
+        assertBundledPreviewPaints("Daiyu-Nav-Contour-Fixed.html", requirePhoneHeight = true)
+    }
+
+    private fun assertBundledPreviewPaints(name: String, requirePhoneHeight: Boolean) {
         val markup = instrumentation.context.assets.open("delivery/$name").bufferedReader().use { it.readText() }
-        assertDocumentPaints(name, markup, selector = "#phone h1", text = "末班车经过的海", requirePhoneHeight = true)
+        assertDocumentPaints(name, markup, selector = "#phone h1", text = "末班车经过的海", requirePhoneHeight = requirePhoneHeight)
     }
 
     fun testMinimalOfflineHtmlPaintsInTheSameSheet() {
@@ -102,13 +113,17 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
     private fun readFixtureGeometry(target: SemanticsNodeInteraction, selector: String, text: String): JSONObject {
         val root = (target.fetchSemanticsNode().root as ViewRootForTest).view
         val result = AtomicReference<String>()
-        // This only inspects the two bundled fixtures, never user HTML.
+        // This inspects only test fixtures packaged in the test APK.
         val script = """
             (function() {
                 var heading = document.querySelector(${JSONObject.quote(selector)});
                 var rect = heading && heading.getBoundingClientRect();
                 var style = heading && getComputedStyle(heading);
                 var phone = document.getElementById('phone');
+                var phoneRect = phone && phone.getBoundingClientRect();
+                var phoneStyle = phone && getComputedStyle(phone);
+                var bodyRect = document.body && document.body.getBoundingClientRect();
+                var hit = rect && document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
                 return {
                     ready: document.readyState,
                     expectedText: !!heading && heading.textContent.trim() === ${JSONObject.quote(text)},
@@ -117,7 +132,16 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
                     headingDisplay: style && style.display, headingVisibility: style && style.visibility,
                     headingColor: style && style.color,
                     viewportWidth: innerWidth, viewportHeight: innerHeight,
+                    devicePixelRatio: devicePixelRatio,
+                    viewportUnit: CSS.supports('height', '100dvh'),
+                    standardsMode: document.compatMode === 'CSS1Compat',
+                    bodyHeight: bodyRect && bodyRect.height,
                     phoneHeight: phone && phone.clientHeight,
+                    phoneWidth: phoneRect && phoneRect.width,
+                    phoneTop: phoneRect && phoneRect.top,
+                    phoneComputedHeight: phoneStyle && phoneStyle.height,
+                    phoneOverflow: phoneStyle && phoneStyle.overflow,
+                    headingHit: !!hit && heading.contains(hit),
                     styles: document.styleSheets.length,
                     scriptedRows: document.querySelectorAll('.by').length
                 };

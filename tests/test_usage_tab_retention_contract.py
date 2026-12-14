@@ -54,25 +54,27 @@ class UsageTabRetentionContractTest(unittest.TestCase):
         filter_chip = screen.split('private fun UsageBoundChip(', 1)[1].split('private fun formatUsageDate', 1)[0]
         self.assertNotIn('providerTabColors', filter_chip)
 
-    def test_overview_and_model_cards_share_the_borderless_settings_surface(self):
+    def test_overview_and_model_cards_share_solid_fill_without_changing_settings(self):
         ui = SCREEN.parents[2]
         presentation = (ui / 'components/UsagePresentation.kt').read_text()
-        surface = presentation.split('internal fun Modifier.settingsOptionCardSurface(', 1)[1].split('\n@Composable', 1)[0]
+        settings = presentation.split('internal fun Modifier.settingsOptionCardSurface(', 1)[1].split('\n@Composable', 1)[0]
+        self.assertIn('Brush.linearGradient(usagePalette().sheet)', settings)
+        self.assertIn('val card = Color(if (dark) 0xff24202f else 0xfffbf9ff)', presentation)
+        surface = presentation.split('internal fun Modifier.usageCardSurface(', 1)[1].split('\n@Composable', 1)[0]
         for fragment in ('val radius = 22.dp', 'val top = if (first) radius else 0.dp',
-                         'val bottom = if (last) radius else 0.dp', 'val colors = usagePalette().sheet',
-                         'if (first && last) Brush.linearGradient(colors) else Brush.horizontalGradient(colors)',
-                         'return clip(shape).background(brush)'):
+                         'val bottom = if (last) radius else 0.dp', 'return clip(shape).background(usagePalette().card)'):
             self.assertIn(fragment, surface)
+        self.assertNotIn('Brush.', surface)
         usage_card = presentation.split('internal fun UsageSurface(', 1)[1].split('\n@Composable', 1)[0]
-        self.assertIn('.settingsOptionCardSurface()', usage_card)
+        self.assertIn('.usageCardSurface()', usage_card)
         for name in ('SettingsHomeScreen.kt', 'SettingsUiComponents.kt'):
             self.assertIn('.settingsOptionCardSurface()', (ui / 'screens/settings' / name).read_text())
         screen = SCREEN.read_text()
         self.assertIn('UsageSurface as Card', screen)
         group = screen.split('private fun ModelUsageGroupPart(', 1)[1].split('private enum class UsageBoundSide', 1)[0]
-        self.assertIn('.settingsOptionCardSurface(first = first, last = last)', group)
+        self.assertIn('.usageCardSurface(first = first, last = last)', group)
         self.assertIn('itemsIndexed(provider.models', screen)
-        for body in (surface, usage_card, group):
+        for body in (settings, surface, usage_card, group):
             for override in ('.border(', '.drawBehind', '.shadow('):
                 self.assertNotIn(override, body)
 

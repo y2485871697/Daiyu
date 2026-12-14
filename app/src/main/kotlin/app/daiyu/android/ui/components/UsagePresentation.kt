@@ -45,6 +45,7 @@ internal data class UsagePalette(val dark: Boolean) {
     val toolbar = Color(if (dark) 0xffb2a9c7 else 0xff716a82)
     val line = Color(if (dark) 0xff393540 else 0xffe6e1e8)
     val bubble = Color(if (dark) 0xff28262f else 0xfff1eff3)
+    val card = Color(if (dark) 0xff24202f else 0xfffbf9ff)
     val heatmapEmpty = Color(if (dark) 0xff45414c else 0xffe0dde5)
     val background = Color(if (dark) 0xff101218 else 0xffffffff)
     val sheet = listOf(Color(if (dark) 0xf22e283b else 0xf0ffffff), Color(if (dark) 0xf21b1825 else 0xf0f8f4ff))
@@ -55,15 +56,16 @@ internal data class UsagePalette(val dark: Boolean) {
 internal fun usagePalette() = UsagePalette(LocalAppearanceDark.current)
 
 @Composable
-internal fun Modifier.settingsOptionCardSurface(first: Boolean = true, last: Boolean = true): Modifier {
+internal fun Modifier.settingsOptionCardSurface(): Modifier =
+    clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(usagePalette().sheet))
+
+@Composable
+internal fun Modifier.usageCardSurface(first: Boolean = true, last: Boolean = true): Modifier {
     val radius = 22.dp
     val top = if (first) radius else 0.dp
     val bottom = if (last) radius else 0.dp
     val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
-    val colors = usagePalette().sheet
-    // Each lazy row draws its own slice. Keep the same left-to-right fill at the joins.
-    val brush = if (first && last) Brush.linearGradient(colors) else Brush.horizontalGradient(colors)
-    return clip(shape).background(brush)
+    return clip(shape).background(usagePalette().card)
 }
 
 @Composable
@@ -109,7 +111,7 @@ internal fun UsageGlassDialog(
 
 @Composable
 internal fun UsageSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth().settingsOptionCardSurface().padding(9.dp),
+    Column(modifier.fillMaxWidth().usageCardSurface().padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 

@@ -84,7 +84,7 @@ import kotlinx.coroutines.withContext
 import app.daiyu.android.ui.components.UsageSurface as Card
 import app.daiyu.android.ui.components.UsageAction
 import app.daiyu.android.ui.components.UsageMetric
-import app.daiyu.android.ui.components.settingsOptionCardSurface
+import app.daiyu.android.ui.components.usageCardSurface
 import app.daiyu.android.ui.components.usagePalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -353,7 +353,7 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
 @Composable
 private fun ModelUsageGroupPart(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = if (last) 12.dp else 0.dp)
-        .fillMaxWidth().settingsOptionCardSurface(first = first, last = last)
+        .fillMaxWidth().usageCardSurface(first = first, last = last)
         .padding(horizontal = 9.dp).padding(top = if (first) 17.dp else 0.dp, bottom = if (last) 17.dp else 0.dp)) {
         content()
     }

@@ -51,7 +51,7 @@ class UsageHeatmapContractTest(unittest.TestCase):
         palette = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/components/UsagePresentation.kt').read_text()
         self.assertIn('val heatmapEmpty = Color(if (dark) 0xff45414c else 0xffe0dde5)', palette)
         self.assertIn('val bubble = Color(if (dark) 0xff28262f else 0xfff1eff3)', palette)
-        self.assertIn('.settingsOptionCardSurface()', palette.split('internal fun UsageSurface(', 1)[1].split('\n@Composable', 1)[0])
+        self.assertIn('.usageCardSurface()', palette.split('internal fun UsageSurface(', 1)[1].split('\n@Composable', 1)[0])
         self.assertIn('alpha < 0f -> colors.bubble.copy(alpha = 0.3f)', self.cell)
         self.assertEqual(2, self.cell.count('colors.heatmapEmpty'))
 

@@ -256,6 +256,17 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         else if (blocks.singleOrNull() is MarkdownBlock.Paragraph) {
             // Preserve the existing tagged/selectable text node for ordinary message segments.
             MarkdownInlineText((blocks.single() as MarkdownBlock.Paragraph).content, openLink, modifier, visibility = visible)
+        } else if (ink != null) {
+            // A Column passes the same maxWidth to every direct, unweighted paragraph and
+            // heading. Resolve it once, including when an already streaming body remounts.
+            // A quote, list item or table cell must still use its own inner constraints.
+            BoxWithConstraints(modifier, propagateMinConstraints = true) {
+                ScrollTextTiming.active?.inlineWidthComposition()
+                val width = constraints.maxWidth
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width)
+                }
+            }
         } else Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MarkdownBlocks(blocks, openLink, visible, generationComplete)
         }
@@ -574,6 +585,7 @@ private fun MarkdownInlineText(
     visibleCharacters: Int = Int.MAX_VALUE,
     visibility: State<Int>? = null,
     paintOffset: Int = 0,
+    inlineWidth: Int? = null,
 ) {
     val shown = if (visibility == null) visibleCharacters > 0 else
         remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
@@ -589,23 +601,13 @@ private fun MarkdownInlineText(
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
     if (ink != null && needsWordLayout) {
-        BoxWithConstraints(modifier, propagateMinConstraints = true) {
-            ScrollTextTiming.active?.inlineWidthComposition()
-            val width = constraints.maxWidth
-            val measurer = rememberTextMeasurer(cacheSize = 1)
-            val direction = LocalLayoutDirection.current
-            val density = LocalDensity.current
-            val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
-            val planned = remember(plan, body) {
-                ScrollTextTiming.timed(Part.WORD_WRAP) {
-                    plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
-                        measurer.measure(it, style, constraints = Constraints(maxWidth = width))
-                    }
-                }
+        if (inlineWidth != null) {
+            Box(modifier, propagateMinConstraints = true) {
+                PlannedMarkdownInline(ink, inlineWidth, body, visibility, visibleCharacters, paintOffset, style)
             }
-            // Changing the admitted prefix must invalidate only the native text leaf,
-            // not the scope that owns its width and wrap plan.
-            MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
+        } else BoxWithConstraints(modifier, propagateMinConstraints = true) {
+            ScrollTextTiming.active?.inlineWidthComposition()
+            PlannedMarkdownInline(ink, constraints.maxWidth, body, visibility, visibleCharacters, paintOffset, style)
         }
     } else if (ink != null) {
         // Keep the same single-child Box constraints/alignment for the painted baseline, but
@@ -614,6 +616,25 @@ private fun MarkdownInlineText(
             MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, Modifier, style)
         }
     } else MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, modifier, style)
+}
+
+@Composable
+private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
+    visibleCharacters: Int, paintOffset: Int, style: TextStyle) {
+    val measurer = rememberTextMeasurer(cacheSize = 1)
+    val direction = LocalLayoutDirection.current
+    val density = LocalDensity.current
+    val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
+    val planned = remember(plan, body) {
+        ScrollTextTiming.timed(Part.WORD_WRAP) {
+            plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
+                measurer.measure(it, style, constraints = Constraints(maxWidth = width))
+            }
+        }
+    }
+    // Changing the admitted prefix must invalidate only the native text leaf,
+    // not the scope that owns its width and wrap plan.
+    MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
 }
 
 @Composable
@@ -645,6 +666,7 @@ private fun MarkdownInlinePrefix(body: AnnotatedString, visibility: State<Int>?,
 private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Unit, visibility: State<Int>,
     generationComplete: Boolean = true,
     paintOffset: Int = 0,
+    inlineWidth: Int? = null,
 ) {
     val slots = remember(blocks) {
         var offset = 0
@@ -655,7 +677,7 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     }
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
-        MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset)
+        MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
     }
 }
 
@@ -663,16 +685,18 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
 private fun MarkdownBlockBody(block: MarkdownBlock, openLink: (String) -> Unit, visibility: State<Int>,
     generationComplete: Boolean,
     paintOffset: Int,
+    inlineWidth: Int?,
 ) {
     val shown = remember(visibility) { derivedStateOf { visibility.value > 0 } }
     if (!shown.value) return
     when (block) {
-        is MarkdownBlock.Paragraph -> MarkdownInlineText(block.content, openLink, visibility = visibility, paintOffset = paintOffset)
+        is MarkdownBlock.Paragraph -> MarkdownInlineText(block.content, openLink, visibility = visibility,
+            paintOffset = paintOffset, inlineWidth = inlineWidth)
         is MarkdownBlock.Heading -> {
             val size = headingSize(block.level)
             MarkdownInlineText(block.content, openLink, style = messageBodyStyle().copy(
                 fontWeight = FontWeight.Bold, fontSize = size.sp, lineHeight = (size + 8).sp,
-            ), visibility = visibility, paintOffset = paintOffset)
+            ), visibility = visibility, paintOffset = paintOffset, inlineWidth = inlineWidth)
         }
         is MarkdownBlock.Code -> CompositionLocalProvider(LocalInkOffset provides paintOffset) {
             MarkdownCodeBlock(block, visibility.value, generationComplete)

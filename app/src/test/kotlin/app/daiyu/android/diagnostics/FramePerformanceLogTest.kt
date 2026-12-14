@@ -206,6 +206,35 @@ class FramePerformanceLogTest {
         assertEquals(1L, rows[1].first); assertEquals(2L, rows[2].first)
         assertTrue(rows[2].second.isNull("callback_fps"))
     }
+    @Test fun slowScrollKeepsOnlyOverlappingFixedStackLabelsAndInputCounts() {
+        val index = ScrollStackSamples()
+        fun stack(at: Long) = JSONObject().put("kind", "main_slow_stack").put("seq", 27)
+            .put("start_ns", 10).put("at_ns", at).put("dispatch", "private-canary")
+            .put("symbols", org.json.JSONArray().put("private-canary").put("x.StreamingWordWrap#plan"))
+        index.observe(1, stack(100))
+        index.observe(2, stack(99))
+        index.observe(2, stack(100))
+        index.observe(2, stack(200))
+        assertNull(index.overlaps(3, 100, 200))
+        val timing = ScrollTextTiming()
+        timing.add(ScrollTextTiming.Part.MEASURE, 101, 103, inputChange = ScrollTextTiming.InputChange.FIRST_LAYOUT)
+        var emitted: JSONObject? = null
+        val batch = PerformanceFrameBatch({ _, row -> emitted = row })
+        batch.add(2, "chat/chat-scroll=drag", frame(100).apply {
+            scrollText = timing.sample(100, 200, countMeasureInputs = true)
+            scrollStacks = index.overlaps(2, 100, 200)
+        })
+        batch.flush("test")
+        val summary = checkNotNull(emitted)
+        assertEquals("[[0,[[27,-90,0,\"wrap\"]]]]", summary.getJSONArray(
+            "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
+        assertEquals("[[0,1,0,0]]", summary.getJSONArray("scroll_measure_frame_first_changed_same").toString())
+        assertFalse(summary.toString().contains("private-canary"))
+        repeat(128) { index.observe(2, stack(300L + it)) }
+        assertNull(index.overlaps(2, 100, 200))
+        assertEquals(12, index.overlaps(2, 300, 500)!!.length())
+    }
+
     @Test fun stallsRetainFrameAndNativeMeasureContextAfterOrdinaryRotation() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

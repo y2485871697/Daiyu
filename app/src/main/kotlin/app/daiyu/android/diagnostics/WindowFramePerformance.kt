@@ -47,7 +47,11 @@ internal class WindowFramePerformance private constructor(
     private var route = "startup"
     @Volatile private var scrollPhase = BackPerformanceRecorder.Scroll.IDLE
     private val textTiming = ScrollTextTiming()
-    private val looperProbe = MainLooperProbe { row -> log.captureEpoch()?.let { epoch -> log.append(epoch, row) } }
+    private val scrollStacks = ScrollStackSamples()
+    private val looperProbe = MainLooperProbe { row -> log.captureEpoch()?.let { epoch ->
+        scrollStacks.observe(epoch, row)
+        log.append(epoch, row)
+    } }
     internal fun scroll(phase: BackPerformanceRecorder.Scroll) {
         val old = scrollPhase
         scrollPhase = phase
@@ -167,8 +171,11 @@ internal class WindowFramePerformance private constructor(
                 val mark = timeline.markAt(vsync)
                 val page = mark?.page ?: "transition"
                 if (epoch != null && kind == "main" && "chat-scroll=" in page &&
-                    (frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000 || (budget > 0 && frame.totalNs > budget)))
-                    frame.scrollText = textTiming.sample(vsync, vsync + frame.totalNs)
+                    (frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000 || (budget > 0 && frame.totalNs > budget))) {
+                    val stalled = frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000
+                    frame.scrollText = textTiming.sample(vsync, vsync + frame.totalNs, countMeasureInputs = stalled)
+                    if (stalled) frame.scrollStacks = scrollStacks.overlaps(epoch, vsync, vsync + frame.totalNs)
+                }
                 if (epoch != null) {
                     if (kind == "main" && page.isNavigationMotionRoute()) {
                         val actual = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)

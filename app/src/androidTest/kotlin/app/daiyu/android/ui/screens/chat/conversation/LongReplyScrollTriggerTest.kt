@@ -11,7 +11,9 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
@@ -93,6 +95,59 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
         } finally {
             mainThread { ScrollTextTiming.active = previous }
         }
+    }
+
+    fun testStreamedParagraphsShareWidthAcrossRemountAndClearanceRelease() {
+        // Unlike received history, all these paragraphs were generated after the initial baseline.
+        val paragraphs = List(36) { "Streamed $it: some words that wrap across several native lines." }
+        val source = paragraphs.joinToString("\n\n")
+        val blocks = MarkdownParser.parse(source)
+        val ink = MarkdownInk(0).apply { restorePrefix(markdownBlocksLength(blocks)) }
+        val guard = StreamingTextClearance().apply { update(null, null, 0, 0, 0, false, false) }
+        val clearance = mutableStateOf<StreamingTextClearance?>(guard)
+        val width = mutableStateOf(280.dp)
+        val mount = mutableStateOf(0)
+        val timing = ScrollTextTiming()
+        val previous = ScrollTextTiming.active
+        fun layout(): TextLayoutResult {
+            val results = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(paragraphs.first(), useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
+            return results.single()
+        }
+        try {
+            mainThread {
+                ScrollTextTiming.active = timing
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides clearance.value) {
+                            Box(Modifier.width(width.value)) {
+                                androidx.compose.runtime.key(mount.value) { ParsedMessageMarkdown(source, blocks) }
+                            }
+                        }
+                    }
+                }
+            }
+            val first = layout()
+            val initial = timing.inlineWidthCompositionCount()
+            assertTrue("One column, not one width scope per paragraph: $initial", initial in 1..5)
+            assertTrue("The shared width must still create line cuts", first.layoutInput.text.paragraphStyles.isNotEmpty())
+            mainThread { mount.value++ }
+            assertEquals(first.layoutInput.text, layout().layoutInput.text)
+            val remount = timing.inlineWidthCompositionCount() - initial
+            assertTrue("Remount must share the width too: $remount", remount in 1..5)
+            mainThread { clearance.value = null }
+            assertEquals(first.layoutInput.text, layout().layoutInput.text)
+            val released = timing.inlineWidthCompositionCount() - initial - remount
+            assertTrue("Release must not revisit every width scope: $released", released < 6)
+            mainThread { width.value = 140.dp }
+            val narrow = layout()
+            assertTrue(narrow.layoutInput.constraints.maxWidth < first.layoutInput.constraints.maxWidth)
+            assertTrue(narrow.layoutInput.text.paragraphStyles.size > first.layoutInput.text.paragraphStyles.size)
+            ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()
+            Log.i("LongReplyScrollTrigger", "phase=streamed_column leaves=${paragraphs.size} " +
+                "initial=$initial remount=$remount released=$released lines=${first.lineCount}->${narrow.lineCount}")
+        } finally { mainThread { ScrollTextTiming.active = previous } }
     }
 
     fun testLongReplyAppendDuringDetachedDrag() {

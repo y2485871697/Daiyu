@@ -54,11 +54,58 @@ internal fun String.isNavigationMotionRoute(): Boolean =
 
 private val navigationMotionPhases = setOf("drag", "predictive", "settle", "forward", "return")
 
+/** Worker only. Keep a bounded index of existing looper samples, not dispatch labels or UI data.
+ * A late frame can overlap a previous dispatch; the same sequence may appear in two frames. */
+internal class ScrollStackSamples {
+    private data class Hit(val epoch: Long, val seq: Long, val start: Long, val at: Long, val stage: String)
+    private val recent = ArrayDeque<Hit>()
+
+    @Synchronized fun observe(epoch: Long, row: JSONObject) {
+        if (row.optString("kind") != "main_slow_stack") return
+        val symbols = row.optJSONArray("symbols") ?: return
+        val at = row.optLong("at_ns", -1)
+        val start = row.optLong("start_ns", -1)
+        if (start < 0 || at < start) return
+        var stage = "other"
+        for (i in 0 until symbols.length()) {
+            val symbol = symbols.optString(i)
+            stage = when {
+                ".StreamingWordWrap#" in symbol -> "wrap"
+                ".MessageMarkdownKt#ClearanceText" in symbol -> "clearance"
+                ".MessageMarkdownKt#" in symbol -> "markdown"
+                ".MultiParagraph" in symbol || ".AndroidParagraph" in symbol -> "native_text"
+                ".LazyList" in symbol || ".LazyLayout" in symbol -> "lazy_layout"
+                ".LayoutNodeSubcompositionsState#" in symbol -> "subcompose"
+                ".SnapshotStateObserver#" in symbol -> "snapshot"
+                ".MeasurePassDelegate#" in symbol -> "layout"
+                ".Recomposer#" in symbol || ".GapComposer#" in symbol -> "compose"
+                ".ChatMessageListKt#" in symbol -> "chat_list"
+                ".Choreographer#" in symbol -> "frame"
+                else -> continue
+            }
+            break
+        }
+        if (recent.size == 128) recent.removeFirst()
+        recent.addLast(Hit(epoch, row.optLong("seq"), start, at, stage))
+    }
+
+    @Synchronized fun overlaps(epoch: Long, from: Long, until: Long): JSONArray? {
+        var rows: JSONArray? = null
+        for (hit in recent) if (hit.epoch == epoch && hit.at >= from && hit.at < until) {
+            val result = rows ?: JSONArray().also { rows = it }
+            result.put(JSONArray().put(hit.seq).put(hit.start - from).put(hit.at - from).put(hit.stage))
+            if (result.length() == 12) break
+        }
+        return rows
+    }
+}
+
 internal data class PerformanceFrame(
     val vsyncNs: Long, val totalNs: Long, val budgetNs: Long, val refreshHz: Double,
     val stagesNs: LongArray, val callbackDrops: Int, val firstDraw: Boolean,
 ) {
     var scrollText: ScrollTextTiming.FrameSample? = null
+    var scrollStacks: JSONArray? = null
     var navigationMarkNs = -1L
     var navigationVsyncNs = -1L
     var navigationStartDelayUs = -1L
@@ -138,7 +185,11 @@ internal class PerformanceFrameBatch(
             val costs = JSONArray()
             val longest = JSONArray()
             val inputs = JSONArray()
+            val counts = JSONArray()
+            val stacks = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
+                f.scrollStacks?.let { stacks.put(JSONArray().put(index).put(it)) }
+                sample.measureCounts?.let { values -> counts.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 costs.put(JSONArray().put(index).also { row -> sample.totals.forEach { row.put(it) } })
                 sample.longestMeasure?.let { m ->
                     longest.put(JSONArray().put(index).put(m.path.label).put(m.startOffsetNs).put(m.wallNs).put(m.cpuNs))
@@ -147,6 +198,8 @@ internal class PerformanceFrameBatch(
                     }
                 }
             } }
+            if (stacks.length() > 0) summary.put("scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage", stacks)
+            if (counts.length() > 0) summary.put("scroll_measure_frame_first_changed_same", counts)
             if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)
             if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)
             summary.put("scroll_text_ns_frame_prepare_candidate_nextline_measure_wordwrap_partial", costs)

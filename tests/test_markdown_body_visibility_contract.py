@@ -167,11 +167,14 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         blocks = ui.split('private fun MarkdownBlocks(', 1)[1].split('private fun MarkdownBlockBody(', 1)[0]
         self.assertNotIn('visibility.value', blocks)
         self.assertIn('rememberMarkdownVisibility(visibility, offset, length)', blocks)
-        self.assertIn('MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset)', blocks)
+        self.assertIn('MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)', blocks)
         leaf = ui.split('private fun MarkdownBlockBody(', 1)[1].split('private fun MarkdownListItem(', 1)[0]
         self.assertIn('derivedStateOf { visibility.value > 0 }', leaf)
         self.assertIn('MarkdownBlocks(block.blocks, openLink, visibility, generationComplete, paintOffset)', leaf)
-        self.assertIn('MarkdownInlineText(block.content, openLink, visibility = visibility, paintOffset = paintOffset)', leaf)
+        self.assertIn('MarkdownInlineText(block.content, openLink, visibility = visibility,', leaf)
+        self.assertEqual(2, leaf.count('paintOffset = paintOffset, inlineWidth = inlineWidth)'))
+        self.assertIn('MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width)', ui)
+        self.assertIn('MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)', ui)
 
     def test_browsing_history_skips_speculative_tail_measurement_not_the_visible_text(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
@@ -281,7 +284,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('if (!shown) { Box(modifier); return }', inline)
         width_scope, prefix = inline.split('private fun MarkdownInlinePrefix(', 1)
         self.assertNotIn('val limit = visibility?.value', width_scope)
-        self.assertIn('if (ink != null && needsWordLayout) {\n        BoxWithConstraints', width_scope)
+        self.assertIn('if (ink != null && needsWordLayout) {\n        if (inlineWidth != null)', width_scope)
+        self.assertIn('PlannedMarkdownInline(ink, inlineWidth, body', width_scope)
+        self.assertIn('PlannedMarkdownInline(ink, constraints.maxWidth, body', width_scope)
         self.assertIn('Box(modifier, propagateMinConstraints = true) {\n            MarkdownInlinePrefix(body, visibility', width_scope)
         self.assertIn('MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)', width_scope)
         self.assertIn('val limit = visibility?.value ?: visibleCharacters', prefix)

@@ -47,6 +47,17 @@ class TypewriterHapticsContract(unittest.TestCase):
         self.assertIn("replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(key)", listing)
         self.assertNotIn("!detachedBody.value && replyPlayback?.control?.permitsTerminalFeedback", listing)
 
+    def test_tool_arrivals_follow_the_bound_chat_even_when_another_run_is_newer(self):
+        observer = (APP / 'haptics/ControllerHapticsObserver.kt').read_text()
+        self.assertNotRegex(observer, r'controller\.active\b')
+        self.assertIn('accept(seed = true)', observer)
+        self.assertIn('accept(seed = false)', observer)
+        accept = observer.split('private fun accept(seed: Boolean)', 1)[1].split('fun visibleAdvance', 1)[0]
+        self.assertIn('val message = controller.activeForKey(host.conversationId)', accept)
+        self.assertIn('!controller.isRunUnfenced(message)', accept)
+        self.assertIn('tools.add(block.invocation.id.value) && !seed', accept)
+        self.assertIn('activeRun.toolAppeared(block.invocation.id.value)', accept)
+
     def test_production_host_freezes_owner_and_silences_completed_history(self):
         main = (APP / "MainActivity.kt").read_text()
         setup = main.split("private fun chatActions(onVisibleCompleted:", 1)[1].split("fun editorMatches()", 1)[0]

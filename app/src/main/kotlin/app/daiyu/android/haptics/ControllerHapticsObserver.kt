@@ -23,7 +23,7 @@ class ControllerHapticsObserver(
         private set
     private val text = linkedMapOf<String, String>()
     private val tools = mutableSetOf<String>()
-    private val listener: () -> Unit = { accept(controller.active, seed = false) }
+    private val listener: () -> Unit = { accept(seed = false) }
     private val hostClosed = host.onClosed(::close)
     private val revocation = controller.observeRunRevocation { owner ->
         // May run on a control thread. Do not wait for a terminal snapshot or the main looper.
@@ -34,13 +34,16 @@ class ControllerHapticsObserver(
     init {
         checkMain()
         controller.observe(listener)
-        accept(controller.active, seed = true)
+        accept(seed = true)
     }
 
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper())
-    private fun accept(message: Message?, seed: Boolean) {
+    private fun accept(seed: Boolean) {
         checkMain()
         if (closed) return
+        // Another conversation may have started more recently. Both the initial baseline
+        // and new card arrivals must belong to the same chat as the draw callbacks.
+        val message = controller.activeForKey(host.conversationId)
         if (!host.acceptsRuns || message == null || message.conversationId.value != host.conversationId ||
             message.role != Message.ASSISTANT_ROLE || message.status != RunStatus.RUNNING ||
             !controller.isRunUnfenced(message)) {

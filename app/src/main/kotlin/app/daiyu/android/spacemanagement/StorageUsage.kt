@@ -14,6 +14,10 @@ import app.daiyu.android.runningmode.AndroidRunningModeStore
 import app.daiyu.android.runningmode.RunningMode
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -91,11 +95,15 @@ internal fun storagePart(path: String): Pair<Space, String> {
     }
 }
 
+/** A cold start can enter settings before the selected installation has loaded. */
+internal suspend fun awaitStorageCatalog(states: StateFlow<TerminalApplicationState>): TerminalApplicationState =
+    withTimeoutOrNull(5_000L) { states.first { it != TerminalApplicationState.Loading } } ?: states.value
+
 internal object StorageUsage {
     private val gate = Mutex()
-    private fun linux(context: Context, old: LinuxStorage? = null, mask: Int = 0): LinuxStorage {
+    private suspend fun linux(context: Context, old: LinuxStorage? = null, mask: Int = 0): LinuxStorage {
         val provider = (context.applicationContext as ChatApplication).terminalProvider
-        val state = provider.state.value
+        val state = if (mask == 0) awaitStorageCatalog(provider.state) else provider.state.value
         if (state == TerminalApplicationState.Loading) error("linux_catalog_loading")
         val owner = (state as? TerminalApplicationState.Ready)?.application ?: error("linux_trusted_installation_unavailable")
         val process = LinuxBackupProcess(context)
@@ -106,9 +114,8 @@ internal object StorageUsage {
         }
     }
 
-    /** Ordinary entry never starts a privileged process. A user-requested deep scan
-     * can use the existing selected Linux environment in its approved mode. */
-    suspend fun scan(context: Context, deep: Boolean): UsageSnapshot = gate.withLock {
+    /** Entry, refresh and preview share one read-only scan under the current mode. */
+    suspend fun scan(context: Context): UsageSnapshot = gate.withLock {
         val job = currentCoroutineContext()
         val system = runCatching {
             val stats = checkNotNull(context.getSystemService(StorageStatsManager::class.java))
@@ -121,10 +128,12 @@ internal object StorageUsage {
             values[part] = (values[part] ?: 0L) + size
         }
         var linuxError: String? = null
-        val guest = if (deep) try { linux(context) } catch (error: Exception) {
+        val guest = try { linux(context) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
             linuxError = storageFailure(error.message)
             null
-        } else null
+        }
         job.ensureActive()
         if (guest != null) {
             add(Space.LINUX, "临时目录", guest.tmp)
@@ -169,7 +178,7 @@ internal object StorageUsage {
         val de = context.createDeviceProtectedStorageContext().dataDir
         if (de != context.dataDir && de.exists()) visit(de)
         job.ensureActive()
-        if (deep && Space.WORK in incomplete && AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT) {
+        if (Space.WORK in incomplete && AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT) {
             val work = runCatching { LinuxBackupProcess(context).workspaceUsage() }.getOrNull()
             if (work != null) {
                 // Replace (never append to) the first pass, including readable siblings.

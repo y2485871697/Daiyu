@@ -1,11 +1,32 @@
 package app.daiyu.android.spacemanagement
 
+import app.daiyu.android.terminal.TerminalApplicationState
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
 
 class StorageUsageTest {
+    @Test fun initialScanWaitsForCatalogInsteadOfReturningPartialImmediately() = runTest {
+        val state = MutableStateFlow<TerminalApplicationState>(TerminalApplicationState.Loading)
+        val firstScan = async { awaitStorageCatalog(state) }
+        yield()
+        assertFalse(firstScan.isCompleted)
+        state.value = TerminalApplicationState.Unavailable
+        assertEquals(TerminalApplicationState.Unavailable, firstScan.await())
+        assertEquals(firstScan.await(), awaitStorageCatalog(state))
+    }
+
+    @Test fun stuckCatalogDoesNotBlockLocalStorageScanIndefinitely() = runTest {
+        val state = MutableStateFlow<TerminalApplicationState>(TerminalApplicationState.Loading)
+        assertEquals(TerminalApplicationState.Loading, awaitStorageCatalog(state))
+        assertEquals(5_000L, testScheduler.currentTime)
+    }
+
     @Test fun categoriesAreRootedAndDisjoint() {
         assertEquals(Space.LINUX to "临时目录", storagePart("files/linux-chroot-installations/debian/id/rootfs/tmp/test"))
         assertEquals(Space.LINUX to "软件包缓存", storagePart("files/linux-installations/id/rootfs/var/cache/apt/x"))

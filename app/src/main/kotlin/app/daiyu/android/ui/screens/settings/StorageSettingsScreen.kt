@@ -51,7 +51,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
     var detail by remember { mutableStateOf(Space.LINUX) }
     var chosen by remember { mutableStateOf(emptySet<Reclaim>()) }
     fun notifyUser(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    fun update(deep: Boolean, review: Boolean = false, clean: Set<Reclaim> = emptySet()) {
+    fun update(review: Boolean = false, clean: Set<Reclaim> = emptySet()) {
         if (busy) return
         busy = true
         val source = snapshot
@@ -64,13 +64,13 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                     notifyUser(if (done) "清理完成" else "部分文件未清理，请重新检查")
                     snapshot = null
                 }
-                val result = withContext(Dispatchers.IO) { StorageUsage.scan(context, deep) }
+                val result = withContext(Dispatchers.IO) { StorageUsage.scan(context) }
                 snapshot = result
                 if (review) {
                     chosen = emptySet()
                     panel = StoragePanel.REVIEW
                 }
-                if (deep && !review && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
+                if (source != null && !review && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
                     notifyUser("Linux：${result.linuxError}")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -87,7 +87,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
         }
     }
     LaunchedEffect(context) {
-        update(false)
+        update()
         days = withContext(Dispatchers.IO) { runCatching { StorageCaches.period(context) }.getOrDefault(0) }
     }
     val data = snapshot
@@ -98,11 +98,11 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
     }
     WithoutPressRipple {
         SettingsScaffoldPage("存储管理", onBack, modifier, actions = {
-            Box(Modifier.size(48.dp).testTag("storage-refresh").spaceTap(!busy) { update(true) },
+            Box(Modifier.size(48.dp).testTag("storage-refresh").spaceTap(!busy) { update() },
                 contentAlignment = Alignment.Center) { DaiyuIcon(DaiyuIcons.Refresh, "重新统计", size = 22.dp) }
         }) {
             item("storage-total") {
-                StorageOverview(data, busy, { panel = StoragePanel.STATS }, { update(true, review = true) })
+                StorageOverview(data, busy, { panel = StoragePanel.STATS }, { update(review = true) })
             }
             item("storage-order") {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 8.dp),
@@ -148,12 +148,12 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
             StorageSheet(current, data, detail, order, days, chosen,
                 dismiss = { panel = null }, change = { panel = it }, select = { chosen = it },
                 sort = { order = it; panel = null }, period = { setDays(it); panel = null },
-                review = { panel = null; update(true, review = true) },
-                rescan = { panel = null; update(true) },
+                review = { panel = null; update(review = true) },
+                rescan = { panel = null; update() },
                 confirm = {
                     if (panel == StoragePanel.CONFIRM && chosen.isNotEmpty() && data === snapshot && !busy) {
                         panel = null
-                        update(true, clean = chosen)
+                        update(clean = chosen)
                         chosen = emptySet()
                     }
                 })

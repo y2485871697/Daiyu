@@ -250,6 +250,24 @@ class FramePerformanceLogTest {
         assertFalse(hits.toString().contains("private-canary"))
     }
 
+    @Test fun navigationSamplesSeparateCoveredChatFromDestinationWithoutPersistingSymbols() {
+        val samples = ScrollStackSamples()
+        val callers = listOf("ChatMediaPreviewHostKt" to "media_host", "ChatPageHostKt" to "chat_host",
+            "ChatScreenKt" to "chat_screen", "ChatComposerSurfaceKt" to "chat_layers", "ChatMenuLayerKt" to "chat_menu",
+            "SettingsHomeScreenKt" to "settings_home", "ProviderManagementRouteKt" to "providers",
+            "ProviderDirectoryPageKt" to "providers", "PageRetainedContentKt" to "retained_root",
+            "PageBackGesturesKt" to "navigation_host")
+        callers.forEachIndexed { i, (caller, _) ->
+            samples.observe(1, JSONObject().put("kind", "main_slow_stack").put("seq", i)
+                .put("start_ns", 0).put("at_ns", i + 1).put("symbols", org.json.JSONArray()
+                    .put("x.GapComposer#startGroup").put("private-canary.$caller#invoke").put("x.PageBackGesturesKt#outer")))
+        }
+        val hits = checkNotNull(samples.overlaps(1, 0, 20))
+        assertEquals(callers.map { "compose:${it.second}" },
+            (0 until hits.length()).map { hits.getJSONArray(it).getString(3) })
+        assertFalse(hits.toString().contains("private-canary"))
+    }
+
     @Test fun scrollStackSeparatesWorkflowSubtreesWithoutRecordingSymbols() {
         val samples = ScrollStackSamples()
         val callers = listOf("WorkProcessCardKt#WorkStepRow" to "workflow_step",

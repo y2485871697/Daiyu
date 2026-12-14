@@ -2,6 +2,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import app.daiyu.android.ui.media.ChatMediaPreviewHost
+import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
+import app.daiyu.android.ui.navigation.LocalPageContentActive
+import app.daiyu.android.ui.navigation.LocalPageInputOwned
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
 import androidx.compose.runtime.DisposableEffect
@@ -91,6 +96,103 @@ class ChatMenuIsolationCompositionTest {
             navigate("settings")
             assertEquals(RetainedChatActionRoute(null, false), commits.last())
             assertEquals(6, commits.size)
+        } finally { host.close() }
+    }
+
+    @Composable private fun UnrelatedBody(onCommit: () -> Unit) {
+        SideEffect(onCommit)
+    }
+
+    @Test fun identicalRouteChangesInvalidateUnrelatedBodyWithFormerStaticProviderOnly() = runBlocking {
+        val host = Host(this)
+        val oldProvider = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
+        val active = mutableStateOf(true)
+        var oldCommits = 0
+        var currentCommits = 0
+        val oldRecord: () -> Unit = { oldCommits++ }
+        val currentRecord: () -> Unit = { currentCommits++ }
+        val oldBody: @Composable () -> Unit = { UnrelatedBody(oldRecord) }
+        val currentBody: @Composable () -> Unit = { UnrelatedBody(currentRecord) }
+        val open: (String) -> Unit = { check(it.isNotEmpty()) }
+        val covered: (String) -> Unit = {}
+        try {
+            host.composition.setContent {
+                val opener = if (active.value) open else covered
+                CompositionLocalProvider(oldProvider provides opener, content = oldBody)
+                CompositionLocalProvider(LocalOpenChatMediaPreview provides opener, content = currentBody)
+            }
+            host.settle()
+            repeat(3) {
+                active.value = false
+                host.settle()
+                active.value = true
+                host.settle()
+            }
+            assertEquals(7, oldCommits)
+            assertEquals(1, currentCommits)
+        } finally { host.close() }
+    }
+
+    @Test fun mediaRouteHandoffUpdatesPreviewConsumerWithoutInvalidatingUnrelatedBody() = runBlocking {
+        val host = Host(this)
+        val active = mutableStateOf(true)
+        var bodyCommits = 0
+        val recordBody: () -> Unit = { bodyCommits++ }
+        val callbacks = mutableListOf<(String) -> Unit>()
+        val body: @Composable () -> Unit = {
+            UnrelatedBody(recordBody)
+            val open = LocalOpenChatMediaPreview.current
+            SideEffect { callbacks.add(open) }
+        }
+        try {
+            host.composition.setContent {
+                CompositionLocalProvider(LocalPageContentActive provides active.value,
+                    LocalPageInputOwned provides active.value) {
+                    ChatMediaPreviewHost(gallery = emptyList(), content = body)
+                }
+            }
+            host.settle()
+            val original = callbacks.last()
+            active.value = false
+            host.settle()
+            val covered = callbacks.last()
+            assertNotSame(original, covered)
+            active.value = true
+            host.settle()
+            assertNotSame(covered, callbacks.last())
+            assertEquals(1, bodyCommits)
+        } finally { host.close() }
+    }
+
+    @Test fun tailAndPaintCallbacksReachReadersWithoutInvalidatingSiblingText() = runBlocking {
+        val host = Host(this)
+        val visit = mutableStateOf(0)
+        var bodyCommits = 0
+        var arrival = -1
+        val recordBody: () -> Unit = { bodyCommits++ }
+        val paintVisits = mutableListOf<Any>()
+        val body: @Composable () -> Unit = {
+            UnrelatedBody(recordBody)
+            val question = LocalQuestionCardArrival.current
+            val paint = checkNotNull(LocalToolCardPaintFeedback.current)
+            SideEffect { question("row"); paintVisits.add(paint) }
+        }
+        try {
+            host.composition.setContent {
+                val current = visit.value
+                CompositionLocalProvider(LocalQuestionCardArrival provides { arrival = current },
+                    LocalToolCardPaintFeedback provides { _, _ -> current == 2 }, content = body)
+            }
+            host.settle()
+            assertEquals(0, arrival)
+            for (i in 1..2) {
+                val previous = paintVisits.last()
+                visit.value = i
+                host.settle()
+                assertEquals(i, arrival)
+                assertNotSame(previous, paintVisits.last())
+            }
+            assertEquals(1, bodyCommits)
         } finally { host.close() }
     }
 

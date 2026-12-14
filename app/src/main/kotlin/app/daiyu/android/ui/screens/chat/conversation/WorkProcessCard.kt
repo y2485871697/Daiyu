@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -313,7 +314,8 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
 }
 
 /** A single compact timeline row shared by work summaries and ordered mixed content. */
-internal val LocalToolCardPaintFeedback = staticCompositionLocalOf<((String, LayoutCoordinates) -> Boolean)?> { null }
+// Only pending paint receipts need a new host callback, not the whole assistant row.
+internal val LocalToolCardPaintFeedback = compositionLocalOf<((String, LayoutCoordinates) -> Boolean)?> { null }
 
 internal fun interface ArchivedToolDetailLoader { suspend fun load(key: String): WorkStepUi? }
 internal val LocalArchivedToolDetail = staticCompositionLocalOf<ArchivedToolDetailLoader?> { null }
@@ -323,8 +325,8 @@ private class ToolCardPaintFrame(var coordinates: LayoutCoordinates? = null)
 @Composable
 internal fun Modifier.toolCardPaintFeedback(step: WorkStepUi): Modifier {
     val scope = LocalWorkflowVisualScope.current ?: return this
-    val report = LocalToolCardPaintFeedback.current ?: return this
     if (!scope.awaitsToolPaint(step.renderKey)) return this
+    val report = LocalToolCardPaintFeedback.current ?: return this
     val frame = remember(scope, step.renderKey) { ToolCardPaintFrame() }
     return onPlaced { frame.coordinates = it }.drawWithContent {
         drawContent()

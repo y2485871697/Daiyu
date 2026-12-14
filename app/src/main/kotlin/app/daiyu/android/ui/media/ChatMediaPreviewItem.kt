@@ -1,6 +1,6 @@
 package app.daiyu.android.ui.media
 
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.ImageBitmap
 import java.io.Closeable
 import java.io.InputStream
@@ -28,5 +28,6 @@ class ChatMediaPreviewOriginal(
     override fun close() = stream.close()
 }
 
-internal val LocalOpenChatMediaPreview = staticCompositionLocalOf<(String) -> Unit> { {} }
-internal val LocalChatMediaPreviewKeys = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }
+// The opener captures route ownership. Only media controls subscribe to its replacement.
+internal val LocalOpenChatMediaPreview = compositionLocalOf<(String) -> Unit> { {} }
+internal val LocalChatMediaPreviewKeys = compositionLocalOf<Set<String>> { emptySet() }

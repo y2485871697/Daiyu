@@ -75,6 +75,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,7 +172,8 @@ private class FollowClearanceLayout : RemeasurementModifier {
 // The lazy item keeps the full content extent H. Only its interactive viewport is
 // bounded (V), and placed at q inside that extent. Content has an ordinary scroll
 // offset a, so its *unclipped* origin is itemOrigin + q - a, not itemOrigin.
-internal val LocalQuestionCardArrival = staticCompositionLocalOf<(String) -> Unit> { {} }
+// Leaving and resuming the page changes initialContent, not every row in the tail.
+internal val LocalQuestionCardArrival = compositionLocalOf<(String) -> Unit> { {} }
 
 internal val LocalStreamingTextClearance = staticCompositionLocalOf<StreamingTextClearance?> { null }
 

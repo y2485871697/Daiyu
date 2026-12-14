@@ -294,6 +294,24 @@ class DeliveryFilesContract(unittest.TestCase):
         for interference in ('setOnTouchListener', 'evaluateJavascript', 'setInitialScale', 'overflow:hidden'):
             self.assertNotIn(interference, browser)
 
+    def test_cancelled_back_probe_observes_both_layers_without_consuming_the_gesture(self):
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        probe = browser.split('private class PreviewEdgeProbe', 1)[1].split('@SuppressLint', 1)[0]
+        for token in ('panel?.takeIf { it.isAttached }', 'page?.takeIf { it.isAttached }',
+                      'inner.findRootCoordinates() !== root', 'outer.localToRoot', 'inner.localToRoot',
+                      'if (values == last) return', '"edge_draw"', '"panel_b_x10"', '"panel_l_x10"',
+                      '"panel_r_x10"', '"gap_l_x10"', '"gap_r_x10"', '"gap_b_x10"', '"correction_x10"'):
+            self.assertIn(token, probe)
+        for forbidden in ('document', 'markup', 'url', 'file.name', 'Bitmap', 'requestLayout', 'invalidate('):
+            self.assertNotIn(forbidden, probe)
+        self.assertIn('val edgeProbe = remember(attempt) { PreviewEdgeProbe() }', browser)
+        self.assertIn('if (ChatGeometryTrace.active) edgeProbe.sample(', browser)
+        self.assertIn('tree.addOnDrawListener(listener)', browser)
+        self.assertIn('tree.removeOnDrawListener(listener)', browser)
+        self.assertIn('edgeProbe.panel = panel', browser)
+        self.assertIn('onGloballyPositioned { edgeProbe.page = it }', browser)
+        self.assertNotIn('BackHandler(', browser)
+
     def test_html_open_timing_links_verified_read_factory_and_load_without_logging_payload(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text().split('private fun browseHtml(', 1)[1].split('private fun locate(', 1)[0]
         order = ['trace("open_requested")', 'read(owner)', 'it.readHtml(file, attempt)', 'trace("read_verified")',

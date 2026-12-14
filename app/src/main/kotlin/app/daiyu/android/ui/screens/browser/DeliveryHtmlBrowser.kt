@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.browser
 import android.annotation.SuppressLint
 import android.content.Context
 import android.view.ViewGroup.LayoutParams
+import android.view.ViewTreeObserver
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -22,10 +23,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +70,39 @@ private fun createPreviewView(context: Context, attempt: Long): WebView {
     return view
 }
 
+// Predictive back can move graphics layers without a new layout. Compare both
+// bounds in the sheet root during drawing, not just on size/placement callbacks.
+// This is geometry, not a pixel readback or a gesture interceptor.
+private class PreviewEdgeProbe {
+    var panel: LayoutCoordinates? = null
+    var page: LayoutCoordinates? = null
+    private var last: List<Int>? = null
+
+    fun sample(attempt: Long, inset: Int, correction: Float) {
+        val outer = panel?.takeIf { it.isAttached } ?: return
+        val inner = page?.takeIf { it.isAttached } ?: return
+        val root = outer.findRootCoordinates()
+        if (inner.findRootCoordinates() !== root) return
+        val a = outer.localToRoot(Offset.Zero)
+        val b = outer.localToRoot(Offset(outer.size.width.toFloat(), outer.size.height.toFloat()))
+        val c = inner.localToRoot(Offset.Zero)
+        val d = inner.localToRoot(Offset(inner.size.width.toFloat(), inner.size.height.toFloat()))
+        // Quantize to 1/10 px; repeated static frames must not evict the transition.
+        val values = listOf(root.size.width, root.size.height, inset, outer.size.width, inner.size.width,
+            inner.size.height, (a.x * 10).toInt(), ((root.size.width - b.x) * 10).toInt(),
+            ((root.size.height - inset - b.y) * 10).toInt(), ((c.x - a.x) * 10).toInt(),
+            ((b.x - d.x) * 10).toInt(), ((b.y - d.y) * 10).toInt(), (correction * 10).toInt())
+        if (values == last) return
+        last = values
+        ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt, "phase" to "edge_draw",
+            "root_w" to values[0], "root_h" to values[1], "inset_b" to values[2],
+            "panel_w" to values[3], "page_w" to values[4], "page_h" to values[5],
+            "panel_l_x10" to values[6], "panel_r_x10" to values[7], "panel_b_x10" to values[8],
+            "gap_l_x10" to values[9], "gap_r_x10" to values[10], "gap_b_x10" to values[11],
+            "correction_x10" to values[12])
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled") // Inline interactions run with no network, file access or native bridge.
 @Composable
 internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -> Unit) {
@@ -86,7 +122,21 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
             val safeDrawing = WindowInsets.safeDrawing
             val density = LocalDensity.current
             val bottomGap = remember(document) { mutableFloatStateOf(0f) }
+            val edgeProbe = remember(attempt) { PreviewEdgeProbe() }
+            val host = LocalView.current
+            DisposableEffect(host, edgeProbe, safeDrawing, density) {
+                val tree = host.viewTreeObserver
+                val listener = ViewTreeObserver.OnDrawListener {
+                    if (ChatGeometryTrace.active) edgeProbe.sample(attempt, safeDrawing.getBottom(density), bottomGap.floatValue)
+                }
+                tree.addOnDrawListener(listener)
+                onDispose {
+                    if (tree.isAlive) tree.removeOnDrawListener(listener)
+                    else host.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(listener)
+                }
+            }
             Column(Modifier.fillMaxSize().testTag("delivery-html-browser").onGloballyPositioned { panel ->
+                edgeProbe.panel = panel
                 val rootHeight = panel.findRootCoordinates().size.height
                 val bottom = panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y
                 val gap = rootHeight - safeDrawing.getBottom(density) - bottom
@@ -116,7 +166,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                             // Draw only: keep the CSS viewport, scroll extent and header fixed.
                             transformOrigin = TransformOrigin(.5f, 0f)
                             scaleY = if (size.height > 0f) 1f + bottomGap.floatValue / size.height else 1f
-                        },
+                        }.onGloballyPositioned { edgeProbe.page = it },
                         factory = { context -> createPreviewView(context, attempt).apply {
                             // Compose's AndroidView can give the native child WRAP_CONTENT even
                             // with fixed Compose bounds. Chromium then uses a zero layout height

@@ -292,17 +292,41 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
     internal fun <T> withDeliveryFile(relative: String, cancelled: () -> Boolean, read: (InputStream, Long) -> T): T {
         require(readOnly && relative.isNotEmpty())
         return pinned(null, cancelled, relative, leafDirectory = false) { descriptor, chain ->
-            val before = chain.last()
-            val stat = Os.fstat(descriptor.fileDescriptor)
-            check(stat.st_nlink == 1L && identity(stat) == before)
-            val result = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use {
-                read(it, before.size)
-            }
-            active(cancelled)
-            val after = Os.fstat(descriptor.fileDescriptor)
-            check(after.st_nlink == 1L && identity(after) == before) { "workspace_entry_changed" }
-            result
+            readVerified(descriptor, chain.last(), cancelled, read)
         }
+    }
+
+    /** Use the selected entry, including its ancestors, rather than resolving a fresh path. */
+    internal fun copySelected(entry: Entry, output: OutputStream, cancelled: () -> Boolean) {
+        require(!readOnly && !entry.directory && !entry.symbolicLink && entry.relative.isNotEmpty())
+        pinned(entry, cancelled) { descriptor, chain ->
+            readVerified(descriptor, chain.last(), cancelled) { input, size ->
+                check(size == entry.size)
+                var remaining = size
+                val buffer = ByteArray(64 * 1024)
+                while (remaining > 0) {
+                    active(cancelled)
+                    val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                    check(count > 0)
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                check(input.read() == -1)
+            }
+        }
+    }
+
+    private fun <T> readVerified(descriptor: ParcelFileDescriptor, before: Identity, cancelled: () -> Boolean,
+        read: (InputStream, Long) -> T): T {
+        val stat = Os.fstat(descriptor.fileDescriptor)
+        check(stat.st_nlink == 1L && identity(stat) == before)
+        val result = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use {
+            read(it, before.size)
+        }
+        active(cancelled)
+        val after = Os.fstat(descriptor.fileDescriptor)
+        check(after.st_nlink == 1L && identity(after) == before) { "workspace_entry_changed" }
+        return result
     }
 
     /** Bounded text-only sample from an existing, read-only workspace, using the pinned walk. */

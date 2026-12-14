@@ -258,12 +258,19 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('DaiyuIcons.ChevronDown', row)
         self.assertIn('onLongClick = { menu = file }', row)
         menu = card.split('if (canInteract) menu?.let', 1)[1].split('if (canInteract) preview?', 1)[0]
-        for label in ('分享文件', '在工作区中定位', '保存到手机'):
-            self.assertIn(label, menu)
+        self.assertIn('fileMenuOptions(file, available = file in ready', menu)
+        for action in ('SAVE', 'LOCATE', 'SHARE', 'OPEN', 'COPY'):
+            self.assertIn('run(DeliveryAction.' + action + ')', menu)
+        shared = card.split('internal fun fileMenuOptions(', 1)[1].split('@Composable', 1)[0]
+        for label in ('分享文件', '在工作区中定位', '保存到手机', '复制工作区相对路径'):
+            self.assertIn(label, shared)
+        self.assertIn('if (file.extension != "apk")', shared)
+        self.assertIn('if (onSave != null)', shared)
+        self.assertIn('if (onLocate != null)', shared)
         self.assertNotIn('preview = file', row)
         self.assertNotIn('Text("安装"', row)
         self.assertNotIn('请确认来源可信', card)
-        previewable = card.split('private val DeliveryFile.previewable:', 1)[1].splitlines()[0]
+        previewable = card.split('private val NamedFile.previewable:', 1)[1].splitlines()[0]
         self.assertNotIn('"apk"', previewable)
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
         self.assertIn('DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))', actions)
@@ -405,7 +412,7 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_pending_live_card_emits_no_layout_or_spacing_but_keeps_background_preparation(self):
         card = (CHAT / 'DeliveryCard.kt').read_text().split('internal fun DeliveryCard(', 1)[1]
-        self.assertNotIn('return@key', card.split('private data class DeliveryMenuOption', 1)[0])
+        self.assertNotIn('return@key', card.split('internal data class DeliveryMenuOption', 1)[0])
         self.assertIn('key(owner, turn.listKey, files) {\n        DeliveryCardContent(', card)
         preparation, content = card.split('val prepared = presentation', 1)
         self.assertIn('LaunchedEffect(loadFilePresentation, revision)', preparation)

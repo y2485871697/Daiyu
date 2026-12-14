@@ -50,7 +50,7 @@ class SheetSelectionExitContractTest(unittest.TestCase):
         self.assertTrue(finish.rstrip().endswith('onDismiss(); onAction(entry.action)'))
         self.assertEqual(1, text.count('onAction(entry.action)'))
         text = (UI / 'components/WorkspaceEntryDialogs.kt').read_text()
-        self.assertIn('finishSelection {\n                                if (enabled()) when (id)', text)
+        self.assertIn('finishSelection {\n                                if (enabled()) {\n                                    stage = "submitted"\n                                    option.onSelect()', text)
         self.assertIn('isFailure) invalidName = true', text)
 
     def test_child_choices_keep_draft_confirmation_and_parallel_state_gates(self):

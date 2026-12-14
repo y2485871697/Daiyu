@@ -32,14 +32,31 @@ class WorkspaceEntryMutationsContract(unittest.TestCase):
         self.assertNotIn('"cancel"', menu)
         self.assertNotIn('DaiyuIcons.Close', menu)
         self.assertIn('onDismiss = onDismiss', menu)
-        self.assertIn('add("rename" to "重命名")', menu)
-        self.assertIn('add("delete" to "删除")', menu)
-        self.assertIn('add("export" to "导出文件")', menu)
+        self.assertIn('add(DeliveryMenuOption("rename", "重命名", DaiyuIcons.Edit, DaiyuFeatureColor.BLUE', menu)
+        self.assertIn('add(DeliveryMenuOption("delete", "删除", DaiyuIcons.Delete', menu)
+        self.assertIn('add(DeliveryMenuOption("export", "导出文件", DaiyuIcons.Import, DaiyuFeatureColor.TEAL', menu)
         rename = ui.split('"rename" ->', 1)[1].split('"delete" ->', 1)[0]
         self.assertIn('WorkspaceNameDialog(', rename)
         self.assertIn('"取消"', source('ui/components/WorkspaceNameDialog.kt'))
         self.assertIn('"delete" -> DaiyuDeleteConfirmDialog(', ui)
         self.assertIn('"workspace-cancel"', source('ui/components/ConversationWorkspaceSheet.kt'))
+    def test_file_options_use_shared_policy_and_pinned_copy(self):
+        panel = source('ui/screens/settings/PrivateWorkspacePanel.kt')
+        menu = source('ui/components/WorkspaceEntryDialogs.kt')
+        self.assertIn('if (!directory) {', menu)
+        self.assertIn('addAll(fileOptions)', menu)
+        self.assertIn('else if (colors.dark) option.tint.dark else option.tint.light', menu)
+        self.assertIn('fileMenuOptions(action) { if (actionCurrent(action)) selected = it }', panel)
+        self.assertIn('fileOptions = if (action.entry.directory || action.entry.symbolicLink) emptyList()', panel)
+        for token in ('FilePreview(action', 'DeliveryHtmlBrowser(it', 'action.entry.relative)',
+                      'DeliveryActions.launchCopy(context', 'files.copySelected(action.entry', 'MAX_BROWSER_HTML_BYTES'):
+            self.assertIn(token, panel)
+        self.assertNotIn('DeliveryAction.SAVE', panel)
+        self.assertNotIn('DeliveryAction.LOCATE', panel)
+        copy = source('workspace/PrivateWorkspaceFiles.kt').split('internal fun copySelected(', 1)[1].split('fun readPage', 1)[0]
+        for token in ('pinned(entry, cancelled)', 'readVerified(descriptor', 'stat.st_nlink == 1L', 'identity(after) == before'):
+            self.assertIn(token, copy)
+
     def test_rename_uses_creation_field_and_hint_without_search_or_close(self):
         ui = source('ui/components/WorkspaceEntryDialogs.kt')
         rename = ui.split('"rename" ->', 1)[1].split('"delete" ->', 1)[0]

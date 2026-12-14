@@ -70,7 +70,7 @@ private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryF
         .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
         .toList().associateBy { it.request.path }.values.toList()
 
-private val DeliveryFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/")
+private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/")
 private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null)
 
 // Display only. A previously parsed icon and label may paint during a new workspace
@@ -92,7 +92,7 @@ private fun loadImage(path: String, edge: Int): Bitmap? {
 }
 
 @Suppress("DEPRECATION")
-private fun sample(context: Context, file: DeliveryFile, copy: File, thumbnail: Boolean): Sample {
+private fun sample(context: Context, file: NamedFile, copy: File, thumbnail: Boolean): Sample {
     val path = copy.absolutePath
     return when {
         file.extension == "apk" -> {
@@ -314,44 +314,51 @@ private fun DeliveryCardContent(
     }
     if (canInteract) menu?.let { file ->
         fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
-        val options = buildList {
-            if (file in ready) {
-                if (file.extension != "apk") {
-                    if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
-                    else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
-                    add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
-                }
-                add(DeliveryMenuOption("保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL) { run(DeliveryAction.SAVE) })
-                add(DeliveryMenuOption("分享文件", DaiyuIcons.Share, DaiyuFeatureColor.ROSE) { run(DeliveryAction.SHARE) })
-                add(DeliveryMenuOption("在工作区中定位", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER) { run(DeliveryAction.LOCATE) })
-            } else add(DeliveryMenuOption("重新检查文件", DaiyuIcons.Refresh, DaiyuFeatureColor.TEAL) { revision++ })
-            add(DeliveryMenuOption("复制工作区相对路径", DaiyuIcons.Copy, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.COPY) })
+        val options = fileMenuOptions(file, available = file in ready,
+            onSave = { run(DeliveryAction.SAVE) }, onLocate = { run(DeliveryAction.LOCATE) },
+            onRecheck = { revision++ }) { action ->
+            when (action) {
+                FileMenuAction.PREVIEW, FileMenuAction.BROWSE -> open(file)
+                FileMenuAction.OPEN -> run(DeliveryAction.OPEN)
+                FileMenuAction.SHARE -> run(DeliveryAction.SHARE)
+                FileMenuAction.COPY -> run(DeliveryAction.COPY)
+            }
         }
         DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
     }
     if (canInteract) preview?.takeIf { it.previewable && !it.html }?.let { file ->
-        if (file.extension == "pdf") {
-            key(owner, file) {
-                DeliveryPdfPreview(file.name, stage = { actions.stage(owner, file) }, onDismiss = { preview = null })
+        key(owner, file) {
+            FilePreview(file, revision, stage = { actions.stage(owner, file) }, onDismiss = { preview = null })
+        }
+    }
+}
+
+@Composable
+internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -> File, onDismiss: () -> Unit) {
+    if (file.extension == "pdf") {
+        DeliveryPdfPreview(file.name, stage = stage, onDismiss = onDismiss)
+        return
+    }
+    val context = LocalContext.current
+    val sample by produceState<Sample?>(null, file, revision) {
+        value = try {
+            withContext(Dispatchers.IO) {
+                val copy = stage()
+                try { sample(context, file, copy, false) } finally { DeliveryActions.discard(copy) }
             }
-        } else {
-            val sample by produceState<Sample?>(null, file, revision) {
-                value = try { actions.preview(context, owner, file, false) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
-            }
-            AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
-                app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (sample == null) Text("正在核验文件…")
-                    sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
-                        Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
-                    sample?.text?.let { text -> SelectionContainer {
-                        Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
-                    } }
-                }
-            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
+    }
+    AssistantPreviewDialog(show = true, title = file.name, onDismiss = onDismiss, showCloseButton = false) {
+        app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (sample == null) Text("正在核验文件…")
+            sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
+                Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
+            sample?.text?.let { text -> SelectionContainer {
+                Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
+            } }
         }
     }
 }
@@ -448,7 +455,30 @@ private fun DeliveryTile(
     }
 }
 
-private data class DeliveryMenuOption(val label: String, val icon: ImageVector, val tint: DaiyuFeatureColor, val onSelect: () -> Unit)
+internal enum class FileMenuAction { PREVIEW, BROWSE, OPEN, SHARE, COPY }
+
+internal data class DeliveryMenuOption(val id: String, val label: String, val icon: ImageVector,
+    val tint: DaiyuFeatureColor, val onSelect: () -> Unit)
+
+/** Only the delivery card supplies save, locate and unavailable-receipt actions. */
+internal fun fileMenuOptions(file: NamedFile, available: Boolean = true, onSave: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null, onRecheck: (() -> Unit)? = null,
+    onAction: (FileMenuAction) -> Unit): List<DeliveryMenuOption> = buildList {
+    fun option(action: FileMenuAction, label: String, icon: ImageVector, tone: DaiyuFeatureColor) {
+        add(DeliveryMenuOption(action.name.lowercase(), label, icon, tone) { onAction(action) })
+    }
+    if (available) {
+        if (file.extension != "apk") {
+            if (file.html) option(FileMenuAction.BROWSE, "在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL)
+            else if (file.previewable) option(FileMenuAction.PREVIEW, "预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER)
+            option(FileMenuAction.OPEN, "用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET)
+        }
+        if (onSave != null) add(DeliveryMenuOption("save", "保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL, onSave))
+        option(FileMenuAction.SHARE, "分享文件", DaiyuIcons.Share, DaiyuFeatureColor.ROSE)
+        if (onLocate != null) add(DeliveryMenuOption("locate", "在工作区中定位", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER, onLocate))
+    } else if (onRecheck != null) add(DeliveryMenuOption("recheck", "重新检查文件", DaiyuIcons.Refresh, DaiyuFeatureColor.TEAL, onRecheck))
+    option(FileMenuAction.COPY, "复制工作区相对路径", DaiyuIcons.Copy, DaiyuFeatureColor.VIOLET)
+}
 
 @Composable
 private fun DeliveryFileMenu(title: String, options: List<DeliveryMenuOption>, onDismiss: () -> Unit) {

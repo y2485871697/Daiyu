@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.DaiyuFeatureColor
+import app.daiyu.android.ui.screens.chat.conversation.DeliveryMenuOption
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import app.daiyu.android.workspace.WorkspaceEntryPolicy
 import top.yukonga.miuix.kmp.basic.Text
@@ -25,7 +27,7 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 internal fun WorkspaceEntryDialogs(name: String, directory: Boolean, enabled: () -> Boolean,
     onRename: (String) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit,
-    onExport: (() -> Unit)? = null) {
+    onExport: (() -> Unit)? = null, fileOptions: List<DeliveryMenuOption> = emptyList()) {
     var stage by remember { mutableStateOf("actions") }
     var invalidName by remember { mutableStateOf(false) }
     val colors = usagePalette()
@@ -43,31 +45,35 @@ internal fun WorkspaceEntryDialogs(name: String, directory: Boolean, enabled: ()
         )
         "actions" -> ChatSelectionSheet(name, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 20.sp) {
             val finishSelection = rememberBottomSheetAction()
-            Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .testTag("workspace-entry-action-sheet")) {
                 val actions = buildList {
-                    add("rename" to "重命名")
-                    if (onExport != null && !directory) add("export" to "导出文件")
-                    add("delete" to "删除")
+                    add(DeliveryMenuOption("rename", "重命名", DaiyuIcons.Edit, DaiyuFeatureColor.BLUE) { stage = "rename" })
+                    if (!directory) {
+                        if (onExport != null) add(DeliveryMenuOption("export", "导出文件", DaiyuIcons.Import, DaiyuFeatureColor.TEAL, onExport))
+                        addAll(fileOptions)
+                    }
+                    add(DeliveryMenuOption("delete", "删除", DaiyuIcons.Delete, DaiyuFeatureColor.ROSE) { stage = "delete" })
                 }
-                actions.forEach { (id, label) ->
+                actions.forEach { option ->
+                    val id = option.id
                     val active = enabled()
                     Row(Modifier.fillMaxWidth().testTag("workspace-entry-action:$id").heightIn(min = 56.dp)
                         .clip(RoundedCornerShape(12.dp)).alpha(if (active) 1f else .38f)
                         .clickable(enabled = active, interactionSource = remember { MutableInteractionSource() },
                             indication = null, role = Role.Button) {
                             finishSelection {
-                                if (enabled()) when (id) {
-                                    "export" -> { stage = "submitted"; onExport?.invoke() }
-                                    else -> stage = id
+                                if (enabled()) {
+                                    stage = "submitted"
+                                    option.onSelect()
                                 }
                             }
                         }.padding(horizontal = 12.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(when (id) { "rename" -> DaiyuIcons.Edit; "delete" -> DaiyuIcons.Delete
-                            else -> DaiyuIcons.Export }, null, Modifier.size(24.dp).testTag("workspace-entry-icon:$id"),
-                            tint = if (id == "delete") app.daiyu.android.ui.app.destructiveColors().container else colors.accent)
-                        Text(label, Modifier.weight(1f).testTag("workspace-entry-label:$id"), fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
+                        val tint = if (id == "delete") app.daiyu.android.ui.app.destructiveColors().container
+                            else if (colors.dark) option.tint.dark else option.tint.light
+                        Icon(option.icon, null, Modifier.size(24.dp).testTag("workspace-entry-icon:$id"), tint = tint)
+                        Text(option.label, Modifier.weight(1f).testTag("workspace-entry-label:$id"), fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
                         Icon(DaiyuIcons.ChevronRight, null, Modifier.size(18.dp).testTag("workspace-entry-chevron:$id").alpha(.4f), tint = colors.muted)
                     }
                 }

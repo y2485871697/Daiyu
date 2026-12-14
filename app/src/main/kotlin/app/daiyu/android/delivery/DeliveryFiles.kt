@@ -28,10 +28,15 @@ internal data class DeliveryRequest(val path: String, val description: String) {
     }
 }
 
-internal data class DeliveryFile(val request: DeliveryRequest, val bytes: Long, val fingerprint: String) {
-    val name get() = request.path.substringAfterLast('/')
+/** File type metadata only. Access still requires a receipt or a pinned workspace entry. */
+internal interface NamedFile {
+    val name: String
     val extension get() = name.substringAfterLast('.', "").lowercase()
     val html get() = extension == "html" || extension == "htm"
+}
+
+internal data class DeliveryFile(val request: DeliveryRequest, val bytes: Long, val fingerprint: String) : NamedFile {
+    override val name get() = request.path.substringAfterLast('/')
     init { require(bytes in 0..MAX_BYTES && fingerprint.matches(Regex("[a-f0-9]{64}"))) }
 }
 

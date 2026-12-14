@@ -1,6 +1,8 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import app.daiyu.android.delivery.NamedFile
+import app.daiyu.android.ui.screens.chat.conversation.fileMenuOptions
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -34,6 +36,59 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
         return callback as () -> Unit
     }
 
+
+    fun testFileMenuUsesDeliveryTypesWithoutSaveOrLocate() {
+        val common = listOf("open", "share", "copy")
+        for ((filename, expected) in listOf(
+            "网页.HTM" to listOf("browse") + common,
+            "说明.md" to listOf("preview") + common,
+            "表格.csv" to listOf("preview") + common,
+            "照片.png" to listOf("preview") + common,
+            "文档.PDF" to listOf("preview") + common,
+            "文档.docx" to common, "压缩包.zip" to common, "安装包.APK" to listOf("share", "copy"),
+        )) {
+            val file = object : NamedFile { override val name = filename }
+            val selected = mutableListOf<String>()
+            val options = fileMenuOptions(file) { selected.add(it.name.lowercase()) }
+            assertEquals(filename, expected, options.map { it.id })
+            options.forEach { it.onSelect() }
+            assertEquals(filename, expected, selected)
+            val card = fileMenuOptions(file, onSave = {}, onLocate = {}) {}.map { it.id }
+            assertTrue(card.containsAll(listOf("save", "locate")))
+            assertEquals(expected, card.filterNot { it == "save" || it == "locate" })
+        }
+    }
+
+    fun testLongPressPreviewsPrivateTextAndRejectsReplacedEntry() {
+        val root = File(instrumentation.targetContext.cacheDir, "menu-${UUID.randomUUID()}").apply { mkdir() }
+        val paths = PrivateWorkspacePaths(root)
+        val workspace = paths.ensureRoot()
+        val original = File(workspace, "note.md").apply { writeText("工作区预览内容") }
+        val access = PrivateWorkspaceFiles(paths)
+        val gate = AtomicBoolean(true)
+        try {
+            val entry = access.list().entries.single { it.name == original.name }
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
+                val panel = rememberPrivateWorkspacePanel(access, gate, compact = true)
+                MiuixScaffoldPage("文件菜单测试", onBack = { gate.set(false) }, content = panel.content)
+            } } }
+            awaitUniqueTag("workspace-private-entry:note.md")
+            reveal("workspace-private-entry:note.md", "文件菜单测试").performTouchInput { longClick() }
+            awaitUniqueTag("workspace-entry-action:preview")
+            for (id in listOf("rename", "export", "preview", "open", "share", "copy", "delete")) {
+                node("workspace-entry-action:$id").assertExists()
+            }
+            ui.onNodeWithText("保存到手机").assertDoesNotExist()
+            ui.onNodeWithText("在工作区中定位").assertDoesNotExist()
+            node("workspace-entry-action:preview").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("工作区预览内容").fetchSemanticsNodes().size == 1 }
+            assertTrue(original.renameTo(File(workspace, "old.md")))
+            original.writeText("新文件")
+            val output = java.io.ByteArrayOutputStream()
+            assertTrue(runCatching { access.copySelected(entry, output) { false } }.isFailure)
+            assertEquals(0, output.size())
+        } finally { gate.set(false); ui.waitForIdle(); root.deleteRecursively() }
+    }
 
     fun testPrivateBrowseDeleteConfirmationAndRetainedPageRevocation() {
         assertPrivateBrowseDeleteConfirmationAndRetainedPageRevocation(compact = false)

@@ -32,9 +32,9 @@ class DeliveryProvider : FileProvider() {
 }
 
 internal const val APK_MIME = "application/vnd.android.package-archive"
-internal val DeliveryFile.textual: Boolean get() = extension in setOf("json", "jsonl", "xml", "yaml", "yml", "txt", "log", "md",
+internal val NamedFile.textual: Boolean get() = extension in setOf("json", "jsonl", "xml", "yaml", "yml", "txt", "log", "md",
     "csv", "tsv", "kt", "kts", "java", "py", "js", "ts", "css", "html", "htm", "sh", "toml", "ini", "c", "cpp", "h", "rs", "go")
-internal val DeliveryFile.mime: String get() = when (extension) {
+internal val NamedFile.mime: String get() = when (extension) {
     "apk" -> APK_MIME
     "json" -> "application/json"
     "html", "htm" -> "text/html"
@@ -177,28 +177,10 @@ internal class DeliveryActions(
     suspend fun stage(owner: String, file: DeliveryFile): File {
         val job = currentCoroutineContext()[Job]
         return read(owner) { source ->
-            val cache = File(activity.cacheDir, "delivery-out")
-            check(cache.isDirectory || cache.mkdirs() || cache.isDirectory)
-            check(!Files.isSymbolicLink(cache.toPath()))
-            val stale = System.currentTimeMillis() - 24L * 60 * 60 * 1000
-            cache.listFiles()?.filter { it.lastModified() < stale && !Files.isSymbolicLink(it.toPath()) }?.forEach { dir ->
-                dir.listFiles()?.forEach { it.delete() }
-                dir.delete()
-            }
-            val folder = File(cache, UUID.randomUUID().toString())
-            check(folder.mkdir())
-            val target = File(folder, file.name)
-            try {
-                target.outputStream().use { source.stage(file, it) { job?.isActive == false } }
-                target
-            } catch (failure: Throwable) {
-                discard(target)
-                throw failure
-            }
+            stageCopy(activity, file) { source.stage(file, it) { job?.isActive == false } }
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun send(owner: String, file: DeliveryFile, action: DeliveryAction) {
         if (action == DeliveryAction.INSTALL && file.extension != "apk") return
         if (action == DeliveryAction.OPEN && file.mime == APK_MIME) return
@@ -209,25 +191,7 @@ internal class DeliveryActions(
                 val copy = stage(owner, file)
                 staged = copy
                 if (!current(owner) || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
-                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.delivery", copy)
-                val stream = ClipData.newRawUri(file.name, uri)
-                fun grant(intent: Intent) = intent.apply {
-                    clipData = stream
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                fun view(type: String) = grant(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type))
-                val intent = when (action) {
-                    // The system installer owns source authorization and installation confirmation.
-                    DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))
-                    DeliveryAction.SHARE -> Intent.createChooser(grant(Intent(Intent.ACTION_SEND).setType(file.mime)
-                        .putExtra(Intent.EXTRA_STREAM, uri)), "分享文件")
-                    else -> Intent.createChooser(view(file.mime), "用其他应用打开").apply {
-                        if (file.textual && file.mime != "text/plain") putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(view("text/plain")))
-                    }
-                }
-                if (intent.action == Intent.ACTION_CHOOSER) intent.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
-                    arrayOf(ComponentName(activity, app.daiyu.android.attachments.OpenAttachmentActivity::class.java)))
-                activity.startActivity(intent)
+                launchCopy(activity, file, copy, action)
                 staged = null // the recipient may open it asynchronously
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { notify(if (staged == null) "文件已更改、不可用或空间不足" else "无法打开，请尝试保存到手机") }
@@ -269,6 +233,53 @@ internal class DeliveryActions(
     }
 
     companion object {
+        fun stageCopy(activity: android.content.Context, file: NamedFile, write: (java.io.OutputStream) -> Unit): File {
+            require(file.name.isNotBlank() && file.name !in listOf(".", "..") && '/' !in file.name && '\\' !in file.name)
+            val cache = File(activity.cacheDir, "delivery-out")
+            check(cache.isDirectory || cache.mkdirs() || cache.isDirectory)
+            check(!Files.isSymbolicLink(cache.toPath()))
+            val stale = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+            cache.listFiles()?.filter { it.lastModified() < stale && !Files.isSymbolicLink(it.toPath()) }?.forEach { dir ->
+                dir.listFiles()?.forEach { it.delete() }
+                dir.delete()
+            }
+            val folder = File(cache, UUID.randomUUID().toString())
+            check(folder.mkdir())
+            val target = File(folder, file.name)
+            try {
+                target.outputStream().use(write)
+                return target
+            } catch (failure: Throwable) {
+                discard(target)
+                throw failure
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        fun launchCopy(activity: android.content.Context, file: NamedFile, copy: File, action: DeliveryAction) {
+            require(action == DeliveryAction.SHARE || action == DeliveryAction.OPEN && file.mime != APK_MIME ||
+                action == DeliveryAction.INSTALL && file is DeliveryFile && file.extension == "apk")
+            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.delivery", copy)
+            val stream = ClipData.newRawUri(file.name, uri)
+            fun grant(intent: Intent) = intent.apply {
+                clipData = stream
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            fun view(type: String) = grant(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type))
+            val intent = when (action) {
+                // The system installer owns source authorization and installation confirmation.
+                DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))
+                DeliveryAction.SHARE -> Intent.createChooser(grant(Intent(Intent.ACTION_SEND).setType(file.mime)
+                    .putExtra(Intent.EXTRA_STREAM, uri)), "分享文件")
+                else -> Intent.createChooser(view(file.mime), "用其他应用打开").apply {
+                    if (file.textual && file.mime != "text/plain") putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(view("text/plain")))
+                }
+            }
+            if (intent.action == Intent.ACTION_CHOOSER) intent.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                arrayOf(ComponentName(activity, app.daiyu.android.attachments.OpenAttachmentActivity::class.java)))
+            activity.startActivity(intent)
+        }
+
         fun discard(file: File) { file.delete(); file.parentFile?.delete() }
     }
 }

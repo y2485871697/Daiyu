@@ -1,6 +1,22 @@
 package app.daiyu.android.ui.screens.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
+import app.daiyu.android.delivery.DeliveryAction
+import app.daiyu.android.delivery.DeliveryActions
+import app.daiyu.android.delivery.DeliveryHtmlDocument
+import app.daiyu.android.delivery.MAX_BROWSER_HTML_BYTES
+import app.daiyu.android.delivery.NamedFile
+import app.daiyu.android.ui.screens.browser.DeliveryHtmlBrowser
+import app.daiyu.android.ui.screens.chat.conversation.FileMenuAction
+import app.daiyu.android.ui.screens.chat.conversation.FilePreview
+import app.daiyu.android.ui.screens.chat.conversation.fileMenuOptions
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import java.io.ByteArrayOutputStream
+import java.io.File
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import app.daiyu.android.ui.haptics.combinedClickable
@@ -36,7 +52,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 private class WorkspaceTransfer(val directory: PrivateWorkspaceFiles.Entry?, val source: PrivateWorkspaceFiles.Entry?)
-private class WorkspaceAction(val entry: PrivateWorkspaceFiles.Entry, val epoch: Long)
+private class WorkspaceAction(val entry: PrivateWorkspaceFiles.Entry, val epoch: Long) : NamedFile {
+    override val name get() = entry.name
+}
 private class WorkspaceNewFolder(val directory: PrivateWorkspaceFiles.Entry, val epoch: Long)
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -199,16 +217,76 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         }
     }
     if (action != null) key(action) {
-        WorkspaceEntryDialogs(action.entry.name, action.entry.directory, enabled = { actionCurrent(action) },
-            onRename = { modify(action, it) }, onDelete = { modify(action, null) },
-            onDismiss = { if (actions === action) actions = null },
-            onExport = if (action.entry.directory) null else ({
-                if (actionCurrent(action)) {
-                    actions = null; pending = WorkspaceTransfer(null, action.entry); onOccupied(true)
-                    try { exporter.launch(action.entry.name) }
-                    catch (_: Exception) { pending = null; onOccupied(false); notice = "未能打开导出选择器" }
+        var selected by remember { mutableStateOf<FileMenuAction?>(null) }
+        var html by remember { mutableStateOf<DeliveryHtmlDocument?>(null) }
+        val choice = selected
+        fun dismiss() { if (actions === action) actions = null }
+        suspend fun stage(): File {
+            val job = currentCoroutineContext()
+            return DeliveryActions.stageCopy(context, action) { output ->
+                files.copySelected(action.entry, output) { !job.isActive || !permitted(action.epoch) }
+            }
+        }
+        if (choice == null) {
+            WorkspaceEntryDialogs(action.entry.name, action.entry.directory, enabled = { actionCurrent(action) },
+                onRename = { modify(action, it) }, onDelete = { modify(action, null) },
+                onDismiss = { if (actions === action) actions = null },
+                fileOptions = if (action.entry.directory || action.entry.symbolicLink) emptyList() else
+                    fileMenuOptions(action) { if (actionCurrent(action)) selected = it },
+                onExport = if (action.entry.directory) null else ({
+                    if (actionCurrent(action)) {
+                        actions = null; pending = WorkspaceTransfer(null, action.entry); onOccupied(true)
+                        try { exporter.launch(action.entry.name) }
+                        catch (_: Exception) { pending = null; onOccupied(false); notice = "未能打开导出选择器" }
+                    }
+                }))
+        } else if (actionCurrent(action)) {
+            when (choice) {
+                FileMenuAction.PREVIEW -> FilePreview(action, stage = { stage() }, onDismiss = ::dismiss)
+                FileMenuAction.BROWSE -> html?.let { DeliveryHtmlBrowser(it, onDismiss = ::dismiss) }
+                else -> Unit
+            }
+            LaunchedEffect(choice) {
+                var copy: File? = null
+                try {
+                    if (!actionCurrent(action)) return@LaunchedEffect
+                    when (choice) {
+                        FileMenuAction.PREVIEW -> return@LaunchedEffect
+                        FileMenuAction.COPY -> {
+                            checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                                .setPrimaryClip(ClipData.newPlainText("工作区相对路径", action.entry.relative))
+                            notice = "已复制工作区相对路径"
+                        }
+                        FileMenuAction.BROWSE -> {
+                            if (action.entry.size > MAX_BROWSER_HTML_BYTES) {
+                                notice = "网页文件超过 2 MB，请选择用其他应用打开"
+                            } else {
+                                val document = withContext(Dispatchers.IO) {
+                                    val output = ByteArrayOutputStream(action.entry.size.toInt())
+                                    files.copySelected(action.entry, output) { !isActive || !permitted(action.epoch) }
+                                    DeliveryHtmlDocument(action.name, output.toString("UTF-8").removePrefix("\uFEFF"))
+                                }
+                                if (actionCurrent(action)) html = document
+                                return@LaunchedEffect
+                            }
+                        }
+                        FileMenuAction.OPEN, FileMenuAction.SHARE -> {
+                            val staged = withContext(Dispatchers.IO) { stage().also { copy = it } }
+                            if (!actionCurrent(action)) return@LaunchedEffect
+                            DeliveryActions.launchCopy(context, action, staged,
+                                if (choice == FileMenuAction.SHARE) DeliveryAction.SHARE else DeliveryAction.OPEN)
+                            copy = null // The recipient reads the private copy asynchronously.
+                        }
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (actionCurrent(action)) notice = "文件操作失败，请刷新或检查文件是否可用"
+                } finally {
+                    copy?.let { withContext(NonCancellable + Dispatchers.IO) { DeliveryActions.discard(it) } }
                 }
-            }))
+                dismiss()
+            }
+        }
     }
     val creation = creating
     if (creation != null) app.daiyu.android.ui.components.WorkspaceCreateFolderDialog(

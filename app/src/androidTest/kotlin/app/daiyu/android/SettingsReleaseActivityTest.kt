@@ -10,6 +10,12 @@ import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import app.daiyu.android.ui.screens.settings.SettingControl
 import app.daiyu.android.ui.screens.settings.SettingsCatalog
 import app.daiyu.android.update.*
+import app.daiyu.android.ui.screens.settings.updatePrefs
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -58,7 +64,9 @@ class SettingsReleaseActivityTest : WiredActivityTestCase() {
         assertEquals(0, calls.get())
         checkEntry().assertTextContains("当前版本：${BuildConfig.VERSION_NAME}").performClick()
         awaitUniqueTag("release-result")
-        node("release-result").assertTextContains("发现新版本 v0.2.0")
+        node("release-result").assertTextContains("发现新版本")
+        ui.onNodeWithText("代鱼 v0.2.0").assertExists()
+        node("release-open").assertTextContains("查看更新")
         node("page:检查更新").assertDoesNotExist()
         node("release-list").assertDoesNotExist()
         node("release-open").assertHasClickAction()
@@ -184,5 +192,58 @@ class SettingsReleaseActivityTest : WiredActivityTestCase() {
             assertTrue(notices.isEmpty())
             assertEquals(1, calls.get()); assertEquals(0, fixture.opens.get())
         } finally { pending.complete(release(0)) }
+    }
+
+    private fun published(): ReleaseCheckResult.Available = decodeStableRelease("""{
+        "tag_name":"v0.2.0","draft":false,"prerelease":false,"body":"- 进度条\n- 更新日志\n- 应用外观\n- 消息修复",
+        "assets":[{"name":"代鱼虚拟屏-0.2.0.apk","size":500,"state":"uploaded"},
+        {"name":"Daiyu-0.2.0.apk","state":"uploaded","size":3,"browser_download_url":"https://example.invalid/a.apk",
+        "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
+        """.toByteArray(), "0.1.0")
+
+    fun testNotesExpandAndSkippedVersionRemainsManuallyAvailable() {
+        val prefs = activity.updatePrefs()
+        val previous = prefs.getString("skipped", null)
+        try {
+            showChecker(ReleaseCheck { published() })
+            checkEntry().performClick()
+            awaitUniqueTag("release-result")
+            node("release-open").assertTextContains("立即下载")
+            ui.onNodeWithText("消息修复").assertDoesNotExist()
+            node("release-expand").performClick()
+            ui.onNodeWithText("消息修复").assertExists()
+            node("release-secondary").performClick()
+            ui.waitForIdle()
+            assertEquals("v0.2.0", prefs.getString("skipped", null))
+            checkEntry().performClick()
+            awaitUniqueTag("release-result")
+            node("release-dismiss").performClick()
+        } finally { prefs.edit().putString("skipped", previous).apply() }
+    }
+
+    fun testRepositoryBoundAssetResumeAndIntegrity() {
+        val asset = requireNotNull(published().apk)
+        assertEquals("https://github.com/y2485871697/Daiyu/releases/download/v0.2.0/Daiyu-0.2.0.apk", asset.url.toString())
+        val file = File.createTempFile("transfer", ".part", activity.cacheDir)
+        try {
+            file.writeText("a")
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                assertEquals("bytes=1-", request.header("Range"))
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(206).message("Partial Content")
+                    .header("Content-Range", "bytes 1-2/3").body("bc".toResponseBody()).build()
+            }.build()
+            val progress = mutableListOf<Long>()
+            ApkTransfer(asset, client).download(file) { progress += it }
+            assertEquals(1L, progress.first()); assertEquals(3L, progress.last())
+            verifyReleaseBytes(file, asset)
+            file.writeText("bad")
+            assertTrue(runCatching { verifyReleaseBytes(file, asset) }.exceptionOrNull() is UpdateProblem)
+            val redirect = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                    .header("Location", "https://example.invalid/release").body("".toResponseBody()).build()
+            }.build()
+            assertTrue(runCatching { ApkTransfer(asset, redirect).download(file) {} }.exceptionOrNull() is UpdateProblem)
+        } finally { file.delete() }
     }
 }

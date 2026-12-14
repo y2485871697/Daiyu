@@ -2693,6 +2693,7 @@ class MainActivity : ComponentActivity() {
             AgentAppTheme(appearance, applyInterfaceScale = true) {
                 val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
                 val transparentChatStatus = retainedPage == "chat"
+                app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }

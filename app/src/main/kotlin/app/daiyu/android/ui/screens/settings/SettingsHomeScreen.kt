@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.collectAsState
+import app.daiyu.android.update.DownloadStage
+import app.daiyu.android.update.ReleaseDownloads
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -113,8 +116,17 @@ private fun SettingsHomeCard(id: String, content: @Composable ColumnScope.() -> 
 private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: SettingsDiagnosticsUi,
     release: SettingsReleaseUi, onClick: () -> Unit) {
     if (entry.id == "updates") {
+        val download by ReleaseDownloads.state.collectAsState()
+        val summary = when (download?.stage) {
+            DownloadStage.RUNNING -> "下载中 · ${((download?.progress ?: 0f) * 100).toInt()}%"
+            DownloadStage.PAUSED -> "下载已暂停，点击继续"
+            DownloadStage.ERROR -> "下载失败，点击查看"
+            DownloadStage.VERIFYING -> "正在校验安装包…"
+            DownloadStage.READY -> "${download?.release?.tag} 已下载，点击安装"
+            null -> if (release.checking) "正在检查更新…" else "当前版本：${BuildConfig.VERSION_NAME}"
+        }
         SettingsRow(entry.title, showChevron = true, onClick = if (release.checking) null else onClick,
-            summary = if (release.checking) "正在检查更新…" else "当前版本：${BuildConfig.VERSION_NAME}",
+            summary = summary,
             leading = { SettingsIcon(entry.icon) })
         return
     }
@@ -230,6 +242,7 @@ internal fun DaiyuSettingsScreen(
                     item(key = "app_info_entries") {
                         SettingsHomeCard("app_info") {
                             SettingsHomeRows(SettingsCatalog.appInfoEntries, diagnosticsUi, release, relayExpanded, open)
+                            AutoReleaseSetting()
                         }
                     }
                 }

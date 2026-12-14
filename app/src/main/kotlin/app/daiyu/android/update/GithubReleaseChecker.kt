@@ -20,7 +20,8 @@ internal const val RELEASE_WEB_URL = "https://github.com/y2485871697/Daiyu/relea
 internal const val MAX_RELEASE_BYTES = 256 * 1024
 
 internal sealed interface ReleaseCheckResult {
-    data class Available(val tag: String, val page: String, val comparison: Int?) : ReleaseCheckResult
+    data class Available(val tag: String, val page: String, val comparison: Int?,
+        val notes: String = "", val apk: ReleaseApk? = null) : ReleaseCheckResult
     data class Failed(val reason: ReleaseCheckFailure) : ReleaseCheckResult
 }
 internal enum class ReleaseCheckFailure { NETWORK, NOT_FOUND, RATE_LIMITED, HTTP, INVALID_RESPONSE, TOO_LARGE }
@@ -100,7 +101,10 @@ internal fun decodeStableRelease(bytes: ByteArray, currentVersion: String): Rele
     val tag = json.get("tag_name") as? String ?: error("release_tag_required")
     require(tag.length in 1..128 && tag.isNotBlank() && tag.none { it.isISOControl() })
     val page = RELEASE_WEB_URL.toHttpUrl().newBuilder().addPathSegment("tag").addPathSegment(tag).build().toString()
-    return ReleaseCheckResult.Available(tag, page, compareStableVersions(currentVersion, tag))
+    val comparison = compareStableVersions(currentVersion, tag)
+    val notes = (json.opt("body") as? String).orEmpty().trim()
+    return ReleaseCheckResult.Available(tag, page, comparison, notes,
+        if (comparison != null && comparison > 0) selectReleaseApk(json, tag) else null)
 }
 
 /** Null means the tag cannot be compared; development commit ordering is not inferred. */

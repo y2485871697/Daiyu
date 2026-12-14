@@ -1,27 +1,19 @@
 package app.daiyu.android.ui.screens.settings
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.daiyu.android.ui.components.UsageBody as Text
-import app.daiyu.android.ui.components.UsageGlassDialog
-import app.daiyu.android.ui.screens.assistants.AssistantPreviewButton
+import androidx.lifecycle.withResumed
+import app.daiyu.android.BuildConfig
 import app.daiyu.android.update.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private class ReleaseCheckVisit { var active = true; var request = 0L }
 internal data class SettingsReleaseUi(val checking: Boolean, val check: () -> Unit)
@@ -33,7 +25,6 @@ internal fun rememberSettingsReleaseCheck(
     ownerCurrent: () -> Boolean,
     onNotice: (String) -> Unit,
 ): SettingsReleaseUi {
-    val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val visit = remember(checker) { ReleaseCheckVisit() }
@@ -57,7 +48,10 @@ internal fun rememberSettingsReleaseCheck(
     }
     LaunchedEffect(enabled) { if (!enabled) cancel() }
     val check: () -> Unit = {
-        if (current() && !checking) {
+        val existing = ReleaseDownloads.state.value
+        if (current() && !checking && existing != null) {
+            available = existing.release
+        } else if (current() && !checking) {
             val request = ++visit.request
             checking = true; available = null
             job = scope.launch {
@@ -86,24 +80,44 @@ internal fun rememberSettingsReleaseCheck(
     }
     val release = available
     if (release != null && enabled) {
-        UsageGlassDialog(title = if (release.comparison == null) "版本信息" else "发现新版本",
-            onDismiss = { available = null }) {
-            Text(if (release.comparison == null) "已获取稳定版本 ${release.tag}，当前版本标识无法比较，请查看发布信息。"
-                else "发现新版本 ${release.tag}", Modifier.testTag("release-result"))
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistantPreviewButton("稍后", { available = null }, Modifier.weight(1f).testTag("release-dismiss"))
-                AssistantPreviewButton("查看更新", {
-                    if (current() && available == release) {
-                        available = null
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))
-                                .addCategory(Intent.CATEGORY_BROWSABLE))
-                        } catch (_: ActivityNotFoundException) { notify("没有可打开发布页的应用") }
-                        catch (_: SecurityException) { notify("系统拒绝打开发布页") }
-                    }
-                }, Modifier.weight(1f).testTag("release-open"), primary = true)
-            }
-        }
+        ReleaseDialog(release, current = { current() && available == release }, dismiss = { available = null })
     }
     return SettingsReleaseUi(checking, check)
+}
+
+@Composable
+internal fun AutoReleaseSetting() {
+    val prefs = LocalContext.current.updatePrefs()
+    var automatic by remember(prefs) { mutableStateOf(prefs.getBoolean("automatic", false)) }
+    SettingsSwitchRow("自动检查更新", automatic, summary = "启动时检查 GitHub 正式版，不自动下载") {
+        automatic = it
+        prefs.edit().putBoolean("automatic", it).apply()
+    }
+}
+
+private val startupAttempted = AtomicBoolean()
+
+/** Once per process, opt-in only. A manual check always bypasses a skipped tag. */
+@Composable
+internal fun StartupReleaseReminder(eligible: Boolean) {
+    val app = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var offer by remember { mutableStateOf<ReleaseCheckResult.Available?>(null) }
+    LaunchedEffect(eligible, lifecycle) {
+        if (!eligible) { offer = null; return@LaunchedEffect }
+        if (!startupAttempted.compareAndSet(false, true)) return@LaunchedEffect
+        val enabled = withContext(Dispatchers.IO) { app.updatePrefs().getBoolean("automatic", false) }
+        if (!enabled || ReleaseDownloads.state.value != null) return@LaunchedEffect
+        lifecycle.withResumed { }
+        val result = try { GithubReleaseChecker().check(BuildConfig.VERSION_NAME) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { return@LaunchedEffect }
+        if (result is ReleaseCheckResult.Available && (result.comparison ?: 0) > 0 &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && ReleaseDownloads.state.value == null &&
+            app.updatePrefs().getString("skipped", null) != result.tag) offer = result
+    }
+    val release = offer
+    if (eligible && release != null) {
+        ReleaseDialog(release, current = { offer == release }, dismiss = { offer = null })
+    }
 }

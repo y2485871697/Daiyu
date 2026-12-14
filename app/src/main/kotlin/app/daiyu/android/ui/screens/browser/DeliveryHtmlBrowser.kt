@@ -109,20 +109,27 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var revision by remember(document) { mutableIntStateOf(0) }
     val attempt = remember(document, revision) {
-        if (revision == 0) document.openAttempt ?: ChatGeometryTrace.newId() else ChatGeometryTrace.newId()
+        val id = if (revision == 0) document.openAttempt ?: ChatGeometryTrace.newId() else ChatGeometryTrace.newId()
+        htmlPreviewTrace(id, "composition_entered")
+        id
     }
     LaunchedEffect(attempt, lifecycleState) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
             "phase" to "host_lifecycle", "resumed" to lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
     }
     OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
-        StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss) {
+        val motion = remember(document) { DeliverySheetMotion() }
+        StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss,
+            sheetModifier = motion.modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }) {
             // Material stretches the sheet surface on overshoot but counter-scales its
             // contents. Measure the unscaled parent, never the layer we correct below.
             val safeDrawing = WindowInsets.safeDrawing
             val density = LocalDensity.current
             val bottomGap = remember(document) { mutableFloatStateOf(0f) }
-            val edgeProbe = remember(attempt) { PreviewEdgeProbe() }
+            val edgeProbe = remember(attempt) {
+                htmlPreviewTrace(attempt, "sheet_entered")
+                PreviewEdgeProbe()
+            }
             val host = LocalView.current
             DisposableEffect(host, edgeProbe, safeDrawing, density) {
                 val tree = host.viewTreeObserver
@@ -141,7 +148,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                 val bottom = panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y
                 val gap = rootHeight - safeDrawing.getBottom(density) - bottom
                 // Only bridge a small rebound. Never fill intentional margins or the IME.
-                val correction = if (gap >= .5f && gap <= rootHeight * .005f) gap else 0f
+                val correction = if (!motion.moving && gap >= .5f && gap <= rootHeight * .005f) gap else 0f
                 if (bottomGap.floatValue != correction) {
                     bottomGap.floatValue = correction
                     if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview",
@@ -165,7 +172,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                         }.graphicsLayer {
                             // Draw only: keep the CSS viewport, scroll extent and header fixed.
                             transformOrigin = TransformOrigin(.5f, 0f)
-                            scaleY = if (size.height > 0f) 1f + bottomGap.floatValue / size.height else 1f
+                            scaleY = if (!motion.moving && size.height > 0f) 1f + bottomGap.floatValue / size.height else 1f
                         }.onGloballyPositioned { edgeProbe.page = it },
                         factory = { context -> createPreviewView(context, attempt).apply {
                             // Compose's AndroidView can give the native child WRAP_CONTENT even

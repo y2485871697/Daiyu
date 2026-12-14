@@ -59,6 +59,8 @@ fun StandardChatSheet(
     onDismiss: () -> Unit,
     leadingAction: (@Composable () -> Unit)? = null,
     heightFraction: Float = 0.9f,
+    sheetModifier: Modifier = Modifier,
+    bindBack: (@Composable (suspend () -> Unit) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -68,10 +70,15 @@ fun StandardChatSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        modifier = sheetModifier,
         sheetGesturesEnabled = false,
         containerColor = ChatColors.background,
         dragHandle = { CompactDragHandle() },
     ) {
+        if (bindBack != null) bindBack {
+            sheetState.hide()
+            if (!sheetState.isVisible) onDismiss()
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

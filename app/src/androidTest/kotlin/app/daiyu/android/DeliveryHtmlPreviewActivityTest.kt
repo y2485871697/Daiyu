@@ -4,6 +4,9 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentDialog
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
@@ -47,6 +50,57 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
             selector = "h1",
             text = "Offline control",
         )
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun testCancelBothEdgesRestoresExactBoundsWithoutRemountAndCommitClosesOnce() {
+        val phases = ConcurrentLinkedQueue<JSONObject>()
+        val observer = ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "delivery_html_preview") phases.add(row)
+        }
+        val dismissed = java.util.concurrent.atomic.AtomicInteger()
+        val document = DeliveryHtmlDocument("back.html", "<body style='background:#102f37'>Back</body>")
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    DeliveryHtmlBrowser(document, onDismiss = { dismissed.incrementAndGet() })
+                }
+            } }
+            awaitUniqueTag("delivery-html-webview")
+            val page = node("delivery-html-webview")
+            awaitNodeWindowFocus(page)
+            ui.waitUntil(15_000) { phases.any { it.optString("phase") == "visual_state_ready" } }
+            ui.waitForIdle()
+            val root = (page.fetchSemanticsNode().root as ViewRootForTest).view
+            val original = page.fetchSemanticsNode().boundsInRoot
+            lateinit var dialog: ComponentDialog
+            lateinit var web: WebView
+            mainThread {
+                dialog = root.findViewTreeOnBackPressedDispatcherOwner() as ComponentDialog
+                web = checkNotNull(findWebView(root))
+            }
+            for ((index, edge) in listOf(BackEventCompat.EDGE_LEFT, BackEventCompat.EDGE_RIGHT).withIndex()) {
+                mainThread {
+                    dialog.onBackPressedDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, edge))
+                    dialog.onBackPressedDispatcher.dispatchOnBackProgressed(BackEventCompat(0f, 0f, .55f, edge))
+                }
+                ui.waitForIdle()
+                val during = page.fetchSemanticsNode().boundsInRoot
+                assertTrue("The sheet did not follow the gesture", during.width < original.width)
+                assertEquals(original.bottom, during.bottom, 1f)
+                mainThread { dialog.onBackPressedDispatcher.dispatchOnBackCancelled() }
+                ui.waitUntil(5_000) { phases.count { it.optString("phase") == "back_restored" } == index + 1 }
+                ui.waitForIdle()
+                assertEquals(original, page.fetchSemanticsNode().boundsInRoot)
+                mainThread { assertSame(web, findWebView(root)) }
+                assertEquals(0, dismissed.get())
+            }
+            assertEquals(1, phases.count { it.optString("phase") == "created" })
+            mainThread { dialog.onBackPressedDispatcher.onBackPressed() }
+            ui.waitUntil(5_000) { dismissed.get() > 0 }
+            ui.waitForIdle()
+            assertEquals(1, dismissed.get())
+        } finally { observer.close() }
     }
 
     private fun assertDocumentPaints(

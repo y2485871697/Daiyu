@@ -226,6 +226,8 @@ internal class PerformanceFrameBatch(
     }
 }
 
+private val HTML_EDGE_PHASES = setOf("edge_draw", "sheet_edge")
+
 /** Independent bounded JSONL; no per-frame disk IO and no writes on the UI/callback thread. */
 internal class FramePerformanceLog(private val directory: File, private val maxFileBytes: Long = 2L * 1024 * 1024,
     private val appendBytes: (File, ByteArray) -> Unit = { target, bytes -> target.appendBytes(bytes) },
@@ -288,8 +290,12 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
                                     writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview")
-                                    writeRow(bytes, "delivery-html-preview", deliveryHtmlFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
+                                    // Rapid gestures must never rotate out first-open timing.
+                                    val edge = row.optString("phase") in HTML_EDGE_PHASES
+                                    if (edge) writeRow(bytes, "delivery-html-edge", deliveryHtmlFileBytes)
+                                    else writeRow(bytes, "delivery-html-preview", deliveryHtmlFileBytes)
+                                }
                                 if (row.optString("window") == "main" && row.optString("page").contains("/chat-scroll=") &&
                                     (row.optLong("max_us") >= CHAT_SCROLL_STALL_US || row.optInt("over_budget_frames") > 0) &&
                                     row.has("frames"))
@@ -332,7 +338,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "chat-tail-follow", "delivery-html-preview")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -391,6 +397,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
+                .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))
                 .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)
                 .put("accessibility_activity", accessibility).put("accessibility_activity_max_retained_bytes", accessibilityFileBytes * 3)

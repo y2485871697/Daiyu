@@ -222,7 +222,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertLess(click.index('file.html ->'), click.index('file.previewable ->'))
         self.assertIn('DeliveryAction.BROWSE_HTML', click)
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
-        self.assertIn('if (canNavigate()) openHtml(document)', actions)
+        self.assertIn('if (canNavigate()) {\n                    openHtml(document)', actions)
         read = (SRC / 'delivery/DeliveryFiles.kt').read_text().split('fun readHtml(', 1)[1].split('fun stage(', 1)[0]
         self.assertIn('if (record != null) restored.stage(record, file, output, cancelled)', actions)
         for token in ('file.html && file.bytes <= MAX_BROWSER_HTML_BYTES', 'stage(file, output, cancelled)'):
@@ -281,7 +281,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('panel.findRootCoordinates().size.height', panel)
         self.assertIn('panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y', panel)
         self.assertIn('rootHeight - safeDrawing.getBottom(density) - bottom', panel)
-        self.assertIn('gap >= .5f && gap <= rootHeight * .005f) gap else 0f', panel)
+        self.assertIn('!motion.moving && gap >= .5f && gap <= rootHeight * .005f) gap else 0f', panel)
         self.assertIn('bottomGap.floatValue = correction', panel)
         layer = browser.split('testTag("delivery-html-webview")', 1)[1].split('factory =', 1)[0]
         self.assertIn('graphicsLayer {', layer)
@@ -305,7 +305,8 @@ class DeliveryFilesContract(unittest.TestCase):
             self.assertIn(token, probe)
         for forbidden in ('document', 'markup', 'url', 'file.name', 'Bitmap', 'requestLayout', 'invalidate('):
             self.assertNotIn(forbidden, probe)
-        self.assertIn('val edgeProbe = remember(attempt) { PreviewEdgeProbe() }', browser)
+        self.assertIn('val edgeProbe = remember(attempt) {', browser)
+        self.assertIn('PreviewEdgeProbe()', browser.split('val edgeProbe = remember(attempt) {', 1)[1].split('}', 1)[0])
         self.assertIn('if (ChatGeometryTrace.active) edgeProbe.sample(', browser)
         self.assertIn('tree.addOnDrawListener(listener)', browser)
         self.assertIn('tree.removeOnDrawListener(listener)', browser)
@@ -313,10 +314,31 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('onGloballyPositioned { edgeProbe.page = it }', browser)
         self.assertNotIn('BackHandler(', browser)
 
+    def test_html_predictive_back_uses_one_bottom_anchor_and_exact_reset(self):
+        motion = (SRC / 'ui/screens/browser/DeliverySheetMotion.kt').read_text()
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        sheet = (SRC / 'browser/ported/ui/chat/StandardChatSheet.kt').read_text()
+        tabs = (SRC / 'browser/ported/ui/browser/BrowserSheet.kt').read_text()
+        self.assertIn('sheetModifier = motion.modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }', browser)
+        self.assertNotIn('bindBack =', tabs)
+        for token in ('sheetModifier: Modifier = Modifier', 'modifier = sheetModifier', 'if (bindBack != null)',
+                      'sheetState.hide()', 'if (!sheetState.isVisible) onDismiss()'):
+            self.assertIn(token, sheet)
+        for token in ('as? ComponentDialog', 'dialog.onBackPressedDispatcher.addCallback(dialog, callback)',
+                      'TransformOrigin(.5f, 1f)', 'scaleX = factor', 'scaleY = factor', 'callback.remove()',
+                      'if (event == Lifecycle.Event.ON_STOP) reset()'):
+            self.assertIn(token, motion)
+        cancel = motion.split('override fun handleOnBackCancelled()', 1)[1].split('override fun handleOnBackPressed()', 1)[0]
+        self.assertLess(cancel.index('animate(progress, 0f'), cancel.index('progress = 0f'))
+        self.assertNotIn('close()', cancel)
+        self.assertIn('if (!motion.moving && size.height > 0f)', browser)
+        self.assertIn('"composition_entered"', browser)
+        self.assertIn('"sheet_entered"', browser)
+
     def test_html_open_timing_links_verified_read_factory_and_load_without_logging_payload(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text().split('private fun browseHtml(', 1)[1].split('private fun locate(', 1)[0]
         order = ['trace("open_requested")', 'read(owner)', 'it.readHtml(file, attempt)', 'trace("read_verified")',
-                 'if (canNavigate()) openHtml(document)']
+                 'if (canNavigate()) {', 'openHtml(document)', 'trace("route_applied")']
         self.assertEqual(sorted(map(actions.index, order)), list(map(actions.index, order)))
         self.assertIn('if (ChatGeometryTrace.active) ChatGeometryTrace.newId() else null', actions)
         self.assertIn('"delivery_html_preview", "attempt" to attempt, "phase" to phase)', actions)
@@ -340,10 +362,14 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_html_preview_diagnostics_survive_general_frame_log_rotation(self):
         log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         self.assertIn('deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)', log)
-        self.assertRegex(log, r'row.optString\("event"\) == "delivery_html_preview"\)\s+'
-                             r'writeRow\(bytes, "delivery-html-preview", deliveryHtmlFileBytes\)')
+        self.assertIn('row.optString("event") == "delivery_html_preview"', log)
+        self.assertIn('HTML_EDGE_PHASES = setOf("edge_draw", "sheet_edge")', log)
+        self.assertIn('if (edge) writeRow(bytes, "delivery-html-edge", deliveryHtmlFileBytes)', log)
+        self.assertIn('else writeRow(bytes, "delivery-html-preview", deliveryHtmlFileBytes)', log)
+        self.assertIn('.put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))', log)
         clear = log.split('fun clear()', 1)[1].split('fun export()', 1)[0]
         self.assertIn('"delivery-html-preview"', clear)
+        self.assertIn('"delivery-html-edge"', clear)
         self.assertIn('.put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))', log)
 
     def test_completed_history_measures_receipt_before_async_check_without_granting_actions(self):

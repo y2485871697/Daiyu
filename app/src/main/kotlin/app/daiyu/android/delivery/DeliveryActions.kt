@@ -109,7 +109,10 @@ internal class DeliveryActions(
             try {
                 val document = read(owner) { it.readHtml(file, attempt) { job?.isActive != true } }
                 trace("read_verified")
-                if (canNavigate()) openHtml(document) else trace("open_stale")
+                if (canNavigate()) {
+                    openHtml(document)
+                    trace("route_applied")
+                } else trace("open_stale")
             } catch (cancelled: CancellationException) {
                 trace("open_cancelled")
                 throw cancelled

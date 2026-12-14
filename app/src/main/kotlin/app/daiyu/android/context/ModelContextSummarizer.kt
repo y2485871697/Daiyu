@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
@@ -9,6 +10,8 @@ import java.util.UUID
 
 /** Monotonic idle window shared by preparation, streaming and result acceptance. */
 class SummaryRequestDeadline(timeoutMillis: Long, private val nanoTime: () -> Long = System::nanoTime) {
+    @Volatile internal var idleExpired = false
+        private set
     private val timeoutNanos: Long
     private var expiresAtNanos: Long
     init {
@@ -24,12 +27,16 @@ class SummaryRequestDeadline(timeoutMillis: Long, private val nanoTime: () -> Lo
 
     @Synchronized internal fun remainingMillisOrZero(): Long {
         val remaining = expiresAtNanos - nanoTime() // works across nanoTime wraparound
-        return if (remaining <= 0) 0 else (remaining - 1) / 1_000_000 + 1
+        if (remaining <= 0) { idleExpired = true; return 0 }
+        return (remaining - 1) / 1_000_000 + 1
     }
 
     @Synchronized internal fun recordProgress() {
         val now = nanoTime()
-        if (expiresAtNanos - now <= 0) throw ModelRequestException(ModelFailure.TIMEOUT)
+        if (expiresAtNanos - now <= 0) {
+            idleExpired = true
+            throw ModelRequestException(ModelFailure.TIMEOUT)
+        }
         expiresAtNanos = now + timeoutNanos
     }
 }
@@ -115,11 +122,12 @@ class ModelContextSummarizer(
     private fun summarizeInput(input: CompressionInput): String {
         cancellation.check()
         val deadline = bound.startDeadline()
-        return summarizePrepared(input, deadline, null)
+        return SummaryTrace.measure { summarizePrepared(input, deadline, null, it) }
     }
 
     internal fun summarizePrepared(input: CompressionInput, deadline: SummaryRequestDeadline,
-        sourceEvidence: DaiyuCheckpointEvidence.Snapshot?): String {
+        sourceEvidence: DaiyuCheckpointEvidence.Snapshot?, trace: SummaryTrace? = null): String {
+        trace?.stage(SummaryTrace.Phase.PREPARE, 0) { deadline.idleExpired }
         val requests = DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)
         require(input.originals.isNotEmpty()) { "摘要原文为空" }
         val originals = RuntimeDiagnostics.measure(Stage.SUMMARY_PREPARE) { freezeContextMessages(input.originals) }
@@ -153,13 +161,17 @@ class ModelContextSummarizer(
                 Message.USER_ROLE, listOf(MessageBlock.Text("evidence", body)), RunStatus.COMPLETED))
             return worker.complete(deadline, rows, inputTokens)
         }
-        fun checkpoint(evidence: String, taskText: String, worker: DaiyuSummaryRequest = requests): String {
+        fun checkpoint(evidence: String, taskText: String, worker: DaiyuSummaryRequest = requests,
+            part: SummaryTrace.Part? = trace?.let { SummaryTrace.Part(it, SummaryTrace.Phase.SINGLE) }): String {
+            worker.part = part
             val candidateDeadline = worker.startRequest()
             val candidate = request(evidence, taskText, candidateDeadline, worker)
             if (!bound.requireCheckpointFormat) return candidate
             SummaryCheckpoint.validate(candidate)?.let { return it }
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
+            worker.part = part?.copy(repair = true)
             val repairDeadline = worker.startRequest()
+            if (part?.phase == SummaryTrace.Phase.SINGLE) trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。"
             require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限" }
             repairDeadline.check()
@@ -181,18 +193,24 @@ class ModelContextSummarizer(
             count = originals.size.toLong(), size = sourceChars)
         RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SOURCE_CHUNKS, count = chunks.size.toLong())
         if (chunks.size == 1 && planner.fits(chunks.single(), finalTask)) {
+            trace?.stage(SummaryTrace.Phase.SINGLE, 1) { deadline.idleExpired }
             val next = nextModel ?: return finish(checkpoint(chunks.single(), finalTask))
             return SummaryBatch(deadline, cancellation, 1).use { batch ->
                 finish(checkpoint(chunks.single(), finalTask, batch.requests(bound, next)))
             }
         }
         fun summarizeChunks(batch: SummaryBatch?, next: (() -> BoundSummaryModel)?): String {
-            fun <T> checkpoints(items: List<T>, input: (T) -> Pair<String, String>): List<String> {
-                fun run(item: T): String {
-                    val (body, instruction) = input(item)
-                    return checkpoint(body, instruction, if (batch != null && next != null) batch.requests(bound, next) else requests)
+            fun <T> checkpoints(items: List<T>, layer: Int = 0, input: (T) -> Pair<String, String>): List<String> {
+                val phase = if (layer == 0) SummaryTrace.Phase.SHARD else SummaryTrace.Phase.MERGE
+                trace?.stage(phase, items.size, layer) { (batch?.deadline ?: deadline).idleExpired }
+                fun run(index: Int): String {
+                    val (body, instruction) = input(items[index])
+                    val worker = if (batch != null && next != null) batch.requests(bound, next) else requests
+                    return checkpoint(body, instruction, worker,
+                        trace?.let { SummaryTrace.Part(it, phase, index + 1, items.size, layer) })
                 }
-                return batch?.map(items, ::run) ?: items.map(::run)
+                val indices = items.indices.toList()
+                return batch?.map(indices, ::run) ?: indices.map(::run)
             }
             var summaries = checkpoints(chunks.indices.toList()) { index ->
                 val chunk = chunks[index]
@@ -209,7 +227,7 @@ class ModelContextSummarizer(
                     if (independentEvidence.isEmpty()) "" else "\n$independentEvidence"
                 val groups = planner.groups(ordered, mergeTask) { checkPreparation(batch?.deadline) }
                 val merged = RuntimeDiagnostics.measure(Stage.SUMMARY_MERGE, revision = layer.toLong() + 1, size = groups.size.toLong()) {
-                    checkpoints(groups) { it to mergeTask }
+                    checkpoints(groups, layer + 1) { it to mergeTask }
                 }
                 if (merged.size == 1) return finish(merged.single())
                 require(merged.sumOf(::price) < summaries.sumOf(::price)) { "合并后的中间摘要没有变短" }

@@ -1056,6 +1056,34 @@ internal object RuntimeDiagnostics {
     fun beginNativeModelStream(): ModelStreamProgress.Request? =
         if (enabled && directory != null) modelStreamProgress.begin() else null
 
+    // Not part of the shared 256-row export: unrelated render events must not evict a batch.
+    private const val SUMMARY_FILE = "summary-attempts.jsonl"
+    private const val SUMMARY_LIMIT = 96
+    internal fun retainSummary(epoch: Long, row: JSONObject) {
+        if (!enabled || directory == null || epoch != generation.get()) return
+        try {
+            val line = row.toString()
+            if (line.toByteArray().size > 1280) { dropped.incrementAndGet(); return }
+            executor.execute {
+                try { lock.withLock {
+                    if (enabled && epoch == generation.get()) appendRetainedRow(SUMMARY_FILE, line, SUMMARY_LIMIT)
+                } } catch (_: Exception) { dropped.incrementAndGet() }
+            }
+        } catch (_: Exception) { dropped.incrementAndGet() }
+    }
+
+    internal fun exportSummaries(): JSONArray = lock.withLock {
+        val rows = JSONArray()
+        val root = directory ?: return@withLock rows
+        val file = File(root, SUMMARY_FILE)
+        try {
+            if (file.isFile && file.length() <= 128 * 1024) file.readLines().takeLast(SUMMARY_LIMIT).forEach { line ->
+                try { rows.put(JSONObject(line)) } catch (_: org.json.JSONException) { }
+            }
+        } catch (_: java.io.IOException) { }
+        rows
+    }
+
     fun exportModelStreams(): JSONArray = modelStreamProgress.export()
 
     fun recordReplyBodyDraw(source: Long, owner: Long, chars: Int, start: Int, end: Int,
@@ -1170,7 +1198,7 @@ internal object RuntimeDiagnostics {
         synchronized(regenerationEvents) { regenerationEvents.clear() }
         synchronized(messageDeletes) { messageDeletes.clear() }
         directory?.let { root ->
-            for (name in (0..2).map { "trace-$it.jsonl" } + retainedTraceFiles.flatMap { listOf(it, "$it.tmp") })
+            for (name in (0..2).map { "trace-$it.jsonl" } + (retainedTraceFiles + SUMMARY_FILE).flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }
         }
         dropped.set(0)

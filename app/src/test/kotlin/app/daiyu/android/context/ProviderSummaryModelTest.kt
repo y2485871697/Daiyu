@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.*
 import app.daiyu.android.storage.ModelSettings
@@ -387,6 +389,73 @@ class ProviderSummaryModelTest {
             assertTrue(clock.closed)
             assertFalse(clock.hasTimer)
         }
+    }
+
+    private fun tracing(block: () -> Unit) {
+        RuntimeDiagnostics.install(java.nio.file.Files.createTempDirectory("compression-trace").toFile())
+        val previous = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try { block() } finally { RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = previous }
+    }
+
+    @Test fun timeoutTraceSurvivesOtherEventsAndContainsOnlyMetadata() = tracing {
+        val protocol = ProviderProtocol.RESPONSES
+        val clock = ManualDeadline()
+        val wire = Connection("", responseStream = pacedStream(clock, listOf(
+            2_000L to reasoningFrame("private-reasoning"), 60_000L to success(protocol))))
+        assertEquals(ModelFailure.TIMEOUT, assertThrows(ModelRequestException::class.java) {
+            summarize(configuration(protocol), wire, deadline = clock)
+        }.failure)
+        assertEquals(1, wire.posts)
+        RuntimeDiagnostics.awaitWrites()
+        repeat(300) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUMMARY_PREPARE, RuntimeDiagnostics.Code.BEGIN) }
+        RuntimeDiagnostics.awaitWrites()
+        val rows = RuntimeDiagnostics.exportSummaries()
+        assertEquals(2, rows.length())
+        val request = rows.getJSONObject(0)
+        assertEquals("ATTEMPT", request.getString("event"))
+        assertEquals("SINGLE", request.getString("phase"))
+        assertEquals("TIMEOUT", request.getString("result"))
+        assertEquals("LOCAL_IDLE", request.getString("timeout_source"))
+        assertTrue(request.getBoolean("watchdog_fired"))
+        assertTrue(request.getLong("first_reasoning_ms") >= 0)
+        assertEquals(-1L, request.getLong("first_text_ms"))
+        assertTrue(request.getLong("last_progress_ms") >= 0)
+        assertEquals("SUMMARY_END", rows.getJSONObject(1).getString("event"))
+        assertEquals(request.getLong("batch"), rows.getJSONObject(1).getLong("batch"))
+        for (canary in listOf("private-reasoning", "synthetic-summary-key", "历史事实", "example.invalid"))
+            assertFalse(rows.toString().contains(canary))
+    }
+
+    @Test fun traceDistinguishesParallelPartsFromMergeAndFencesClearAndDisable() = tracing {
+        SummaryTrace.measure { trace ->
+            val owner = requireNotNull(trace)
+            owner.stage(SummaryTrace.Phase.SHARD, 2) { false }
+            SummaryBatch(SummaryRequestDeadline(60_000), ContextPreparationCancellation(), 2).use { batch ->
+                batch.map(listOf(1, 2)) { i ->
+                    SummaryTrace.Attempt(SummaryTrace.Part(owner, SummaryTrace.Phase.SHARD, i, 2), 1, 100L, true)
+                        .finish(null, false)
+                }
+            }
+            owner.stage(SummaryTrace.Phase.MERGE, 1, 1) { false }
+            SummaryTrace.Attempt(SummaryTrace.Part(owner, SummaryTrace.Phase.MERGE, layer = 1, repair = true), 2, 200L, true)
+                .finish(ModelRequestException(ModelFailure.TIMEOUT), false)
+        }
+        RuntimeDiagnostics.awaitWrites()
+        val rows = RuntimeDiagnostics.exportSummaries()
+        assertEquals(4, rows.length())
+        assertEquals(setOf(1, 2), (0..1).map { rows.getJSONObject(it).getInt("part") }.toSet())
+        val merge = rows.getJSONObject(2)
+        assertEquals("MERGE", merge.getString("phase"))
+        assertEquals(1, merge.getInt("layer"))
+        assertTrue(merge.getBoolean("repair"))
+        assertEquals("UNKNOWN", merge.getString("timeout_source"))
+        SummaryTrace.measure { RuntimeDiagnostics.clear() }
+        RuntimeDiagnostics.enabled = false
+        SummaryTrace.measure { assertNull(it) }
+        RuntimeDiagnostics.awaitWrites()
+        assertEquals(0, RuntimeDiagnostics.exportSummaries().length())
     }
 
     @Test fun keepalivesAndRepeatedOrEmptyOutputDoNotExtendWindowAfterProgress() {

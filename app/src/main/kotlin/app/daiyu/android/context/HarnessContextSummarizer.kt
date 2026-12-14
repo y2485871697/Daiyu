@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.DaiyuContextEstimate
 import java.util.UUID
@@ -14,10 +15,13 @@ internal class HarnessContextSummarizer(
     private val archiveToolResult: ((Message, ContextPreparationCancellation) -> String)? = null,
 ) : ContextSummarizer {
     override val displayIdentity get() = bound.displayIdentity
-    override fun summarize(input: CompressionInput): String {
+    override fun summarize(input: CompressionInput): String = SummaryTrace.measure { summarize(input, it) }
+
+    private fun summarize(input: CompressionInput, trace: SummaryTrace?): String {
         cancellation.check()
         require(input.originals.isNotEmpty()) { "摘要原文为空" }
         val deadline = bound.startDeadline()
+        trace?.stage(SummaryTrace.Phase.PREPARE, 0) { deadline.idleExpired }
         val originals = freezeContextMessages(input.originals)
         val evidence = DaiyuSummaryEvidence.prepare(originals, cancellation, archiveToolResult)
         val sourceEvidence = if (bound.requireCheckpointFormat) DaiyuCheckpointEvidence.collect(originals, cancellation) else null
@@ -39,13 +43,17 @@ internal class HarnessContextSummarizer(
             app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.SUMMARY_REPLAY_BUDGET,
             count = inputTokens, size = budget)
         if (inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
-            planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence)
+            planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence, trace)
+        trace?.stage(SummaryTrace.Phase.REPLAY, 1) { deadline.idleExpired }
         fun complete(requests: DaiyuSummaryRequest): String {
+            requests.part = trace?.let { SummaryTrace.Part(it, SummaryTrace.Phase.REPLAY) }
             val candidateDeadline = requests.startRequest()
             val candidate = requests.complete(candidateDeadline, replay, inputTokens, tools, systemPrompt)
             if (!bound.requireCheckpointFormat) return candidate
             SummaryCheckpoint.validate(candidate)?.let { return finish(it) }
+            requests.part = requests.part?.copy(repair = true)
             val repairDeadline = requests.startRequest()
+            trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
                 SummaryCheckpoint.repairPrompt(candidate))))
             val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)

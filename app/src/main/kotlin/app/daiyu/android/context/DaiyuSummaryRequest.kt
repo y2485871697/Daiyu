@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.domain.*
@@ -25,6 +26,8 @@ internal class DaiyuSummaryRequest(
     private val nextModel: (() -> BoundSummaryModel)?,
     private val batch: SummaryBatch? = null,
 ) {
+    // A worker is lane-local; the sequential fallback rebinds its part on every checkpoint.
+    var part: SummaryTrace.Part? = null
     var attempts = 0
         private set
     private var requests = 0
@@ -47,7 +50,9 @@ internal class DaiyuSummaryRequest(
         fun checkLive() { cancellation.check(); deadline.check() }
         while (true) {
             checkLive()
+            val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputTokens, batch?.sharesDeadline == true) }
             fun attempt(): String {
+                probe?.admitted()
                 val model = if (attempts++ == 0) bound else bound.replacement(nextModel)
                 val level = bound.reasoningLevels[reasoning]
                 var session: ModelSession? = null
@@ -60,6 +65,8 @@ internal class DaiyuSummaryRequest(
                         else model.transport.openReplay(history, tools, systemPrompt, deadline, level, cancellation)
                     }
                     session = opened
+                    probe?.opened()
+                    if (opened is SummaryTraceSession) opened.probe = probe
                     registration = cancellation.register { opened.cancel() }
                     val text = linkedMapOf<String, StringBuilder>()
                     RuntimeDiagnostics.measure(Stage.SUMMARY_SESSION, revision = attempts.toLong()) {
@@ -80,12 +87,15 @@ internal class DaiyuSummaryRequest(
                     session?.let { runCatching { it.cancel() } }
                 }
             }
+            var outcome: Throwable? = null
             try {
                 return if (batch == null) attempt() else batch.request(deadline, ::attempt)
             } catch (interrupted: InterruptedException) {
+                outcome = interrupted
                 Thread.currentThread().interrupt()
                 throw CancellationException("摘要准备已取消").also { it.initCause(interrupted) }
             } catch (failure: ModelRequestException) {
+                outcome = failure
                 checkLive()
                 if (nextModel == null) throw failure
                 when {
@@ -98,6 +108,11 @@ internal class DaiyuSummaryRequest(
                         reasoning < lastReasoning -> reasoning++
                     else -> throw failure
                 }
+            } catch (failure: Throwable) {
+                outcome = failure
+                throw failure
+            } finally {
+                probe?.finish(outcome, deadline.idleExpired)
             }
         }
     }

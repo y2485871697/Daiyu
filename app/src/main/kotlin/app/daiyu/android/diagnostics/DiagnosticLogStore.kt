@@ -138,6 +138,7 @@ internal class DiagnosticLogStore(
             .put("message_delete_trace", RuntimeDiagnostics.exportMessageDeletes())
             .put("regeneration_trace", RuntimeDiagnostics.exportRegeneration())
             .put("runtime_trace", RuntimeDiagnostics.export())
+            .put("summary_attempts", RuntimeDiagnostics.exportSummaries())
             .put("child_task_trace", RuntimeDiagnostics.exportChildTasks())
             .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())
             .put("reply_body_draw_transitions", RuntimeDiagnostics.exportReplyBodyDraws())

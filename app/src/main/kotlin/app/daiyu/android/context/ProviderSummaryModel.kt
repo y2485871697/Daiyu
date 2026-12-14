@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
@@ -246,6 +247,8 @@ internal class ProviderSummaryModelPort(
     }
 }
 
+internal interface SummaryTraceSession { var probe: SummaryTrace.Attempt? }
+
 private class TerminalSession(
     private val delegate: ModelSession,
     private val protocol: ProviderProtocol,
@@ -253,7 +256,8 @@ private class TerminalSession(
     private val deadlines: SummaryDeadlineScheduler,
     private val usagePort: BoundSummaryUsagePort?,
     private val outputBudget: SummaryOutputBudget?,
-) : ModelSession {
+) : ModelSession, SummaryTraceSession {
+    override var probe: SummaryTrace.Attempt? = null
     private val started = AtomicBoolean(false)
     private val cancelled = AtomicBoolean(false)
     override fun cancel() { cancelled.set(true); delegate.cancel() }
@@ -283,6 +287,7 @@ private class TerminalSession(
                             armWatchdog(remaining)
                             false
                         } else {
+                            probe?.watchdog()
                             expired.set(true)
                             true
                         }
@@ -321,6 +326,9 @@ private class TerminalSession(
                     is ModelEvent.ReasoningFinal -> advances(reasoningLengths, event.itemId, event.text.length, cumulative = true)
                     else -> false
                 }
+                probe?.event(event is ModelEvent.TextDelta || event is ModelEvent.TextFinal,
+                    event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal,
+                    madeProgress, event is ModelEvent.ProtocolOutput)
                 if (madeProgress) {
                     synchronized(lock) { checkLive(); deadline.recordProgress() }
                     val now = deadlines.nanoTime()
@@ -357,6 +365,7 @@ private class TerminalSession(
             synchronized(lock) { checkLive(); active = false }
         } catch (caught: Exception) {
             failure = caught
+            probe?.transportFailure(caught)
             // Preserve cancellation; otherwise expiry wins over a disconnect-induced I/O error.
             try { checkLive() } catch (classified: Exception) { failure = classified; throw classified }
             throw caught

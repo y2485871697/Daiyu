@@ -205,12 +205,19 @@ class ProviderUsageTest {
             val initial = Message(MessageId("assistant"), ConversationId("c"), RunId("r"), "assistant", emptyList(), RunStatus.RUNNING)
             val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
                 BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
-            assertEquals(RunStatus.COMPLETED, result.status)
-            assertEquals(1, tools)
-            assertEquals(2, nexts)
-            // Both variants observe their own request's receipt; output never raises input pressure.
+            // This fixture returns null from compact: a triggered attempt must stop the run,
+            // never send a second request or lose the tool receipt and confirmed usage.
             val threshold = requireNotNull(runtime.pressureThresholdTokens)
-            assertEquals(if (automatic && inputTokens >= threshold) 1 else 0, compactions)
+            val attempted = automatic && inputTokens >= threshold
+            assertEquals(if (attempted) RunStatus.FAILED else RunStatus.COMPLETED, result.status)
+            assertEquals(1, tools)
+            assertEquals(if (attempted) 1 else 2, nexts)
+            assertEquals(if (attempted) 1 else 0, compactions)
+            if (attempted) {
+                assertEquals("上下文压缩失败，本轮已停止", result.error)
+                assertEquals("done", result.blocks.filterIsInstance<MessageBlock.Tool>().single().result)
+                assertTrue(store.saved.last().context!!.meter!!.cloudCompactionAttempted)
+            }
             assertEquals(inputTokens, store.saved.last().usage.single().snapshot.inputTokens)
             assertEquals(inputTokens, store.saved.last().context?.meter?.cloudInputTokens)
             assertEquals(inputTokens >= threshold, store.saved.any { it.context?.meter?.pressureTokens == inputTokens })

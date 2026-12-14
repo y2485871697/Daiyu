@@ -11,7 +11,7 @@ class PetModelReasoningContract(unittest.TestCase):
         self.assertIn('ModelFactory.create(settings)', adapter)
         self.assertIn('ReasoningRequestPolicy.freeze(', adapter)
         self.assertIn('ReasoningEffort.valueOf(frozenRequest.reasoningEffort.name)', adapter)
-        self.assertIn('is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal -> Unit', adapter)
+        self.assertIn('is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal, is ModelEvent.OutputDelta -> Unit', adapter)
         self.assertIn('open(listOf(message), emptyList<ToolDefinition>())', adapter)
         self.assertIn('failure.userMessage', adapter)
         self.assertNotIn('failure.message', adapter)

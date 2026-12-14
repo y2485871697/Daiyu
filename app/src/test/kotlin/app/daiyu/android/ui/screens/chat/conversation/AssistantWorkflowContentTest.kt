@@ -263,9 +263,15 @@ class AssistantWorkflowContentTest {
         for (dedicated in listOf(false, true)) {
             val running = source(listOf(tool("t1"), MessageBlock.Text("n", "checking"), tool("t2"),
                 MessageBlock.Text("a", "complete answer")))
-            assertTrue(map(running, dedicated).workflowContent().body.isEmpty())
+            // The second tool confirms the first section's prose; only the open tail waits.
+            val live = map(running, dedicated).workflowContent()
+            assertEquals(listOf("text:n"), keys(live.body))
+            assertEquals(listOf("text:a"), keys(live.pending))
+            assertTrue(live.presentationSections().last().body.isEmpty())
             for (status in listOf(RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.FAILED, RunStatus.INTERRUPTED)) {
                 val result = map(running.copy(status = status), dedicated).workflowContent()
+                assertTrue(result.pending.isEmpty())
+                assertEquals(listOf(listOf("text:n"), listOf("text:a")), result.presentationSections().map { keys(it.body) })
                 assertTrue(result.steps.none { it is MessageContentUi.Text })
                 assertEquals(listOf("checking", "complete answer"), result.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
             }

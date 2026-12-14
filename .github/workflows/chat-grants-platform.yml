@@ -15,6 +15,10 @@ on:
         description: 成功compile来源run（attempt1），只复用、不打包
         type: string
         required: true
+      include_conversation_lifecycle:
+        description: 同包追加验证删除会话和跨会话压缩
+        type: boolean
+        default: false
       check_id:
         type: string
         required: true
@@ -30,7 +34,7 @@ env:
   SOURCE_RUN_ID: ${{ inputs.source_run_id }}
   SOURCE_VARIANT: compile
   SMOKE_MODE: smoke
-  SMOKE_TEST_CLASSES: app.daiyu.android.workspace.ChatGrantLifecycleTest,app.daiyu.android.WorkspaceSettingsActivityTest,app.daiyu.android.workspace.WorkspaceFilesAccessTest
+  SMOKE_TEST_CLASSES: app.daiyu.android.workspace.ChatGrantLifecycleTest,app.daiyu.android.WorkspaceSettingsActivityTest,app.daiyu.android.workspace.WorkspaceFilesAccessTest${{ inputs.include_conversation_lifecycle && ',app.daiyu.android.ConversationDeleteTimingActivityTest,app.daiyu.android.CrossConversationCompressionTest' || '' }}
   SMOKE_API: all
   SMOKE_SHARD_COUNT: '1'
   SMOKE_SHARD_INDEX: '0'

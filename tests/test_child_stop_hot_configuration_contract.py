@@ -16,7 +16,10 @@ class ChildStopHotConfigurationContractTest(unittest.TestCase):
         self.assertIn('${it.className}.${it.methodName}:${it.lineNumber}', diagnostic)
         for payload in ('failure.message', 'failure.toString()', 'stackTraceToString(', 'printStackTrace('):
             self.assertNotIn(payload, diagnostic)
-        self.assertIn('problem="运行准备失败";notifyChanged();return null', rejected)
+        publish = controller.split('fun localProblem(details: String) {', 1)[1].split('}', 1)[0]
+        self.assertIn('token.localSendError = details', publish)
+        self.assertIn('problem = details', publish)
+        self.assertIn('localProblem("运行准备失败");notifyChanged();return null', rejected)
 
     def test_three_action_menu_matches_preset_sheet_and_dismiss_preserves_pause(self):
         text = (APP / "MainActivity.kt").read_text().split("@Composable private fun ChildStopChoiceSurface()",1)[1].split("@Composable private fun UnknownBranchSurface()",1)[0]

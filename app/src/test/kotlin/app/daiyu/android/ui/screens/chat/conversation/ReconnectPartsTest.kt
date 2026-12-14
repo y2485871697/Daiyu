@@ -284,8 +284,14 @@ class ReconnectPartsTest {
             val tools = next.steps.filterIsInstance<MessageContentUi.Tool>()
             assertEquals(listOf("new"), tools.map { it.step.toolCallId })
             assertEquals(WorkStepOwnerUi("c", "r", "a"), tools.single().step.owner)
-            assertEquals(listOf("process", "answer"),
-                (if (status == RunStatus.RUNNING) next.pending else next.body).filterIsInstance<MessageContentUi.Text>().map { it.text })
+            // The cut does not reclassify text already confirmed by the following tool.
+            val live = status == RunStatus.RUNNING
+            assertEquals(if (live) listOf("process") else listOf("process", "answer"),
+                next.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
+            assertEquals(if (live) listOf("answer") else emptyList<String>(),
+                next.pending.filterIsInstance<MessageContentUi.Text>().map { it.text })
+            assertEquals("process", texts(next.presentationSections().first().body))
+            assertEquals("answer", texts(if (live) next.presentationSections().last().pending else next.presentationSections().last().body))
             assertEquals(turn.actionKey, parts.last().turn.actionKey)
         }
     }

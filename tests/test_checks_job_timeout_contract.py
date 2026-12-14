@@ -7,7 +7,8 @@ import unittest
 class ChecksJobTimeoutContract(unittest.TestCase):
     def test_full_checks_leave_room_for_upload_and_cache_cleanup(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/build.yml').read_text()
-        checks = workflow.split('  checks:\n', 1)[1].split('\n  build:\n', 1)[0]
+        # End at the next sibling job, not at a particular job name (gateway-jvm now follows checks).
+        checks = re.split(r'^  [\w-]+:\s*$', workflow.split('\n  checks:\n', 1)[1], maxsplit=1, flags=re.M)[0]
         limits = re.findall(r'^    timeout-minutes: (\d+)$', checks, re.M)
         self.assertEqual(1, len(limits))
         self.assertGreaterEqual(int(limits[0]), 40)

@@ -264,10 +264,13 @@ class WorkflowNarrationCompositionTest {
         }
         try {
             composition.setContent {
-                val sources = steps.value.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text) }
-                WorkflowNarrationContent(steps.value, plainText, sources, running.value,
-                    paused.value, expanded.value, stopped = false, revealResetEpoch = epoch.value,
-                    reasoningReady = { admitted.value }, onVisibleAdvance = { advances++ }) { narration = it }
+                // Keep receipt timestamps and the synthetic frame clock in the same time domain.
+                CompositionLocalProvider(LocalMarkdownReceiptClock provides { time }) {
+                    val sources = steps.value.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text) }
+                    WorkflowNarrationContent(steps.value, plainText, sources, running.value,
+                        paused.value, expanded.value, stopped = false, revealResetEpoch = epoch.value,
+                        reasoningReady = { admitted.value }, onVisibleAdvance = { advances++ }) { narration = it }
+                }
             }
             until { narration?.reveal?.settled == true }
             val text = "字".repeat(500)

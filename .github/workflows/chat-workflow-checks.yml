@@ -390,7 +390,7 @@ jobs:
               expected = {'ToolOutputPreviewTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'tool-receipts':
               expected = {'ToolReceiptSourceTest', 'ToolActivityUiTest', 'ChatTurnMapperTest',
-                          'ReasoningWorkflowMapperTest', 'WorkProcessProgressTest'}
+                          'ReasoningWorkflowMapperTest', 'WorkProcessProgressTest', 'WorkflowToolStatusWatchTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'rendering':
               expected = {'NativeCompletionWebSearchTest', 'MarkdownProjectionTest', 'CompletedReasoningProjectionTest', 'MarkdownTableGridTest', 'RenderingParserRegressionTest', 'AssistantWorkflowCompositionTest', 'ReasoningWorkflowMapperTest', 'ReasoningStreamCompositionTest', 'MessageDisplayStoreTest', 'LegacySearchDisplayTest', 'RenderingMediaGeometryTest', 'ResponsesBackgroundResumeTest', 'MarkdownRevealHapticsTest', 'MarkdownTableWidthTest', 'MarkdownParserTest', 'MarkdownProjectionCacheTest', 'WorkflowNarrationCompositionTest', 'ResponsesDeltaBatchTest', 'MarkdownRevealInvalidationTest', 'ChatTurnMapperTest', 'ReportedReasoningTextTest', 'MarkdownBlockReuseTest', 'RestoredMarkdownTest', 'MarkdownRevealTest', 'MessageMediaLayoutTest', 'StreamingMarkdownParserTest', 'MarkdownPreparationCompositionTest', 'MarkdownCodePolicyTest', 'AssistantWorkflowContentTest', 'MarkdownAdmissionCompositionTest', 'ResponsesWebSearchTest', 'ReconnectPartsTest', 'ReconnectMarkdownProjectionAcceptanceTest', 'ReconnectMarkdownRestoreAcceptanceTest', 'LegacyReconnectRestoreTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'legacy-restore':

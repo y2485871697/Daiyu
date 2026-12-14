@@ -144,8 +144,11 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             assertTrue("All initial measurements must be attributed to the body: $group", group.clearanceFirst >= paragraphs.size)
             val remount = timing.inlineWidthCompositionCount() - initial
             assertTrue("Remount must share the width too: $remount", remount in 1..5)
+            val releaseStart = System.nanoTime()
             mainThread { clearance.value = null }
             assertEquals(first.layoutInput.text, layout().layoutInput.text)
+            val releaseSample = timing.sample(releaseStart, System.nanoTime(), countMeasureInputs = true)
+            Log.i("LongReplyScrollTrigger", "phase=clearance_release group=${releaseSample.firstGroup}")
             val released = timing.inlineWidthCompositionCount() - initial - remount
             assertTrue("Release must not revisit every width scope: $released", released < 6)
             mainThread { width.value = 140.dp }
@@ -156,6 +159,70 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             Log.i("LongReplyScrollTrigger", "phase=streamed_column leaves=${paragraphs.size} " +
                 "initial=$initial remount=$remount released=$released lines=${first.lineCount}->${narrow.lineCount} group=$group")
         } finally { mainThread { ScrollTextTiming.active = previous } }
+    }
+
+    fun testVisitedLongHistorySurvivesRepeatedTailCrossingsOnlyDuringLiveReply() {
+        val paragraphs = List(87) { "Previous paragraph $it with enough words to wrap." }
+        val prior = ChatTurnUi.Assistant("previous-long", finalText = paragraphs.joinToString("\n\n"))
+        val gap = List(14) { ChatTurnUi.User("gap-$it", "Question $it") }
+        val tail = ChatTurnUi.Assistant("live-tail", status = RunStatus.RUNNING, isStreaming = true,
+            finalText = "Streaming answer")
+        val current = mutableStateOf(tail)
+        val request = mutableStateOf(ChatScrollRequest(1))
+        val entries = java.util.concurrent.atomic.AtomicInteger()
+        val exits = java.util.concurrent.atomic.AtomicInteger()
+        val old = ScrollTextTiming.active
+        val timing = ScrollTextTiming()
+        fun go(serial: Long, key: String) {
+            mainThread { request.value = ChatScrollRequest(serial, followBottom = false, listKey = key, snapToTarget = true) }
+            ui.waitUntil(10_000) { ui.onNodeWithTag("chat-turn:$key", useUnmergedTree = true).isDisplayed() }
+            ui.waitForIdle()
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        Box(Modifier.size(320.dp, 260.dp)) {
+                            ChatMessageList(listOf(prior) + gap + current.value, ChatScreenActions(),
+                                scrollRequest = request.value, turnExtras = { row ->
+                                    if (row.listKey == prior.listKey) androidx.compose.runtime.DisposableEffect(Unit) {
+                                        entries.incrementAndGet()
+                                        onDispose { exits.incrementAndGet() }
+                                    }
+                                })
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onNodeWithText(tail.finalText, useUnmergedTree = true).isDisplayed() }
+            assertEquals("Must not preload the old reply", 0, entries.get())
+            go(2L, prior.listKey)
+            ui.waitUntil(12_000) { ui.onNodeWithText(paragraphs.first(), useUnmergedTree = true).isDisplayed() }
+            ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()
+            ui.waitForIdle()
+            val mounts = entries.get()
+            assertEquals(1, mounts)
+            mainThread { ScrollTextTiming.active = timing }
+            repeat(3) { pass ->
+                go(3L + pass * 2, tail.listKey)
+                ui.onNodeWithTag("chat-turn:${prior.id}", useUnmergedTree = true).assertIsNotDisplayed()
+                val start = System.nanoTime()
+                go(4L + pass * 2, prior.listKey)
+                ui.onNodeWithText(paragraphs.first(), useUnmergedTree = true).assertIsDisplayed()
+                val sample = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
+                Log.i("LongReplyScrollTrigger", "phase=history_return pass=$pass mounts=${entries.get()} " +
+                    "first_changed_same=${sample.measureCounts?.joinToString()} group=${sample.firstGroup}")
+                assertSame(timing, ScrollTextTiming.active)
+                assertEquals(0L, sample.totals.last())
+                assertTrue("No whole history body remeasurement on return", checkNotNull(sample.measureCounts)[0] < 10)
+                assertEquals(mounts, entries.get())
+                assertEquals(0, exits.get())
+            }
+            go(9L, tail.listKey)
+            mainThread { current.value = tail.copy(status = RunStatus.COMPLETED, isStreaming = false) }
+            ui.waitUntil(10_000) { exits.get() == 1 }
+            Log.i("LongReplyScrollTrigger", "phase=history_release exits=${exits.get()}")
+        } finally { mainThread { ScrollTextTiming.active = old } }
     }
 
     fun testLongReplyAppendDuringDetachedDrag() {

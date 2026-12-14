@@ -2536,6 +2536,9 @@ internal fun ChatMessageList(
     }
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
+    val historyPin = if (liveReply && pageActive && presentationActive && scrollResumed && !retainingRows &&
+        !initialPositionPending && revisionExit == null && regeneration == null)
+        remember(listState, tailAssistant?.listKey, revealResetEpoch) { LongHistoryPin() } else null
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -2815,6 +2818,11 @@ internal fun ChatMessageList(
                 val viewportState = nestedStates[turn.listKey]
                 val rowStartedNs = remember(turn.listKey) { System.nanoTime() }
                 val isTailRow = turn.listKey == turns.lastOrNull()?.listKey
+                if (historyPin != null && !isTailRow && turn is ChatTurnUi.Assistant &&
+                    turn.listKey != tailAssistant?.listKey && turn.status == RunStatus.COMPLETED &&
+                    !turn.isStreaming && !turn.workflowPrefixSealed && !turn.stopRequested) {
+                    RetainVisitedLongHistory(historyPin, listState, turn.listKey)
+                }
                 val turnContent: @Composable () -> Unit = turnContent@{
                     // Do not let the candidate row claim live entrances before the snapshot applies.
                     if (restoreOnEntry && !reopenBaselineApplied && turn.listKey == reopenedSnapshot?.listKey) return@turnContent

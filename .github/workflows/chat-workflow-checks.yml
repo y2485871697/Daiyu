@@ -16,9 +16,9 @@ on:
         type: string
         required: true
       check_scope:
-        description: 工作流程、环境圆点、发送状态、表格样式、冷启动、任务滚动、附件弹层、权限界面、终端输出或工具回执的定向检查范围
+        description: 工作流程、环境圆点、发送状态、表格样式、冷启动、任务滚动、附件弹层、权限界面、终端输出、工具回执或长期记忆的定向检查范围
         type: choice
-        options: [workflow-node-motion, workflow-collapse, workflow, environment-dots, composer-send, markdown-table, cold-start, session-switch, task-scroll, attachment-contracts, permission-contracts, terminal-output, tool-receipts, page-performance, rendering, legacy-restore, search-history, conversation-date, ime, message-actions, question-card]
+        options: [workflow-node-motion, workflow-collapse, workflow, environment-dots, composer-send, markdown-table, cold-start, session-switch, task-scroll, attachment-contracts, permission-contracts, terminal-output, tool-receipts, page-performance, rendering, legacy-restore, search-history, conversation-date, ime, message-actions, question-card, assistant-memory]
         default: workflow
 permissions:
   contents: read
@@ -185,6 +185,8 @@ jobs:
               patterns = ('test_chat_submission_preview_contract.py', 'test_pane_question_smoke_scope.py', 'test_message_generation_actions_contract.py', 'test_message_action_snapshot_admission_contract.py',
                           'test_message_action_scroll_contract.py', 'test_message_confirmation_contract.py',
                           'test_branch_configuration_inheritance_contract.py', 'test_message_timestamp_style_contract.py')
+          if os.environ['WORKFLOW_CHECK_SCOPE'] == 'assistant-memory':
+              patterns = ('test_provider_assistant_copy_cleanup_contract.py',)
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'question-card':
               patterns = ('test_question_card_readability_contract.py', 'test_stream_question_projection_contract.py', 'test_question_card_smoke_scope.py')
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-collapse':
@@ -305,6 +307,12 @@ jobs:
                      --tests app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest
                      --tests app.daiyu.android.ui.screens.chat.conversation.AssistantWorkflowContentTest)
           fi
+          if [[ "$WORKFLOW_CHECK_SCOPE" == assistant-memory ]]; then
+            classes=()
+            filters=(--tests app.daiyu.android.assistants.AssistantMemoryReadPortTest
+                     --tests app.daiyu.android.integration.tools.RunCatalogAssistantMemoryTest
+                     --tests app.daiyu.android.integration.tools.ScopedAssistantMemoryToolsTest)
+          fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == question-card ]]; then
             classes=()
             filters=(--tests app.daiyu.android.question.QuestionCheckpointEvidenceTest
@@ -404,6 +412,8 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'message-actions':
               expected = {'MessageActionRenderedRevisionTest', 'QuestionCheckpointEvidenceTest',
                           'ChatTurnMapperTest', 'AssistantWorkflowContentTest'}
+          if os.environ['WORKFLOW_CHECK_SCOPE'] == 'assistant-memory':
+              expected = {'AssistantMemoryReadPortTest', 'RunCatalogAssistantMemoryTest', 'ScopedAssistantMemoryToolsTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'question-card':
               expected = {'QuestionCheckpointEvidenceTest', 'QuestionToolBridgeTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-collapse':

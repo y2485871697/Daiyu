@@ -581,12 +581,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             return acceptedUsers != null
         }
         fun compactAtBoundary(cloudPressure: Long? = null,
-            boundaryRuntime: RunContextRuntime? = null): Boolean {
+            boundaryRuntime: RunContextRuntime? = null, smallerWindowEstimate: Long? = null): Boolean {
             val base = boundaryRuntime ?: contextRuntime?.compressionSnapshot() ?: return false
             if (!base.canCompact) return false
             val selected = synchronized(terminalLock) {
                 if (stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()) return false
-                if (pendingCompact == null && cloudPressure == null) return false
+                if (pendingCompact == null && cloudPressure == null && smallerWindowEstimate == null) return false
                 (pendingCompact to pauseEpoch).also { pendingCompact = null; compacting = true }
             }
             val manual = selected.first
@@ -620,7 +620,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 selectedRuntime.beginCompaction(compactionBoundary)
                 val before = meterHistory()
-                val historyLocal = selectedRuntime.localTokens(before, (tool as? CatalogTool)?.definitions.orEmpty())
+                val historyLocal = smallerWindowEstimate?.takeIf { manual == null }
+                    ?: selectedRuntime.localTokens(before, (tool as? CatalogTool)?.definitions.orEmpty())
                 val anchor = contextState?.calibration
                 val local = anchor?.let { (it.localTokens + historyLocal - it.historyTokens).coerceAtLeast(0) } ?: historyLocal
                 val billed = anchor?.billedTokens?.let { (it + local - anchor.localTokens).coerceAtLeast(1) }
@@ -647,6 +648,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 if (cancelled()) return false
                 checkNotNull(candidate) { "暂无可压缩的内容" }
                 require(candidate.all { it.conversationId == initial.conversationId })
+                if (smallerWindowEstimate != null) {
+                    check(base.localTokens(candidate, requestDefinitions) <= base.windowTokens) {
+                        "压缩后仍超过新模型的上下文窗口"
+                    }
+                    if (cancelled()) return false
+                }
                 val sealed = segmentHistory.sealSession(current, emptyList())
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
                 current = sealed
@@ -743,6 +750,17 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 compactAtBoundary()
                 prepareContextRequest()
+                // This is a local admission check, not cloud pressure. Never seed the meter
+                // with a different model's usage or a rejected receipt. Retry after a pause.
+                if (options.preflightSmallerWindow && round == 0 && contextState?.compactions == 0) {
+                    val runtime = checkNotNull(contextRuntime).compressionSnapshot()
+                    val threshold = runtime.pressureThresholdTokens
+                    if (runtime.automatic && runtime.canCompact && threshold != null) {
+                        val estimate = runtime.localTokens(meterHistory(), requestDefinitions)
+                        if (estimate >= threshold && !compactAtBoundary(boundaryRuntime = runtime,
+                                smallerWindowEstimate = estimate)) continue
+                    }
+                }
                 awaitContextCapacity()
                 val token = synchronized(terminalLock) {
                     if (stopped.get() || terminalReserved || terminal) throw InterruptedException()

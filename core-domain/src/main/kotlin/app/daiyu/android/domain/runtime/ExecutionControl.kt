@@ -177,6 +177,8 @@ class RunnerOptions(
     val onWorkflowClosureRequested: () -> Unit = {},
     // A completed child has no future conversation that can reuse a terminal summary.
     val compactBeforeCompletion: Boolean = true,
+    /** Check the outgoing history once before opening a smaller main-model window. */
+    val preflightSmallerWindow: Boolean = false,
     /** Display-only stream, usage and tool markers, after commit. Interruptions invalidate timing. */
     val onStreamOutput: ((requestId: String, event: ModelEvent, interrupted: Boolean) -> Unit)? = null,
 ) {

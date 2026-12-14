@@ -3,6 +3,7 @@ package app.daiyu.android.storage
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.runtime.ContextMeterCheckpoint
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import app.daiyu.android.domain.runtime.UsageRequestSource
 import app.daiyu.android.ui.model.CloudContextUsageUi
@@ -26,8 +27,26 @@ internal object CloudContextUsageStore {
         return CloudContextUsageUi(receipt?.input, model.windowTokens)
     }
 
-    fun meter(db: SQLiteDatabase, conversation: ConversationId, model: ContextUsageModel?): app.daiyu.android.domain.runtime.ContextMeterCheckpoint? =
-        model?.let { selected -> load(db, conversation).meter?.takeIf { selected.accepts(it.model) }?.value }
+    data class Start(val meter: ContextMeterCheckpoint? = null, val windowShrank: Boolean = false)
+
+    fun start(db: SQLiteDatabase, conversation: ConversationId, model: ContextUsageModel?): Start {
+        if (model == null) return Start()
+        val state = load(db, conversation)
+        return selectStart(model, state.receipt?.model?.windowTokens, state.meter?.model, state.meter?.value)
+    }
+
+    // A boundary checkpoint may already carry the smaller window. The last accepted receipt
+    // still identifies the previous window until a new actual, compaction or edit replaces it.
+    internal fun selectStart(model: ContextUsageModel, receiptWindow: Long?, meterModel: ContextUsageModel?,
+        meter: ContextMeterCheckpoint?): Start {
+        val target = model.windowTokens
+        if (target != null && target > 0 && maxOf(receiptWindow ?: 0L, meterModel?.windowTokens ?: 0L) > target)
+            return Start(windowShrank = true)
+        return Start(meter?.takeIf { meterModel != null && model.accepts(meterModel) })
+    }
+
+    fun meter(db: SQLiteDatabase, conversation: ConversationId, model: ContextUsageModel?): ContextMeterCheckpoint? =
+        start(db, conversation, model).meter
 
     /** Invoked only inside the same accepted checkpoint transaction. */
     fun record(db: SQLiteDatabase, checkpoint: RunCheckpoint, model: ContextUsageModel): Boolean {

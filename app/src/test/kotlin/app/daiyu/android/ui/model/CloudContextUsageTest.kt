@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.model
 
 import app.daiyu.android.domain.ModelEvent
+import app.daiyu.android.domain.runtime.ContextMeterCheckpoint
+import app.daiyu.android.storage.CloudContextUsageStore
 import java.util.Locale
 import org.junit.Assert.*
 import org.junit.Test
@@ -124,4 +126,27 @@ class CloudContextUsageTest {
             contextReceiptIdentity("a", "bc", "responses", "https://example.test", ""))
     }
 
+    @Test fun smallerWindowUsesOnlyWindowMetadataEvenAfterRejectedRequests() {
+        val old = ContextUsageModel("first", "same-name", 1, 1_000_000)
+        val current = old.copy(provider = "second", windowTokens = 272_000)
+        val previous = ContextMeterCheckpoint(cloudInputTokens = 356_249)
+        val start = CloudContextUsageStore.selectStart(current, old.windowTokens, old, previous)
+        assertTrue(start.windowShrank)
+        assertNull(start.meter)
+        assertNull(acceptedContextInput(ModelEvent.Usage(356_346, 87), current.windowTokens))
+        assertNull(acceptedContextInput(ModelEvent.Usage(474_684, 87, 471_040), current.windowTokens))
+        val retry = CloudContextUsageStore.selectStart(current, old.windowTokens, current,
+            ContextMeterCheckpoint(anchorUsageTotal = 474_771))
+        assertEquals(start, retry)
+        assertEquals(start, CloudContextUsageStore.selectStart(current, null, old, previous))
+        assertEquals(start, CloudContextUsageStore.selectStart(old.copy(windowTokens = 272_000),
+            old.windowTokens, old, previous))
+        val valid = ContextMeterCheckpoint(cloudInputTokens = 40_000)
+        val restored = CloudContextUsageStore.selectStart(current, current.windowTokens, current, valid)
+        assertFalse(restored.windowShrank)
+        assertEquals(valid, restored.meter)
+        assertEquals(CloudContextUsageStore.Start(), CloudContextUsageStore.selectStart(old,
+            current.windowTokens, current, valid))
+        assertEquals(CloudContextUsageStore.Start(), CloudContextUsageStore.selectStart(current, null, null, null))
+    }
 }

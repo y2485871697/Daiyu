@@ -5140,13 +5140,17 @@ class ChatController internal constructor(private val application:Application,
             synchronized(this) { gui?.catalog = tools }
             generation?.catalog = tools
             // GUI evidence is already frozen in preparedContext.messages; do not append it again.
+            val hasContextWindow = preparedContext.frozen.policy.contextTokens != null
             checkNotNull(runtimeStore).bindContextUsage(assistant, app.daiyu.android.ui.model.ContextUsageModel(
                 frozenProvider.editor.slotId, provider.model, frozenProvider.configurationRevision,
                 provider.contextWindowOverride?.toLong(), frozenProvider.editor.registryRevision,
                 frozenProvider.contextReceiptIdentity))
             checkNotNull(runtimeStore).bindCompressionModel(assistant, preparedContext.frozen.summaryIdentity)
+            val contextStart = if (!hasContextWindow) null else
+                app.daiyu.android.storage.CloudContextUsageStore.start(database.readableDatabase,
+                    conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
-                RunnerOptions(replyAdmission = replyAdmission,
+                RunnerOptions(replyAdmission = replyAdmission, preflightSmallerWindow = contextStart?.windowShrank == true,
                     onStreamOutput = outputRate::accept,
                     onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },
                     onWorkflowClosureRequested = { synchronized(this) { notifyChanged() } },
@@ -5189,8 +5193,7 @@ class ChatController internal constructor(private val application:Application,
                             replayProtocol = requestProvider.protocol, systemPrompt = assistantContext.systemPrompt,
                             archiveToolResult = contextService::archiveToolResult,
                             requestHeader = app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, assistantContext.systemPrompt),
-                            initialMeter = app.daiyu.android.storage.CloudContextUsageStore.meter(database.readableDatabase,
-                                conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId)),
+                            initialMeter = contextStart?.meter,
                             videoInputs = videoPlan?.inputs ?: modelVideoInputs) { activity ->
                             synchronized(this) {
                                 val original = reconnectResources

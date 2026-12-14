@@ -107,6 +107,7 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
         val clearance = mutableStateOf<StreamingTextClearance?>(guard)
         val width = mutableStateOf(280.dp)
         val mount = mutableStateOf(0)
+        val row = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.EARLIER, System.nanoTime())
         val timing = ScrollTextTiming()
         val previous = ScrollTextTiming.active
         fun layout(): TextLayoutResult {
@@ -120,7 +121,8 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                 ScrollTextTiming.active = timing
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                        CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides clearance.value) {
+                        CompositionLocalProvider(LocalScrollTextOrigin provides row,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides clearance.value) {
                             Box(Modifier.width(width.value)) {
                                 androidx.compose.runtime.key(mount.value) { ParsedMessageMarkdown(source, blocks) }
                             }
@@ -132,8 +134,14 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             val initial = timing.inlineWidthCompositionCount()
             assertTrue("One column, not one width scope per paragraph: $initial", initial in 1..5)
             assertTrue("The shared width must still create line cuts", first.layoutInput.text.paragraphStyles.isNotEmpty())
+            val start = System.nanoTime()
             mainThread { mount.value++ }
             assertEquals(first.layoutInput.text, layout().layoutInput.text)
+            val group = checkNotNull(timing.sample(start, System.nanoTime(), countMeasureInputs = true).firstGroup)
+            assertEquals(ScrollTextTiming.RowKind.EARLIER, group.kind)
+            assertTrue("Earlier row must stay mounted", checkNotNull(group.rowOffsetNs) < 0L)
+            assertTrue("Body must have remounted in this window", checkNotNull(group.bodyOffsetNs) >= 0L)
+            assertTrue("All initial measurements must be attributed to the body: $group", group.clearanceFirst >= paragraphs.size)
             val remount = timing.inlineWidthCompositionCount() - initial
             assertTrue("Remount must share the width too: $remount", remount in 1..5)
             mainThread { clearance.value = null }
@@ -146,7 +154,7 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             assertTrue(narrow.layoutInput.text.paragraphStyles.size > first.layoutInput.text.paragraphStyles.size)
             ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()
             Log.i("LongReplyScrollTrigger", "phase=streamed_column leaves=${paragraphs.size} " +
-                "initial=$initial remount=$remount released=$released lines=${first.lineCount}->${narrow.lineCount}")
+                "initial=$initial remount=$remount released=$released lines=${first.lineCount}->${narrow.lineCount} group=$group")
         } finally { mainThread { ScrollTextTiming.active = previous } }
     }
 
@@ -204,7 +212,7 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                         "prepare_candidate_nextLine_measure_wordWrap_partial=${capture.totals.joinToString(",")} " +
                         "measure_first_changed_same=${capture.measureCounts?.joinToString(",")} " +
                         "changed_leaf_offsets=${capture.changedMeasureOffsets?.toSortedMap()?.entries?.take(12)} " +
-                        "changed_leaf_count=${capture.changedMeasureOffsets?.size} " +
+                        "changed_leaf_count=${capture.changedMeasureOffsets?.size} group=${capture.firstGroup} " +
                         "inline_width_compositions=${timing.inlineWidthCompositionCount()} " +
                         "maxMeasure=${capture.longestMeasure} captureStillActive=${ScrollTextTiming.active === timing}")
                 }

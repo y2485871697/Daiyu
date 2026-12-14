@@ -60,6 +60,32 @@ class ScrollTextTimingTest {
         assertEquals(mapOf(480 to 1), t.sample(20, 40, countMeasureInputs = true).changedMeasureOffsets)
     }
 
+    @Test fun largestFirstGroupSeparatesBodiesAndExcludesOtherFrameWork() {
+        val t = ScrollTextTiming()
+        val first = ScrollTextTiming.InputChange.FIRST_LAYOUT
+        val earlier = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.EARLIER, 10, 105)
+        val sibling = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.EARLIER, 10, 105)
+        val tail = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.TAIL, 5, 15)
+        fun add(at: Long, source: ScrollTextTiming.Origin, change: ScrollTextTiming.InputChange = first,
+            path: ScrollTextTiming.MeasurePath = ScrollTextTiming.MeasurePath.INK_ONLY) =
+            t.add(ScrollTextTiming.Part.MEASURE, at, at + 2, path, inputChange = change, origin = source)
+        repeat(5) { add(90L + 2 * it, tail) }
+        add(106, earlier); add(108, sibling); add(110, earlier); add(112, sibling)
+        add(114, earlier, path = ScrollTextTiming.MeasurePath.CLEARANCE)
+        add(116, earlier, ScrollTextTiming.InputChange.SAME_TEXT)
+        add(118, tail, ScrollTextTiming.InputChange.CHANGED_TEXT)
+        add(120, tail)
+        assertNull(t.sample(100, 120).firstGroup)
+        assertEquals(ScrollTextTiming.FirstGroup(ScrollTextTiming.RowKind.EARLIER, -90L, 5L, 2, 1, 0, 1),
+            t.sample(100, 120, true).firstGroup)
+        assertNull(t.sample(116, 120, true).firstGroup)
+        assertEquals(ScrollTextTiming.FirstGroup(ScrollTextTiming.RowKind.TAIL, -115L, -105L, 1, 0, 0, 0),
+            t.sample(120, 122, true).firstGroup)
+        repeat(512) { t.add(ScrollTextTiming.Part.MEASURE, 122L + it, 123L + it,
+            ScrollTextTiming.MeasurePath.CLEARANCE, inputChange = first) }
+        assertNull(t.sample(100, 650, true).firstGroup)
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

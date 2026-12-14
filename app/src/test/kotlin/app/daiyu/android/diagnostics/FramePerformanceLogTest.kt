@@ -217,7 +217,9 @@ class FramePerformanceLogTest {
         index.observe(2, stack(200))
         assertNull(index.overlaps(3, 100, 200))
         val timing = ScrollTextTiming()
-        timing.add(ScrollTextTiming.Part.MEASURE, 101, 103, inputChange = ScrollTextTiming.InputChange.FIRST_LAYOUT)
+        timing.add(ScrollTextTiming.Part.MEASURE, 101, 103, ScrollTextTiming.MeasurePath.INK_ONLY,
+            inputChange = ScrollTextTiming.InputChange.FIRST_LAYOUT,
+            origin = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, 70, 100))
         var emitted: JSONObject? = null
         val batch = PerformanceFrameBatch({ _, row -> emitted = row })
         batch.add(2, "chat/chat-scroll=drag", frame(100).apply {
@@ -228,6 +230,8 @@ class FramePerformanceLogTest {
         val summary = checkNotNull(emitted)
         assertEquals("[[0,[[27,-90,0,\"wrap\"]]]]", summary.getJSONArray(
             "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
+        assertEquals("[[0,\"indexed\",-30,0,1,0,0,0]]", summary.getJSONArray(
+            "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same").toString())
         assertEquals("[[0,1,0,0]]", summary.getJSONArray("scroll_measure_frame_first_changed_same").toString())
         assertFalse(summary.toString().contains("private-canary"))
         repeat(128) { index.observe(2, stack(300L + it)) }

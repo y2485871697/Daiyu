@@ -8,6 +8,7 @@ import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
@@ -2812,6 +2813,8 @@ internal fun ChatMessageList(
             }
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
                 val viewportState = nestedStates[turn.listKey]
+                val rowStartedNs = remember(turn.listKey) { System.nanoTime() }
+                val isTailRow = turn.listKey == turns.lastOrNull()?.listKey
                 val turnContent: @Composable () -> Unit = turnContent@{
                     // Do not let the candidate row claim live entrances before the snapshot applies.
                     if (restoreOnEntry && !reopenBaselineApplied && turn.listKey == reopenedSnapshot?.listKey) return@turnContent
@@ -2829,6 +2832,10 @@ internal fun ChatMessageList(
                             val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
+                            LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow) {
+                                ScrollTextTiming.Origin(if (isTailRow) ScrollTextTiming.RowKind.TAIL
+                                    else ScrollTextTiming.RowKind.EARLIER, rowStartedNs)
+                            },
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
                             LocalChatBottomFollowIntent provides followIntentState,

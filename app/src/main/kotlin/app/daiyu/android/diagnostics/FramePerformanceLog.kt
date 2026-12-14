@@ -186,9 +186,15 @@ internal class PerformanceFrameBatch(
             val longest = JSONArray()
             val inputs = JSONArray()
             val counts = JSONArray()
+            val firstGroups = JSONArray()
             val stacks = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
                 f.scrollStacks?.let { stacks.put(JSONArray().put(index).put(it)) }
+                sample.firstGroup?.let { group ->
+                    firstGroups.put(JSONArray().put(index).put(group.kind.label)
+                        .put(group.rowOffsetNs ?: JSONObject.NULL).put(group.bodyOffsetNs ?: JSONObject.NULL)
+                        .put(group.inkFirst).put(group.clearanceFirst).put(group.changed).put(group.same))
+                }
                 sample.measureCounts?.let { values -> counts.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 costs.put(JSONArray().put(index).also { row -> sample.totals.forEach { row.put(it) } })
                 sample.longestMeasure?.let { m ->
@@ -199,6 +205,8 @@ internal class PerformanceFrameBatch(
                 }
             } }
             if (stacks.length() > 0) summary.put("scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage", stacks)
+            if (firstGroups.length() > 0) summary.put(
+                "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
             if (counts.length() > 0) summary.put("scroll_measure_frame_first_changed_same", counts)
             if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)
             if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)

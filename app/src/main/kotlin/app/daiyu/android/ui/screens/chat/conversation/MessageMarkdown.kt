@@ -102,6 +102,7 @@ internal fun MessageMarkdown(text: String, modifier: Modifier = Modifier, markdo
     } else ParsedMessageMarkdown(text, null, modifier)
 }
 
+internal val LocalScrollTextOrigin = staticCompositionLocalOf<ScrollTextTiming.Origin?> { null }
 internal val LocalMarkdownParser = staticCompositionLocalOf<(String) -> List<MarkdownBlock>> { defaultMarkdownParser }
 
 /** Parse completed parts normally, including when the live part has identical text. */
@@ -249,7 +250,12 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     } }
     val clearance = LocalStreamingTextClearance.current
     val painted = if (clearance != null) remember(clearance) { mutableMapOf<Int, TextLayoutResult>() } else null
-    CompositionLocalProvider(LocalMarkdownPaintedText provides painted) {
+    val rowOrigin = LocalScrollTextOrigin.current
+    val bodyStartedNs = remember { System.nanoTime() }
+    val bodyOrigin = remember(rowOrigin) {
+        ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs)
+    }
+    CompositionLocalProvider(LocalMarkdownPaintedText provides painted, LocalScrollTextOrigin provides bodyOrigin) {
       TracedMarkdownSelection {
         if (visibility == null && visibleCharacters <= 0) Box(modifier)
         else if (blocks == null) ClearanceText(AnnotatedString(text), 0, modifier, messageBodyStyle())
@@ -323,6 +329,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         BasicText(text, modifier, style, softWrap = softWrap)
         return
     }
+    val origin = LocalScrollTextOrigin.current
     val drawCursor = remember(ink, inkOffset) { ink?.let { MarkdownInkDrawCursor(it, inkOffset) } }
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
@@ -336,7 +343,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         var result by remember { mutableStateOf<TextLayoutResult?>(null) }
         val bounds = remember(ink, text.text) { ink?.let { MarkdownTextBoundaries(text.text) } }
         BasicText(text, modifier.layout { measurable, constraints ->
-            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth, inkOffset,
+            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth, inkOffset, origin,
                 { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { result.measureInputChange(text) } }) {
                 measurable.measure(constraints)
             }
@@ -450,7 +457,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             // BasicText lays out this same input in the common case. Reuse its native result instead of a
             // second full paragraph layout per measure; only a held-back display needs its own candidate.
             val committed = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.CLEARANCE, nativeInput.length,
-                textConstraints.maxWidth, inkOffset, { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                textConstraints.maxWidth, inkOffset, origin, { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     frame.rendered.measureInputChange(nativeInput)
                 } }) { measurable.measure(textConstraints) }
             val native = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.rendered }?.takeIf { result ->

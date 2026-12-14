@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.timeline.ChatTimelineEntry
 
@@ -72,7 +73,9 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                     is ChatTurnUi.User -> UserTurn(turn, archived, preparedLoader)
                     is ChatTurnUi.Assistant -> {
                         val scope = remember { WorkflowVisualScope(baseline = true) }
-                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
+                        CompositionLocalProvider(LocalScrollTextOrigin provides remember {
+                            ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
+                        }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides history.markdown(index)) {
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),

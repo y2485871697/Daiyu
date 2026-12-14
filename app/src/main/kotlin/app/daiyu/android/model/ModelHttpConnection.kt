@@ -61,11 +61,11 @@ internal object ModelHttpTransport {
         .build()
 
     fun open(url: URL, legacy: ((URL) -> HttpsURLConnection)?, beforeConnect: () -> Unit = {},
-        approvedHttpBase: String? = null): ModelHttpConnection {
+        providerBase: String = url.toString()): ModelHttpConnection {
         beforeConnect()
         val connection = when (url.protocol) {
             "https" -> legacy?.let { LegacyModelConnection(it(url)) } ?: OkHttpModelConnection(url, client)
-            "http" -> ApprovedHttpConnection(url, requireNotNull(approvedHttpBase))
+            "http" -> ProviderHttpConnection(url, providerBase)
             else -> throw IllegalArgumentException("不支持的服务协议")
         }
         try { beforeConnect(); return connection }

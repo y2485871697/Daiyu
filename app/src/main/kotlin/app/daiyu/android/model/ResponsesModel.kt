@@ -149,7 +149,7 @@ class ResponsesModel internal constructor(
             try {
                 val url = settings.requestEndpoint() + "/$id?stream=true&starting_after=$sequence"
                 val authentication = authHeaders()
-                conn = ModelHttpTransport.open(URL(url), connect, beforeConnect, settings.approvedHttpBase)
+                conn = ModelHttpTransport.open(URL(url), connect, beforeConnect, settings.endpoint)
                 synchronized(postLock) { checkCancelled(); connectionTrace = conn to trace; connection = conn }
                 conn.requestMethod = "GET"; conn.doOutput = false; conn.instanceFollowRedirects = false
                 conn.connectTimeout = 20_000; conn.readTimeout = 600_000
@@ -462,7 +462,7 @@ class ResponsesModel internal constructor(
                 trace = ProviderRequestTrace()
                 configuringRequest = true
                 val authentication = authHeaders()
-                val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.approvedHttpBase)
+                val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.endpoint)
                 // Own the result before checking cancellation so a late factory return is always
                 // disconnected by finally, even when it must never be published or write a body.
                 ownedConnection = conn

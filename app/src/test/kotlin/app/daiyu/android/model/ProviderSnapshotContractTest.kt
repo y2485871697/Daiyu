@@ -58,7 +58,7 @@ class ProviderSnapshotContractTest {
             ModelFactory.create(settings().copy(apiKey=""))
             fail("credential must be explicit")
         } catch (_: MissingProviderCredentialException) {}
-        for (endpoint in listOf("http://example.invalid", "https://user:secret@example.invalid", "https://example.invalid/?key=secret")) {
+        for (endpoint in listOf("http://example.invalid:0", "https://user:secret@example.invalid", "https://example.invalid/?key=secret")) {
             try {
                 ModelFactory.create(settings().copy(endpoint=endpoint))
                 fail("unsafe endpoint must be rejected")

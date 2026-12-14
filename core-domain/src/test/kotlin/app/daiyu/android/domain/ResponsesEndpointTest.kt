@@ -5,6 +5,7 @@ import org.junit.Test
 
 class ResponsesEndpointTest {
     @Test fun baseAndFullAddressesResolveWithoutProbing() {
+        assertEquals("http://example.invalid:8080/v1/responses", responsesEndpoint("http://example.invalid:8080/v1/"))
         for (address in listOf("https://example.invalid", "https://example.invalid/"))
             assertEquals("https://example.invalid/v1/responses", responsesEndpoint(address))
         for (address in listOf("https://example.invalid/v1", "https://example.invalid/v1/"))
@@ -27,7 +28,7 @@ class ResponsesEndpointTest {
         assertEquals(other, responsesEndpoint(other))
     }
     @Test fun unsafeAddressesAndWrongProtocolAreRejected() {
-        for (address in listOf("http://example.invalid", "https://key@example.invalid", "https://example.invalid?key=secret",
+        for (address in listOf("ftp://example.invalid", "http://example.invalid:0", "https://key@example.invalid", "https://example.invalid?key=secret",
             "https://example.invalid/#key", "https://example.invalid/v1/chat/completions")) {
             try { responsesEndpoint(address);fail(address) } catch (_: IllegalArgumentException) { }
         }

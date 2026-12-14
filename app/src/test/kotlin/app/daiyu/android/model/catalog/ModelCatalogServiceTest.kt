@@ -183,7 +183,7 @@ class ModelCatalogServiceTest {
         var attempts = 0
         val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { attempts++; error("no connect") })
         for (draft in listOf(settings().copy(apiKey = "bad\nkey"),
-            settings().copy(protocol = ProviderProtocol.UNKNOWN), settings().copy(endpoint = "http://example.invalid"),
+            settings().copy(protocol = ProviderProtocol.UNKNOWN), settings().copy(endpoint = "http://example.invalid:0"),
             settings().copy(endpoint = "https://key@example.invalid"), settings().copy(endpoint = "https://example.invalid?secret=x"),
             settings().copy(endpoint = "https://example.invalid/a/%2e%2e/v1"),
             settings().copy(endpoint = "https://example.invalid/a%2f..%2fv1"),

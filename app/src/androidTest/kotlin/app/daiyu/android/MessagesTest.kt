@@ -93,7 +93,8 @@ class MessagesTest : InstrumentationTestCase() {
     fun testEndpointValidationAndSystemRejectionBeforeConnection() {
         assertEquals("https://example.invalid/v1/messages", MessagesRequest.endpoint(settings.copy(endpoint = "https://example.invalid")))
         assertEquals("https://example.invalid/v1/messages", MessagesRequest.endpoint(settings.copy(endpoint = "https://example.invalid/v1/")))
-        for (endpoint in listOf("http://example.invalid", "https://u:p@example.invalid", "https://example.invalid?q=x",
+        assertEquals("http://example.invalid/v1/messages", MessagesRequest.endpoint(settings.copy(endpoint = "http://example.invalid")))
+        for (endpoint in listOf("http://example.invalid:0", "https://u:p@example.invalid", "https://example.invalid?q=x",
             "https://example.invalid/#fragment", "https://example.invalid/v1/responses", "https://example.invalid/v1/chat/completions")) {
             expectRejected { MessagesModel(settings.copy(endpoint = endpoint)).open(emptyList()) }
         }

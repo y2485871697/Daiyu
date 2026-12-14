@@ -14,7 +14,7 @@ internal object NativeCompletionRequest {
         if (protocol !in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)) throw UnsupportedProviderException(protocol.wireName)
     }
     fun endpoint(settings: ModelSettings): String {
-        val uri = providerBaseUri(settings.endpoint, settings.approvedHttpBase)
+        val uri = providerBaseUri(settings.endpoint)
         val base = settings.endpoint.trimEnd('/')
         val path = uri.path.orEmpty().trimEnd('/')
         require(path.split('/').none { it == "." || it == ".." }) { "请求路径不允许目录跳转" }

@@ -20,13 +20,13 @@ import java.net.URL
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One direct HTTP/1.1 exchange, only for a provider whose exact Base URL was approved.
+/** One direct HTTP/1.1 exchange under the configured provider base URL.
  * HttpCore owns framing, including chunked SSE. No proxy, cookie jar, redirect or replay.
  * Keep Android's default network policy restrictive for WebView and all other clients. */
-internal class ApprovedHttpConnection(url: URL, approvedBase: String) : ModelHttpConnection {
+internal class ProviderHttpConnection(url: URL, baseUrl: String) : ModelHttpConnection {
     private val target = url.toURI()
     init {
-        val base = providerBaseUri(approvedBase, approvedBase)
+        val base = providerBaseUri(baseUrl)
         require(base.scheme.equals("http", true) && target.scheme.equals("http", true) &&
             target.rawAuthority == base.rawAuthority && target.rawUserInfo == null && target.rawFragment == null)
         val prefix = base.rawPath.orEmpty().trimEnd('/')

@@ -235,7 +235,9 @@ class ModelSettingsRestoreTest : InstrumentationTestCase() {
         listOf("battery", "device-status").forEach { name ->
             listOf<Any>("true", 1, JSONObject.NULL).forEach { invalid.add(JSONObject().put(name, it)) }
         }
-        listOf("http://example.invalid", "https://user:pass@example.invalid", "https://example.invalid?q=1",
+        val http = "http://example.invalid:8080/v1"
+        assertEquals(http, f.store.prepareNonSecretRestore(JSONObject().put("endpoint", http)).after["endpoint"])
+        listOf("http://example.invalid:0", "https://user:pass@example.invalid", "https://example.invalid?q=1",
             "https://example.invalid#fragment", "https://example.invalid:0", "https://example.invalid/chat/completions",
             "https://example.invalid\n").forEach { invalid.add(JSONObject().put("endpoint", it)) }
         listOf("responses", "//evil.invalid/responses", "/responses?q=1", "/responses#fragment", "/../responses",

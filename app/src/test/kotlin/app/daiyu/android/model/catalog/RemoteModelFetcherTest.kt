@@ -88,7 +88,7 @@ class RemoteModelFetcherTest {
             "https://example.invalid/api/models",
             remoteModelsEndpoint("https://example.invalid", RemoteModelProtocol.OPENAI, "/api/models")
         )
-        for (bad in listOf("http://example.invalid", "https://key@example.invalid", "https://example.invalid?key=secret")) {
+        for (bad in listOf("http://example.invalid:0", "https://key@example.invalid", "https://example.invalid?key=secret")) {
             try {
                 remoteModelsEndpoint(bad, RemoteModelProtocol.OPENAI)
                 throw AssertionError("unsafe URL accepted: $bad")

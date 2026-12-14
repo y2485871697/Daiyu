@@ -84,7 +84,6 @@ internal class NewProviderDraft(protocol: ProviderProtocol, val speechOnly: Bool
 }
 private class ProviderConfirm(val title: String, val message: String, val destructive: Boolean, val deletionAppearance: Boolean = false, val action: () -> Unit)
 private fun ModelSettings.providerDraft() = ModelSettingsDraftUi(oauth = oauth, protocol = protocol, endpoint = endpoint,
-    approvedHttpBase = approvedHttpBase,
     responsesPath = responsesPath, apiKey = apiKey, model = model, batteryEnabled = batteryEnabled,
     deviceStatusEnabled = deviceStatusEnabled, customBody = requestOptions.customBody,
     promptCacheRetention = requestOptions.promptCacheRetention,
@@ -94,7 +93,7 @@ private fun ModelSettings.providerDraft() = ModelSettingsDraftUi(oauth = oauth, 
     customHeaders = if (customHeaders.isEmpty) "" else customHeaders.encode())
 private fun ModelSettingsDraftUi.providerSettings(base: ModelSettings): ModelSettings {
     val effective = providerRequestDraft()
-    return base.copy(endpoint = endpoint.trim(), approvedHttpBase = approvedHttpBase,
+    return base.copy(endpoint = endpoint.trim(),
         responsesPath = responsesPath.trim(), model = model.trim(), apiKey = apiKey, oauth = oauth, protocol = protocol,
         batteryEnabled = batteryEnabled, deviceStatusEnabled = deviceStatusEnabled,
         customHeaders = app.daiyu.android.model.ProviderHeaders.parse(effective.customHeaders),

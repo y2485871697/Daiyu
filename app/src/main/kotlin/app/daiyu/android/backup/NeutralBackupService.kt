@@ -13,7 +13,7 @@ import app.daiyu.android.storage.MessageImageReferenceCodec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
-import java.net.URI
+import app.daiyu.android.domain.providerBaseUri
 
 data class BackupInventory(val conversations: Int, val messages: Int, val branches: Int,
     val archives: Int, val attachments: Int, val blobBytes: Long, val configEntries: Int,
@@ -92,10 +92,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     private fun projectConfiguration(settings: Map<String, Any?>): Pair<JSONObject, List<String>> {
         val safe = JSONObject(); val excluded = mutableListOf<String>()
         settings.forEach { (key, value) ->
-            // HTTP approval is device- and provider-local. Do not export an unusable restore target.
-            if (key == "endpoint" && value is String && value.startsWith("http://", true))
-                excluded.add("HTTP 服务地址及明文授权不随备份迁移")
-            else if (key in CONFIG_KEYS) { require(value is String || value is Boolean); safe.put(key, value) }
+            if (key in CONFIG_KEYS) { require(value is String || value is Boolean); safe.put(key, value) }
             else excluded.add("非白名单配置已剔除（可能含凭据）")
         }
         validateConfig(safe)
@@ -819,7 +816,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             else { val value = string(config, key); require(value.length <= 2000)
                 if(key == "protocol") require(value in setOf("responses", "messages", "chat_completions", "gemini")) { "模型协议无效" }
                 if (key == "endpoint" && value.isNotEmpty()) {
-                    val uri = URI(value); require(uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null)
+                    providerBaseUri(value)
                 }
                 if (key == "responses-path" && value.isNotEmpty()) require(value.startsWith("/") && !value.contains('?') && !value.contains('#') && !value.contains(".."))
                 require(!value.contains('\n') && !value.contains('\r'))

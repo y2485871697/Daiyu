@@ -16,55 +16,54 @@ import java.util.concurrent.TimeUnit
 
 class ProviderHttpTest {
     private val base = "http://provider.example:8080"
-    private fun approved(url: String = base) = ModelSettings(url, "fixture", "fixture-key", false, approvedHttpBase = url)
+    private fun settings(url: String = base) = ModelSettings(url, "fixture", "fixture-key", false)
 
-    @Test fun allProtocolsRequireExactApprovalAndKeepItThroughRunSnapshot() {
+    @Test fun allProtocolsUseConfiguredSchemeByDefaultIncludingAfterEdits() {
         for ((protocol, path) in mapOf(ProviderProtocol.RESPONSES to "/v1/responses",
             ProviderProtocol.MESSAGES to "/v1/messages", ProviderProtocol.CHAT_COMPLETIONS to "/v1/chat/completions",
             ProviderProtocol.GEMINI to "/v1beta/models/fixture:streamGenerateContent?alt=sse")) {
-            val settings = approved().copy(protocol = protocol)
-            val frozen = settings.requestSnapshot().asModelSettings()
-            assertEquals(settings, frozen)
-            assertEquals(base + path, frozen.requestEndpoint())
-            assertThrows(IllegalArgumentException::class.java) { settings.copy(approvedHttpBase = null).requestSnapshot() }
-            for (other in listOf("$base/v1", "http://provider.example:8081", "http://other.example:8080")) {
-                val changed = settings.copy(endpoint = other)
-                assertThrows(IllegalArgumentException::class.java) { changed.validateConnection() }
-                assertThrows(RemoteModelException::class.java) { catalogRequest(changed) }
+            val initial = settings().copy(protocol = protocol)
+            for (address in listOf(base, "http://provider.example:8081", "http://192.168.1.10:8000",
+                "http://127.0.0.1:9000", "https://provider.example")) {
+                val changed = initial.copy(endpoint = address)
+                val frozen = changed.requestSnapshot().asModelSettings()
+                assertEquals(changed, frozen)
+                assertEquals(address + path, frozen.requestEndpoint())
+                val catalog = catalogRequest(changed)
+                val suffix = if (protocol == ProviderProtocol.GEMINI) "/v1beta/models" else "/v1/models"
+                assertEquals(address + suffix, remoteModelsEndpoint(catalog.baseUrl, catalog.protocol))
             }
         }
     }
 
-    @Test fun baseEditClearsApprovalAndBlocksSavingEvenIfAddressIsChangedBack() {
-        val draft = ModelSettingsDraftUi(endpoint = base)
-        assertTrue(draft.needsHttpApproval)
-        assertTrue(draft.inlineFieldsSaveError().orEmpty().contains("HTTP"))
-        val allowed = draft.copy(approvedHttpBase = base)
-        assertNull(allowed.inlineFieldsSaveError())
-        assertTrue(allowed.editBaseUrl("$base/a").editBaseUrl(base).needsHttpApproval)
-        assertFalse(allowed.editBaseUrl("https://provider.example").needsHttpApproval)
+    @Test fun httpDraftCanSaveImmediatelyBeforeAndAfterBaseEdit() {
+        val draft = ModelSettingsDraftUi(endpoint = base, apiKey = "fixture-key")
+        assertNull(draft.inlineFieldsSaveError())
+        assertNull(draft.copy(endpoint = "http://other.example/v1").inlineFieldsSaveError())
+        assertNull(draft.copy(endpoint = "https://other.example").inlineFieldsSaveError())
     }
 
-    @Test fun approvalNeverAllowsOtherAuthoritiesMalformedBasesOrOAuth() {
+    @Test fun httpRejectsMismatchedTargetsMalformedBasesAndOAuth() {
         for (bad in listOf("http://user@provider.example", "$base?q=test", "$base#fragment", "$base/../route",
             "http://provider.example:65536", "http://provider.example:0", "ftp://provider.example")) {
-            assertThrows(IllegalArgumentException::class.java) { approved(bad).validateConnection() }
+            assertThrows(IllegalArgumentException::class.java) { settings(bad).validateConnection() }
         }
-        assertThrows(IllegalArgumentException::class.java) { ApprovedHttpConnection(URL("http://other.example/v1"), base) }
-        assertThrows(IllegalArgumentException::class.java) { ApprovedHttpConnection(URL("$base/b"), "$base/a") }
+        assertThrows(IllegalArgumentException::class.java) { ProviderHttpConnection(URL("http://other.example/v1"), base) }
+        assertThrows(IllegalArgumentException::class.java) { ProviderHttpConnection(URL("$base/b"), "$base/a") }
         assertThrows(IllegalArgumentException::class.java) {
-            approved().copy(apiKey = "", oauth = CodexAuth(UUID.randomUUID().toString())).validateConnection()
+            settings().copy(apiKey = "", oauth = CodexAuth(UUID.randomUUID().toString())).validateConnection()
         }
     }
 
-    @Test fun catalogUsesApprovedOriginAndNeverFollowsRedirect() {
+    @Test fun catalogTestsUnsavedDraftThenFetchesSavedModelsWithoutFollowingRedirect() {
         MockWebServer().use { server ->
             val url = server.url("/prefix/v1/responses").newBuilder().host("127.0.0.1").build().toString()
-            val settings = approved(url)
+            val settings = settings(url)
             val service = ModelCatalogService({ settings })
-            assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.INVALID_ENDPOINT),
-                service.testDraft(settings.copy(approvedHttpBase = null)) { false })
-            assertEquals(0, server.requestCount)
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"draft-model"}]}"""))
+            val draft = settings.copy(endpoint = url.replace("/prefix/", "/edited/"))
+            assertEquals(ModelConnectionResult.Connected(1), service.testDraft(draft) { false })
+            assertEquals("/edited/v1/models", server.takeRequest(2, TimeUnit.SECONDS)?.path)
             server.enqueue(MockResponse().setChunkedBody("""{"data":[{"id":"fixture"}]}""", 3))
             assertEquals("fixture", service.fetchSaved().single().id)
             val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
@@ -73,14 +72,14 @@ class ProviderHttpTest {
             server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", server.url("/never")))
             server.enqueue(MockResponse().setBody("must not run"))
             assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.REDIRECT, 307), service.testDraft(settings) { false })
-            assertEquals(2, server.requestCount)
+            assertEquals(3, server.requestCount)
         }
     }
 
     @Test fun realChatRequestStreamsChunkedReplyExactlyOnce() {
         MockWebServer().use { server ->
             val url = server.url("/").newBuilder().host("127.0.0.1").build().toString()
-            val settings = approved(url).copy(protocol = ProviderProtocol.CHAT_COMPLETIONS)
+            val settings = settings(url).copy(protocol = ProviderProtocol.CHAT_COMPLETIONS)
             val frame = """{"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":"stop"}]}"""
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setChunkedBody("data: $frame\n\ndata: [DONE]\n\n", 3))

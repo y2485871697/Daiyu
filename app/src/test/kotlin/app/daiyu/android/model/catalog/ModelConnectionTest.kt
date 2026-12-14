@@ -177,7 +177,7 @@ class ModelConnectionTest {
     @Test fun cancellationAndInvalidEndpointDoNotOpenAConnection() {
         val service = ModelCatalogService({ error("saved source") }, RemoteModelFetcher { error("must not connect") })
         assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED), service.testDraft(draft()) { true })
-        assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.INVALID_ENDPOINT), service.testDraft(draft().copy(endpoint = "http://draft.invalid")) { false })
+        assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.INVALID_ENDPOINT), service.testDraft(draft().copy(endpoint = "http://draft.invalid:65536")) { false })
     }
     @Test fun cancellationTakesPriorityOverAConcurrentTransportFailure() {
         val cancelled = AtomicBoolean(false)

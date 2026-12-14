@@ -2,7 +2,7 @@ package app.daiyu.android.model.catalog
 
 import app.daiyu.android.domain.ArkAgentPlanEndpoint
 import app.daiyu.android.domain.providerBaseUri
-import app.daiyu.android.model.ApprovedHttpConnection
+import app.daiyu.android.model.ProviderHttpConnection
 import app.daiyu.android.model.LegacyModelConnection
 import app.daiyu.android.model.ModelHttpConnection
 import app.daiyu.android.model.setMessagesCredential
@@ -52,7 +52,6 @@ data class RemoteModelRequest(
     val anthropicVersion: String? = null,
     val customHeaders: ProviderHeaders = ProviderHeaders.EMPTY,
     val oauth: app.daiyu.android.model.oauth.CodexAuth? = null,
-    val approvedHttpBase: String? = null,
 ) {
     override fun toString(): String = "RemoteModelRequest(protocol=$protocol, apiKey=<redacted>)"
 }
@@ -183,7 +182,7 @@ class RemoteModelFetcher(
                 require(protocol == RemoteModelProtocol.OPENAI && modelsPath.isEmpty())
                 app.daiyu.android.model.oauth.CodexOAuthProtocol.requireEndpoint(baseUrl, "/responses")
                 "$baseUrl/models?client_version=${app.daiyu.android.model.oauth.CodexOAuthProtocol.CLIENT_VERSION}&limit=100"
-            } else remoteModelsEndpoint(baseUrl, protocol, modelsPath, request.approvedHttpBase)
+            } else remoteModelsEndpoint(baseUrl, protocol, modelsPath)
         } catch (_: IllegalArgumentException) {
             throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT)
         }
@@ -211,7 +210,7 @@ class RemoteModelFetcher(
         var configuringRequest = true
         try {
             val url = URL(endpoint)
-            connection = if (url.protocol == "http") ApprovedHttpConnection(url, requireNotNull(request.approvedHttpBase))
+            connection = if (url.protocol == "http") ProviderHttpConnection(url, baseUrl)
                 else LegacyModelConnection(connect(url))
             // Never let the platform follow a Location header with the bearer credential.
             connection.instanceFollowRedirects = false
@@ -401,9 +400,8 @@ fun remoteModelsEndpoint(
     baseUrl: String,
     protocol: RemoteModelProtocol,
     modelsPath: String = "",
-    approvedHttpBase: String? = null,
 ): String {
-    val base = parseCatalogBase(baseUrl, approvedHttpBase)
+    val base = parseCatalogBase(baseUrl)
     if (modelsPath.isNotEmpty()) {
         require(modelsPath.startsWith("/") && !modelsPath.startsWith("//"))
         val relative = parseRelativePath(modelsPath)
@@ -422,12 +420,12 @@ fun remoteModelsEndpoint(
         else -> base.toString().trimEnd('/') + defaultSuffix
     }
     // Re-parse the result so encoded or accidentally malformed paths cannot escape validation.
-    parseCatalogBase(withVersion, withVersion.takeIf { approvedHttpBase == baseUrl })
+    parseCatalogBase(withVersion)
     return withVersion
 }
 
-private fun parseCatalogBase(value: String, approvedHttpBase: String? = null): URI {
-    val uri = providerBaseUri(value, approvedHttpBase)
+private fun parseCatalogBase(value: String): URI {
+    val uri = providerBaseUri(value)
     require(uri.rawPath.none { it.code < 0x20 || it == ' ' })
     rejectTraversal(uri.path)
     return uri

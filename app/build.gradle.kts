@@ -161,7 +161,7 @@ dependencies {
     // Bounded RFC6455 decoding + one-shot HTTPS; licenses/API26 evidence in docs/P32-voice-network.md.
     implementation("org.java-websocket:Java-WebSocket:1.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // HTTP/1.1 framing for explicitly approved provider URLs only; no app-wide cleartext opt-in.
+    // HTTP/1.1 framing for HTTP provider URLs only; no app-wide cleartext opt-in.
     implementation("org.apache.httpcomponents.core5:httpcore5:5.3.6")
     implementation("com.google.code.gson:gson:2.13.2") // Strict, JVM/Android archive streaming reader.
     // Java-WebSocket TRACE includes wire data. Never install a logging backend for this stack.

@@ -80,6 +80,8 @@ jobs:
           ./gradlew --no-daemon --parallel --build-cache --console=plain \
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=provider-settings-checks/task-graph.json \
+            :core-domain:test --tests 'app.daiyu.android.domain.MessagesEndpointTest' \
+            --tests 'app.daiyu.android.domain.ResponsesEndpointTest' \
             :app:compileDebugKotlin :app:testDebugUnitTest \
             --tests 'app.daiyu.android.model.ProviderHttpTest' \
             --tests 'app.daiyu.android.model.ProviderSnapshotContractTest' \
@@ -108,6 +110,9 @@ jobs:
           })
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           assert {s.attrib['name'] for s in suites} == expected
+          core = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
+          assert {s.attrib['name'] for s in core} == {'app.daiyu.android.domain.MessagesEndpointTest', 'app.daiyu.android.domain.ResponsesEndpointTest'}
+          suites.extend(core)
           for suite in suites:
               assert int(suite.attrib['tests']) > 0
               assert all(int(suite.attrib.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))
@@ -138,4 +143,5 @@ jobs:
           path: |
             provider-settings-checks/
             app/build/test-results/testDebugUnitTest/
+            core-domain/build/test-results/test/
           if-no-files-found: error

@@ -47,8 +47,9 @@ class ModelFactoryTest : InstrumentationTestCase() {
     }
 
     fun testFactoryRejectsMalformedEndpointBeforePortConstruction() {
+        assertTrue(ModelFactory.create(settings(endpoint = "http://example.invalid/gateway")) is ResponsesModel)
         try {
-            ModelFactory.create(settings(endpoint = "http://example.invalid/gateway"))
+            ModelFactory.create(settings(endpoint = "http://example.invalid:0/gateway"))
             fail("invalid endpoint must fail closed")
         } catch (expected: IllegalArgumentException) {
             assertTrue(expected.message!!.isNotBlank())
@@ -62,6 +63,9 @@ class ModelFactoryTest : InstrumentationTestCase() {
         val store = ModelSettingsStore(context, prefix)
         val gate = "credential-rebind-required"
         try {
+            val http = settings(endpoint = "http://example.invalid:8080/gateway")
+            store.save(http)
+            assertEquals(http, ModelSettingsStore(context, prefix).load())
             store.save(settings())
             assertTrue(preferences.edit().putBoolean(gate, true).commit())
             val reopened = ModelSettingsStore(context, prefix)

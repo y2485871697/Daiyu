@@ -167,7 +167,7 @@ internal object MessagesRequest {
 
     fun endpoint(settings: ModelSettings): String {
         settings.copy(protocol = ProviderProtocol.MESSAGES).validate()
-        return messagesEndpoint(settings.endpoint, settings.approvedHttpBase)
+        return messagesEndpoint(settings.endpoint)
     }
 
     fun history(history: List<Message>, images: app.daiyu.android.model.images.FrozenMessageImagePlan? = null,

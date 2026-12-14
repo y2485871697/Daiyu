@@ -28,7 +28,7 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
     def test_speech_probe_omits_static_caption_not_button_or_result(self):
         page = source("ui/screens/settings/ModelSettingsScreen.kt")
         self.assertNotIn('测试会合成“你好”，可能产生语音服务用量；不会播放或录音。', page)
-        self.assertIn('enabled = enabled && !draft.needsHttpApproval && !connection.running, onClick = connection.start', page)
+        self.assertIn('enabled = enabled && !connection.running, onClick = connection.start', page)
         result = page.split('connection.status?.let { message ->', 1)[1].split('if (requestOptionsUnavailable)', 1)[0]
         for kept in ('Text(text = message', 'textAlign = TextAlign.Center',
                      'Modifier.testTag("model-connection-status").fillMaxWidth()'):

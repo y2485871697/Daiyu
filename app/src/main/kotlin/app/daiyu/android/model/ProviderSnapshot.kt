@@ -23,7 +23,6 @@ class ProviderSnapshot private constructor(
     val usageIdentity: UsageModelIdentity?,
     val protocol: ProviderProtocol,
     val endpoint: String,
-    val approvedHttpBase: String?,
     val model: String,
     val apiKey: String,
     val oauth: app.daiyu.android.model.oauth.CodexAuth?,
@@ -46,7 +45,6 @@ class ProviderSnapshot private constructor(
     fun asModelSettings(): ModelSettings = ModelSettings(
         usageIdentity = usageIdentity,
         endpoint = endpoint,
-        approvedHttpBase = approvedHttpBase,
         model = model,
         apiKey = apiKey,
         oauth = oauth,
@@ -72,7 +70,7 @@ class ProviderSnapshot private constructor(
             "deviceStatusEnabled=$deviceStatusEnabled, imageInputSupported=$imageInputSupported, tools=$tools, apiKey=<redacted>)"
 
     override fun equals(other: Any?): Boolean = other is ProviderSnapshot &&
-        protocol == other.protocol && endpoint == other.endpoint && approvedHttpBase == other.approvedHttpBase && model == other.model &&
+        protocol == other.protocol && endpoint == other.endpoint && model == other.model &&
         apiKey == other.apiKey && oauth == other.oauth && responsesPath == other.responsesPath &&
         batteryEnabled == other.batteryEnabled && deviceStatusEnabled == other.deviceStatusEnabled &&
         contextWindowOverride == other.contextWindowOverride && reasoningOverride == other.reasoningOverride &&
@@ -81,7 +79,6 @@ class ProviderSnapshot private constructor(
     override fun hashCode(): Int {
         var result = protocol.hashCode()
         result = 31 * result + endpoint.hashCode()
-        result = 31 * result + approvedHttpBase.hashCode()
         result = 31 * result + model.hashCode()
         result = 31 * result + apiKey.hashCode()
         result = 31 * result + (oauth?.hashCode() ?: 0)
@@ -110,7 +107,6 @@ class ProviderSnapshot private constructor(
                 usageIdentity = settings.usageIdentity,
                 protocol = protocol,
                 endpoint = settings.endpoint,
-                approvedHttpBase = settings.approvedHttpBase,
                 model = settings.model,
                 apiKey = settings.apiKey,
                 oauth = settings.oauth,

@@ -526,7 +526,9 @@ class NativeCompletionTest : InstrumentationTestCase() {
             val explicit = value.copy(endpoint = value.requestEndpoint().substringBefore('?'))
             assertEquals(if (protocol == ProviderProtocol.GEMINI) "https://provider.invalid/v1beta/models" else "https://provider.invalid/v1/models",
                 catalogRequest(explicit).let { remoteModelsEndpoint(it.baseUrl, it.protocol) })
-            for (endpoint in listOf("http://provider.invalid", "https://u:p@provider.invalid", "https://provider.invalid?q=secret", "https://provider.invalid/#bad", "https://provider.invalid:0", "https://provider.invalid/v1/responses"))
+            assertEquals(value.requestEndpoint().replaceFirst("https://", "http://"),
+                value.copy(endpoint = value.endpoint.replaceFirst("https://", "http://")).requestEndpoint())
+            for (endpoint in listOf("http://provider.invalid:65536", "https://u:p@provider.invalid", "https://provider.invalid?q=secret", "https://provider.invalid/#bad", "https://provider.invalid:0", "https://provider.invalid/v1/responses"))
                 rejected { NativeCompletionModel(value.copy(endpoint = endpoint), { fail("must not connect"); Connection("") }).open(input()) }
             assertEquals(value.requestEndpoint(), value.copy(responsesPath = "/other").requestEndpoint())
             if (protocol == ProviderProtocol.GEMINI)

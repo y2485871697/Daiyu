@@ -72,10 +72,7 @@ internal data class ModelSettingsDraftUi(
     val balanceOption: app.daiyu.android.balance.BalanceOption = app.daiyu.android.balance.BalanceOption(),
     val balanceConfiguration: app.daiyu.android.balance.BalanceConfiguration? = null,
     val promptCacheRetention: DaiyuPromptCacheRetention = DaiyuPromptCacheRetention.ONE_HOUR,
-    val approvedHttpBase: String? = null,
 ) {
-    val needsHttpApproval: Boolean get() = endpoint.trim().startsWith("http://", true) && approvedHttpBase != endpoint.trim()
-    fun editBaseUrl(value: String) = copy(endpoint = value, approvedHttpBase = approvedHttpBase?.takeIf { it == value.trim() })
     override fun toString(): String = "ModelSettingsDraftUi(protocol=$protocol, model=$model, apiKey=<redacted>, customBody=<redacted>)"
 }
 
@@ -150,7 +147,7 @@ internal fun ModelSettingsScreen(
     }
     val changeDraft: (ModelSettingsDraftUi) -> Unit = { if (latestEnabled && latestDraft === draft) { connection.cancel(); balance.cancel(); onDraftChange(it) } }
     val catalogIsCurrent = catalogForDraft?.let {
-        it.endpoint == draft.endpoint && it.approvedHttpBase == draft.approvedHttpBase && it.responsesPath == draft.responsesPath &&
+        it.endpoint == draft.endpoint && it.responsesPath == draft.responsesPath &&
             it.protocol == draft.protocol && it.apiKey == draft.apiKey && it.model == draft.model &&
             it.anthropicVersion == draft.anthropicVersion && it.customHeaders == draft.customHeaders
     } == true
@@ -165,13 +162,7 @@ internal fun ModelSettingsScreen(
             SettingsCard {
                 if (providerName != null) SettingsTextField("名称", draft.providerName ?: providerName,
                     { changeDraft(draft.copy(providerName = it)) }, enabled = enabled, compact = true, tag = "provider-name")
-                SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.editBaseUrl(it)) }, enabled = enabled && !speechOnly && !oauthOnly, compact = true)
-                if (!speechOnly && !oauthOnly && draft.endpoint.trim().startsWith("http://", true)) {
-                    SettingsNote("HTTP 不加密。测试连接和获取模型会明文发送 API Key 和请求头；聊天内容、附件和工具结果也可能被他人读取或篡改。建议使用 HTTPS。", error = true)
-                    SettingsSwitchRow("我了解风险，允许此地址使用 HTTP", !draft.needsHttpApproval, enabled = enabled) { allow ->
-                        changeDraft(draft.copy(approvedHttpBase = if (allow) draft.endpoint.trim() else null))
-                    }
-                }
+                SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) }, enabled = enabled && !speechOnly && !oauthOnly, compact = true)
                 if (onOAuthLogin != null) {
                     TextButton(text = if (oauthLoginRunning) "正在登录" else if (draft.oauth == null) "使用 OpenAI 登录" else "重新登录 OpenAI",
                         enabled = enabled && !oauthLoginRunning,
@@ -197,11 +188,11 @@ internal fun ModelSettingsScreen(
                 if (testConnection != null) {
                     if (providerName != null) {
                         ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
-                            enabled = enabled && !draft.needsHttpApproval && !connection.running, onClick = connection.start,
+                            enabled = enabled && !connection.running, onClick = connection.start,
                             modifier = Modifier.testTag("model-connection-test").padding(horizontal = 12.dp, vertical = 8.dp))
                     } else {
                         TextButton(text = if (connection.running) "正在测试连接" else "测试连接",
-                            enabled = enabled && !draft.needsHttpApproval && !connection.running, onClick = connection.start,
+                            enabled = enabled && !connection.running, onClick = connection.start,
                             modifier = Modifier.testTag("model-connection-test").fillMaxWidth().padding(12.dp))
                     }
                     connection.status?.let { message ->
@@ -264,7 +255,7 @@ internal fun ModelSettingsScreen(
                 TextButton(
                     text = if (isFetchingCatalog) "获取中" else "获取模型",
                     onClick = { connection.cancel(); balance.cancel(); onFetchCatalog(draft) },
-                    enabled = enabled && !draft.needsHttpApproval && catalogEnabled && !isFetchingCatalog,
+                    enabled = enabled && catalogEnabled && !isFetchingCatalog,
                     modifier = Modifier.testTag("model-catalog-fetch").fillMaxWidth().padding(12.dp),
                 )
             }

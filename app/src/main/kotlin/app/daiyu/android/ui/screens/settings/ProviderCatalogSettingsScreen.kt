@@ -172,7 +172,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
             LocalCatalogModelsScreen(providerIdentity, persistence, localModelActions, modelDeletionEnabled && !state.saving, editingEnabled = enabled,
                 onBack = onBack, pageTitle = pageTitle, managementEndpoint = draft.endpoint,
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
-                fetchingModels = state.loading, onFetchModels = if (enabled && !draft.needsHttpApproval && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
+                fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     tabs()
                     item {
                         state.status?.let { SettingsNote(it) }

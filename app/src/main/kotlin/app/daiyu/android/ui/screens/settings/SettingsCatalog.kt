@@ -52,7 +52,7 @@ internal object SettingsCatalog {
         )),
         SettingsGroup("data", "数据与记录", "用量、存储、备份与诊断日志", listOf(
             SettingsEntry("usage", "用量统计", DaiyuIcons.Chart, SettingControl.PAGE, FeatureRoute.USAGE_STATS, summary = "对话、Token 与模型用量"),
-            SettingsEntry("storage", "存储管理", DaiyuIcons.Device, localPage = SettingsLocalPage.STORAGE),
+            SettingsEntry("storage", "存储管理", DaiyuIcons.Device, localPage = SettingsLocalPage.STORAGE, summary = "查看空间占用，清理缓存"),
             SettingsEntry("backup", "数据备份", DaiyuIcons.Backup, SettingControl.PAGE, FeatureRoute.BACKUP, summary = "导入与导出应用数据"),
             SettingsEntry("logging", "记录诊断日志", DaiyuIcons.File, SettingControl.TOGGLE),
             SettingsEntry("export_logs", "导出日志", DaiyuIcons.Export, SettingControl.ACTION),

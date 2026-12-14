@@ -92,9 +92,7 @@ class SettingsPresentationTest {
     fun homeDescriptionsAreConciseAndDoNotInventNewControls() {
         val dynamicDescriptions = setOf("logging", "export_logs", "clear_logs", "updates", "donate")
         val entries = SettingsCatalog.visibleGroups().flatMap { it.entries }
-        // Storage deliberately has a single-line entry; the other static summaries remain mandatory.
-        assertEquals(null, entries.single { it.id == "storage" }.summary)
-        assertTrue(entries.filterNot { it.id in dynamicDescriptions || it.id == "storage" }.all { !it.summary.isNullOrBlank() })
+        assertTrue(entries.filterNot { it.id in dynamicDescriptions }.all { !it.summary.isNullOrBlank() })
         assertTrue(entries.mapNotNull { it.summary }.all { it.length <= 24 })
         assertTrue(entries.none { it.id in setOf("color_mode", "search_service", "preferences") })
         assertTrue(filterSettingsGroups("个性化").isEmpty()) // Search continues to match entry titles only.

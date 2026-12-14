@@ -35,7 +35,7 @@ internal data class DeliveryFile(val request: DeliveryRequest, val bytes: Long, 
     init { require(bytes in 0..MAX_BYTES && fingerprint.matches(Regex("[a-f0-9]{64}"))) }
 }
 
-internal class DeliveryHtmlDocument(val name: String, val markup: String)
+internal class DeliveryHtmlDocument(val name: String, val markup: String, val openAttempt: Long? = null)
 
 /** Relative to the file browser's root, not to the conversation's working directory. */
 internal data class DeliveryWorkspaceLocation(val relative: String, val rootfs: WorkspaceRootfsRoot?)
@@ -69,11 +69,11 @@ internal class DeliveryFiles(private val filesDir: File, root: File) {
         return DeliveryWorkspaceLocation(relative, rootfs)
     }
 
-    fun readHtml(file: DeliveryFile, cancelled: () -> Boolean): DeliveryHtmlDocument {
+    fun readHtml(file: DeliveryFile, openAttempt: Long? = null, cancelled: () -> Boolean): DeliveryHtmlDocument {
         require(file.html && file.bytes <= MAX_BROWSER_HTML_BYTES)
         val output = ByteArrayOutputStream(file.bytes.toInt())
         check(inspect(file.request, file.bytes, output, cancelled) == file) { "delivery_file_changed" }
-        return DeliveryHtmlDocument(file.name, output.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF"))
+        return DeliveryHtmlDocument(file.name, output.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF"), openAttempt)
     }
 
     /** Write only into a private staging area, never directly into an external target. */

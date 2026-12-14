@@ -274,6 +274,30 @@ class DeliveryFilesContract(unittest.TestCase):
         for sensitive in ('document', 'url', 'description', 'markup', 'exception'):
             self.assertNotIn(sensitive, trace.lower())
 
+    def test_html_open_timing_links_verified_read_factory_and_load_without_logging_payload(self):
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text().split('private fun browseHtml(', 1)[1].split('private fun locate(', 1)[0]
+        order = ['trace("open_requested")', 'read(owner)', 'it.readHtml(file, attempt)', 'trace("read_verified")',
+                 'if (canNavigate()) openHtml(document)']
+        self.assertEqual(sorted(map(actions.index, order)), list(map(actions.index, order)))
+        self.assertIn('if (ChatGeometryTrace.active) ChatGeometryTrace.newId() else null', actions)
+        self.assertIn('"delivery_html_preview", "attempt" to attempt, "phase" to phase)', actions)
+        files = (SRC / 'delivery/DeliveryFiles.kt').read_text()
+        self.assertIn('val openAttempt: Long? = null', files)
+        self.assertIn('), openAttempt)', files.split('return DeliveryHtmlDocument(', 1)[1].split('}', 1)[0])
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        self.assertIn('if (revision == 0) document.openAttempt ?: ChatGeometryTrace.newId() else ChatGeometryTrace.newId()', browser)
+        factory = browser.split('private fun createPreviewView(', 1)[1].split('@SuppressLint', 1)[0]
+        order = ['if (!ChatGeometryTrace.active) return WebView(context)', '"factory_entered"',
+                 'val start = System.nanoTime()', 'val view = WebView(context)', 'System.nanoTime() - start',
+                 '"webview_constructed"', '"constructor_ns" to elapsed', 'return view']
+        self.assertEqual(sorted(map(factory.index, order)), list(map(factory.index, order)))
+        load = browser.split('factory = { context -> createPreviewView(context, attempt).apply {', 1)[1]
+        self.assertLess(load.index('"load_requested"'), load.index('loadDataWithBaseURL('))
+        self.assertLess(load.index('loadDataWithBaseURL('), load.index('"load_returned"'))
+        traces = actions.split('fun trace(phase: String)', 1)[1].split('}', 1)[0] + factory
+        for sensitive in ('document', 'file.', 'owner', 'markup', 'description', 'url', 'exception'):
+            self.assertNotIn(sensitive, traces.lower())
+
     def test_html_preview_diagnostics_survive_general_frame_log_rotation(self):
         log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         self.assertIn('deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)', log)

@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.browser
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.view.ViewGroup.LayoutParams
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -47,12 +48,27 @@ private fun htmlPreviewTrace(attempt: Long, phase: String, view: WebView? = null
         "error_code" to error)
 }
 
+// Time the constructor alone. The view may be remounted after pause; measure each
+// factory call instead of counting the time while the host was in the background.
+private fun createPreviewView(context: Context, attempt: Long): WebView {
+    if (!ChatGeometryTrace.active) return WebView(context)
+    htmlPreviewTrace(attempt, "factory_entered")
+    val start = System.nanoTime()
+    val view = WebView(context)
+    val elapsed = System.nanoTime() - start
+    ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
+        "phase" to "webview_constructed", "constructor_ns" to elapsed)
+    return view
+}
+
 @SuppressLint("SetJavaScriptEnabled") // Inline interactions run with no network, file access or native bridge.
 @Composable
 internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -> Unit) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var revision by remember(document) { mutableIntStateOf(0) }
-    val attempt = remember(document, revision) { ChatGeometryTrace.newId() }
+    val attempt = remember(document, revision) {
+        if (revision == 0) document.openAttempt ?: ChatGeometryTrace.newId() else ChatGeometryTrace.newId()
+    }
     LaunchedEffect(attempt, lifecycleState) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
             "phase" to "host_lifecycle", "resumed" to lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
@@ -75,7 +91,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
                                 "phase" to "layout", "width_px" to size.width, "height_px" to size.height)
                         },
-                        factory = { context -> WebView(context).apply {
+                        factory = { context -> createPreviewView(context, attempt).apply {
                             // Compose's AndroidView can give the native child WRAP_CONTENT even
                             // with fixed Compose bounds. Chromium then uses a zero layout height
                             // for viewport-relative CSS, clipping otherwise valid HTML.
@@ -124,6 +140,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                             // No trusted HTTP origin, file URL, workspace path or shared browser lease.
                             htmlPreviewTrace(attempt, "load_requested", this)
                             loadDataWithBaseURL(null, OFFLINE_HTML_PREFIX + document.markup, "text/html", "UTF-8", null)
+                            htmlPreviewTrace(attempt, "load_returned", this)
                         } },
                         onReset = null,
                         onRelease = { htmlPreviewTrace(attempt, "released", it); it.destroy() },

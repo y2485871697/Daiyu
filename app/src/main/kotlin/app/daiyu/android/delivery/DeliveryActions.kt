@@ -16,6 +16,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import app.daiyu.android.ChatController
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.ConversationId
 import java.io.File
 import java.nio.file.Files
@@ -94,15 +95,27 @@ internal class DeliveryActions(
     private fun browseHtml(owner: String, file: DeliveryFile) {
         if (!file.html) return
         if (file.bytes > MAX_BROWSER_HTML_BYTES) return notify("网页文件超过 2 MB，请选择用其他应用打开")
+        val attempt = if (ChatGeometryTrace.active) ChatGeometryTrace.newId() else null
+        fun trace(phase: String) {
+            if (attempt != null && ChatGeometryTrace.active) ChatGeometryTrace.sample(
+                "delivery_html_preview", "attempt" to attempt, "phase" to phase)
+        }
+        trace("open_requested")
         busy = true
         activity.lifecycleScope.launch {
             val job = currentCoroutineContext()[Job]
             fun canNavigate() = current(owner) && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             try {
-                val document = read(owner) { it.readHtml(file) { job?.isActive != true } }
-                if (canNavigate()) openHtml(document)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (canNavigate()) notify("无法打开网页：文件已移动、更改或不可读") }
+                val document = read(owner) { it.readHtml(file, attempt) { job?.isActive != true } }
+                trace("read_verified")
+                if (canNavigate()) openHtml(document) else trace("open_stale")
+            } catch (cancelled: CancellationException) {
+                trace("open_cancelled")
+                throw cancelled
+            } catch (_: Exception) {
+                trace("open_failed")
+                if (canNavigate()) notify("无法打开网页：文件已移动、更改或不可读")
+            }
             finally { busy = false }
         }
     }

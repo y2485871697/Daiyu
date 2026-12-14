@@ -58,6 +58,18 @@ class TypewriterHapticsContract(unittest.TestCase):
         self.assertIn('tools.add(block.invocation.id.value) && !seed', accept)
         self.assertIn('activeRun.toolAppeared(block.invocation.id.value)', accept)
 
+    def test_drawer_keeps_foreground_chat_ownership_without_allowing_covered_draws(self):
+        main = (APP / 'MainActivity.kt').read_text()
+        sync = main.split('private fun syncHaptics() {', 1)[1].split('\n    }', 1)[0]
+        # The foreground chat suppresses transport ticks even under the drawer. The
+        # background cursor, unlike this ownership, requires an uncovered renderer.
+        self.assertIn('val chatSurface = retainedPage == "chat"\n', sync)
+        self.assertIn('hapticsHost?.sync(selected?.id?.value, chatSurface,', sync)
+        self.assertIn('hapticsHost?.pacedOutput(selected?.id?.value, chatSurface && !sidebarVisible)', sync)
+        for callback in ('onVisibleTextAdvance', 'onTerminalTextAdvance', 'onVisibleToolCard'):
+            body = main.split(callback + ' = {', 1)[1].split('\n        },', 1)[0]
+            self.assertIn('voiceForeground && retainedPage == "chat" && !sidebarVisible', body)
+
     def test_production_host_freezes_owner_and_silences_completed_history(self):
         main = (APP / "MainActivity.kt").read_text()
         setup = main.split("private fun chatActions(onVisibleCompleted:", 1)[1].split("fun editorMatches()", 1)[0]

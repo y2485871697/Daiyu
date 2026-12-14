@@ -235,9 +235,12 @@ class MainActivity : ComponentActivity() {
     }
     private var hapticsHost: app.daiyu.android.haptics.HapticsActivityHost? = null
     private fun syncHaptics() {
-        hapticsHost?.sync(selected?.id?.value, retainedPage == "chat" && !sidebarVisible,
-            retainedPage == "haptics")
-        hapticsHost?.pacedOutput(selected?.id?.value, retainedPage == "chat" && !sidebarVisible)
+        // The drawer is an overlay, not a page change. Keep foreground ownership
+        // so pending network text cannot tick. Draw callbacks still check !sidebarVisible;
+        // the background cursor only runs for an uncovered chat.
+        val chatSurface = retainedPage == "chat"
+        hapticsHost?.sync(selected?.id?.value, chatSurface, retainedPage == "haptics")
+        hapticsHost?.pacedOutput(selected?.id?.value, chatSurface && !sidebarVisible)
     }
     private val retainedData by lazy { RetainedConversationData(controller.database, ContextService(applicationContext, controller.database)) }
     private val assistantStore get() = controller.assistantStore

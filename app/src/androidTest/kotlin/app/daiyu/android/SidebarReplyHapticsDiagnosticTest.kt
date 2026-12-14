@@ -136,6 +136,7 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
             }
         }
         val passage = "山脚下的气象站亮起一盏灯。林小满打开木窗，看见云从山脊落下来。她把观测本翻到新的一页，等雨打在屋檐上。\n\n"
+        fun generationTicks() = events.count { it.optString("kind") == "motor" && it.optBoolean("generation") }
         val body = passage.repeat(60).take(2_000)
         val reasoning = "先安排来信的线索，再考虑人物如何在结尾回应。".repeat(32)
         try {
@@ -156,6 +157,7 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
             }
             SystemClock.sleep(2_000)
             drawer(true)
+            val beforeReasoning = generationTicks()
             event("phase", "name" to "reasoning_drawer_no_body")
             for (end in listOf(320, 480, reasoning.length)) {
                 emit(ModelEvent.ReasoningDelta("think", reasoning.take(end), cumulative = true))
@@ -165,6 +167,7 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
                 assertNotNull(fixture.controller.active)
                 assertTrue(checkNotNull(fixture.controller.active).blocks.filterIsInstance<MessageBlock.Text>().none { it.text.isNotEmpty() })
             }
+            assertEquals("Covered reasoning deltas must not drive the motor", beforeReasoning, generationTicks())
             drawer(false)
             emit(ModelEvent.ReasoningFinal("think", reasoning))
             fun sendPart(index: Int, phase: String) {
@@ -185,10 +188,13 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
                 }
             }
             drawer(true)
+            val beforeBody = generationTicks()
             sendPart(1, "body_drawer")
             SystemClock.sleep(1_750)
+            assertEquals("Covered answer deltas must not drive the motor", beforeBody, generationTicks())
             drawer(false)
             sendPart(2, "body_first_close")
+            ui.waitUntil(18_000) { generationTicks() > beforeBody }
             SystemClock.sleep(2_500)
             event("phase", "name" to "body_second_open")
             drawer(true)

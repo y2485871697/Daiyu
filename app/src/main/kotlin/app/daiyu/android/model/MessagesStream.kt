@@ -71,16 +71,19 @@ internal object MessagesStream {
                     "ping" -> Unit
                     "error" -> {
                         val error = event.getJSONObject("error")
-                        val type = error.getString("type")
-                        throw ModelRequestException(when (type) {
+                        val shared = ProviderHttpFailure.event(error,
+                            (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(),
+                            event.optString("request_id").takeIf(String::isNotBlank))
+                        // A code-only overload has no nested Messages type.
+                        if (ProviderHttpFailure.isStreamOverload(error)) throw shared
+                        throw ModelRequestException(when (error.getString("type")) {
                             "authentication_error" -> ModelFailure.AUTHENTICATION
                             "permission_error" -> ModelFailure.PERMISSION
                             "not_found_error" -> ModelFailure.ENDPOINT
                             "rate_limit_error" -> ModelFailure.RATE_LIMIT
                             "api_error", "overloaded_error" -> ModelFailure.SERVER
                             else -> if (ProviderHttpFailure.isStreamGatewayError(error)) ModelFailure.SERVER else ModelFailure.REQUEST
-                        }, ProviderHttpFailure.event(error,
-                            (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(), event.optString("request_id").takeIf(String::isNotBlank)).diagnostic)
+                        }, shared.diagnostic)
                     }
                     "message_start" -> {
                         protocol(id == null)

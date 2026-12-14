@@ -1,6 +1,10 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.model.reconnect.FrozenReconnectAdapter
+import app.daiyu.android.model.reconnect.ModelRequestRetry
+import app.daiyu.android.model.reconnect.ReconnectDurationPreset
+import app.daiyu.android.model.reconnect.ReconnectSettings
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -60,6 +64,63 @@ class ProviderDetailedFailureTest {
             MessagesStream.read(("data: $wire\n\n").reader().buffered(), { false }) {}
             fail("expected Messages to keep the shared gateway classification")
         } catch (failure: ModelRequestException) { assertEquals(ModelFailure.SERVER, failure.failure) }
+    }
+
+    @Test fun structuredOverloadRetainsRetryAndDiagnosticsAcrossAllStreams() {
+        val code = "server_is_overloaded"
+        val type = "service_unavailable_error"
+        for (error in listOf(JSONObject().put("type", type).put("code", code),
+            JSONObject().put("code", code), JSONObject().put("type", type))) {
+            val envelope = JSONObject().put("error", error)
+            val frames = listOf(
+                ProviderProtocol.RESPONSES to JSONObject().put("type", "response.failed").put("response", envelope),
+                ProviderProtocol.RESPONSES to JSONObject().put("type", "error").put("error", error),
+                ProviderProtocol.MESSAGES to JSONObject().put("type", "error").put("error", error),
+                ProviderProtocol.CHAT_COMPLETIONS to envelope,
+                ProviderProtocol.GEMINI to envelope)
+            for ((protocol, frame) in frames) {
+                val label = "$protocol $frame"
+                val reader = ("data: $frame\n\n").reader().buffered()
+                val retry = ModelRequestRetry()
+                var restored = false
+                retry.capture(emptyList()) { restored = true }
+                try {
+                    when (protocol) {
+                        ProviderProtocol.RESPONSES -> ResponsesStream.read(reader, { false }) {}
+                        ProviderProtocol.MESSAGES -> MessagesStream.read(reader, { false }) {}
+                        else -> NativeCompletionStream.read(protocol, reader, { false }) {}
+                    }
+                    fail(label)
+                } catch (failure: ModelRequestException) {
+                    assertEquals(label, ModelFailure.SERVER, failure.failure)
+                    assertNull(label, failure.diagnostic!!.httpStatus)
+                    assertEquals(label, error.opt("code"), failure.diagnostic!!.providerDetail!!.code)
+                    assertEquals(label, error.opt("type"), failure.diagnostic!!.providerDetail!!.type)
+                    retry.failed(failure)
+                    assertTrue(label, retry.available)
+                    val enabled = FrozenReconnectAdapter.freeze(ReconnectSettings(), protocol).runnerPolicy()
+                    val disabled = FrozenReconnectAdapter.freeze(ReconnectSettings(ReconnectDurationPreset.NONE), protocol).runnerPolicy()
+                    assertTrue(label, failure.failure in enabled.failures)
+                    assertFalse(label, failure.failure in disabled.failures)
+                    var sends = 0
+                    retry.replay { assertTrue(label, restored); sends++ }
+                    assertEquals(label, 1, sends)
+                    assertFalse(label, retry.available)
+                }
+            }
+        }
+    }
+
+    @Test fun overloadDoesNotOverrideRejectionsOrUseProse() {
+        fun classify(type: String, code: String) = ProviderHttpFailure.event(JSONObject()
+            .put("type", type).put("code", code).put("message", "Our servers are currently overloaded. Please try again later.")).failure
+        assertEquals(ModelFailure.SERVER, classify("error", "server_is_overloaded"))
+        assertEquals(ModelFailure.REQUEST, classify("error", "unknown"))
+        assertEquals(ModelFailure.REQUEST, classify("invalid_request_error", "server_is_overloaded"))
+        assertEquals(ModelFailure.PERMISSION, classify("permission_error", "server_is_overloaded"))
+        assertEquals(ModelFailure.AUTHENTICATION, classify("service_unavailable_error", "invalid_api_key"))
+        assertEquals(ModelFailure.CONTEXT_LIMIT, classify("service_unavailable_error", "context_length_exceeded"))
+        assertEquals(ModelFailure.REQUEST, classify("service_unavailable_error", "unsupported_parameter"))
     }
 
     @Test fun sseRedactsRawInputBeforeUrlAndCredentialNormalizationAcrossThreeDecoders() {

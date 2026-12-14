@@ -118,7 +118,7 @@ internal object ProviderHttpFailure {
             status == 403 || kinds.any { it in setOf("permission_error", "permission_denied", "PERMISSION_DENIED") } -> ModelFailure.PERMISSION
             status == 429 || kinds.any { it in setOf("rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED") } -> ModelFailure.RATE_LIMIT
             status != null && status in 500..599 || kinds.any { it in setOf("api_error", "server_error", "overloaded_error", "UNAVAILABLE", "INTERNAL") } -> ModelFailure.SERVER
-            isStreamGatewayError(error) -> ModelFailure.SERVER
+            isStreamGatewayError(error) || isStreamOverload(error) -> ModelFailure.SERVER
             else -> ModelFailure.REQUEST
         }
         val detail = if (failure == ModelFailure.REQUEST) diagnostic(error, null)
@@ -134,6 +134,19 @@ internal object ProviderHttpFailure {
         val code = error?.opt("code") as? String
         return type == "gateway_error" && (code == null || code == "gateway_error") ||
             code == "gateway_error" && (type == null || type == "error")
+    }
+
+    // Some providers send one or both fields inside a successful SSE response.
+    // Only accept compatible pairs; a conflicting rejection must not become a retry.
+    fun isStreamOverload(error: JSONObject?): Boolean {
+        if (error == null) return false
+        val type = error.opt("type")
+        val code = error.opt("code")
+        return when {
+            code == "server_is_overloaded" -> error.isNull("type") || type == "error" || type == "service_unavailable_error"
+            type == "service_unavailable_error" -> error.isNull("code")
+            else -> false
+        }
     }
 
     private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null): ModelRequestDiagnostic {

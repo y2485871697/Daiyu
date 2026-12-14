@@ -68,6 +68,8 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
     private var detailBacks = 0
     private var rootActive = false
     private var rootCompositions = 0
+    private var parentRevision by mutableStateOf(0)
+    private var observedRevision = -1
     private var rootOwner: LifecycleOwner? = null
     private val owners = mutableListOf<LifecycleOwner>()
 
@@ -78,6 +80,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides parent) {
                         val rendered = route
+                        val revision = parentRevision
                         PageBackGestureHost(
                             routeKey = rendered, contentKey = rendered,
                             canNavigateBack = rendered != "chat",
@@ -93,7 +96,12 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     owners.add(owner)
                                     onDispose { disposals++ }
                                 }
-                                SideEffect { rootOwner = owner; rootActive = active; rootCompositions++ }
+                                SideEffect {
+                                    rootOwner = owner
+                                    rootActive = active
+                                    observedRevision = revision
+                                    rootCompositions++
+                                }
                                 PageBackHandler { rootBacks++ }
                                 Box(Modifier.fillMaxSize().layout { measurable, constraints ->
                                     // A new input requests a real remeasure, not just a recomposition.
@@ -124,12 +132,14 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         val owner = checkNotNull(rootOwner)
         assertTrue(rootActive)
         assertEquals(Lifecycle.State.RESUMED, owner.lifecycle.currentState)
-        val mountedCompositionCount = rootCompositions
+        // Losing ownership must be published once before checking destination-only updates.
+        var coveredCount: Int? = null
         for (next in listOf("settings", "providers", "models")) {
             mainThread { route = next }
             ui.onNodeWithTag("detail-root").assertIsDisplayed()
-            assertEquals("hidden retained root must not recompose for destination-only state",
-                mountedCompositionCount, rootCompositions)
+            val committed = ui.runOnIdle { rootCompositions }
+            coveredCount?.let { assertEquals("destination-only change re-entered hidden root", it, committed) }
+            coveredCount = committed
             ui.onNodeWithTag("retained-root").assertDoesNotExist()
             assertEquals(1, mounts)
             assertEquals(0, disposals)
@@ -149,6 +159,21 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         assertEquals(0, rootBacks)
         assertTrue(rootActive)
         assertEquals(Lifecycle.State.RESUMED, owner.lifecycle.currentState)
+    }
+
+    fun testParentUpdatesReachTheSameVisibleAndRestoredRoot() {
+        mount()
+        ui.runOnIdle { assertEquals(0, observedRevision); parentRevision = 1 }
+        ui.runOnIdle { assertEquals(1, observedRevision); route = "settings" }
+        ui.onNodeWithTag("detail-root").assertIsDisplayed()
+        ui.runOnIdle { parentRevision = 2 }
+        ui.runOnIdle { route = "chat" }
+        ui.onNodeWithTag("retained-root").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(2, observedRevision)
+            assertEquals(1, mounts)
+            assertEquals(0, disposals)
+        }
     }
 
     fun testCoveredRootDoesNotMeasureUntilTheSameInstanceReturns() {

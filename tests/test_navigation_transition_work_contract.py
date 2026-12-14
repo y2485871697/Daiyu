@@ -17,10 +17,11 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('if (!visible)', covered)
         self.assertNotIn('measurable.measure', covered)
         self.assertIn('measurable.measure(constraints)', visible)
-        self.assertIn('val stableContent = remember(contentSlot)', source)
-        self.assertIn('stableContent(active)', visible)
+        self.assertNotIn('RetainedContentSlot', source)
+        self.assertIn('content(active)', visible)
         self.assertIn('minOf(parent, Lifecycle.State.CREATED)', source)
         test = (ANDROID / 'ui/navigation/PageRetainedContentActivityTest.kt').read_text()
+        self.assertIn('fun testParentUpdatesReachTheSameVisibleAndRestoredRoot()', test)
         self.assertIn('fun testCoveredRootDoesNotMeasureUntilTheSameInstanceReturns()', test)
 
     def test_nonvisual_diagnostics_work_is_deferred_and_only_its_rows_read_the_result(self):

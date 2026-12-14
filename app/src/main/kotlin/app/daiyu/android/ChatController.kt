@@ -2617,8 +2617,9 @@ class ChatController internal constructor(private val application:Application,
         val revision = cleanupProblemRevisions.remove(tools) ?: return
         if (problemRevision == revision) problem = null
     }
-    private class DataOperation(var lastProgressAt: Long = -1L)
-    private var dataOperation: DataOperation? = null
+    private class DataOperation(val toastOnly: Boolean, var lastProgressAt: Long = -1L)
+    @Volatile private var dataOperation: DataOperation? = null
+    internal val dataStatusForDisplay: String? get() = if (dataOperation?.toastOnly == true) null else dataStatus
     private var providerConfigurationWrite: Any? = null
     @Volatile var dataStatus: String? = null; private set
     @Volatile var dataBusy=false;private set
@@ -2627,6 +2628,33 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized internal fun consumeDataNotice():String? = dataNotice.also {dataNotice=null}
     @Volatile var ready=false;private set
     internal val providers = ProviderRepository(application, primary = settings)
+    // Post at most one small trim behind foreground work. The single storage executor also
+    // serializes close; never hold the controller monitor while waiting on SQLite.
+    private val conversationTrim: Runnable = object : Runnable {
+        override fun run() {
+            synchronized(this@ChatController) {
+                if (closed || recoveryFailed) return
+                executor.execute {
+                    val idle = synchronized(this@ChatController) { idleAvailable() }
+                    val more = try {
+                        !idle || ConversationSpaceReclaim.step(database.writableDatabase)
+                    } catch (_: RuntimeException) {
+                        // Committed data is unaffected. Retry on next open or deletion.
+                        android.util.Log.w("DaiyuStorage", "Deferred space reclaim interrupted")
+                        false
+                    }
+                    if (more) scheduleConversationTrim(if (idle) 100L else 3_000L)
+                }
+            }
+        }
+    }
+
+    @Synchronized private fun scheduleConversationTrim(delayMs: Long = 3_000L) {
+        if (closed) return
+        handler.removeCallbacks(conversationTrim)
+        handler.postDelayed(conversationTrim, delayMs)
+    }
+
     init {executor.execute {
         val failed=try {
             assistantStore.requireReady() // Migration failure closes the send gate without replacing source data.
@@ -2660,6 +2688,7 @@ class ChatController internal constructor(private val application:Application,
                 recoveryFailed=failed
                 if(failed) problem="会话恢复失败"
                 ready=true;notifyChanged()
+                if (!failed) scheduleConversationTrim()
             }
         }
     }}
@@ -6860,7 +6889,7 @@ class ChatController internal constructor(private val application:Application,
         recordConversationDelete(RuntimeDiagnostics.Code.DELETE_REQUESTED, selected?.size ?: -1)
         val captured = selected?.let(::sealGenerationOwners)
         dataTaskWithProgress(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed,
-            initialStatus = "正在删除会话，完成后可切换和发送", deletionOwners = selected) { report ->
+            initialStatus = "正在删除会话，完成后可切换和发送", toastOnly = true, deletionOwners = selected) { report ->
             check(Looper.myLooper() != Looper.getMainLooper())
             // Clear history deletes existing conversations, not the account. dataBusy prevents
             // new preparation/read admission while the worker captures and seals this scope.
@@ -6870,6 +6899,7 @@ class ChatController internal constructor(private val application:Application,
             closeGenerationOutputReaders(selected)
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_WORKER_STARTED, deleted.size)
             mutation()
+            scheduleConversationTrim()
             conversationMarkersChanged()
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_COMPLETED, deleted.size)
             check(!database.writableDatabase.inTransaction())
@@ -6920,13 +6950,13 @@ class ChatController internal constructor(private val application:Application,
     }
 
     @Synchronized private fun dataTaskWithProgress(importing:Boolean=false,failureNotice:String?=null,
-        completed:(Boolean)->Unit = {}, initialStatus:String?, deletionOwners: Set<String>? = null,
+        completed:(Boolean)->Unit = {}, initialStatus:String?, toastOnly: Boolean = false, deletionOwners: Set<String>? = null,
         work:((String,Boolean)->Unit)->String?) {
         val deletionBlock = generationDeletionBlockedReason(deletionOwners)
         if (deletionBlock != null && deletionOwners != null)
             RuntimeDiagnostics.conversationDeleteBlocked(deletionBlock, deletionOwners.size)
         check(deletionBlock == null) { "请等待后台子任务实际结束" }
-        val operation = DataOperation()
+        val operation = DataOperation(toastOnly)
         dataOperation=operation;dataStatus=initialStatus;dataNotice=null;dataBusy=true;notifyChanged()
         val report: (String,Boolean)->Unit = { text, force ->
             synchronized(this) {
@@ -7302,6 +7332,7 @@ class ChatController internal constructor(private val application:Application,
         }
         val lifetimes=synchronized(this) {
             if(!closed) {
+                handler.removeCallbacks(conversationTrim)
                 closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear();localSendFailures.clear()
                 toolScreenshotPreviews.clear()
                 preparation?.revoke(PreparationRevocation.CONTROLLER_CLOSE)

@@ -1,11 +1,13 @@
 package app.daiyu.android
 
+import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.test.*
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.storage.ConversationSpaceReclaim
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -96,7 +98,51 @@ class ConversationDeleteTimingActivityTest : WiredActivityTestCase() {
         } finally { RuntimeDiagnostics.enabled = previous }
     }
 
-    fun testBusyDrawerShowsProgressThenSwitchesWithoutLosingDraft() {
+    fun testLargeDeleteDefersOnlyCompactionAndResumesAfterReopen() {
+        val file = java.io.File.createTempFile("delete-trim", ".db", instrumentation.targetContext.cacheDir)
+        fun open() = SQLiteDatabase.openOrCreateDatabase(file, null).also { it.enableWriteAheadLogging() }
+        fun SQLiteDatabase.number(sql: String) = rawQuery(sql, null).use { check(it.moveToFirst()); it.getLong(0) }
+        try {
+            open().use { db ->
+                db.execSQL("PRAGMA main.auto_vacuum=FULL")
+                db.execSQL("CREATE TABLE probe(id INTEGER PRIMARY KEY, body BLOB)")
+                db.execSQL("INSERT INTO probe VALUES(1,zeroblob(20971520)), (2,zeroblob(1048576))")
+                val secure = db.number("PRAGMA secure_delete")
+                val sync = db.number("PRAGMA synchronous")
+                for (commit in listOf(false, true)) {
+                    db.beginTransaction()
+                    try {
+                        db.execSQL("DELETE FROM probe WHERE id=1")
+                        ConversationSpaceReclaim.deferLargeTrim(db)
+                        assertEquals(2L, db.number("PRAGMA auto_vacuum"))
+                        if (commit) db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                    assertEquals(if (commit) 1L else 2L, db.number("SELECT count(*) FROM probe"))
+                    if (!commit) {
+                        assertEquals(1L, db.number("PRAGMA auto_vacuum"))
+                        assertFalse(ConversationSpaceReclaim.step(db))
+                    }
+                }
+                assertEquals(secure, db.number("PRAGMA secure_delete"))
+                assertEquals(sync, db.number("PRAGMA synchronous"))
+            }
+            open().use { db ->
+                val initial = db.number("PRAGMA freelist_count")
+                assertTrue(initial > 256L)
+                assertTrue(ConversationSpaceReclaim.step(db))
+                assertTrue(initial - db.number("PRAGMA freelist_count") in 1L..256L)
+                db.execSQL("INSERT INTO probe VALUES(3,zeroblob(1048576))")
+                var turns = 0
+                while (ConversationSpaceReclaim.step(db)) check(++turns < 128)
+                assertEquals(0L, db.number("PRAGMA freelist_count"))
+                assertEquals(1L, db.number("PRAGMA auto_vacuum"))
+                assertEquals(2L, db.number("SELECT count(*) FROM probe WHERE id IN (2,3) AND length(body)=1048576"))
+                assertEquals("ok", db.rawQuery("PRAGMA quick_check", null).use { check(it.moveToFirst()); it.getString(0) })
+            }
+        } finally { SQLiteDatabase.deleteDatabase(file) }
+    }
+
+    fun testBusyDrawerAndChatStaySilentThenSwitchWithoutLosingDraft() {
         val source = fixture.database.create("default")
         val destination = fixture.database.create("default")
         val deleted = fixture.database.create("default")
@@ -115,8 +161,13 @@ class ConversationDeleteTimingActivityTest : WiredActivityTestCase() {
                     fixture.database.deleteConversations(setOf(deleted.id))
                 }
             }
-            awaitUniqueTag("drawer-data-progress")
-            node("drawer-data-progress").assertIsDisplayed().assertTextContains("正在删除会话", substring = true)
+            ui.waitForIdle()
+            assertTrue(fixture.controller.dataBusy)
+            assertTrue(fixture.controller.dataStatus.orEmpty().contains("正在删除会话"))
+            assertNull(fixture.controller.dataStatusForDisplay)
+            node("drawer-data-progress").assertDoesNotExist()
+            ui.onNodeWithText("正在删除会话", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithTag("chat-status").assertDoesNotExist()
             node(tag).performClick()
             assertEquals(source.id.value, fixture.controller.preferences.getString("selected", null))
             assertTrue(fixture.controller.dataBusy)

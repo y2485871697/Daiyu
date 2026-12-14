@@ -484,6 +484,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         transaction { db ->
             deleteConversation(db, id)
             assertConversationDeleted(db, id)
+            ConversationSpaceReclaim.deferLargeTrim(db)
         }
     }
     fun deleteConversations(ids: Set<ConversationId>) {
@@ -507,6 +508,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(deleteConversation(db, id) == 1) { "会话删除未确认" }
             }
             ids.forEach { id -> assertConversationDeleted(db, id) }
+            ConversationSpaceReclaim.deferLargeTrim(db)
             mark(RuntimeDiagnostics.Code.DELETE_COMMIT_BEGIN)
         }
         mark(RuntimeDiagnostics.Code.DELETE_COMMIT_RETURNED)

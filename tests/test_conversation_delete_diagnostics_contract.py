@@ -56,6 +56,13 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('CONVERSATION_DELETE_TIMINGS', diagnostics)
         self.assertIn('正在删除会话，完成后可切换和发送', (APP / 'ChatController.kt').read_text())
         self.assertIn('drawer-data-progress', (APP / 'ui/components/ConversationSidePaneScaffold.kt').read_text())
+        controller = (APP / 'ChatController.kt').read_text()
+        self.assertIn('toastOnly = true, deletionOwners = selected', controller)
+        self.assertIn('if (dataOperation?.toastOnly == true) null else dataStatus', controller)
+        self.assertIn('backupStatus = controller.dataStatusForDisplay', main)
+        self.assertIn('controller.dataBusy -> controller.dataStatusForDisplay', main)
+        self.assertIn('Toast.makeText(this, controller.dataStatus ?:', busy)
+        self.assertIn('controller.consumeDataNotice()?.let { toast(it) }', main)
         # The retained event API accepts only categorical codes and bounded aggregate counts.
         self.assertNotIn("conversation.id.value", main.split("Stage.CONVERSATION_DELETE", 1)[1].split("fun confirmDelete(", 1)[0])
 

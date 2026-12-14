@@ -8683,7 +8683,7 @@ class MainActivity : ComponentActivity() {
         settleGenerationReceipt()
         trackShizukuPreparation()
         backupBusy = controller.dataBusy
-        backupStatus = controller.dataStatus
+        backupStatus = controller.dataStatusForDisplay
         chatModelPicker = chatModelPicker?.let { picker -> picker.copy(enabled = !picker.loading && !picker.switching &&
             !chatModelSelectionFailed && (chatModelProviderEditor == null || chatModelSettings != null) &&
             chatModelProviderChoices.isNotEmpty() && chatModelSession != null &&
@@ -9330,7 +9330,7 @@ class MainActivity : ComponentActivity() {
                 userMessageEntrance = userMessageEntrance,
                 localSendFailure = controller.localSendFailure(selected?.id),
                 progressText = when {
-                    controller.dataBusy -> controller.dataStatus
+                    controller.dataBusy -> controller.dataStatusForDisplay
                     checkingMessageEdit -> "正在核对消息；未保存编辑已保留"
                     else -> null
                 },

@@ -43,7 +43,7 @@ class BackupDeliveryFilesTest : InstrumentationTestCase() {
     }
 
     private fun Fixture.persist(receipt: String, disposition: ToolDisposition?): Message {
-        val id = db.create().id
+        val id = db.create("default").id
         val call = ToolInvocation(ToolCallId("deliver-$id"), DELIVERY_TOOL, """{"files":[{"path":"do-not-open.txt"}]}""")
         val running = Message(MessageId("assistant-$id"), id, RunId("run-$id"), "assistant", emptyList(), RunStatus.RUNNING)
         db.send(Message(MessageId("user-$id"), id, running.runId, "user", listOf(MessageBlock.Text("q", "question")), RunStatus.COMPLETED), running)
@@ -143,6 +143,39 @@ class BackupDeliveryFilesTest : InstrumentationTestCase() {
             check(stored.delete())
             Os.symlink(colliding.path, stored.path)
             rejects { archived.stage(record, file, ByteArrayOutputStream()) { false } }
+        }
+    }
+
+    fun testSelectedPortableDeliveryOpensFromRestoredCardWithoutWorkspaceAccess() {
+        Fixture().use { source ->
+            val file = File(source.workspace, "report.txt").apply { writeText("original report") }
+            val raw = DeliveryFiles(source.context.filesDir, source.workspace)
+                .register(listOf(DeliveryRequest(file.name, "report"))) { false }
+            val message = source.persist(raw, ToolDisposition.SUCCEEDED)
+            val export = NeutralBackupService(source.context, source.db).withDeliveryFiles(source.adapter)
+            export.prepareConversationsExport(listOf(message.conversationId), portable = true).use { prepared ->
+                assertEquals(0, prepared.omittedDeliveries)
+                assertTrue(file.delete())
+                Fixture().use { target ->
+                    val service = NeutralBackupService(target.context, target.db).withDeliveryFiles(target.adapter)
+                    fun restore() = service.importPackageFrom { prepared.file.inputStream() }
+                    assertEquals(1, restore().inventory.attachments)
+                    assertTrue(restore().alreadyImported)
+                    val messages = target.db.messages(message.conversationId).map { it.second }
+                    val answer = messages.single { it.id == message.id }
+                    val block = answer.blocks.single() as MessageBlock.Tool
+                    val snapshot = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(target.db, messages)
+                    val receipt = checkNotNull(snapshot.projectionReader()(answer, block)?.restoredDelivery)
+                    val entry = DeliveryFiles.decode(receipt).single()
+                    val store = target.db.restoredDeliveries
+                    val record = checkNotNull(store.find(target.db.readableDatabase, message.conversationId.value, entry))
+                    val output = ByteArrayOutputStream()
+                    store.stage(record, entry, output) { false }
+                    assertEquals("original report", output.toString("UTF-8"))
+                    assertFalse(File(target.workspace, file.name).exists())
+                    assertEquals(0, target.freezes)
+                }
+            }
         }
     }
 

@@ -355,7 +355,8 @@ class ControllerBackupTest:InstrumentationTestCase() {
         assertEquals(setOf(first,last),target.db.conversations().map {it.id}.toSet())
         for(ids in listOf(emptyList(),listOf(first,ConversationId("missing")))) {
             output.writeText("existing target")
-            assertEquals("备份导出失败",task(f) {f.controller.exportConversationsBackup(Uri.fromFile(output),ids)})
+            assertEquals(if (ids.isEmpty()) "备份导出失败" else "所选会话已变化，请重新选择",
+                task(f) {f.controller.exportConversationsBackup(Uri.fromFile(output),ids)})
             assertEquals("existing target",output.readText())
         }
         assertEquals(before,f.backup.exportPackage());assertEquals(0L,f.controller.dataRevision);assertEquals(0,f.calls.get())
@@ -365,7 +366,7 @@ class ControllerBackupTest:InstrumentationTestCase() {
         val deleted=f.db.create().id;f.db.delete(deleted);val before=f.backup.exportPackage()
         val output=File(f.directory,"unchanged.json").apply {writeText("existing target must not be truncated")}
         for(id in listOf(ConversationId("missing"),deleted,ConversationId("' OR 1=1 --"))) {
-            assertEquals("备份导出失败",task(f) {f.controller.exportConversationBackup(Uri.fromFile(output),id)})
+            assertEquals("所选会话已变化，请重新选择",task(f) {f.controller.exportConversationBackup(Uri.fromFile(output),id)})
             assertEquals("existing target must not be truncated",output.readText())
         }
         val invalid=File(File(f.directory,"missing-parent"),"failed.json")

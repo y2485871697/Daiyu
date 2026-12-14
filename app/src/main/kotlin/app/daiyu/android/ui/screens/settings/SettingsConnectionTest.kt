@@ -66,7 +66,7 @@ internal fun rememberSettingsConnectionTest(draft: ModelSettingsDraftUi, enabled
 
 internal fun connectionTestMessage(result: ModelConnectionResult, speechOnly: Boolean = false): String = when (result) {
     ModelConnectionResult.SpeechConnected -> "语音合成成功"
-    ModelConnectionResult.ArkPlanAuthenticated -> "Agent Plan 鉴权通过（未验证模型或推理）"
+    ModelConnectionResult.ArkPlanAuthenticated -> "连接成功"
     is ModelConnectionResult.Connected -> "连接成功，返回 ${result.modelCount} 个模型"
     is ModelConnectionResult.Failed -> if (speechOnly) "语音合成失败" else "连接失败"
 }

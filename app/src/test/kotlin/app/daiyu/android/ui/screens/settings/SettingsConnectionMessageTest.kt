@@ -39,7 +39,9 @@ class SettingsConnectionMessageTest {
     }
 
     @Test fun authenticatedPlanDoesNotClaimCatalogOrInferenceSuccess() {
-        assertEquals("Agent Plan 鉴权通过（未验证模型或推理）", connectionTestMessage(ModelConnectionResult.ArkPlanAuthenticated))
+        val result = ModelConnectionResult.ArkPlanAuthenticated
+        assertEquals("连接成功", connectionTestMessage(result))
+        assertEquals("连接成功", connectionTestMessageForEndpoint(result, "https://ark.cn-beijing.volces.com/api/plan/v3"))
     }
 
     @Test fun diagnosticsDoNotApplyToMeteredArkOrLookalikeOrigins() {

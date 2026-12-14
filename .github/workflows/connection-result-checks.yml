@@ -98,7 +98,7 @@ jobs:
           import xml.etree.ElementTree as ET
           tests = Path('app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.ui.screens.settings.SettingsConnectionMessageTest.xml')
           suite = ET.parse(tests).getroot()
-          assert int(suite.attrib['tests']) == 3 and all(int(suite.attrib.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))
+          assert int(suite.attrib['tests']) == 6 and all(int(suite.attrib.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))
           packages = [str(p) for p in Path.cwd().rglob('*') if p.is_file() and p.suffix.lower() in ('.apk', '.aab', '.apks')]
           assert not packages, packages
           record = dict(source_sha=os.environ['GITHUB_SHA'], run_id=os.environ['GITHUB_RUN_ID'],

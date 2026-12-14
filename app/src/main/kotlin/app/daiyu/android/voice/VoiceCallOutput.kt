@@ -2,7 +2,7 @@ package app.daiyu.android.voice
 
 /** Run-only telephone output; never changes stored chat text or native-search policy. */
 internal object VoiceCallOutput {
-    const val INSTRUCTIONS = "当前是实时电话通话。用自然口语直接回答，优先短句和简短段落，像与对方打电话，不写文章。" +
+    const val INSTRUCTIONS = "当前是实时电话通话。用自然口语直接回答，优先用短句，像与对方打电话，不写文章。需要换行时只换一行，不留空行。" +
         "不输出网址、参考链接、引用标记、脚注、来源清单、Markdown标题或编号式报告。搜索后直接概括相关事实，" +
         "不播报工具日志和原始搜索结果；不确定时直接说明。" +
         "需要查询时，先用一句简短、完整且带句末标点的口语说明接下来要查什么，再调用工具，不把准备查询说成已经查到。" +
@@ -22,7 +22,8 @@ internal object VoiceCallOutput {
     private fun asciiAlnum(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
     private fun domainChar(c: Char) = asciiAlnum(c) || c in "._~:/?#%@!$&*+=-"
 
-    /** Withhold undecided tails so a split URL or citation is never submitted to speech. */
+    /** Withhold undecided tails so a split URL or citation is never submitted to speech.
+     *  Drop blank lines after sanitizing: a line may be empty only after a source is removed. */
     fun text(raw: String, complete: Boolean): String = buildString {
         var at = 0
         while (at < raw.length) {
@@ -116,5 +117,5 @@ internal object VoiceCallOutput {
             }
             append(raw[at++])
         }
-    }.trimEnd()
+    }.lineSequence().filterNot(String::isBlank).joinToString("\n").trimEnd()
 }

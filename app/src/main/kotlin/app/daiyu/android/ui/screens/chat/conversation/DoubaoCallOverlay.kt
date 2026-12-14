@@ -727,7 +727,8 @@ private fun CaptionLine(who: String, text: State<String>, reply: Boolean = false
     Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.Top) {
         Text(who, Modifier.width(25.dp), color = Color(0xFFB4A8C3), fontSize = 10.sp, lineHeight = 20.sp)
         Spacer(Modifier.width(8.dp))
-        Text(text.value, Modifier.weight(1f).testTag(if (reply) "call-caption-reply" else "call-caption-transcript"), color = if (reply) Color(0xFF736180) else Color(0xFF8E839C), fontSize = 11.sp, lineHeight = 20.sp,
+        // The playback cursor can briefly stop just after a separator.
+        Text(if (reply) text.value.trimEnd() else text.value, Modifier.weight(1f).testTag(if (reply) "call-caption-reply" else "call-caption-transcript"), color = if (reply) Color(0xFF736180) else Color(0xFF8E839C), fontSize = 11.sp, lineHeight = 20.sp,
             softWrap = true, textAlign = TextAlign.Start)
     }
 }

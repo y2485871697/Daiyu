@@ -142,6 +142,26 @@ class VoiceCallControllerTest {
         c.stop(c.state.value.permitId!!)
     }
 
+    @Test fun voiceConversationSkipsBlankLinesInStreamingCaptionsAndSpeech() {
+        val f = Fake(); val c = VoiceCallController(f)
+        c.start(profile); f.finishRecognition(); f.accept(owner)
+        val raw = "\r\n\t\n先说天气。\r\n \t\r\n【1†source】\n\u3000\n然后是故事。\n最后一句。\n \n"
+        val expected = "先说天气。\n然后是故事。\n最后一句。"
+        var previous = ""
+        for (end in 0..raw.length) {
+            f.body(owner, raw.take(end))
+            val caption = c.state.value.reply
+            assertTrue("Must not retract text at $end", caption.startsWith(previous))
+            assertTrue("Only stable nonblank lines at $end", expected.startsWith(caption))
+            assertEquals("No trailing empty line at $end", caption.trimEnd(), caption)
+            assertEquals(caption to false, f.outputs.single().bodies.last())
+            previous = caption
+        }
+        f.body(owner, raw, VoiceBodyStatus.COMPLETE)
+        assertEquals(expected, c.state.value.reply)
+        assertEquals(expected to true, f.outputs.single().bodies.last())
+    }
+
     @Test fun bareSourcesStayOutOfEveryTelephoneSnapshot() {
         val examples = listOf(
             "答复。（prod.mirrordaily.news）" to "答复。",

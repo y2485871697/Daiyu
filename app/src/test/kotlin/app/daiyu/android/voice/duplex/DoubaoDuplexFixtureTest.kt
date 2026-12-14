@@ -500,7 +500,8 @@ class DoubaoDuplexFixtureTest {
     @Test fun captionsFollowLocallyPlayedFramesInsteadOfReceivedPcmOrFinalText() {
         Call().use { c ->
             c.ready()
-            val reply = "甲乙𠮷丁戊己庚辛"
+            val reply = "甲乙𠮷丁\n\n \t\r\n戊己庚"
+            val projected = "甲乙𠮷丁\n戊己庚"
             c.wire.receive("response.output_audio.started", id = "caption")
             c.wire.receive("response.output_text.done", "text", reply, "caption")
             val oneSecond = java.util.Base64.getEncoder().encodeToString(ByteArray(48_000))
@@ -509,13 +510,13 @@ class DoubaoDuplexFixtureTest {
             assertEquals(reply, c.session.state.value.reply)
             assertEquals(0, c.session.state.value.replySpokenCharacters)
             c.audio.position(0, 6_000)
-            assertEquals("甲", reply.take(c.session.state.value.replySpokenCharacters))
+            assertEquals("甲", projected.take(c.session.state.value.replySpokenCharacters))
             c.audio.position(0, 18_000)
-            assertEquals("甲乙𠮷", reply.take(c.session.state.value.replySpokenCharacters))
+            assertEquals("甲乙𠮷", projected.take(c.session.state.value.replySpokenCharacters))
             c.audio.position(0, 6_000) // out-of-order samples do not rewind
-            assertEquals("甲乙𠮷", reply.take(c.session.state.value.replySpokenCharacters))
+            assertEquals("甲乙𠮷", projected.take(c.session.state.value.replySpokenCharacters))
             c.audio.playTail()
-            assertEquals(reply.length, c.session.state.value.replySpokenCharacters)
+            assertEquals(projected.length, c.session.state.value.replySpokenCharacters)
         }
     }
 

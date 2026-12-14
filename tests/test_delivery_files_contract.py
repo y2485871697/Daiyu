@@ -74,7 +74,7 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_card_moves_count_to_footer_and_keeps_independent_file_menu(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        header = card.split('.testTag("delivery:$turnKey")) {', 1)[1].split('shown.forEach', 1)[0]
+        header = card.split('DeliveryCardSurface(turnKey, colors) {', 1)[1].split('shown.forEach', 1)[0]
         self.assertNotIn('交付了', header)
         footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]
         self.assertIn('single -> deliveryFormat(files.first().extension).label', footer)
@@ -122,6 +122,20 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('conversationClickable(enabled = enabled) { actions.run(owner, ready, DeliveryAction.SAVE) }', footer)
         self.assertIn('"保存可用文件"', footer)
         self.assertIn('"全部保存"', footer)
+
+    def test_compact_clear_material_follows_global_blur_setting_without_relayout(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        theme = (SRC / 'ui/app/AgentAppTheme.kt').read_text()
+        self.assertIn('LocalBlurEnabled provides appearance.blurEnabled', theme)
+        material = card.split('private fun DeliveryCardSurface(', 1)[1].split('// Display only:', 1)[0]
+        self.assertIn('val clearGlass = LocalBlurEnabled.current && Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported()', material)
+        self.assertIn('Modifier.streamingWorkflowSurface(colors.surface, colors.line, 19.dp).background(oldWash)', material)
+        self.assertIn('Brush.linearGradient(listOf(Color.Transparent, colors.accent.copy(alpha = if (colors.dark) .08f else .045f)))', material)
+        self.assertIn('Box(Modifier.matchParentSize().blur(9.dp).background(tint))', material)
+        self.assertEqual(1, material.count('.blur('))
+        self.assertEqual(1, material.count('Column(Modifier.fillMaxWidth(), content = content)'))
+        self.assertNotIn('captureForTopBar', material)
+        self.assertIn('val tileSize = 38.dp', card)
 
     def test_delivery_types_are_visual_only_and_keep_size_separate(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
@@ -266,7 +280,7 @@ class DeliveryFilesContract(unittest.TestCase):
         gate, content = content.split('when (LocalDeliveryPhase.current)', 1)
         self.assertFalse(gate.strip())
         self.assertNotIn('layout(slot.width, slot.height)', card)
-        self.assertIn('Column(Modifier.fillMaxWidth().padding(top = 8.dp)', content)
+        self.assertIn('DeliveryCardSurface(turnKey, colors) {', content)
         self.assertIn('val canInteract = active && prepared != null', content)
         self.assertIn('enabled = canInteract, role = Role.Button', content)
         self.assertIn('if (canInteract) menu?.let', content)
@@ -281,7 +295,7 @@ class DeliveryFilesContract(unittest.TestCase):
                                 ('val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
                                  'val prepared = presentation',
-                                 'DeliveryPhase.REVEALED -> if (prepared == null) return', '.testTag("delivery:$turnKey"))')):
+                                 'DeliveryPhase.REVEALED -> if (prepared == null) return', 'DeliveryCardSurface(turnKey, colors) {')):
             self.assertLess(prep.index(before), prep.index(after))
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)

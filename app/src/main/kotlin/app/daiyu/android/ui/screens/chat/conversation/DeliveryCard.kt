@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
 import androidx.compose.foundation.Image
@@ -17,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -38,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.ui.app.LocalBlurEnabled
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.combinedClickable
@@ -50,6 +53,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
@@ -215,25 +219,18 @@ private fun DeliveryCardContent(
         }
     }
     val single = files.size == 1
-    val tileSize = if (single) 48.dp else 44.dp
+    val tileSize = 38.dp
     val secondary = lerp(colors.muted, colors.text, .24f)
-    val wash = remember(colors.dark) {
-        Brush.linearGradient(listOf(Color.Transparent, colors.accent.copy(alpha = if (colors.dark) .08f else .045f)))
-    }
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)
-        .streamingWorkflowSurface(colors.surface, colors.line, 19.dp)
-        .background(wash)
-        .testTag("delivery:$turnKey")) {
+    DeliveryCardSurface(turnKey, colors) {
         shown.forEachIndexed { index, file -> key(file) {
             if (index > 0) {
-                Box(Modifier.fillMaxWidth().padding(start = 14.dp + tileSize + 12.dp, end = 14.dp)
+                Box(Modifier.fillMaxWidth().padding(start = 12.dp + tileSize + 10.dp, end = 12.dp)
                     .height(1.dp).background(colors.line.copy(alpha = colors.line.alpha * .7f)))
             }
             val missing = prepared != null && file !in ready
             val sample = (prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)).takeUnless { missing }
             val ext = file.extension
             val format = remember(ext) { deliveryFormat(ext) }
-            val inset = if (single) 15.dp else 11.dp
             Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).combinedClickable(
                     enabled = canInteract, role = Role.Button, interactionSource = null, indication = null,
@@ -242,12 +239,12 @@ private fun DeliveryCardContent(
                     onLongClick = { menu = file },
                     onClick = { if (missing) menu = file else open(file) },
                 )
-                    .padding(start = 14.dp, top = inset, bottom = inset),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     DeliveryTile(Modifier.size(tileSize), sample, format, ext, missing, colors)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(file.name, color = if (missing) secondary else colors.text,
-                            fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 21.sp,
+                            fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 19.sp,
                             maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         if (missing) {
                             Text("文件已失效或工作区已切换", color = colors.error, fontSize = 12.sp,
@@ -270,8 +267,8 @@ private fun DeliveryCardContent(
         } }
         if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
             { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = canInteract)
-        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(colors.line))
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 prepared != null && ready.size != files.size -> "${ready.size} 个可用"
@@ -289,7 +286,7 @@ private fun DeliveryCardContent(
                     files.size == 1 -> "保存到手机"
                     ready.size < files.size && ready.isNotEmpty() -> "保存可用文件"
                     else -> "全部保存"
-                }, color = saveColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }, color = saveColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -328,6 +325,37 @@ private fun DeliveryCardContent(
                 } }
             }
         }
+    }
+}
+
+/** The effect is local to the card; sampling the message layer would include the card itself. */
+@Composable
+private fun DeliveryCardSurface(turnKey: String, colors: ConversationColors, content: @Composable ColumnScope.() -> Unit) {
+    val clearGlass = LocalBlurEnabled.current && Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported()
+    val oldWash = remember(colors) {
+        Brush.linearGradient(listOf(Color.Transparent, colors.accent.copy(alpha = if (colors.dark) .08f else .045f)))
+    }
+    val surface = if (clearGlass) {
+        val rim = if (colors.dark) Color.White.copy(alpha = .20f) else Color.White.copy(alpha = .91f)
+        Modifier.streamingWorkflowSurface(Color.Transparent, rim, 17.dp)
+    } else {
+        Modifier.streamingWorkflowSurface(colors.surface, colors.line, 19.dp).background(oldWash)
+    }
+    // Both branches share the same content and measurements. The streaming clip wraps the glass and its rim.
+    Box(Modifier.fillMaxWidth().padding(top = 8.dp).then(surface).testTag("delivery:$turnKey")) {
+        if (clearGlass) {
+            val tint = remember(colors.dark) {
+                if (colors.dark) Brush.linearGradient(listOf(
+                    Color(0x80504D67), Color(0x562D2C42), Color(0x80504865),
+                )) else Brush.linearGradient(listOf(
+                    Color(0x879FDBEE), Color(0x1DE5E9FF), Color(0x6FB9ADE4),
+                ))
+            }
+            val glaze = if (colors.dark) Color(0x55252232) else Color(0x59FFFFFF)
+            Box(Modifier.matchParentSize().blur(9.dp).background(tint))
+            Box(Modifier.matchParentSize().background(glaze))
+        }
+        Column(Modifier.fillMaxWidth(), content = content)
     }
 }
 

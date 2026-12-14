@@ -104,7 +104,9 @@ class WorkflowNarrationCompositionTest {
         assertTrue(scope.handoff(turn.listKey, emptyList()).ready(thought))
         assertTrue(scope.backgroundClosed(turn.listKey, earlierSteps))
         assertTrue(scope.bodyWasReleased(turn.listKey))
-        assertEquals(listOf(pending.itemId), scope.reopenedBody(last).map { it.id })
+        assertEquals(listOf(body.itemId), scope.reopenedBody(turn.listKey).map { it.id })
+        assertTrue(scope.reopenedBody(last).isEmpty())
+        assertEquals(listOf(pending), snapshot.presentationSections().last().admitAnswerTail(true).body)
         assertFalse(scope.bodyWasReleased(last))
         val live = scope.owner(last, listOf(active, later), running = true)
         assertTrue(live.contains("tool:active"))
@@ -114,6 +116,38 @@ class WorkflowNarrationCompositionTest {
         assertTrue(motion.complete("tool:active"))
         assertTrue(motion.appear("tool:later"))
         assertFalse(scope.backgroundClosed(last, listOf(active)))
+    }
+
+    @Test fun reopeningBeforeTheRequestBoundaryDoesNotSpendUnseenAnswerInk() {
+        val row = "reopened"
+        val intro = MessageContentUi.Text("intro", "已显示的开场")
+        val tool = MessageContentUi.Tool(WorkStepUi("tool", "Tool", "", WorkStepState.OK))
+        val pending = MessageContentUi.Text("answer", "未显示的正文".repeat(180))
+        val snapshot = ChatTurnUi.Assistant(row, status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(intro, tool, pending)).workflowContent()
+        val scope = ReplyPresentationControl(row, true).workflowScope
+        val admissions = WorkflowVisualAdmissions(setOf(row))
+        admissions.attach(row, scope)
+        scope.restoreWorkflowSnapshot(row, snapshot)
+        // The boundary arrives before the first body composition on a cache miss.
+        admissions.attach(row, scope)
+        val admitted = snapshot.admitAnswerTail(true)
+        val sources = (admitted.leading + admitted.body).filterIsInstance<MessageContentUi.Text>()
+            .map { MarkdownTypingSource(it.itemId, it.text) }
+        val parts = sources.map { MarkdownTypingPart(it, it.text.length) }
+        val restored = reopenedMarkdownInk(scope.reopenedBody(row), null, parts)
+        assertEquals(mapOf(intro.itemId to intro.text.length), restored)
+        val baseline = scope.bodyBaseline(row, sources).associate { it.id to it.text.length }
+        val target = MarkdownTypingTarget(parts, 0, streaming = false, terminal = true, paceTerminal = true)
+        val reveal = MarkdownReveal(target, mutableStateOf(MarkdownTypingFrame(target, target.total)),
+            exact = true, inkEnabled = true, inkBaseline = baseline, reopenedInk = restored)
+        assertEquals(intro.text.length.toDouble(), reveal.inkFor(intro.itemId, false).position, 0.0)
+        val ink = reveal.inkFor(pending.itemId, false)
+        assertEquals(0.0, ink.position, 0.0)
+        ink.acknowledgeDraw(0, pending.text.length)
+        ink.advance(pending.text, MarkdownTextBoundaries(pending.text), pending.text.length, 0.016)
+        assertTrue(ink.position > 0 && ink.position < pending.text.length)
+        assertSame(ink, reveal.inkFor(pending.itemId, false))
     }
 
     @Test fun retentionIsBoundedAndOnlyAnActivePageRefreshesRecency() {

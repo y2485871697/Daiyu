@@ -89,11 +89,14 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
                 closeInBackground(key, steps)
                 rememberReleasedBody(key)
             }
-            // Pending prose still waits for its real request boundary. Keeping its received
-            // prefix here only prevents typing it again once that boundary admits it.
-            val body = (section.leading + section.body + section.pending).filterIsInstance<MessageContentUi.Text>()
+            // A live tail can be received while the card still owns the screen. Only
+            // admitted prose is a silent prefix; retained ink owns any real progress.
+            val body = (section.leading + section.body).filterIsInstance<MessageContentUi.Text>()
                 .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
-            if (body.isNotEmpty()) reopenedBodies[key] = body
+            if (body.isEmpty()) reopenedBodies.remove(key) else reopenedBodies[key] = body
+            // The request may finish between capturing the snapshot and mounting the row.
+            // Don't let the initial history seed swallow the newly admitted tail either.
+            if (section.pending.any { it is MessageContentUi.Text }) historicalBodies[key] = false
         }
         reopenedSectionCounts[row] = sections.size
     }

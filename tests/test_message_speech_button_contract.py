@@ -29,7 +29,7 @@ class MessageSpeechButtonContractTest(unittest.TestCase):
             self.assertIn('speechMessageId: String? = null', source)
         self.assertIn('speechMessageId = speechMessageId', screen)
         self.assertIn('speaking = speechMessageId == turn.listKey || speechMessageId == turn.actionKey || speechMessageId == turn.id', messages)
-        self.assertIn('showCopyAction = hasTextActions, speaking = speaking', messages)
+        self.assertIn('allowSpeech = hasTextActions, showCopyAction = hasTextActions && actionsVisible, speaking = speaking', messages)
         self.assertNotIn('speechMessageId == turn.ownerMessageId', messages)
         self.assertIn('speechMessageId == turn.listKey', messages)
 
@@ -66,7 +66,7 @@ class MessageSpeechButtonContractTest(unittest.TestCase):
         bar = (CHAT / 'MessageActionBar.kt').read_text()
         self.assertTrue((CHAT / 'MessageSpeechIcon.kt').is_file())
         icon = (CHAT / 'MessageSpeechIcon.kt').read_text()
-        self.assertIn('if (allowSpeech) ConversationIconButton(onClick = { actions.onSpeak(id) }, enabled = canSpeak && acceptsInput)', bar)
+        self.assertIn('if (allowSpeech) ConversationIconButton(onClick = { actions.onSpeak(id) }, enabled = canSpeak && acceptsHistoryInput)', bar)
         self.assertIn('val canSpeak = interactionEnabled && actions.messageSpeechEnabled', bar)
         self.assertIn('MessageSpeechIcon(speaking, Modifier.size(13.dp).alpha(if (canSpeak) 1f else .38f), preparing)', bar)
         self.assertLess(icon.index('if (!speaking && !preparing)'), icon.index('val transition = rememberInfiniteTransition'))

@@ -147,6 +147,8 @@ data class ChatScreenActions(
     val messageSpeechEnabled: Boolean = true,
     val messageQuoteEnabled: Boolean = true,
     val messageActionsCovered: Boolean = false,
+    val historyActionsReadOnly: Boolean = false,
+    val regenerationTargetsPending: Boolean = false,
     val onCopy: (String) -> Unit = {},
     val onRegenerate: (String) -> Unit = {},
     val onSpeak: (String) -> Unit = {},
@@ -179,7 +181,7 @@ data class ChatScreenActions(
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -213,6 +215,8 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         messageSpeechEnabled = a.messageSpeechEnabled,
         messageQuoteEnabled = a.messageQuoteEnabled,
         messageActionsCovered = a.messageActionsCovered,
+        historyActionsReadOnly = a.historyActionsReadOnly,
+        regenerationTargetsPending = a.regenerationTargetsPending,
         onCopy = { p0 -> latest.value.onCopy(p0) },
         onRegenerate = { p0 -> latest.value.onRegenerate(p0) },
         onSpeak = { p0 -> latest.value.onSpeak(p0) },
@@ -279,6 +283,9 @@ internal fun DaiyuChatScreen(
         messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
         messageQuoteEnabled = suppliedActions.messageQuoteEnabled,
         messageActionsCovered = true,
+        historyActionsReadOnly = suppliedActions.historyActionsReadOnly,
+        regenerationTargetsPending = suppliedActions.regenerationTargetsPending,
+        regenerationTargetKeys = suppliedActions.regenerationTargetKeys,
         readBackgroundReply = suppliedActions.readBackgroundReply,
         onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance,
     )

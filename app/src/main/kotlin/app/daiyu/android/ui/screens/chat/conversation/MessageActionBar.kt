@@ -45,6 +45,7 @@ internal fun MessageActionBar(
 ) {
     val colors = conversationColors()
     val acceptsInput = interactionEnabled && !actions.messageActionsCovered
+    val acceptsHistoryInput = acceptsInput && !actions.historyActionsReadOnly
     val actionsEnabled = interactionEnabled && messageActionsEnabled && actions.messageActionsEnabled
     val canSpeak = interactionEnabled && actions.messageSpeechEnabled
     val canBranch = interactionEnabled && branchEnabled && actions.messageBranchEnabled
@@ -73,31 +74,31 @@ internal fun MessageActionBar(
         if (showEditAction) ConversationIconButton(onClick = { actions.onEditUser(id) }, enabled = actionsEnabled && acceptsInput) {
             Icon(DaiyuIcons.Edit, "编辑", Modifier.size(13.dp), tint = actionTint)
         }
-        if (allowSpeech) ConversationIconButton(onClick = { actions.onSpeak(id) }, enabled = canSpeak && acceptsInput) {
+        if (allowSpeech) ConversationIconButton(onClick = { actions.onSpeak(id) }, enabled = canSpeak && acceptsHistoryInput) {
             MessageSpeechIcon(speaking, Modifier.size(13.dp).alpha(if (canSpeak) 1f else .38f), preparing)
         }
         if (allowSpeech || showEditAction) {
             val canQuote = interactionEnabled && messageActionsEnabled && actions.messageQuoteEnabled
-            TooltipBox(text = "引用消息", enabled = canQuote && acceptsInput) {
-                ConversationIconButton(onClick = { actions.onQuote(id) }, enabled = canQuote && acceptsInput,
+            TooltipBox(text = "引用消息", enabled = canQuote && acceptsHistoryInput) {
+                ConversationIconButton(onClick = { actions.onQuote(id) }, enabled = canQuote && acceptsHistoryInput,
                     modifier = Modifier.testTag("message-quote:$id")) {
                     Icon(Icons.Rounded.FormatQuote, "引用消息", Modifier.size(15.dp),
                         tint = colors.muted.copy(alpha = if (canQuote) 1f else .38f))
                 }
             }
         }
-        TooltipBox(text = "分支", enabled = canBranch && acceptsInput) {
-            ConversationIconButton(onClick = { actions.onBranch(id) }, enabled = canBranch && acceptsInput) {
+        TooltipBox(text = "分支", enabled = canBranch && acceptsHistoryInput) {
+            ConversationIconButton(onClick = { actions.onBranch(id) }, enabled = canBranch && acceptsHistoryInput) {
                 Icon(Icons.Rounded.CallSplit, "分支", Modifier.size(14.dp), tint = colors.muted.copy(alpha = if (canBranch || interactionEnabled && branchEnabled && actions.regenerationPreparing) 1f else .38f))
             }
         }
         val regenerationAvailable = actionsEnabled && actions.regenerationTargetKeys?.contains(id) != false
-        val canRegenerate = regenerationAvailable && acceptsInput
+        val canRegenerate = regenerationAvailable && acceptsHistoryInput && !actions.regenerationTargetsPending
         if (showRegenerateAction) TooltipBox(text = "重新生成", enabled = canRegenerate) {
             ConversationIconButton(onClick = { actions.onRegenerate(id) }, enabled = canRegenerate,
                 modifier = Modifier.testTag("message-regenerate:$id")) {
                 Icon(DaiyuIcons.Regenerate, "重新生成", Modifier.size(13.dp),
-                    tint = colors.muted.copy(alpha = if (regenerationAvailable) 1f else .38f))
+                    tint = colors.muted.copy(alpha = if (regenerationAvailable || actionsEnabled && actions.regenerationTargetsPending) 1f else .38f))
             }
         }
         TooltipBox(text = "删除", enabled = actionsEnabled && acceptsInput) {

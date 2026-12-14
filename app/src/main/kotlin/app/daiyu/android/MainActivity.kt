@@ -1731,7 +1731,14 @@ class MainActivity : ComponentActivity() {
     private data class MessageActionRenderKey(val conversation: ConversationId, val editor: Long,
         val rows: List<Message>, val data: Long)
     private var messageActionKey: MessageActionRenderKey? = null
+    // Verification may finish without changing a single message. Observe the busy
+    // edge in Compose without publishing the entire render key (including its rows).
+    private var checkingActionTargets by mutableStateOf(false)
     private var messageActionLoading: MessageActionRenderKey? = null
+        set(value) {
+            field = value
+            checkingActionTargets = value != null
+        }
     private var messageActionAttempted: MessageActionRenderKey? = null
     private val messageActionRenderedRevision = MessageActionRenderedRevision(
         matcher = { snapshot, rows ->
@@ -3822,10 +3829,10 @@ class MainActivity : ComponentActivity() {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
-        // Switching with the drawer open keeps an inert history window until it closes.
-        // Its buttons use normal colors; the covering drawer still prevents any actions.
-        val drawerDisplayPreview = chatRouteSelected && sidebarVisible && displayWindow != null
-        val historyActionsReadyForAppearance = displayWindow == null || drawerDisplayPreview
+        // The read-only window outlives the drawer. Keep its appearance until durable
+        // rows actually replace it, without enabling actions against preview rows.
+        val historyDisplayPreview = chatRouteSelected && displayWindow != null
+        val historyActionsReadyForAppearance = displayWindow == null || historyDisplayPreview
         // A covered footer still shows the capabilities of the rendered messages, without granting input.
         val renderedActionSnapshot = messageActionSnapshot?.takeIf {
             chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
@@ -3910,10 +3917,10 @@ class MainActivity : ComponentActivity() {
         fun quoteAvailable(ignoreSidebar: Boolean = false): Boolean {
             val composer = chatState.composer
             // The drawer blocks input, not the appearance of an otherwise available quote.
-            val composerAvailable = if (ignoreSidebar && sidebarVisible)
+            val composerAvailable = if (ignoreSidebar && (sidebarVisible || historyDisplayPreview))
                 composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()
             else composer.enabled
-            return (displayWindow == null || ignoreSidebar && drawerDisplayPreview) && composerAvailable && inlineMessageEditor == null &&
+            return (displayWindow == null || ignoreSidebar && historyDisplayPreview) && composerAvailable && inlineMessageEditor == null &&
                 currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
         }
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
@@ -4003,8 +4010,13 @@ class MainActivity : ComponentActivity() {
                 publishChat(rowsChanged = false)
         },
         messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
-        // The preview has no validated targets. Use row-level colors until the real snapshot is available.
-        regenerationTargetKeys = if (drawerDisplayPreview) null else renderedActionSnapshot?.let { snapshot ->
+        historyActionsReadOnly = historyDisplayPreview,
+        // Target verification can finish after the durable rows. Keep the icon's tint,
+        // but retain an empty target set until the matching snapshot actually arrives.
+        regenerationTargetsPending = checkingActionTargets && renderedActionSnapshot == null && messageActionLoading?.let {
+            it.conversation == renderedMessageOwner && it.editor == renderedEditorGeneration && it.data == controller.dataRevision
+        } == true,
+        regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.let { snapshot ->
             (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
                 (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
                     it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null

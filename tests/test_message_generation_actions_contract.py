@@ -20,7 +20,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
         activity = (SRC / "MainActivity.kt").read_text()
         self.assertIn("messageQuoteEnabled = quoteAvailable(ignoreSidebar = true)", activity)
         availability = activity.split("fun quoteAvailable(", 1)[1].split("fun pickMenuReference", 1)[0]
-        self.assertIn("if (ignoreSidebar && sidebarVisible)", availability)
+        self.assertIn("if (ignoreSidebar && (sidebarVisible || historyDisplayPreview))", availability)
         self.assertIn("composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()", availability)
         self.assertIn("else composer.enabled", availability)
         for condition in ("displayWindow == null", "inlineMessageEditor == null", "currentComposerSuccessor() == null",
@@ -32,7 +32,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         quote = bar.split("val canQuote =", 1)[1].split('TooltipBox(text = "分支"', 1)[0]
         self.assertTrue(quote.lstrip().startswith('interactionEnabled && messageActionsEnabled && actions.messageQuoteEnabled'))
-        self.assertIn("enabled = canQuote && acceptsInput", quote)
+        self.assertIn("enabled = canQuote && acceptsHistoryInput", quote)
         self.assertIn("alpha = if (canQuote) 1f else .38f", quote)
 
     def test_drawer_preserves_regenerate_target_appearance_without_admitting_actions(self):
@@ -53,12 +53,12 @@ class MessageGenerationActionsContract(unittest.TestCase):
 
     def test_switching_under_drawer_keeps_inert_display_buttons_undimmed(self):
         activity = (SRC / "MainActivity.kt").read_text()
-        self.assertIn("val drawerDisplayPreview = chatRouteSelected && sidebarVisible && displayWindow != null", activity)
-        self.assertIn("regenerationTargetKeys = if (drawerDisplayPreview) null else renderedActionSnapshot?.let", activity)
+        self.assertIn("val historyDisplayPreview = chatRouteSelected && displayWindow != null", activity)
+        self.assertIn("regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.let", activity)
         self.assertIn("messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready", activity)
         self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance", activity)
-        self.assertIn("val historyActionsReadyForAppearance = displayWindow == null || drawerDisplayPreview", activity)
-        self.assertIn("(displayWindow == null || ignoreSidebar && drawerDisplayPreview) && composerAvailable", activity)
+        self.assertIn("val historyActionsReadyForAppearance = displayWindow == null || historyDisplayPreview", activity)
+        self.assertIn("(displayWindow == null || ignoreSidebar && historyDisplayPreview) && composerAvailable", activity)
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         speech = activity.split("onSpeak = speak@{", 1)[1].split("onQuote = quote@{", 1)[0]
         self.assertIn("if (displayWindow != null", speech)
@@ -66,6 +66,28 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("sidebarVisible || displayWindow != null) return@branch", branch)
         messages = (SRC / "ui/screens/chat/conversation/ChatMessageList.kt").read_text()
         self.assertIn("messageActionsEnabled = !actionRunning, branchEnabled = !actionRunning", messages)
+
+    def test_drawer_close_retains_preview_until_history_and_regeneration_targets_arrive(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        chat = SRC / "ui/screens/chat/conversation"
+        screen = (chat / "ChatScreen.kt").read_text()
+        bar = (chat / "MessageActionBar.kt").read_text()
+        self.assertIn("val historyDisplayPreview = chatRouteSelected && displayWindow != null", activity)
+        self.assertIn("historyActionsReadOnly = historyDisplayPreview", activity)
+        self.assertIn("private var checkingActionTargets by mutableStateOf(false)", activity)
+        self.assertIn("checkingActionTargets = value != null", activity)
+        self.assertIn("regenerationTargetsPending = checkingActionTargets && renderedActionSnapshot == null && messageActionLoading?.let", activity)
+        self.assertIn("it.conversation == renderedMessageOwner && it.editor == renderedEditorGeneration && it.data == controller.dataRevision", activity)
+        for field in ("historyActionsReadOnly", "regenerationTargetsPending"):
+            self.assertIn(f"a.{field},", screen.split("return remember(a.messageActionsEnabled", 1)[1].split("{ ChatScreenActions(", 1)[0])
+            self.assertIn(f"{field} = a.{field},", screen)
+            self.assertIn(f"{field} = suppliedActions.{field},", screen)
+        self.assertIn("val acceptsHistoryInput = acceptsInput && !actions.historyActionsReadOnly", bar)
+        for capability in ("canSpeak", "canQuote", "canBranch", "regenerationAvailable"):
+            self.assertIn(f"{capability} && acceptsHistoryInput", bar)
+        self.assertIn("enabled = acceptsInput)", bar)  # Copy stays independent of the history read.
+        self.assertIn("if (regenerationAvailable || actionsEnabled && actions.regenerationTargetsPending)", bar)
+        self.assertIn("acceptsHistoryInput && !actions.regenerationTargetsPending", bar)
 
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
@@ -86,8 +108,8 @@ class MessageGenerationActionsContract(unittest.TestCase):
                         regen.index("messageCallbacks.onConfirmRegenerate(firstSourceKey)"))
         self.assertIn("return@regenerate", regen)
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
-        self.assertIn("val canRegenerate = regenerationAvailable && acceptsInput", bar)
-        self.assertIn("if (regenerationAvailable) 1f else .38f", bar)
+        self.assertIn("val canRegenerate = regenerationAvailable && acceptsHistoryInput && !actions.regenerationTargetsPending", bar)
+        self.assertIn("if (regenerationAvailable || actionsEnabled && actions.regenerationTargetsPending) 1f else .38f", bar)
         speech = activity.split("onSpeak = speak@{ id ->", 1)[1].split("onBranch = branch@", 1)[0]
         self.assertNotIn("messageMutationsAvailable(", speech)
         self.assertIn("speechHost.owner != renderedSpeechOwner", speech)

@@ -297,6 +297,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val motionFileBytes = minOf(maxFileBytes, 512L * 1024)
     private val accessibilityFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val selectionFileBytes = minOf(maxFileBytes, 32L * 1024)
+    private val draftDeleteFileBytes = minOf(maxFileBytes, 64L * 1024)
     private val sidebarInputFileBytes = minOf(maxFileBytes, 32L * 1024)
     private val chatTailFollowFileBytes = minOf(maxFileBytes, 64L * 1024)
     private val deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)
@@ -348,6 +349,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "chat-text-selection", selectionFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
                                     writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
+                                    writeRow(bytes, "draft-delete", draftDeleteFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
                                     writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
@@ -398,7 +401,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "draft-delete", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -456,6 +459,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
+                .put("draft_delete", exportRows("draft-delete", draftDeleteFileBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))

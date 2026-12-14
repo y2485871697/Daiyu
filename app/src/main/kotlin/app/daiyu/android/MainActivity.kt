@@ -17,6 +17,7 @@ import app.daiyu.android.ui.RetainedToolOutcomes.ReadKey as ToolReceiptKey
 
 import app.daiyu.android.diagnostics.DictationStartupTrace
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ComposerDeleteTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.sidebarInputSample
 import android.view.MotionEvent
@@ -8098,7 +8099,9 @@ class MainActivity : ComponentActivity() {
             val afterReferences = if (beforeReferences.isEmpty()) emptyList() else
                 ComposerReferences(value).references.map { it.serialized }
             try {
-                if (id == null) controller.database.draft(value) else controller.database.draft(id, value)
+                ComposerDeleteTrace.draftWrite {
+                    if (id == null) controller.database.draft(value) else controller.database.draft(id, value)
+                }
             } catch (failure: Exception) {
                 if (beforeReferences.size > afterReferences.size) RuntimeDiagnostics.composerAttachments(
                     RuntimeDiagnostics.AttachmentKind.REFERENCE, RuntimeDiagnostics.AttachmentPhase.PERSIST_FAILED,
@@ -9022,6 +9025,8 @@ class MainActivity : ComponentActivity() {
     private fun publishChat() = publishChat(rowsChanged = true)
 
     private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
+        val deletion = ComposerDeleteTrace.current
+        val publishStart = if (deletion == null) 0L else System.nanoTime()
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH) {
             if (rowsChanged) { refreshTimeline(); ensureHistoryIndex() }
             contextReceiptRevision = controller.contextUsageRevision
@@ -9421,6 +9426,10 @@ class MainActivity : ComponentActivity() {
                 preview.first == selected?.id && (preview.second.settledUserId ?: preview.second.settledAssistantId)
                     ?.let { id -> chatState.turns.any { it.id == id } } == true
             }?.let { acceptedTextPreview = null }
+        }
+        if (deletion != null) {
+            deletion.publishNs += System.nanoTime() - publishStart
+            deletion.publishes++
         }
     } }
     private fun requestScroll(id: String? = null, follow: Boolean = true, segmentIndex: Int? = null) {

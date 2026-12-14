@@ -71,6 +71,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.draw.drawWithContent
+import app.daiyu.android.diagnostics.ComposerDeleteTrace
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -477,33 +479,48 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             mutableStateOf(TextFieldValue(fieldReferences.text).forComposer(fieldReferences.text, fieldStart, fieldEnd))
                         }
                         val renderedValue = editingValue.forComposer(fieldReferences.text, fieldStart, fieldEnd)
-                        SideEffect { if (editingValue != renderedValue) editingValue = renderedValue }
+                        val deleteTrace = remember { ComposerDeleteTrace() }
+                        val deleteDraw = remember(deleteTrace) {
+                            Modifier.drawWithContent { drawContent(); deleteTrace.drawn() }
+                        }
+                        val pendingDelete = deleteTrace.pending
+                        SideEffect {
+                            if (pendingDelete != null) deleteTrace.applied(pendingDelete, editingValue.text == renderedValue.text)
+                            if (editingValue != renderedValue) editingValue = renderedValue
+                        }
                         BasicTextField(
                             value = renderedValue,
                             onTextLayout = { textExit.layout = it },
                             onValueChange = { value ->
-                                // Explicit dismissal and ON_STOP must not write back a collapsed selection.
-                                if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&
-                                    !drawerBlocksInput && pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                                    exitingTextEditor == null && mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled) {
-                                    val bodyChanged = value.text != references.text
-                                    val next = references.edit(value.text)
-                                    fun rawOffset(offset: Int) = if (bodyChanged) offset.coerceIn(0, value.text.length) else references.toSource(offset)
-                                    val rawComposition = value.composition?.let { TextRange(rawOffset(it.start), rawOffset(it.end)) }
-                                    val projected = ComposerReferences(next, rawComposition?.let { it.min until it.max })
-                                    val selection = TextRange(projected.toVisible(rawOffset(value.selection.start)),
-                                        projected.toVisible(rawOffset(value.selection.end)))
-                                    val composition = rawComposition?.let { TextRange(projected.toVisible(it.start), projected.toVisible(it.end)) }
-                                    val accepted = editReferenceDraft(next,
-                                        projected.toSource(selection.start), projected.toSource(selection.end))
-                                    if (accepted) {
-                                        composingSource = rawComposition?.let { next to it }
-                                        editingValue = TextFieldValue(projected.text, selection, composition)
-                                        if (selection.collapsed) {
-                                            ComposerShortcut.afterEdit(references.text, projected.text, selection.start,
-                                                composition != null,
-                                                renderedValue.composition != null && composition == null)?.let {
-                                                actions.onReferenceShortcut(it, next)
+                                deleteTrace.observe(value.text.length < editingValue.text.length,
+                                    value.composition != null || renderedValue.composition != null) { deletion ->
+                                    // Explicit dismissal and ON_STOP must not write back a collapsed selection.
+                                    if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&
+                                        !drawerBlocksInput && pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                                        exitingTextEditor == null && mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled) {
+                                        val bodyChanged = value.text != references.text
+                                        val next = references.edit(value.text)
+                                        fun rawOffset(offset: Int) = if (bodyChanged) offset.coerceIn(0, value.text.length) else references.toSource(offset)
+                                        val rawComposition = value.composition?.let { TextRange(rawOffset(it.start), rawOffset(it.end)) }
+                                        val projected = ComposerReferences(next, rawComposition?.let { it.min until it.max })
+                                        val selection = TextRange(projected.toVisible(rawOffset(value.selection.start)),
+                                            projected.toVisible(rawOffset(value.selection.end)))
+                                        val composition = rawComposition?.let { TextRange(projected.toVisible(it.start), projected.toVisible(it.end)) }
+                                        deletion?.hostStart = System.nanoTime()
+                                        val accepted = editReferenceDraft(next,
+                                            projected.toSource(selection.start), projected.toSource(selection.end))
+                                        deletion?.hostEnd = System.nanoTime()
+                                        deletion?.accepted = accepted
+                                        if (accepted) {
+                                            if (deletion == null && bodyChanged) deleteTrace.reset()
+                                            composingSource = rawComposition?.let { next to it }
+                                            editingValue = TextFieldValue(projected.text, selection, composition)
+                                            if (selection.collapsed) {
+                                                ComposerShortcut.afterEdit(references.text, projected.text, selection.start,
+                                                    composition != null,
+                                                    renderedValue.composition != null && composition == null)?.let {
+                                                    actions.onReferenceShortcut(it, next)
+                                                }
                                             }
                                         }
                                     }
@@ -526,11 +543,13 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                             "route_input_owned" to routeInputOwned,
                                             "retaining_input_connection" to retainInputConnection)
                                     }
+                                    if (!it.isFocused) deleteTrace.reset()
                                     inputFocused = it.isFocused
                                     onInputFocusChanged(it.isFocused)
                                 }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
                                 .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp)
                                 .onSizeChanged { textExit.viewportHeight = it.height }
+                                .then(deleteDraw)
                                 .then(outgoingText?.draw ?: Modifier),
                             maxLines = 6, textStyle = MiuixTheme.textStyles.body1.copy(color = chrome.text, fontSize = 16.sp, lineHeight = 24.sp),
                             cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified),

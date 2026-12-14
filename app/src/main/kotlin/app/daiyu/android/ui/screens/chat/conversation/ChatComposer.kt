@@ -605,10 +605,12 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         }
                     }
                     Box {
-                        val callEntryOnly = callUi != null || state.voiceMode == ChatMenuAction.VOICE_CHAT ||
+                        val callOwnsIndicator = callUi != null || callEntryMotion != null
+                        val callEntryOnly = callOwnsIndicator || state.voiceMode == ChatMenuAction.VOICE_CHAT ||
                             state.voiceMode == ChatMenuAction.VOICE_DOUBAO
                         SpeechMorphButton(
-                            generating = !callEntryOnly && state.showGenerationLoading(),
+                            // Choosing a call mode changes tap behavior, not the current task status.
+                            generating = !callOwnsIndicator && state.showGenerationLoading(),
                             listening = !callEntryOnly && state.listening,
                             pressAnimationEnabled = !callEntryOnly,
                             // Closing remains gesture-enabled so a long press can say "请先挂断".

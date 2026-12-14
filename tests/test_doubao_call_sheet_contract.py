@@ -22,13 +22,22 @@ class DoubaoCallSheetContractTest(unittest.TestCase):
     def test_actual_entry_bounds_and_original_indicator_are_retained(self):
         composer = (CHAT / 'ChatComposer.kt').read_text()
         self.assertIn('onVoiceAnchorBounds(it.boundsInRoot())', composer)
-        self.assertIn('generating = !callEntryOnly && state.showGenerationLoading()', composer)
         self.assertIn('listening = !callEntryOnly && state.listening', composer)
-        self.assertIn('state.voiceMode == ChatMenuAction.VOICE_CHAT', composer)
-        self.assertIn('state.voiceMode == ChatMenuAction.VOICE_DOUBAO', composer)
         button = (CHAT / 'SpeechMorphButton.kt').read_text()
         self.assertIn('indicatorSize = 20.dp', button)
         self.assertIn('description ?: if (listening)', button)
+
+    def test_call_mode_selection_does_not_hide_task_loading_without_a_call(self):
+        composer = (CHAT / 'ChatComposer.kt').read_text()
+        entry = composer.split('val callOwnsIndicator =', 1)[1].split('callMotion =', 1)[0]
+        call_ownership, voice_entry = entry.split('val callEntryOnly =', 1)
+        self.assertEqual('callUi != null || callEntryMotion != null', call_ownership.strip())
+        entry_policy, button = voice_entry.split('SpeechMorphButton(', 1)
+        self.assertIn('state.voiceMode == ChatMenuAction.VOICE_CHAT', entry_policy)
+        self.assertIn('state.voiceMode == ChatMenuAction.VOICE_DOUBAO', entry_policy)
+        self.assertIn('generating = !callOwnsIndicator && state.showGenerationLoading(),', button)
+        self.assertIn('listening = !callEntryOnly && state.listening,', button)
+        self.assertIn('pressAnimationEnabled = !callEntryOnly,', button)
 
     def test_hangup_freezes_before_immediate_backend_stop_and_completion_only_unmounts(self):
         main = (SRC / 'MainActivity.kt').read_text()

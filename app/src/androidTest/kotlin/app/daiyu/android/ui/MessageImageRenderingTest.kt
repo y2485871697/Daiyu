@@ -236,35 +236,70 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         }
     }
 
-    fun testSettingsReturnDoesNotReportRevokedLoaderAsMissingImage() {
+    fun testSettingsReturnRetainsThumbnailUntilValidationCompletes() {
         val first = MessageImageLoader { _, _, _ -> ImageBitmap(2, 2) }
         val restored = CompletableDeferred<ImageBitmap>()
         val next = MessageImageLoader { _, _, _ -> restored.await() }
         var loader by mutableStateOf<MessageImageLoader?>(first)
         val content = listOf(MessageContentUi.Image(image))
         val frame = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+        val thumbnail = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
         val error = ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true)
-        fun ready() = ui.onAllNodesWithContentDescription("消息图片 1", useUnmergedTree = true)
-            .fetchSemanticsNodes().size == 1
         try {
             show {
                 CompositionLocalProvider(LocalPageInputOwned provides (loader != null)) {
                     MessageContent(content, loader, markdown = false)
                 }
             }
-            ui.waitUntil(5_000) { ready() }
+            ui.waitUntil(5_000) { thumbnail.isDisplayed() }
             val bounds = frame.fetchSemanticsNode().boundsInRoot
+            frame.assertIsEnabled()
+            fun assertRetained() {
+                error.assertDoesNotExist()
+                thumbnail.assertIsDisplayed()
+                frame.assertIsNotEnabled()
+                assertEquals(bounds, frame.fetchSemanticsNode().boundsInRoot)
+            }
             ui.runOnIdle { loader = null }
-            error.assertDoesNotExist()
-            assertFalse(ready())
-            assertEquals(bounds, frame.fetchSemanticsNode().boundsInRoot)
+            assertRetained()
             ui.runOnIdle { loader = next }
-            error.assertDoesNotExist()
-            assertFalse(ready())
+            assertRetained()
             restored.complete(ImageBitmap(2, 2))
-            ui.waitUntil(5_000) { ready() }
+            ui.waitUntil(5_000) {
+                ui.onAllNodes(hasTestTag("message-image:1") and isEnabled(), useUnmergedTree = true)
+                    .fetchSemanticsNodes().size == 1
+            }
+            thumbnail.assertIsDisplayed()
             assertEquals(bounds, frame.fetchSemanticsNode().boundsInRoot)
         } finally { restored.cancel() }
+    }
+
+    fun testSettingsThumbnailCannotSurviveChangedReferenceOrFailedValidation() {
+        val first = MessageImageLoader { _, _, _ -> ImageBitmap(2, 2) }
+        var loader by mutableStateOf<MessageImageLoader?>(first)
+        var current by mutableStateOf(image)
+        val thumbnail = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
+        val error = ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true)
+        show {
+            CompositionLocalProvider(LocalPageInputOwned provides (loader != null)) {
+                MessageImage(current, 1, loader)
+            }
+        }
+        ui.waitUntil(5_000) { thumbnail.isDisplayed() }
+        ui.runOnIdle { loader = null }
+        thumbnail.assertIsDisplayed()
+        ui.runOnIdle { current = image.copy(reference = reference.copy(sha256 = "c".repeat(64))) }
+        thumbnail.assertDoesNotExist()
+        error.assertDoesNotExist()
+        ui.runOnIdle { loader = first }
+        ui.waitUntil(5_000) { thumbnail.isDisplayed() }
+        ui.runOnIdle { loader = null }
+        thumbnail.assertIsDisplayed()
+        ui.runOnIdle { loader = MessageImageLoader { _, _, _ -> null } }
+        ui.waitUntil(5_000) { error.isDisplayed() }
+        thumbnail.assertDoesNotExist()
+        ui.runOnIdle { loader = null }
+        thumbnail.assertDoesNotExist()
     }
 
     fun testColdHistoryImageKeepsQuietPreviewUntilReady() {

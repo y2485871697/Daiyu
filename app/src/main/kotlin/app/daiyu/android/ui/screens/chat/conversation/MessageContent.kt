@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -178,12 +179,14 @@ private fun MessageMediaCard(block: MessageContentUi, imageNumber: Int, videoNum
     when (block) {
         is MessageContentUi.Image -> {
             val result by rememberMessageImageResult(block.image, loader)
-            MessageImageThumbnail(block.image, imageNumber, result, compact = false,
-                modifier = Modifier.traceInlineMediaDraw(result), interactive = interactive)
+            val display = inlineThumbnailFrame(block.image, loader, result)
+            MessageImageThumbnail(block.image, imageNumber, display, compact = false,
+                modifier = Modifier.traceInlineMediaDraw(display), interactive = interactive && display === result)
         }
         is MessageContentUi.Video -> {
             val result by rememberMessageVideoResult(block.video, loader)
-            MessageVideo(block.video, videoNumber, Modifier.traceInlineMediaDraw(result), result, interactive)
+            val display = inlineThumbnailFrame(block.video, loader, result)
+            MessageVideo(block.video, videoNumber, Modifier.traceInlineMediaDraw(display), display, interactive && display === result)
         }
         else -> Unit
     }
@@ -234,8 +237,28 @@ private suspend inline fun traceInlineMediaLoad(kind: String, initial: MessageIm
     }
 }
 
-// Settings revokes the loader while the retained chat can still provide a back-preview frame.
-// Leave the tile quiet without keeping revoked pixels or starting a failing read.
+// One already displayed thumbnail per composed tile, never an original or a read capability.
+// The full media value includes both owners and the complete reference (including digest).
+private class InlineThumbnailFrame {
+    var ready: MessageImageLoadResult.Ready? = null
+    var paused = false
+}
+
+@Composable
+private fun inlineThumbnailFrame(media: Any, loader: MessageImageLoader?, result: MessageImageLoadResult): MessageImageLoadResult {
+    val frame = remember(media) { InlineThumbnailFrame() }
+    // Only bridge a covered page and its first returning loader, not arbitrary loader changes.
+    val returning = remember(media, loader) { frame.paused }
+    val paused = loader == null && result === MessageImageLoadResult.Loading
+    val display = if (result === MessageImageLoadResult.Loading && (paused || returning)) frame.ready ?: result else result
+    SideEffect {
+        frame.ready = display as? MessageImageLoadResult.Ready
+        frame.paused = paused
+    }
+    return display
+}
+
+// A covered page cannot start another read. A mismatched owner is never a pause.
 @Composable
 private fun missingInlineMedia(ownerMatches: Boolean): State<MessageImageLoadResult> =
     rememberUpdatedState(if (ownerMatches && !LocalPageInputOwned.current) MessageImageLoadResult.Loading
@@ -290,13 +313,9 @@ private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageIma
 @Composable
 internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageImageLoader?, compact: Boolean = false) {
     val result by rememberMessageImageResult(image, loader)
-    if (compact) {
-        MessageImageThumbnail(image, number, result, compact = true,
-            modifier = Modifier.fillMaxWidth().height(72.dp))
-    } else {
-        MessageImageThumbnail(image, number, result, compact = false,
-            modifier = Modifier.messageMediaFrame())
-    }
+    val display = inlineThumbnailFrame(image, loader, result)
+    MessageImageThumbnail(image, number, display, compact, interactive = display === result,
+        modifier = if (compact) Modifier.fillMaxWidth().height(72.dp) else Modifier.messageMediaFrame())
 }
 
 @Composable

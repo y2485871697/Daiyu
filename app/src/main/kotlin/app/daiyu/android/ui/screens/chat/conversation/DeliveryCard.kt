@@ -46,6 +46,8 @@ import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.icons.DaiyuFeatureColor
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.media.ChatMediaPreviewDialog
+import app.daiyu.android.ui.media.ChatMediaPreviewSelection
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -71,11 +73,9 @@ private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryF
         .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
         .toList().associateBy { it.request.path }.values.toList()
 
-private val NamedFile.playbackFormat: DeliveryFormat? get() = deliveryFormat(extension).takeIf {
-    it == DeliveryFormat.VIDEO || it == DeliveryFormat.AUDIO
-}
+private val NamedFile.isAudio: Boolean get() = deliveryFormat(extension) == DeliveryFormat.AUDIO
 private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || structuredPreview ||
-    playbackFormat != null || mime.startsWith("image/")
+    isAudio || galleryMime != null
 private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null,
     val document: FileContentPreview? = null)
 
@@ -87,13 +87,14 @@ private val apkDisplays = LruCache<ApkDisplayKey, Sample>(16)
 private fun apkDisplayKey(context: Context, owner: String, file: DeliveryFile) =
     ApkDisplayKey(owner, file.fingerprint, context.resources.configuration.locales.toLanguageTags())
 
-private fun loadImage(path: String, edge: Int): Bitmap? {
+internal fun loadFileImage(path: String, edge: Int): Bitmap? {
+    require(edge > 0)
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, options)
     if (options.outWidth <= 0 || options.outHeight <= 0) return null
     options.inJustDecodeBounds = false
     options.inSampleSize = 1
-    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > edge) options.inSampleSize *= 2
+    while (maxOf(options.outWidth, options.outHeight).toLong() > edge.toLong() * options.inSampleSize) options.inSampleSize *= 2
     return BitmapFactory.decodeFile(path, options)
 }
 
@@ -115,8 +116,7 @@ private fun sample(context: Context, file: NamedFile, copy: File, thumbnail: Boo
             }.getOrNull(),
                 appInfo = listOfNotNull(label, info.versionName?.take(40)).joinToString(" · "))
         }
-        file.mime.startsWith("image/") -> loadImage(path, if (thumbnail) 160 else 1600)?.let { Sample(image = it) }
-            ?: Sample(text = "无法解码这张图片，请尝试使用其他应用打开")
+        thumbnail -> Sample(image = loadFileImage(path, 160))
         file.structuredPreview -> try {
             Sample(document = readFileContentPreview(copy, file.extension))
         } catch (e: CancellationException) { throw e }
@@ -345,21 +345,33 @@ private fun DeliveryCardContent(
     }
     if (canInteract) preview?.takeIf { it.previewable && !it.html }?.let { file ->
         key(owner, file) {
-            FilePreview(file, revision, stage = { actions.stage(owner, file) }, onDismiss = { preview = null })
+            FilePreview(file, revision, stage = { actions.stage(owner, file) },
+                mediaGroup = { fileMediaSelection(file, ready) { actions.stage(owner, it) } },
+                onDismiss = { preview = null })
         }
     }
 }
 
 @Composable
-internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -> File, onDismiss: () -> Unit) {
+internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -> File,
+    mediaGroup: (() -> ChatMediaPreviewSelection?)? = null, onDismiss: () -> Unit) {
     if (file.extension == "pdf") {
         DeliveryPdfPreview(file.name, stage = stage, onDismiss = onDismiss)
         return
     }
-    file.playbackFormat?.let { format ->
+    if (file.galleryMime != null) {
+        // Keep the opened pager stable across lifecycle rechecks and picker round trips.
+        val selection = remember(file) {
+            if (mediaGroup != null) mediaGroup() else fileMediaSelection(file, listOf(file)) { stage() }
+        }
+        if (selection == null) LaunchedEffect(file) { onDismiss() }
+        else ChatMediaPreviewDialog(selection, onDismiss = onDismiss)
+        return
+    }
+    if (file.isAudio) {
         AssistantPreviewDialog(show = true, title = file.name, onDismiss = onDismiss, showCloseButton = false) {
             app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
-            key(file) { FilePlaybackPreview(audio = format == DeliveryFormat.AUDIO, stage = stage) }
+            key(file) { FileAudioPreview(stage = stage) }
         }
         return
     }
@@ -389,8 +401,6 @@ internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (sample == null) Text("正在核验文件…")
-            sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
-                Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
             (document?.source ?: sample?.text)?.let { text ->
                 if (markdown && !raw) MessageMarkdown(text, Modifier.fillMaxWidth())
                 else SelectionContainer {

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -148,24 +149,45 @@ internal fun chatMediaPreviewReserveFile(directory: File, name: String): File {
     throw IOException("Cannot reserve media filename")
 }
 
-/** The only playback path is a short-lived private copy of the owner's verified stream. */
+/** The delivery/workspace owner already made a unique verified private copy. Its lifetime
+ * follows the original stream, including cancellation and failed opens. */
+private class StagedMediaStream(val copy: File, private val discard: (File) -> Unit) :
+    FilterInputStream(copy.inputStream()) {
+    override fun close() {
+        try { super.close() } finally { discard(copy) }
+    }
+}
+
+internal fun stagedMediaOriginal(copy: File, type: String, name: String, discard: (File) -> Unit): ChatMediaPreviewOriginal =
+    try { ChatMediaPreviewOriginal(StagedMediaStream(copy, discard), type, name) }
+    catch (failure: Throwable) { discard(copy); throw failure }
+
+/** Playback uses one short-lived private copy; regular message streams still close before play. */
 internal suspend fun <T> withChatMediaPreviewVideo(
     context: Context,
     item: ChatMediaPreviewItem,
     play: suspend (File) -> T,
 ): T = withContext(Dispatchers.IO) {
-    val directory = File(context.cacheDir, "chat-media-preview")
-    if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create playback cache")
-    val staged = File.createTempFile("playback-", ".media", directory)
+    var staged: File? = null
     try {
         val original = item.openOriginal() ?: throw IOException("Original is unavailable")
-        original.use {
+        val playback = original.use {
             require(chatMediaPreviewIsVideo(it.mimeType))
-            staged.outputStream().use { output -> chatMediaPreviewCopy(it.stream, output) }
+            val stream = it.stream
+            if (stream is StagedMediaStream) {
+                // Keep the stream alive until the player has released the already staged file.
+                return@withContext withContext(Dispatchers.Main) { play(stream.copy) }
+            }
+            val directory = File(context.cacheDir, "chat-media-preview")
+            if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create playback cache")
+            val file = File.createTempFile("playback-", ".media", directory)
+            staged = file
+            file.outputStream().use { output -> chatMediaPreviewCopy(stream, output) }
+            file
         }
         currentCoroutineContext().ensureActive()
-        withContext(Dispatchers.Main) { play(staged) }
+        withContext(Dispatchers.Main) { play(playback) }
     } finally {
-        staged.delete()
+        staged?.delete()
     }
 }

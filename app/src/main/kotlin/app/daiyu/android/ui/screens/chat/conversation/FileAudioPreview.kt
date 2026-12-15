@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -20,7 +19,6 @@ import app.daiyu.android.delivery.DeliveryActions
 import app.daiyu.android.ui.haptics.material.Slider
 import app.daiyu.android.ui.media.ChatMediaPreviewVideoControlsState
 import app.daiyu.android.ui.media.ChatMediaPreviewVideoView
-import app.daiyu.android.ui.media.chatMediaPreviewVideoFit
 import app.daiyu.android.ui.media.chatMediaPreviewVideoTime
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -29,13 +27,12 @@ import java.io.File
 
 /** The shared player consumes only a verified local copy. Opening a file never starts audio. */
 @Composable
-internal fun FilePlaybackPreview(audio: Boolean, stage: suspend () -> File) {
+internal fun FileAudioPreview(stage: suspend () -> File) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val colors = conversationColors()
     val view = remember(context) { ChatMediaPreviewVideoView(context) }
     var controls by remember { mutableStateOf(ChatMediaPreviewVideoControlsState(playRequested = false)) }
-    var size by remember { mutableStateOf(0 to 0) }
     var ready by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     DisposableEffect(view, lifecycle) {
@@ -59,7 +56,6 @@ internal fun FilePlaybackPreview(audio: Boolean, stage: suspend () -> File) {
                         view.setOnPlaybackInterruptedListener { controls = controls.copy(playRequested = false) }
                         view.setOnSeekCompleteListener { controls = controls.seekCompleted() }
                         view.setOnPreparedListener {
-                            size = it.videoWidth to it.videoHeight
                             controls = controls.prepared(it.duration)
                             ready = true
                         }
@@ -87,13 +83,12 @@ internal fun FilePlaybackPreview(audio: Boolean, stage: suspend () -> File) {
         return
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp))
-            .background(if (audio) colors.accent.copy(alpha = .08f) else Color.Black),
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp))
+            .background(colors.accent.copy(alpha = .08f)),
             contentAlignment = Alignment.Center) {
-            val fit = chatMediaPreviewVideoFit(maxWidth.value, maxHeight.value, size.first, size.second)
-            AndroidView(factory = { view }, modifier = if (audio) Modifier.size(1.dp) else Modifier.size(fit.first.dp, fit.second.dp))
-            if (!ready) Text("正在核验文件…", color = if (audio) colors.muted else Color.White)
-            else if (audio) Text("♫", fontSize = 64.sp, color = colors.accent)
+            AndroidView(factory = { view }, modifier = Modifier.size(1.dp))
+            if (!ready) Text("正在核验文件…", color = colors.muted)
+            else Text("♫", fontSize = 64.sp, color = colors.accent)
         }
         Slider(value = controls.fraction, enabled = ready && !controls.seekPending && controls.durationMillis > 0,
             onValueChange = { controls = controls.scrub(it) }, onValueChangeFinished = {

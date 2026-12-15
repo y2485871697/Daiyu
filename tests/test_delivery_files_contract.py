@@ -124,6 +124,19 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }', card)
         self.assertIn('Image(sample.image.asImageBitmap()', card)
 
+    def test_delivery_and_workspace_share_fullscreen_media_not_document_sheet(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        route = card.split('internal fun FilePreview(', 1)[1].split('private fun DeliveryCardSurface', 1)[0]
+        self.assertIn('fileMediaSelection(file, ready) { actions.stage(owner, it) }', card)
+        self.assertIn('fileMediaSelection(file, listOf(file)) { stage() }', route)
+        self.assertLess(route.index('ChatMediaPreviewDialog(selection,'), route.index('AssistantPreviewDialog('))
+        self.assertIn('if (file.isAudio)', route)
+        self.assertIn('FileAudioPreview(stage = stage)', route)
+        self.assertNotIn('sample?.image', route)
+        self.assertNotIn('FilePlaybackPreview', route)
+        self.assertIn('FileMenuAction.PREVIEW -> FilePreview(action, stage = { stage() }',
+                      (SRC / 'ui/screens/settings/PrivateWorkspacePanel.kt').read_text())
+
     def test_card_only_formats_sizes_when_bytes_or_locale_change(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         self.assertEqual(1, card.count('Formatter.formatShortFileSize('))

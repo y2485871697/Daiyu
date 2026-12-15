@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.os.UserManager
@@ -169,6 +170,10 @@ internal class AccessibilityKeepAliveEnforcer(
                         addAction(Intent.ACTION_PACKAGE_REPLACED)
                         addAction(Intent.ACTION_PACKAGE_REMOVED)
                         addAction(Intent.ACTION_PACKAGE_DATA_CLEARED)
+                        // 强停期间跳过的检查，在解除强停后可能没有新的设置变更来触发。
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                            addAction(Intent.ACTION_PACKAGE_UNSTOPPED)
+                        }
                         addDataScheme("package")
                     },
                     null,

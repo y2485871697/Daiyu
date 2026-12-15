@@ -114,6 +114,17 @@ class AccessibilityKeepAliveContract(unittest.TestCase):
                         source.index("val enabled = isEnforcementEnabled", source.index("private fun reconcile")))
         self.assertIn("Settings.Global.putInt(resolver, AccessibilityProtectionProtocol.SETTING_NAME, uid)", source)
 
+    def test_package_unstopped_reuses_scoped_package_recheck(self):
+        source = self.read("AccessibilityKeepAliveEnforcer.kt")
+        start = source.index("if (!packageReceiverRegistered)")
+        receiver = source[start:source.index("packageReceiverRegistered = true", start)]
+        self.assertIn("addAction(Intent.ACTION_PACKAGE_UNSTOPPED)", receiver)
+        self.assertIn('addDataScheme("package")', receiver)
+        self.assertIn("Context.RECEIVER_NOT_EXPORTED", receiver)
+        recheck = receiver.index('schedule(context, "package_changed")')
+        self.assertLess(receiver.index("schemeSpecificPart != APP_PACKAGE"), recheck)
+        self.assertLess(receiver.index("Intent.EXTRA_UID"), recheck)
+
     def test_package_invalidations_and_queued_repair_are_fenced(self):
         source = self.read("AccessibilityKeepAliveEnforcer.kt")
         for value in ("ACTION_PACKAGE_DATA_CLEARED", "ACTION_PACKAGE_REMOVED", "EXTRA_REPLACING",

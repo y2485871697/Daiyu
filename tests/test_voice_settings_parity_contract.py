@@ -224,7 +224,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
     def test_reference_voice_save_uses_theme_pill_without_changing_import_boundary(self):
         panel = source('VoiceSettingsPanel.kt')
         button = panel.split('StudioButton("保存参考声音"', 1)[1].split('if (notice.isNotBlank())', 1)[0]
-        for required in ('fillMaxWidth().testTag("voice-sample-save")',
+        for required in ('padding(horizontal = StudioFormInset).fillMaxWidth().testTag("voice-sample-save")',
                          'enabled = !busy && selectedSample != null, onClick = {',
                          'enabled = !busy && selectedSample != null',
                          'selection.configuration == mimoConnection()',
@@ -234,7 +234,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertNotIn('SettingsRow("保存参考声音"', panel)
         self.assertNotIn('runtime.saveAccount', button)
         self.assertNotIn('remote.', button)
-        self.assertIn('"支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import"', panel)
+        self.assertIn('"支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import", horizontalInset = StudioFormInset', panel)
 
     def test_speech_and_account_tickets_recheck_configuration_before_loading_credentials(self):
         text = source('ui/screens/settings/SettingsModelSource.kt')

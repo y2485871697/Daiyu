@@ -327,7 +327,8 @@ internal fun VoiceSettingsPanel(
                     StudioProvider(connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商", !busy, inSheet = true) { dialog = "MIMO_MODEL" }
                     StudioInput("声音名称", sampleName, !busy) { if (!busy) { sampleName = it.take(80); selectedSample = null } }
                     StudioUpload(if (selectedSample == null) "选择参考录音" else "录音已选择 · 重新选择",
-                        "支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import", onClick = if (busy || pickerPending) null else ({
+                        "支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import", horizontalInset = StudioFormInset,
+                        onClick = if (busy || pickerPending) null else ({
                         val selected = mimoConnection()
                             if (current() && sampleName.isNotBlank() && selected != null && picker.begin(selected, sampleName)) {
                                 pickerPending = true
@@ -335,7 +336,7 @@ internal fun VoiceSettingsPanel(
                                 catch (_: Exception) { picker.deliver(null); pickerPending = picker.pending; resultRevision++; notice = "未能打开录音选择器" }
                             } else notice = if (selected == null) "请先选择 MiMo 提供商。" else "请先填写声音名称。"
                         }))
-                    StudioButton("保存参考声音", Modifier.fillMaxWidth().testTag("voice-sample-save"),
+                    StudioButton("保存参考声音", Modifier.padding(horizontal = StudioFormInset).fillMaxWidth().testTag("voice-sample-save"),
                         enabled = !busy && selectedSample != null, onClick = {
                         val selection = selectedSample
                         if (current() && !busy && selection != null && selection.configuration == mimoConnection()) {

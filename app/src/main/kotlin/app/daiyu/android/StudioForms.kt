@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.haptics.clickable
@@ -80,13 +81,15 @@ internal fun StudioItem(title: String, summary: String? = null, icon: ImageVecto
     }
 }
 
+internal val StudioFormInset = 18.dp
+
 @Composable
 internal fun StudioProvider(label: String, enabled: Boolean, inSheet: Boolean = false, onClick: () -> Unit) {
     val c = assistantPreviewPalette()
     val shape = RoundedCornerShape(if (inSheet) 16.dp else 17.dp)
     val fill = if (!inSheet) studioSurface() else if (c.dark) Color(0xFF393244) else Color(0xFFF1EDF6)
     val edge = if (c.dark) Color(0xFF61566F) else Color(0xFFDBD3E5)
-    Row(Modifier.padding(horizontal = if (inSheet) 18.dp else 0.dp).padding(bottom = if (inSheet) 4.dp else 15.dp)
+    Row(Modifier.padding(horizontal = if (inSheet) StudioFormInset else 0.dp).padding(bottom = if (inSheet) 4.dp else 15.dp)
         .fillMaxWidth().clip(shape).background(fill)
         .then(if (inSheet) Modifier.border(1.dp, edge, shape) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 54.dp).padding(horizontal = 17.dp),
@@ -107,17 +110,18 @@ internal fun StudioLabel(title: String) {
 
 @Composable
 internal fun StudioInput(label: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 17.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = StudioFormInset, end = StudioFormInset, top = 6.dp, bottom = 17.dp)) {
         StudioLabel(label)
         SettingsTextField(label, value, onChange, enabled = enabled, compact = true, embedded = true)
     }
 }
 
 @Composable
-internal fun StudioUpload(label: String, detail: String, tag: String, onClick: (() -> Unit)?) {
+internal fun StudioUpload(label: String, detail: String, tag: String, horizontalInset: Dp = 17.dp,
+    onClick: (() -> Unit)?) {
     val c = assistantPreviewPalette()
     val shape = RoundedCornerShape(16.dp)
-    Column(Modifier.padding(horizontal = 17.dp, vertical = 12.dp).fillMaxWidth().testTag(tag).clip(shape)
+    Column(Modifier.padding(horizontal = horizontalInset, vertical = 12.dp).fillMaxWidth().testTag(tag).clip(shape)
         .background(c.soft).border(1.dp, c.line, shape).clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
         .padding(horizontal = 14.dp, vertical = 25.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp)) {

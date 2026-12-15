@@ -297,9 +297,10 @@ class DiagnosticLogStoreTest {
         store.setEnabled(true); store.record(DiagnosticEvent.RUN_WAITING_USER)
         val json = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8))
         assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance",
-            "message_delete_trace", "regeneration_trace", "runtime_trace", "summary_attempts", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
+            "message_delete_trace", "regeneration_trace", "runtime_trace", "summary_attempts", "reconnect_attempts", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
         assertEquals("daiyu-diagnostics", json.getString("format")); assertEquals(2, json.getInt("version"))
         assertTrue(json.getJSONArray("runtime_trace").length() <= 256)
+        assertTrue(json.getJSONArray("reconnect_attempts").length() <= 192)
         val row = json.getJSONArray("events").getJSONObject(0)
         assertEquals(setOf("time_ms", "event"), row.keys().asSequence().toSet())
         assertEquals(123L, row.getLong("time_ms")); assertEquals("RUN_WAITING_USER", row.getString("event"))

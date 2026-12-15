@@ -71,8 +71,13 @@ private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryF
         .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
         .toList().associateBy { it.request.path }.values.toList()
 
-private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/")
-private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null)
+private val NamedFile.playbackFormat: DeliveryFormat? get() = deliveryFormat(extension).takeIf {
+    it == DeliveryFormat.VIDEO || it == DeliveryFormat.AUDIO
+}
+private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || structuredPreview ||
+    playbackFormat != null || mime.startsWith("image/")
+private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null,
+    val document: FileContentPreview? = null)
 
 // Display only. A previously parsed icon and label may paint during a new workspace
 // check, but must never supply availability, a staged file, or permission to act.
@@ -112,6 +117,10 @@ private fun sample(context: Context, file: NamedFile, copy: File, thumbnail: Boo
         }
         file.mime.startsWith("image/") -> loadImage(path, if (thumbnail) 160 else 1600)?.let { Sample(image = it) }
             ?: Sample(text = "无法解码这张图片，请尝试使用其他应用打开")
+        file.structuredPreview -> try {
+            Sample(document = readFileContentPreview(copy, file.extension))
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { Sample(text = "文件过大、加密或格式异常，请从文件菜单选择“用其他应用打开”。") }
         else -> copy.bufferedReader().use { reader ->
             val chars = CharArray(16385)
             var read = 0
@@ -347,6 +356,13 @@ internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -
         DeliveryPdfPreview(file.name, stage = stage, onDismiss = onDismiss)
         return
     }
+    file.playbackFormat?.let { format ->
+        AssistantPreviewDialog(show = true, title = file.name, onDismiss = onDismiss, showCloseButton = false) {
+            app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+            key(file) { FilePlaybackPreview(audio = format == DeliveryFormat.AUDIO, stage = stage) }
+        }
+        return
+    }
     val context = LocalContext.current
     val sample by produceState<Sample?>(null, file, revision) {
         value = try {
@@ -359,14 +375,28 @@ internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -
     }
     AssistantPreviewDialog(show = true, title = file.name, onDismiss = onDismiss, showCloseButton = false) {
         app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+        val document = sample?.document
+        var raw by remember(file) { mutableStateOf(false) }
+        val markdown = file.extension == "md" || file.extension == "markdown"
+        if (markdown || document?.source != null) {
+            val formatted = if (markdown) "查看排版" else "查看表格"
+            ConversationTextButton(if (raw) formatted else "查看原文", onClick = { raw = !raw })
+        }
+        if (document != null && !raw) {
+            FileContentPreviewBody(document)
+            return@AssistantPreviewDialog
+        }
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (sample == null) Text("正在核验文件…")
             sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
                 Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
-            sample?.text?.let { text -> SelectionContainer {
-                Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
-            } }
+            (document?.source ?: sample?.text)?.let { text ->
+                if (markdown && !raw) MessageMarkdown(text, Modifier.fillMaxWidth())
+                else SelectionContainer {
+                    Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
+                }
+            }
         }
     }
 }
@@ -433,7 +463,7 @@ private fun deliveryFormat(ext: String): DeliveryFormat = when (ext) {
     "html", "htm" -> DeliveryFormat.WEB
     "json", "jsonl", "toml", "ini", "xml", "yaml", "yml" -> DeliveryFormat.CONFIG
     "kt", "kts", "java", "js", "ts", "css", "py", "sh", "c", "cpp", "h", "go", "rs" -> DeliveryFormat.CODE
-    "txt", "md", "log" -> DeliveryFormat.TEXT
+    "txt", "md", "markdown", "log" -> DeliveryFormat.TEXT
     else -> DeliveryFormat.OTHER
 }
 

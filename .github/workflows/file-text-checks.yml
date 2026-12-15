@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           mkdir -p file-text-checks
           set -o pipefail
-          PYTHONPATH=tests python3 -B -m unittest test_document_text_read_contract test_opened_file_attachment_contract -v 2>&1 | tee file-text-checks/contracts.log
+          PYTHONPATH=tests python3 -B -m unittest test_document_text_read_contract test_opened_file_attachment_contract test_delivery_files_contract test_workspace_entry_mutations_contract -v 2>&1 | tee file-text-checks/contracts.log
           python3 scripts/verify_boundaries.py
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
@@ -60,6 +60,7 @@ jobs:
             -PdaiyuCheckGraph=file-text-checks/task-graph.json \
             :app:compileDebugKotlin :app:testDebugUnitTest \
             --tests '*DocumentReadPolicyTest' --tests '*DocumentTextWindowTest' \
+            --tests '*FileContentPreviewTest' --tests '*ChatMediaPreviewVideoControlsTest' \
             :app:compileDebugAndroidTestKotlin 2>&1 | tee file-text-checks/gradle.log
       - name: 核对真实结果与零打包
         run: |
@@ -69,7 +70,7 @@ jobs:
           import xml.etree.ElementTree as ET
           reports = list(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
           suites = [ET.parse(p).getroot() for p in reports]
-          assert {x.attrib['name'].rsplit('.', 1)[-1] for x in suites} == {'DocumentReadPolicyTest', 'DocumentTextWindowTest'}
+          assert {x.attrib['name'].rsplit('.', 1)[-1] for x in suites} == {'DocumentReadPolicyTest', 'DocumentTextWindowTest', 'FileContentPreviewTest', 'ChatMediaPreviewVideoControlsTest'}
           assert all(int(x.attrib['tests']) > 0 for x in suites)
           assert all(int(x.attrib.get(k, 0)) == 0 for x in suites for k in ('failures', 'errors', 'skipped'))
           graph = json.loads(Path('file-text-checks/task-graph.json').read_text())

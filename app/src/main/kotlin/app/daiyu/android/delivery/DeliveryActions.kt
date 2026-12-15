@@ -33,7 +33,7 @@ class DeliveryProvider : FileProvider() {
 
 internal const val APK_MIME = "application/vnd.android.package-archive"
 internal val NamedFile.textual: Boolean get() = extension in setOf("json", "jsonl", "xml", "yaml", "yml", "txt", "log", "md",
-    "csv", "tsv", "kt", "kts", "java", "py", "js", "ts", "css", "html", "htm", "sh", "toml", "ini", "c", "cpp", "h", "rs", "go")
+    "csv", "tsv", "markdown", "kt", "kts", "java", "py", "js", "ts", "css", "html", "htm", "sh", "toml", "ini", "c", "cpp", "h", "rs", "go")
 internal val NamedFile.mime: String get() = when (extension) {
     "apk" -> APK_MIME
     "json" -> "application/json"

@@ -594,9 +594,12 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             }
         }.graphicsLayer()
     }
-    key(style, softWrap, density.density, density.fontScale, direction) {
+    // Keep the native layout and paint history across a selection-only rebind.
+    val selectionEpoch = LocalSelectionSignal.current?.recovery?.epoch
+    key(style, softWrap, density.density, density.fontScale, direction, selectionEpoch) {
         BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset,
-            if (clearance == null) "ink" else "clearance"), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
+            if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null),
+            style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
     }
 }
 

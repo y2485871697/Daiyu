@@ -15,10 +15,28 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('MarkdownTextFrame(nativeResult).apply', shared)
         self.assertIn('nativeInput = text', shared)
         self.assertIn('nativeInput = displayedText', shared)
-        self.assertIn('}.graphicsLayer() } key(style, softWrap, density.density, density.fontScale, direction) { '
+        self.assertIn('key(style, softWrap, density.density, density.fontScale, direction, selectionEpoch) { '
                       'BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset, '
-                      'if (clearance == null) "ink" else "clearance"), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
+                      'if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
                       ' '.join(shared.split()))
+
+    def test_empty_ink_registry_recovery_does_not_depend_on_tracing_or_remount_the_body(self):
+        trace = (BASE / 'ChatTextSelectionTrace.kt').read_text()
+        recovery = (BASE / 'InkSelectionRecovery.kt').read_text()
+        leaf = (BASE / 'MessageMarkdown.kt').read_text()
+        self.assertIn('val selectionEpoch = LocalSelectionSignal.current?.recovery?.epoch', leaf)
+        self.assertIn('if ((!tracing && signal == null)', trace)
+        self.assertLess(trace.index('signal.recovery.afterHold(press)'), trace.index('if (tracing &&'))
+        for guard in ('observedUp && duration >= timeout', '!multiplePointers && !moved && !consumedMoveBeforeTimeout',
+                      '!downConsumed', 'signal.focused', 'signal.recovery.cancelPending()'):
+            self.assertIn(guard, trace)
+        for guard in ('press.hadSelection', 'press.rebound', 'press.detached', 'press.cancelled',
+                      'press.upConsumed != true', 'state.getSelectableTexts().isNotEmpty()', 'getWordBoundary(',
+                      'withFrameNanos', 'state.select(', '=== target'):
+            self.assertIn(guard, recovery)
+        self.assertNotIn('.consume()', recovery)
+        self.assertNotIn('Clipboard', recovery)
+        self.assertNotIn('ChatGeometryTrace.active', recovery)
 
     def test_native_text_recording_layer_stays_inside_unchanged_real_draw_gate(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()

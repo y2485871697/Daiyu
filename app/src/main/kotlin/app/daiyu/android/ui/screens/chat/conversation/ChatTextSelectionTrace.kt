@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -26,6 +27,7 @@ import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -33,9 +35,10 @@ import org.json.JSONObject
 
 internal enum class ChatSelectionSurface { CHAT, LIST, MARKDOWN }
 
-private val LocalSelectionSignal = staticCompositionLocalOf<ChatSelectionSignal?> { null }
+internal val LocalSelectionSignal = staticCompositionLocalOf<ChatSelectionSignal?> { null }
 
 internal class ChatSelectionSignal(val state: SelectionState) {
+    val recovery = InkSelectionRecovery(state)
     var blocks: List<MarkdownBlock>? = null
     var focused = false
     var press: SelectionPress? = null
@@ -45,6 +48,8 @@ internal class ChatSelectionSignal(val state: SelectionState) {
 internal class SelectionPress(val started: Long, val hadSelection: Boolean) {
     var feedback = false
     var input: AnnotatedString? = null
+    var inkLayout: State<TextLayoutResult?>? = null
+    var position = Offset.Unspecified
     var offset: Int? = null
     var path: String? = null
     var inside = false
@@ -94,10 +99,12 @@ internal class SelectionPress(val started: Long, val hadSelection: Boolean) {
 }
 
 // Observe the BasicText hit path without a recognizer, timer, consumption or layout callback.
-internal fun Modifier.traceSelectionLeaf(input: AnnotatedString, offset: Int?, path: String): Modifier =
-    if (offset == null) this else then(SelectionLeafElement(input, offset, path))
+internal fun Modifier.traceSelectionLeaf(input: AnnotatedString, offset: Int?, path: String,
+    inkLayout: State<TextLayoutResult?>? = null): Modifier =
+    if (offset == null) this else then(SelectionLeafElement(input, offset, path, inkLayout))
 
-private data class SelectionLeafElement(val input: AnnotatedString, val offset: Int, val path: String) :
+private data class SelectionLeafElement(val input: AnnotatedString, val offset: Int, val path: String,
+    val inkLayout: State<TextLayoutResult?>?) :
     ModifierNodeElement<SelectionLeafNode>() {
     override fun toString() = "SelectionLeafElement($path)"
     override fun create() = SelectionLeafNode(this)
@@ -121,6 +128,8 @@ private class SelectionLeafNode(private var leaf: SelectionLeafElement) : Modifi
             if (press.started != change.uptimeMillis) return
             active = press
             press.input = leaf.input
+            press.inkLayout = leaf.inkLayout
+            press.position = change.position
             press.offset = leaf.offset
             press.path = leaf.path
             press.inside = change.position.x >= 0f && change.position.x < bounds.width &&
@@ -143,7 +152,9 @@ internal fun Modifier.traceChatTextSelection(surface: ChatSelectionSurface, sign
         awaitPointerEventScope {
             while (true) {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (!ChatGeometryTrace.active || down.type != PointerType.Touch) continue
+                signal?.recovery?.cancelPending()
+                val tracing = ChatGeometryTrace.active
+                if ((!tracing && signal == null) || down.type != PointerType.Touch) continue
                 val started = down.uptimeMillis
                 val press = signal?.let { SelectionPress(started, it.state.selectedTexts.any { text -> text.isNotEmpty() }) }
                 signal?.press = press
@@ -151,6 +162,7 @@ internal fun Modifier.traceChatTextSelection(surface: ChatSelectionSurface, sign
                 val slop = viewConfiguration.touchSlop
                 var duration = 0L
                 var downConsumed = false
+                var moved = false
                 var movedBeforeTimeout = false
                 var consumedMoveBeforeTimeout = false
                 var multiplePointers = false
@@ -163,12 +175,13 @@ internal fun Modifier.traceChatTextSelection(surface: ChatSelectionSurface, sign
                         if (event.changes.size > 1) multiplePointers = true
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         duration = change.uptimeMillis - started
+                        if ((change.position - down.position).getDistance() > slop) moved = true
                         if (!change.pressed) {
                             observedUp = true
                             break
                         }
                         if (duration < timeout) {
-                            if ((change.position - down.position).getDistance() > slop) movedBeforeTimeout = true
+                            if (moved) movedBeforeTimeout = true
                             if (change.isConsumed && change.position != change.previousPosition)
                                 consumedMoveBeforeTimeout = true
                         }
@@ -178,7 +191,11 @@ internal fun Modifier.traceChatTextSelection(surface: ChatSelectionSurface, sign
                     val feedback = press?.feedback == true
                     signal?.press = null
                     if (!observedUp) duration = maxOf(duration, SystemClock.uptimeMillis() - started)
-                    if (duration >= timeout || feedback) {
+                    if (observedUp && duration >= timeout && !multiplePointers && !moved && !consumedMoveBeforeTimeout &&
+                        !downConsumed && signal != null && signal.focused && press != null) {
+                        signal.recovery.afterHold(press)
+                    }
+                    if (tracing && (duration >= timeout || feedback)) {
                         ChatGeometryTrace.record("chat_text_selection_press",
                             "surface" to surface.name, "down_uptime_ms" to started, "duration_ms" to duration,
                             "long_press_timeout_ms" to timeout, "down_consumed" to downConsumed,
@@ -198,6 +215,7 @@ internal fun TracedMarkdownSelection(blocks: List<MarkdownBlock>?, content: @Com
     val state = rememberSelectionState()
     val signal = remember(state) { ChatSelectionSignal(state) }
     SideEffect { signal.blocks = blocks }
+    signal.recovery.RestoreAfterPlacement()
     val upstream = LocalHapticFeedback.current
     val feedback = remember(signal, upstream) {
         object : HapticFeedback {
@@ -210,6 +228,9 @@ internal fun TracedMarkdownSelection(blocks: List<MarkdownBlock>?, content: @Com
     }
     CompositionLocalProvider(LocalHapticFeedback provides feedback, LocalSelectionSignal provides signal) {
         SelectionContainer(state = state, modifier = Modifier.traceChatTextSelection(ChatSelectionSurface.MARKDOWN, signal)
-            .onFocusChanged { signal.focused = it.hasFocus }, content = content)
+            .onFocusChanged {
+                signal.focused = it.hasFocus
+                if (!it.hasFocus) signal.recovery.cancelPending()
+            }, content = content)
     }
 }

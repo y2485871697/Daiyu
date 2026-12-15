@@ -7,11 +7,85 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.RunControlFixture
+import app.daiyu.android.awaitControl
+import app.daiyu.android.encodeOfflineBackupMp4
+import app.daiyu.android.queuedSource
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.media.ImageAttachmentOwner
+import app.daiyu.android.media.video.VideoAttachmentOwner
+import app.daiyu.android.storage.ModelSettings
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class QueuedMessagesDialogTest : WiredActivityTestCase() {
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext,
+        acceptFixtureImages = true,
+        initialSettings = ModelSettings("https://example.invalid", "run-control", "synthetic-key", false,
+            visionOverride = true))
+
+    fun testPencilRestoresOriginalsAndReferencesThenResendsOnlyTheEditedCopy() {
+        val model = fixture.session(holdSeconds = 120)
+        val controller = fixture.controller
+        val conversation = checkNotNull(controller.send(null, "初始请求"))
+        try {
+            assertTrue(model.entered.await(10, TimeUnit.SECONDS))
+            mainThread { activity.select(conversation) }
+            val owner = checkNotNull(controller.activeFor(conversation.id))
+            val png = java.io.ByteArrayOutputStream()
+            val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+            try { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png)) }
+            finally { bitmap.recycle() }
+            val image = controller.imageAttachments.store.import(ImageAttachmentOwner(conversation.id.value, "seed"),
+                png.toByteArray().inputStream())
+            val file = java.io.File(fixture.application.filesDir, "queued.mp4")
+            encodeOfflineBackupMp4(file)
+            val video = controller.videoAttachments.store.import(VideoAttachmentOwner(conversation.id.value, "seed"),
+                file.inputStream())
+            val refs = "文件引用（未读取）：/workspace/a.txt\n目录引用（未读取）：/workspace/src"
+            val id = MessageId("queued-edit")
+            val receipt = CountDownLatch(1)
+            mainThread {
+                assertTrue(controller.queueSupplement(owner, id, "原文\n$refs", listOf(image), listOf(video)) {
+                    if (it) receipt.countDown()
+                })
+            }
+            assertTrue(receipt.await(10, TimeUnit.SECONDS))
+            controller.imageAttachments.store.remove(image.owner, image)
+            controller.videoAttachments.store.remove(video.owner, video)
+            fun rows() = controller.queuedSupplements(conversation.id)
+            mainThread { retainedControls(activity).onTextChange("已有草稿") }
+            node("queued-messages-open").performClick()
+            node("queued-message-edit:${id.value}").assertIsEnabled().performClick()
+            node("queued-messages-done").performClick()
+            assertDraft("已有草稿")
+            assertEquals(id, rows().single().message.id)
+            mainThread { retainedControls(activity).onTextChange("") }
+            node("queued-messages-open").performClick()
+            node("queued-message-edit:${id.value}").performClick()
+            awaitControl("old row transferred to draft") { rows().isEmpty() }
+            node("queued-messages-list").assertDoesNotExist()
+            assertDraft("原文")
+            node("chat-reference:0").assertExists()
+            node("chat-reference:1").assertExists()
+            assertEquals("原文\n$refs", fixture.database.conversations().single { it.id == conversation.id }.draft)
+            setDraft("改后")
+            node("chat-send").assertIsEnabled().performClick()
+            awaitControl("edited copy was queued") { rows().size == 1 && controller.supplementDraft.pending == null }
+            val edited = rows().single().message
+            assertTrue(edited.id != id)
+            assertEquals("改后\n$refs", edited.queuedSource())
+            assertEquals(image.sha256, edited.blocks.filterIsInstance<MessageBlock.Image>().single().reference.sha256)
+            assertEquals(video.sha256, edited.blocks.filterIsInstance<MessageBlock.Video>().single().sha256)
+            assertEquals(1, fixture.opens.get())
+            mainThread { assertTrue(controller.cancelQueuedSupplement(conversation.id, edited.id)) }
+        } finally { model.release.countDown() }
+    }
+
     fun testQueueEntryRequiresActualRowsAndRemainsCenteredAcrossComposerPhases() {
         var composer by mutableStateOf(ComposerUi(modelLabel = "a very long selected model label", phase = ComposerPhase.RUNNING,
             supplementAvailable = true, contextFraction = .108f))
@@ -193,6 +267,7 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         assertEquals(1, appends); assertEquals(0, controls)
         ui.onNodeWithTag("queued-messages-open").performClick()
         ui.onNodeWithText("接入结果未确认").assertIsDisplayed()
+        ui.onNodeWithTag("queued-message-edit:unknown").assertIsNotEnabled()
         ui.onNodeWithTag("queued-message-cancel:unknown").assertIsNotEnabled()
         assertEquals(0, cancels); assertEquals(0, fixture.opens.get())
     }

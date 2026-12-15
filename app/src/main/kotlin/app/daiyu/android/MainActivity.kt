@@ -4450,6 +4450,9 @@ class MainActivity : ComponentActivity() {
                 startComposerMedia(text, output = output)
             } else if (videoComposerControls?.blocked != true && !imageHost.busy && !videoSending) sendDraft(text, output = output)
         } },
+        onEditQueuedSupplement = { id ->
+            editQueuedSupplement(MessageId(id)) { currentChat() && quoteAvailable() }
+        },
         onCancelQueuedSupplement = { id ->
             if (currentChat()) guard {
                 selected?.id?.let { conversation ->
@@ -8691,6 +8694,67 @@ class MainActivity : ComponentActivity() {
         imageHost.hasAttachments && !imageHost.session.attachments.state.value.canSubmit ||
         videoSending || videoHost.state.items.isNotEmpty() && !videoHost.state.canSubmit
 
+    private suspend fun editQueuedSupplement(id: MessageId, editorCurrent: () -> Boolean): Boolean {
+        val conversation = selected?.id ?: return false
+        val owner = controller
+        val images = imageHost.session.attachments.state.value
+        val videos = videoHost.state
+        fun available() = editorCurrent() && owner === controller && selected?.id == conversation &&
+            !composerMediaOwnsDraft() && supplementDraft.pending == null && !imageHost.selecting &&
+            videoPickerBinding?.selecting != true && chatReferencePick == null && !videoHost.state.storageFailed &&
+            imageHost.session.attachments.state.value == images && videoHost.state == videos
+        if (!available()) { toast("输入框正忙，请稍后再试"); return false }
+        if (draft.isNotEmpty() || images.items.isNotEmpty() || videos.items.isNotEmpty()) {
+            toast("请先发送或清空当前草稿，再编辑排队消息")
+            return false
+        }
+        val transfer = owner.beginQueuedEdit(conversation, id)
+        if (transfer == null) { toast("消息状态已变化，无法编辑"); return false }
+        var installed = false
+        var imagesAdded = false
+        var videosAdded = false
+        try {
+            withContext(Dispatchers.IO) {
+                transfer.copyOriginals(images.draft.owner, videos.owner) { !isActive }
+            }
+            // A navigation, picker or newer draft during the copy wins. Never redirect to the new editor.
+            if (!available() || draft.isNotEmpty()) return false
+            if (transfer.images.isNotEmpty()) {
+                imagesAdded = imageHost.replaceQueuedImages(emptyList(), transfer.images)
+                if (!imagesAdded && imageHost.fenced) transfer.images.clear()
+                check(imagesAdded)
+            }
+            if (transfer.videos.isNotEmpty()) {
+                videosAdded = videoHost.replaceQueuedVideos(emptyList(), transfer.videos)
+                if (!videosAdded && videoHost.state.storageFailed) transfer.videos.clear()
+                check(videosAdded)
+            }
+            updateDraft(transfer.text)
+            check(draft == transfer.text)
+            installed = true
+            selectionStart = draft.length
+            selectionEnd = selectionStart
+            editorGeneration++
+            queuedSupplementEntrances.remove(id.value)
+            queuedSupplementThumbnails.remove(id.value)
+            return true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            toast("未能恢复到输入框，原消息已保留在排队列表")
+            return false
+        } finally {
+            if (!installed) {
+                // On an uncertain journal write retain the corresponding files for recovery.
+                if (videosAdded && !videoHost.replaceQueuedVideos(transfer.videos, emptyList())) transfer.videos.clear()
+                if (imagesAdded && !imageHost.replaceQueuedImages(transfer.images, emptyList())) transfer.images.clear()
+            }
+            try { owner.finishQueuedEdit(transfer, installed) }
+            catch (_: Exception) { if (activityUsable()) toast("排队状态保存失败，请核对列表") }
+            if (activityUsable() && owner === controller) publishChat()
+        }
+    }
+
     private fun submitSupplement(owner: Message, text: String, media: PendingComposerMedia? = null): Boolean {
         if (compressionSendBlocked(owner.conversationId) || text != draft || supplementMediaBlocked()) return false
         if (!controller.canSupplement(owner)) { toast("当前任务暂不能追加"); return false }
@@ -9439,9 +9503,7 @@ class MainActivity : ComponentActivity() {
                             ?.let(controller::outputRateFor)?.let { it::label }
                     } else null,
                     queuedMessages = selected?.id?.let { conversation -> controller.queuedSupplements(conversation).map { entry ->
-                        val text = entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()
-                            .filterNot { it.itemId == "queued-video-attachments" }.joinToString("\n") { it.text }
-                        val references = ComposerReferences(text)
+                        val references = ComposerReferences(entry.message.queuedSource())
                         app.daiyu.android.ui.screens.chat.conversation.QueuedMessageUi(entry.message.id.value,
                             references.text, buildList {
                                 entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEachIndexed { index, image ->

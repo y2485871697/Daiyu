@@ -28,7 +28,7 @@ class MessageComposerEditContract(unittest.TestCase):
 
     def test_send_routes_to_original_revision_before_normal_media_send(self):
         main = (SRC / 'MainActivity.kt').read_text().split('onSend = send@{ text ->', 1)[1].split('onSupplement =', 1)[0]
-        self.assertLess(main.index('messageCallbacks.onSaveEdit'), main.index('startComposerMedia(text)'))
+        self.assertLess(main.index('messageCallbacks.onSaveEdit'), main.index('startComposerMedia(text, output = output)'))
         self.assertLess(main.index('return@send'), main.index('text == draft'))
         self.assertIn('text == editor.text && editor.canSubmit', main)
         store = (SRC / 'storage/MessageActionStore.kt').read_text()

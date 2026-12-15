@@ -15,12 +15,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewButton
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
+import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (String) -> Unit,
-    onDismiss: () -> Unit) {
+    onDismiss: () -> Unit, onEdit: (String) -> Unit = {}, editingId: String? = null) {
     val colors = MiuixTheme.colorScheme
     val actions = app.daiyu.android.ui.app.resolveAppearanceActions(app.daiyu.android.ui.app.LocalAppearanceDark.current)
     AssistantPreviewDialog(true, "排队消息", onDismiss, showCloseButton = false, footer = {
@@ -36,9 +37,9 @@ internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (St
             }
             items(messages, key = { it.id }) { message ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceContainerHighest).testTag("queued-message:${message.id}").padding(12.dp),
+                    .background(colors.surfaceContainerHighest).testTag("queued-message:${message.id}").padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (message.text.isNotBlank()) Text(message.text, color = colors.onSurface,
                             style = MiuixTheme.textStyles.body2, maxLines = 6, overflow = TextOverflow.Ellipsis)
                         message.attachments.forEach { label ->
@@ -46,11 +47,20 @@ internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (St
                                 .padding(horizontal = 8.dp, vertical = 5.dp), color = actions.onSecondary,
                                 style = MiuixTheme.textStyles.footnote1, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        message.status?.let { status ->
+                        if (editingId == message.id) Text("正在恢复到输入框…", color = colors.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.footnote1)
+                        else message.status?.let { status ->
                             Text(status, color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1)
                         }
                     }
-                    ComposerHeaderButton("取消", "queued-message-cancel:${message.id}", message.cancellable) { onCancel(message.id) }
+                    Row {
+                        ChatIconButton(DaiyuIcons.Edit, "编辑排队消息", { onEdit(message.id) },
+                            Modifier.testTag("queued-message-edit:${message.id}"),
+                            enabled = message.cancellable && editingId == null, iconSize = 18.dp)
+                        ChatIconButton(DaiyuIcons.Close, "取消排队消息", { onCancel(message.id) },
+                            Modifier.testTag("queued-message-cancel:${message.id}"),
+                            enabled = message.cancellable && editingId != message.id, iconSize = 18.dp)
+                    }
                 }
             }
         }

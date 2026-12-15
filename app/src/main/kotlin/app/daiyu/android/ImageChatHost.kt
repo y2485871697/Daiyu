@@ -381,6 +381,17 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         return true
     }
 
+    /** Replace only the empty captured draft, or undo this exact import before yielding the UI thread. */
+    fun replaceQueuedImages(expected: List<ImageAttachment>, next: List<ImageAttachment>): Boolean {
+        val state = session.attachments.state.value
+        if (closed || !visible || busy || selecting || state.items.size != expected.size ||
+            state.ready.map { it.attachment } != expected || session.frozen != null) return false
+        session.attachments.activate(state.draft.copy(revision = state.draft.revision + 1), next)
+        if (persist()) return true
+        session.attachments.activate(state.draft, expected)
+        return false
+    }
+
     fun beginSupplement(): ImageAttachmentSubmission? {
         if (closed || !visible || busy) return null
         val ticket = session.attachments.beginSubmission() ?: return null

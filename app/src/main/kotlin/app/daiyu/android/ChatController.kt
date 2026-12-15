@@ -7197,21 +7197,60 @@ class ChatController internal constructor(private val application:Application,
         return true
     }
 
-    internal fun cancelQueuedSupplement(conversation: ConversationId, id: MessageId): Boolean {
-        val entry = supplementQueue.list(conversation).firstOrNull { it.message.id == id } ?: return false
-        if (entry.state == SupplementQueueStore.State.UNCONFIRMED) return false
+    // Main-thread reservation. A rejected receipt posted by cancelSupplement may update the
+    // durable row while media is copied, but cannot give another tap ownership of the row.
+    private var editingSupplement: QueuedDraft? = null
+
+    private fun withdrawSupplement(conversation: ConversationId, id: MessageId): SupplementQueueStore.Entry? {
+        if (closed || editingSupplement?.entry?.message?.id == id) return null
+        val entry = supplementQueue.list(conversation).firstOrNull { it.message.id == id } ?: return null
+        if (entry.state == SupplementQueueStore.State.UNCONFIRMED) return null
         val owned = synchronized(this) { mainRuns[conversation]?.takeIf { it.initial.id == entry.assistantId &&
             it.initial.runId == entry.message.runId && it.initial.conversationId == conversation }?.runner }
-        if (entry.state == SupplementQueueStore.State.QUEUED && owned?.cancelSupplement(id) != true) return false
+        if (entry.state == SupplementQueueStore.State.QUEUED && owned?.cancelSupplement(id) != true) return null
+        return entry
+    }
+
+    internal fun beginQueuedEdit(conversation: ConversationId, id: MessageId): QueuedDraft? {
+        if (editingSupplement != null || !ready || dataBusy) return null
+        val entry = withdrawSupplement(conversation, id) ?: return null
+        val draft = QueuedDraft(entry, this) { messageImageAssets.resolver }
+        editingSupplement = draft
+        synchronized(this) { supplementReaders++ }
+        return draft
+    }
+
+    internal fun finishQueuedEdit(draft: QueuedDraft, installed: Boolean) {
+        val id = draft.entry.message.id
+        check(editingSupplement === draft)
+        editingSupplement = null
+        var removed: SupplementQueueStore.Entry? = null
+        try {
+            if (installed) removed = supplementQueue.remove(id)
+        } finally {
+            val original = removed
+            finishSupplementCleanup {
+                if (!installed) draft.discardCopies()
+                else if (original != null) discardQueuedMedia(original)
+            }
+        }
+    }
+
+    internal fun cancelQueuedSupplement(conversation: ConversationId, id: MessageId): Boolean {
+        withdrawSupplement(conversation, id) ?: return false
         val removed = supplementQueue.remove(id) ?: return false
         synchronized(this) { supplementReaders++ }
+        finishSupplementCleanup { discardQueuedMedia(removed) }
+        return true
+    }
+
+    private fun finishSupplementCleanup(cleanup: () -> Unit) {
         supplementWorker.execute {
-            try { discardQueuedMedia(removed) }
-            catch (_: Exception) { problem = "消息已取消，附件副本清理未完成" }
+            try { cleanup() }
+            catch (_: Exception) { problem = "排队消息附件副本清理未完成" }
             finally { handler.post { synchronized(this) { supplementReaders--; if (closed) closeStorageWhenIdle() } } }
         }
         synchronized(this) { notifyChanged() }
-        return true
     }
 
     private fun discardQueuedMedia(entry: SupplementQueueStore.Entry) {

@@ -80,6 +80,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -271,9 +273,36 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     var attachments by remember(state.editorGeneration, actions.editingMessageKey, attachmentEnabled) { mutableStateOf(false) }
     var voiceModes by remember(state.editorGeneration, toolbarEnabled, state.voiceModes, callUi?.sessionKey) { mutableStateOf(false) }
     val voiceMenuEnabled = toolbarEnabled && state.voiceModes.isNotEmpty()
-    var queueOpened by rememberSaveable { mutableStateOf(false) }
-    if (queueOpened && pageActive) QueuedMessagesDialog(state.queuedMessages,
-        onCancel = actions.onCancelQueuedSupplement, onDismiss = { queueOpened = false })
+    var queueOpened by rememberSaveable(state.draftOwnerKey) { mutableStateOf(false) }
+    var focusQueuedDraft by remember(state.draftOwnerKey) { mutableStateOf(false) }
+    if (queueOpened && pageActive) {
+        val scope = rememberCoroutineScope()
+        var editingId by remember { mutableStateOf<String?>(null) }
+        QueuedMessagesDialog(state.queuedMessages, onCancel = actions.onCancelQueuedSupplement,
+            onDismiss = { queueOpened = false }, editingId = editingId, onEdit = { id ->
+                if (editingId == null) {
+                    editingId = id
+                    scope.launch {
+                        try {
+                            if (actions.onEditQueuedSupplement(id)) {
+                                queueOpened = false
+                                focusQueuedDraft = true
+                            }
+                        } finally { editingId = null }
+                    }
+                }
+            })
+    }
+    androidx.compose.runtime.LaunchedEffect(focusQueuedDraft, editorFocus) {
+        if (focusQueuedDraft) {
+            androidx.compose.runtime.withFrameNanos { }
+            focusQueuedDraft = false
+            if (pageActive && inputOwned && state.enabled && !editing && exitEditor == null) {
+                editorFocus.requestFocus()
+                keyboard?.show()
+            }
+        }
+    }
     val hasText = state.text.isNotBlank() || state.editingMessageCanSubmit || state.imageSendAvailable || state.videoSendAvailable
     val preparingSend = state.preparingSendKey != null
     val mediaSubmitting = state.mediaSubmissionKey != null

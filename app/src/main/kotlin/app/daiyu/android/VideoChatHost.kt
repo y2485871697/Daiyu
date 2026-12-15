@@ -344,6 +344,22 @@ internal class VideoChatHost internal constructor(
         return imports.isNotEmpty()
     }
 
+    fun replaceQueuedVideos(expected: List<VideoAttachment>, next: List<VideoAttachment>): Boolean {
+        checkThread()
+        if (!current(state) || picker != null || selected.items.size != expected.size || videos(selected) != expected ||
+            next.any { it.owner != selected.owner } || selected.revision >= Long.MAX_VALUE - 1) return false
+        val replacement = row(selected).copy(revision = selected.revision + 1, videos = next)
+        if (!persist(sessions.values.map { if (it === selected) replacement else row(it) })) {
+            publish()
+            return false
+        }
+        selected.items.clear()
+        next.forEach { selected.items.add(Item.Ready(it.id, it)) }
+        advance(selected)
+        publish()
+        return true
+    }
+
     fun requestSelection(expected: Snapshot = state): Selection? {
         checkThread()
         if (selected.pendingDeletes.isNotEmpty()) {

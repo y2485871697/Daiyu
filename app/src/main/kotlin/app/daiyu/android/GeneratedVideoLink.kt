@@ -2,6 +2,10 @@ package app.daiyu.android
 
 import java.net.URI
 
+internal data class GeneratedVideoSource(val uri: URI) {
+    override fun toString() = "GeneratedVideoSource(<redacted>)"
+}
+
 /** Only a complete, standalone player returned as text. No HTML rendering or automatic navigation. */
 internal object GeneratedVideoLink {
     private const val SOURCE = """src\s*=\s*(["'])(https://[^\s<>"']+)\1"""

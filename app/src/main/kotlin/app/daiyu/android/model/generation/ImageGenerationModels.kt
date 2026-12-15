@@ -50,6 +50,21 @@ internal object ImageGenerationModels {
     )
 
 
+    // Picking a candidate in the catalogue may use loose substrings. Changing a live
+    // request needs stronger evidence: use the final model, not a vendor name or an alias.
+    private val imageToken = Regex("(?:^|[-_.:])image(?:$|[-_.:])")
+    private val textToken = Regex("(?:^|[-_.:])(?:chat|assistant|instruct|understanding|analysis|caption|reader|qa|text|vl|vision)(?:$|[-_.:])")
+    private val family = Regex("(?:^|[-_.:])(?:" + ID_MARKERS.joinToString("|") { Regex.escape(it.trimEnd('-')) } +
+        ")(?:$|[-_.:0-9])")
+
+    internal fun dedicated(modelId: String, configured: Boolean = false): Boolean {
+        val id = modelId.substringAfterLast('/').lowercase()
+        if (id.isBlank() || isVisionChatId(id) || textToken.containsMatchIn(id) ||
+            VIDEO_MARKERS.any { it in id } || VideoGenerationModels.matches(id) ||
+            NON_IMAGE_SPECIALTY_MARKERS.any { it in id }) return false
+        return configured || family.containsMatchIn(id) || imageToken.containsMatchIn(id)
+    }
+
     fun matches(modelId: String, outputModalities: List<String> = emptyList()): Boolean {
         val id = modelId.lowercase()
         if (id.isBlank()) return false

@@ -370,11 +370,15 @@ class ResponsesModel internal constructor(
             val videoWireInput = if (videoPlan == null) input else
                 org.json.JSONArray(request.getJSONArray("input").toString())
             if (java.net.URI(settings.endpoint).host.equals("ark.cn-beijing.volces.com", true)) request.remove("include")
-            // This image relay rejects encrypted reasoning. Match the merged model, never retry a paid POST.
-            if (videoPlan == null && settings.oauth == null &&
-                request.optString("model").substringAfterLast('/').equals("gpt-image-2.6-flare", ignoreCase = true)) {
+            // Never replay a paid POST to discover capabilities. Video-input grants and
+            // Codex have their own exact protocol contracts, not the image-output policy.
+            if (videoPlan == null && settings.oauth == null && !summaryRequest &&
+                app.daiyu.android.model.generation.ImageGenerationModels.dedicated(
+                    request.optString("model"), request.optJSONObject("daiyu_image_config") != null)) {
                 request.remove("include")
             }
+            request.remove("daiyu_image_config")
+            request.remove("daiyu_media_reasoning")
             if (backgroundResume != null) {
                 backgroundResume.requireMatches(settings)
                 request.put("background", true).put("stream", true).put("store", false)

@@ -82,7 +82,8 @@ internal object ImageRequestParameters {
                 ?: ImageGenerationOptions.invalid("字段映射必须是字符串。") else key
             val parts = value.split('.')
             if (parts.size > 6 || "concurrency" in parts || parts.any { !Regex("[A-Za-z_][A-Za-z0-9_]{0,63}").matches(it) } ||
-                parts.first() in setOf("model", "prompt", "input", "messages", "image", "images", "mask", "stream", "tools", "tool_choice", CONFIG_KEY))
+                parts.first() in setOf("model", "prompt", "input", "messages", "image", "images", "mask", "stream", "tools", "tool_choice", "include", "store",
+                    "stream_options", "previous_response_id", MediaReasoningSettings.CONFIG_KEY, CONFIG_KEY))
                 ImageGenerationOptions.invalid("生图字段映射路径无效或覆盖保留字段。")
             parts
         }

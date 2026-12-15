@@ -120,6 +120,8 @@ class NativeCompletionModel internal constructor(
             }
             var request = settings.requestOptions.apply(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
                 settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools))
+            request.remove("daiyu_image_config")
+            request.remove("daiyu_media_reasoning")
             val screenInput = ScreenToolImageInput.prepare(request, rows, settings, imageInputSupported,
                 (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
             request = TerminalToolResultProjection.request(screenInput.request, settings.protocol)

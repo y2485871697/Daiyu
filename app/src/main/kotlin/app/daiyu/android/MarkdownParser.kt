@@ -2,7 +2,7 @@ package app.daiyu.android
 
 /** Local, inert Markdown syntax tree. No HTML, image loading, URI handling or Android APIs. */
 internal sealed interface MarkdownBlock {
-    data class Paragraph(val content: List<MarkdownInline>) : MarkdownBlock
+    data class Paragraph(val content: List<MarkdownInline>, val video: GeneratedVideoSource? = null) : MarkdownBlock
     data class Heading(val level: Int, val content: List<MarkdownInline>) : MarkdownBlock
     data class Code(val text: String, val language: String = "", val closed: Boolean = true, val exportText: String? = null, val windowEnd: Boolean = true) : MarkdownBlock
     data class Quote(val blocks: List<MarkdownBlock>) : MarkdownBlock
@@ -348,14 +348,13 @@ internal object MarkdownParser {
             val source = cancel.join(paragraph)
             val video = if (depth == 0 && level == null) GeneratedVideoLink.parse(source) else null
             if (video != null) {
-                // One atomic link at the closing tag, even when a history window splits the source.
-                val label = "▶ 打开视频 · ${video.rawAuthority}"
+                // One atomic video card at the closing tag, even when a history window splits the source.
+                val label = "生成的视频"
                 val origins = cancel.trace?.let { trace ->
                     val end = trace.at(source, source.lastIndexOf('>'))
                     IntArray(label.length) { end }
                 }
-                val link = MarkdownInline.Link(listOf(mappedText(label, cancel, origins)), video.toString())
-                result += MarkdownBlock.Paragraph(listOf(link))
+                result += MarkdownBlock.Paragraph(listOf(mappedText(label, cancel, origins)), GeneratedVideoSource(video))
                 continue
             }
             val content = inline(source, cancel, level == null && (pendingAt(i) || (pendingTail && !tailLineTerminated && i == lines.lastIndex && setext.matches(lines[i]))))

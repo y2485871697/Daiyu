@@ -285,7 +285,13 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         else if (blocks == null) ClearanceText(AnnotatedString(text), 0, modifier, messageBodyStyle())
         else if (blocks.singleOrNull() is MarkdownBlock.Paragraph) {
             // Preserve the existing tagged/selectable text node for ordinary message segments.
-            MarkdownInlineText((blocks.single() as MarkdownBlock.Paragraph).content, openLink, modifier, visibility = visible)
+            val paragraph = blocks.single() as MarkdownBlock.Paragraph
+            val video = paragraph.video
+            if (video == null) MarkdownInlineText(paragraph.content, openLink, modifier, visibility = visible)
+            else Column(modifier) {
+                MarkdownInlineText(paragraph.content, openLink, Modifier, visibility = visible)
+                if (generationComplete && visible.value >= markdownInlineLength(paragraph.content)) GeneratedVideoCard(video)
+            }
         } else if (ink != null && !restored) {
             // A Column passes the same maxWidth to every direct, unweighted paragraph and
             // heading. Resolve it once, including when an already streaming body remounts.

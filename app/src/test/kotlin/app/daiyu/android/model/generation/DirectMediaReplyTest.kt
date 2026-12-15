@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.GeneratedVideoLink
+import app.daiyu.android.GeneratedVideoSource
+import app.daiyu.android.GeneratedReplyVideo
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
 import app.daiyu.android.MarkdownParser
@@ -21,8 +23,16 @@ class DirectMediaReplyTest {
 
     @Test fun directImageUsesFinalWireModelWithoutChangingChatOrReposting() {
         val image = "gpt-image-2.6-flare"
-        for ((base, actual) in listOf(image to image, "alias" to "relay/$image", image to "gpt-5", "gpt-5" to "gpt-5")) {
-            val options = if (base == actual) ProviderRequestOptions() else ProviderRequestOptions(JSONObject().put("model", actual).toString())
+        val images = listOf(image, "relay/$image", "gpt-image-1", "dall-e-3", "flux.1-dev", "sdxl", "qwen-image-edit",
+            "doubao-seedream-4-5", "imagen-3.0", "grok-imagine-image-2.0", "gemini-2.5-flash-image", "custom-render")
+        val chat = listOf("gpt-5", "gpt-4o", "qwen-vl", "vision-image-chat", "image-understanding", "imagination",
+            "image-host/chat-v1", "grok-imagine-video-1.5", "image-embedding", "fluxion", "unknown-model")
+        for (actual in images + chat) {
+            val base = when (actual) { "relay/$image" -> "alias"; "gpt-5" -> image; else -> actual }
+            val extra = JSONObject().put("metadata", JSONObject().put("fixture", "kept"))
+            if (base != actual) extra.put("model", actual)
+            if (actual == "custom-render") extra.put("daiyu_image_config", JSONObject()).put("daiyu_media_reasoning", JSONObject())
+            val options = ProviderRequestOptions(extra.toString())
             val settings = ModelSettings("https://example.invalid/v1/responses", base, "fixture", false, requestOptions = options)
             val sent = ByteArrayOutputStream()
             var connections = 0
@@ -43,14 +53,29 @@ class DirectMediaReplyTest {
             assertEquals(1, connections)
             assertEquals(actual, body.getString("model"))
             assertTrue(body.getBoolean("stream")); assertFalse(body.getBoolean("store"))
-            if (actual == "gpt-5") assertEquals("reasoning.encrypted_content", body.getJSONArray("include").getString(0))
+            assertEquals("kept", body.getJSONObject("metadata").getString("fixture"))
+            assertFalse(body.has("daiyu_image_config") || body.has("daiyu_media_reasoning"))
+            if (actual in chat) assertEquals("reasoning.encrypted_content", body.getJSONArray("include").getString(0))
             else assertFalse(body.has("include"))
         }
     }
 
-    @Test fun signedVideoIsOneExplicitLinkInLiveAndRestoredAnswers() {
-        val link = MarkdownInline.Link(listOf(MarkdownInline.Text("▶ 打开视频 · media.example")), url)
-        val expected = listOf(MarkdownBlock.Paragraph(listOf(link)))
+    @Test fun independentImagesDoNotInheritChatEnvelopeAndKeepSize() {
+        val fields = listOf("include", "store", "tools", "tool_choice", "stream", "messages", "stream_options", "previous_response_id")
+        val extras = JSONObject().also { json -> fields.forEach { json.put(it, "chat-only") } }
+        val request = GenerationRequest(GenerationIdentity("port", "image"), GenerationProtocol.OPENAI_IMAGES_JSON,
+            "https://api.example/v1/images/generations", "fixture-key", "custom-alias", "一只小猫，2K，9:16", requestBodyJson = extras.toString())
+        val plan = GenerationRequestPlan.prepare(request, TestGenerationAssets())
+        val json = JSONObject(plan.body.toString(Charsets.UTF_8))
+        assertTrue(fields.none(json::has))
+        assertEquals("1152x2048", json.getString("size"))
+        assertEquals("custom-alias", json.getString("model"))
+        assertEquals(1, json.getInt("n"))
+    }
+
+    @Test fun signedVideoIsOneNativeCardInLiveAndRestoredAnswers() {
+        val expected = listOf(MarkdownBlock.Paragraph(listOf(MarkdownInline.Text("生成的视频")), GeneratedVideoSource(java.net.URI(url))))
+        assertFalse(expected.toString().contains("access="))
         for (input in listOf(tag, "<video src='$url' controls></video>",
             "<video controls>\n<source src='${url.replace("&", "&amp;")}' type='video/mp4' />\n</video>")) {
             assertEquals(expected, MarkdownParser.parse(input))
@@ -61,16 +86,28 @@ class DirectMediaReplyTest {
         }
     }
 
-    @Test fun onlyCompleteStandaloneHttpsPlayersBecomeLinks() {
+    @Test fun onlyCompleteStandaloneHttpsPlayersBecomeCards() {
         for (invalid in listOf(tag.dropLast(1), tag + tag, "example: $tag", "`$tag`", "```html\n$tag\n```",
             tag.replace("controls", "onclick='run()'"), tag.replace(url, "javascript:alert(1)"),
             tag.replace(url, "https://user@media.example/video"), tag.replace("https:", "http:"),
             tag.replace(url, "https://media.example/" + "a".repeat(8200)))) {
             assertNull(GeneratedVideoLink.parse(invalid))
             assertFalse(MarkdownParser.parse(invalid).filterIsInstance<MarkdownBlock.Paragraph>().any { block ->
-                block.content.any { it is MarkdownInline.Link }
+                block.video != null || block.content.any { it is MarkdownInline.Link }
             })
         }
+    }
+
+    @Test fun playbackStagingRejectsOversizeEmptyAndCancelledStreams() {
+        fun copy(n: Int, cancel: Boolean = false): Int {
+            val sink = ByteArrayOutputStream()
+            GeneratedReplyVideo.copyBounded(ByteArray(n).inputStream(), sink, 1024) { cancel }
+            return sink.size()
+        }
+        assertEquals(1024, copy(1024))
+        assertTrue(runCatching { copy(1025) }.isFailure)
+        assertTrue(runCatching { copy(0) }.isFailure)
+        assertTrue(runCatching { copy(500, true) }.isFailure)
     }
 
     @Test fun generationToolAcceptsPlainAndJsonPlayersButNeverPromptEchoes() {

@@ -97,6 +97,8 @@ class GenerationRequestPlan private constructor(
             extras.keys().asSequence().toList().forEach(extras::remove)
             resolvedReasoning.keys().forEach { extras.put(it, resolvedReasoning.get(it)) }
             listOf("tools", "tool_choice", "stream", "messages").forEach(extras::remove)
+            // Chat envelope fields have no place in an Images generation/edit payload.
+            if (!request.protocol.isVideo) listOf("include", "store", "stream_options", "previous_response_id").forEach(extras::remove)
             extras.put("model", request.model).put("prompt", request.prompt)
             var target = request.endpoint
             var effectiveProtocol = request.protocol

@@ -473,6 +473,37 @@ class VideoChatHostTest {
         assertTrue(restored.pendingRecovery().isEmpty()) // no resend was invented
     }
 
+    @Test fun reattachRetriesBothExactDraftsEvenWhenTheirConversationIdsCoincide() = runTest {
+        val journal = Journal(); val media = Media(); val d = StandardTestDispatcher(testScheduler)
+        val host = VideoChatHost(journal, media, d, d)
+        host.attach()
+        val provisional = host.state.owner
+        media.deleteFails = true
+        val queued = mutableListOf<VideoAttachment>()
+        val protected = mutableListOf<VideoAttachment>()
+        for (slot in listOf(null, provisional.conversationId)) {
+            host.enter(slot)
+            assertTrue(host.pick(2)); testScheduler.advanceUntilIdle()
+            val items = host.state.items.filterIsInstance<VideoChatHost.Item.Ready>()
+            queued.add(items.first().video)
+            protected.add(items.last().video)
+            assertTrue(host.remove(items.first().key)); testScheduler.advanceUntilIdle()
+        }
+        assertNotEquals(queued.first().owner, queued.last().owner)
+        assertEquals(queued.toSet(), journal.rows.flatMap { it.pendingDeletes }.toSet())
+        repeat(32) { host.enter("empty-$it") }
+        host.detach(); media.deleteFails = false
+        host.attach(); testScheduler.advanceUntilIdle()
+        assertEquals(queued.size, media.deleted.size)
+        assertEquals(queued.toSet(), media.deleted.toSet())
+        assertEquals(protected.toSet(), media.originals.toSet())
+        assertTrue(journal.rows.all { it.pendingDeletes.isEmpty() })
+        val writes = journal.writes
+        host.detach(); host.attach(); testScheduler.advanceUntilIdle()
+        assertEquals(writes, journal.writes)
+        assertEquals(queued.size, media.deleted.size)
+    }
+
     @Test fun deletionFailureRetainsExactQueueAndRestartRetriesWithoutTouchingReadyOrUnknown() = runTest {
         val journal = Journal(); val media = Media(); val d = StandardTestDispatcher(testScheduler)
         val host = VideoChatHost(journal, media, d, d)

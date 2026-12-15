@@ -7,6 +7,16 @@ SRC = ROOT / "app/src/main/kotlin/app/daiyu/android"
 
 
 class MediaSendContract(unittest.TestCase):
+    def test_return_cleanup_checks_pending_owners_without_nested_session_scans(self):
+        host = (SRC / 'VideoChatHost.kt').read_text()
+        retry = host.split('fun retryCleanup()', 1)[1].split('private fun reconcile(', 1)[0]
+        self.assertIn('recoveringOwners.toList().forEach(::reconcile)', retry)
+        self.assertIn('if (it.pendingDeletes.isEmpty()) null else it.owner', retry)
+        lookup = retry.split('private fun session(owner:', 1)[1]
+        self.assertNotIn('sessions.values', lookup)
+        for slot in ('owner.conversationId', 'null'):
+            self.assertIn('sessions[' + slot + ']?.takeIf { it.owner == owner }', lookup)
+
     def test_empty_video_visit_does_not_rebuild_the_page_but_pending_media_keeps_live_snapshot(self):
         host = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('val draftVideos by retainedComposerVideoState { videoHost.state }', host)

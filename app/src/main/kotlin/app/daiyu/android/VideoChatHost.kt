@@ -597,11 +597,17 @@ internal class VideoChatHost internal constructor(
         checkThread()
         if (storageFailed) return
         recoveringOwners.toList().forEach(::reconcile)
-        sessions.values.toList().forEach { cleanup(it.owner) }
+        // Snapshot only queued owners before launching work that may re-enter the host.
+        sessions.values.mapNotNull { if (it.pendingDeletes.isEmpty()) null else it.owner }.forEach(::cleanup)
         publish()
     }
 
-    private fun session(owner: VideoAttachmentOwner) = sessions.values.firstOrNull { it.owner == owner }
+    // A persisted slot is its owner's conversation id or the provisional null slot.
+    // Acceptance can move that draft between the two while IO is running. Never
+    // match on the conversation alone: a different draft can occupy either slot.
+    private fun session(owner: VideoAttachmentOwner): Session? =
+        sessions[owner.conversationId]?.takeIf { it.owner == owner }
+            ?: sessions[null]?.takeIf { it.owner == owner }
 
     private fun reconcile(owner: VideoAttachmentOwner) {
         if (storageFailed || !reconcilingOwners.add(owner)) return

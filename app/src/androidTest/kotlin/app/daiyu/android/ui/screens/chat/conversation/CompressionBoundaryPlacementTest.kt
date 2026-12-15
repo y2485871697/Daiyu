@@ -80,6 +80,36 @@ class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
         }
     }
 
+    fun testProgressScrollsAwayInsideLongRunningReplyAndReturnsAtBottom() {
+        val anchor = TimelineAnchor("c", "r", "live", 0)
+        val tail = ChatTurnUi.Assistant("live", listKey = anchor.listKey,
+            status = app.daiyu.android.domain.RunStatus.RUNNING)
+        for (placement in listOf(null, TimelineAnchor("c", "r", "outside", 0), anchor)) {
+            val notice = CompressionActivity("compression", "c", 4, null, anchor = placement)
+            var request by mutableStateOf(ChatScrollRequest(1))
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 320.dp)) {
+                    ChatMessageList(listOf(tail), ChatScreenActions(), scrollRequest = request,
+                        compressionActivities = listOf(notice), turnExtras = {
+                            Box(Modifier.fillMaxWidth().height(1600.dp))
+                            Box(Modifier.fillMaxWidth().height(24.dp).testTag("live-end"))
+                        })
+                }
+            } } }
+            val progress = ui.onNodeWithTag("chat-context-compressing", useUnmergedTree = true)
+            val end = ui.onNodeWithTag("live-end", useUnmergedTree = true)
+            val viewport = "chat-stream-viewport:${tail.listKey}"
+            end.assertIsDisplayed()
+            progress.assertIsDisplayed().assert(hasAnyAncestor(hasTestTag(viewport)))
+            ui.onNodeWithTag(viewport, useUnmergedTree = true).performTouchInput { swipeDown(durationMillis = 550L) }
+            end.assertIsNotDisplayed()
+            progress.assertIsNotDisplayed()
+            mainThread { request = ChatScrollRequest(2) }
+            end.assertIsDisplayed()
+            progress.assertIsDisplayed()
+        }
+    }
+
     fun testRunningAndAcceptedNoticeRemainBetweenTheSameRequestsWhileLaterMessagesAppend() {
         val anchor = TimelineAnchor("c", "r", "before", 0)
         val after = TimelineAnchor("c", "r", "after", 0)

@@ -136,12 +136,14 @@ internal fun compressionNoticesForTurns(turns: List<ChatTurnUi>,
     activities: List<app.daiyu.android.timeline.CompressionActivity>, timeline: List<ChatTimelineEntry>,
 ): Map<String?, List<app.daiyu.android.timeline.CompressionActivity>> {
     val byAnchor = app.daiyu.android.timeline.compressionActivitiesByAnchor(activities, timeline)
+    // A long running reply consumes drags inside its own viewport. A separate lazy
+    // footer would stand still until that viewport hands the gesture to the list.
+    // Only use this fallback for live notices, never for persisted receipts.
+    val liveTailKey = presentationReply(turns)?.takeIf { it.status == RunStatus.RUNNING }?.listKey
     return buildMap<String?, MutableList<app.daiyu.android.timeline.CompressionActivity>> {
         for ((sourceKey, notices) in byAnchor) {
-            // The live boundary can be outside the materialized window (or not loaded yet).
-            // Keep the transient notice at the tail until there is an exact display row;
-            // this does not move or synthesize the durable receipt's boundary.
             val rowKey = sourceKey?.let { key -> turns.lastOrNull { it.matchesKey(key) }?.listKey }
+                ?: liveTailKey
             getOrPut(rowKey) { ArrayList() }.addAll(notices)
         }
     }

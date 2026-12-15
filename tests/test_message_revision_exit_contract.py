@@ -74,7 +74,7 @@ class MessageRevisionExitContract(unittest.TestCase):
 
     def test_sparse_sse_flushes_only_confirmed_events_before_blocking(self):
         stream = (APP / 'model/ResponsesStream.kt').read_text()
-        self.assertIn('SseReader.read(reader, beforeBlockingRead = ::flushPending)', stream)
+        self.assertIn('SseReader.read(reader, beforeBlockingRead = ::flushPending,', stream)
         reader = (APP / 'model/SseReader.kt').read_text()
         self.assertLess(reader.index('!reader.ready()'), reader.index('val next = reader.read()'))
         self.assertIn('An unterminated frame is not a confirmed event', reader)

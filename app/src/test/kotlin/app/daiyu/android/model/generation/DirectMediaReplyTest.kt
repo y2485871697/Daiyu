@@ -6,6 +6,15 @@ import app.daiyu.android.GeneratedReplyVideo
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
 import app.daiyu.android.MarkdownParser
+import app.daiyu.android.domain.*
+import app.daiyu.android.media.ImageDimensions
+import app.daiyu.android.media.ImageInspector
+import app.daiyu.android.media.ReplyImageCache
+import app.daiyu.android.model.ResponsesImageOutput
+import app.daiyu.android.model.ResponsesStream
+import app.daiyu.android.model.sessiongateway.SessionGatewayContext
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.ResponsesModel
 import app.daiyu.android.storage.ModelSettings
@@ -48,7 +57,10 @@ class DirectMediaReplyTest {
                 override fun getResponseCode() = 200
                 override fun getContentType() = "text/event-stream"
             }
-            ResponsesModel(settings) { connections++; connection }.open(emptyList()).next(emptyList()) {}
+            val definitions = listOf("device_time", "generate_images", "web_search").map { ToolDefinition(it, "fixture", "{}") }
+            val session = ResponsesModel(settings) { connections++; connection }.open(emptyList(), definitions)
+            session.updateToolDefinitions(definitions.reversed())
+            session.next(emptyList()) {}
             val body = JSONObject(sent.toString("UTF-8"))
             assertEquals(1, connections)
             assertEquals(actual, body.getString("model"))
@@ -57,7 +69,93 @@ class DirectMediaReplyTest {
             assertFalse(body.has("daiyu_image_config") || body.has("daiyu_media_reasoning"))
             if (actual in chat) assertEquals("reasoning.encrypted_content", body.getJSONArray("include").getString(0))
             else assertFalse(body.has("include"))
+            val tools = body.getJSONArray("tools")
+            if (actual in listOf(image, "relay/$image", "gpt-image-1")) {
+                assertEquals(1, tools.length())
+                assertEquals("image_generation", tools.getJSONObject(0).getString("type"))
+                assertEquals(1, tools.getJSONObject(0).length())
+                assertFalse(body.has("tool_choice") || body.has("parallel_tool_calls"))
+            } else {
+                assertEquals(3, tools.length())
+                assertEquals("function", tools.getJSONObject(0).getString("type"))
+            }
         }
+    }
+
+    private fun complete(items: String) = """data: {"type":"response.completed","response":{"status":"completed","output":[$items]}}""" + "\n\n"
+    private fun image(encoded: String) = """{"type":"image_generation_call","id":"ig_1","status":"completed","result":"$encoded"}"""
+    private fun done(item: String) = """data: {"type":"response.output_item.done","item":$item}""" + "\n\n"
+
+    @Test fun hostedImagePublishedOnceAndBoundToItsAssistantWithoutProtocolPayload() {
+        val root = java.nio.file.Files.createTempDirectory("reply-images").toFile()
+        try {
+            val store = ReplyImageCache(root, ImageInspector { ImageDimensions("image/png", 1, 1) })
+            val owner = MessageImageOwner("chat", "assistant")
+            val original = ByteArray(820000) { (it % 127).toByte() }
+            val encoded = java.util.Base64.getEncoder().encodeToString(original)
+            val item = image(encoded)
+            val stream = done(item) + complete(item)
+            assertTrue(runCatching { ResponsesStream.read(stream.reader().buffered(), { false }) {} }.isFailure)
+            var published = 0
+            val context = SessionGatewayContext(ConversationId(owner.conversationId), publishReplyImage = { bytes ->
+                published++; store.store(owner, bytes) { true }
+            })
+            val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false)
+            val conn = object : HttpsURLConnection(URL(settings.endpoint)) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getCipherSuite() = "fixture"
+                override fun getLocalCertificates(): Array<Certificate>? = null
+                override fun getServerCertificates(): Array<Certificate> = emptyArray()
+                override fun getOutputStream() = ByteArrayOutputStream()
+                override fun getInputStream() = stream.byteInputStream()
+                override fun getResponseCode() = 200
+                override fun getContentType() = "text/event-stream"
+            }
+            val events = mutableListOf<ModelEvent>()
+            ResponsesModel(settings, { conn }, null, sessionContext = context).open(emptyList()).next(emptyList()) { events.add(it) }
+            assertEquals(1, published)
+            assertTrue(events.none { it is ModelEvent.ToolReady })
+            assertTrue(events.filterIsInstance<ModelEvent.ProtocolOutput>().single().items.isEmpty())
+            val result = events.filterIsInstance<ModelEvent.TextFinal>().single()
+            assertEquals("生成的图片", result.text)
+            assertArrayEquals(original, store.read(owner, result.itemId))
+            assertTrue(runCatching { store.read(owner.copy(messageId = "wrong"), result.itemId) }.isFailure)
+            assertTrue(runCatching { store.read(owner.copy(conversationId = "wrong"), result.itemId) }.isFailure)
+            val row = Message(MessageId(owner.messageId), ConversationId(owner.conversationId), RunId("run"), "assistant",
+                listOf(MessageBlock.Text(result.itemId, result.text)), RunStatus.COMPLETED)
+            val turn = ChatTurnMapper.map(listOf(row)).filterIsInstance<ChatTurnUi.Assistant>().single()
+            assertEquals(owner, turn.finalContent.single().replyImageOwner)
+            store.deleteConversation(owner.conversationId)
+            assertTrue(runCatching { store.read(owner, result.itemId) }.isFailure)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun noEarlyImageOrLocalToolAndNoInvalidPayloadInHistory() {
+        var published = 0
+        fun read(stream: String) = ResponsesStream.readBuffered(stream.reader().buffered(), { false }, {},
+            imageOutput = ResponsesImageOutput { published++; "local" })
+        val item = image("AQID")
+        val tool = """{"type":"function_call","call_id":"x","name":"device_time","arguments":"{}"}"""
+        for (bad in listOf(done(item), complete(image("!")), complete(item.replace("completed", "failed")),
+            complete("$item,$tool"), done(tool) + complete(item), complete("$item,$item"))) {
+            assertTrue(runCatching { read(bad) }.isFailure)
+        }
+        assertEquals(0, published)
+        assertTrue(read(done(item) + complete("")).isEmpty())
+        assertTrue(read(complete(item)).isEmpty())
+        assertEquals(2, published)
+    }
+
+    @Test fun uncertainImagePostCannotBeReplayed() {
+        var connections = 0
+        val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false)
+        val session = ResponsesModel(settings) { connections++; throw java.io.IOException("fixture") }
+            .open(emptyList()) as RequestRetryModelSession
+        assertTrue(runCatching { session.next(emptyList()) {} }.isFailure)
+        assertFalse(session.canResume)
+        assertEquals(1, connections)
     }
 
     @Test fun independentImagesDoNotInheritChatEnvelopeAndKeepSize() {

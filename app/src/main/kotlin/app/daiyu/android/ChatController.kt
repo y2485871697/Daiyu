@@ -4766,7 +4766,11 @@ class ChatController internal constructor(private val application:Application,
             if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
             ContextService.read(database.readableDatabase, conversationId)
         }
-        val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences)
+        val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
+            publishReplyImage = { bytes ->
+                val owner = app.daiyu.android.domain.MessageImageOwner(conversationId.value, assistant.id.value)
+                app.daiyu.android.media.ReplyImageCache(application.cacheDir).store(owner, bytes) { isRunUnfenced(assistant) }
+            })
         fun fileVideoModel(plan: ControllerVideoModelPlan): ModelPort {
             val assembled = sessionModel?.invoke(requestProvider, assistantContext, mainSessionContext)
                 ?: assistantModel?.invoke(requestProvider, assistantContext)
@@ -6938,6 +6942,8 @@ class ChatController internal constructor(private val application:Application,
                 database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? LIMIT 1", arrayOf(id)).use {
                     check(!it.moveToFirst()) { "消息删除未确认，保留截图" }
                 }
+                try { app.daiyu.android.media.ReplyImageCache(application.cacheDir).deleteConversation(id) }
+                catch (_: Exception) { screenshotsCleaned = false }
                 try { screenToolImages.deleteConversation(id); screenshots.deleteConversation(id) } catch (_: Exception) { screenshotsCleaned = false }
             }
             if (selected == null && screenshotsCleaned) {

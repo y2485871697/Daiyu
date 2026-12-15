@@ -96,6 +96,7 @@ class ResponsesModel internal constructor(
         private var excludedReasoning = emptySet<String>()
         private var requestRedactions: List<String> = emptyList()
         private var localSink: ((ModelEvent) -> Unit)? = null
+        private var hostedImage = false
         private var consumerFailure = false
         override fun nextAcknowledged(outputs: List<ToolOutput>, localSink: (ModelEvent) -> Unit,
             sink: (ModelEventBatch) -> ModelDeliveryAck) {
@@ -320,7 +321,7 @@ class ResponsesModel internal constructor(
                 while (limitRows != null) advance(emptyList()) { event -> sink(checkNotNull(outputLimit).map(event)) }
                 retry.completed()
             } catch (failure: Exception) {
-                if (consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
+                if (hostedImage || consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
                     authenticationRetry = failure is ModelRequestException && failure.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null,
                     encryptedReasoningRepair = !hadReasoningRepair && excludedReasoning.isNotEmpty() &&
                         (failure as? ModelRequestException)?.diagnostic?.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED)
@@ -372,11 +373,17 @@ class ResponsesModel internal constructor(
             if (java.net.URI(settings.endpoint).host.equals("ark.cn-beijing.volces.com", true)) request.remove("include")
             // Never replay a paid POST to discover capabilities. Video-input grants and
             // Codex have their own exact protocol contracts, not the image-output policy.
-            if (videoPlan == null && settings.oauth == null && !summaryRequest &&
+            val wireModel = request.optString("model")
+            val directImage = videoPlan == null && settings.oauth == null && !summaryRequest &&
                 app.daiyu.android.model.generation.ImageGenerationModels.dedicated(
-                    request.optString("model"), request.optJSONObject("daiyu_image_config") != null)) {
-                request.remove("include")
-            }
+                    wireModel, request.optJSONObject("daiyu_image_config") != null)
+            if (directImage) request.remove("include")
+            hostedImage = directImage && !settings.requestOptions.voiceTextOnly && !settings.requestOptions.codex &&
+                ResponsesImageOutput.applies(wireModel)
+            val imageOutput = if (hostedImage) {
+                ResponsesImageOutput.configure(request)
+                ResponsesImageOutput(sessionContext?.publishReplyImage)
+            } else null
             request.remove("daiyu_image_config")
             request.remove("daiyu_media_reasoning")
             if (backgroundResume != null) {
@@ -529,11 +536,14 @@ class ResponsesModel internal constructor(
                 trace.phase = ModelTransportPhase.READING_STREAM
                 trace.reader(conn.inputStream).useProviderResponse { reader ->
                     resumeAllowed = backgroundResume != null
+                    if (imageOutput != null && backgroundResume != null)
+                        decoder = ResponsesStream.State(bufferDeltas = true, imageOutput = imageOutput)
                     val items = if (backgroundResume != null) decoder.read(reader, cancelled::get,
                         prefix = ownItems.toList(), acknowledgedSink = requireNotNull(deliverAcknowledged))
-                    else try { ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest) }
+                    else try { ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput) }
                     catch (limit: ResponsesStream.OutputLimitReached) {
                         eventBuffer.flush()
+                        if (hostedImage) throw limit
                         continueAfterOutputLimit(limit)
                         null
                     }

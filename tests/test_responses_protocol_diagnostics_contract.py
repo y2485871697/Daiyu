@@ -30,8 +30,11 @@ class ResponsesProtocolDiagnosticsContract(unittest.TestCase):
         self.assertEqual(2, source.count('trace.streamStage = ModelStreamStage.HTTP_HEADERS'))
         self.assertEqual(2, source.count('trace.streamIssue = ModelStreamIssue.CONTENT_TYPE'))
         sse = (APP / 'model/SseReader.kt').read_text()
-        self.assertIn('line.length == 1_048_576', sse)
-        self.assertIn('data.length+value.length>1_048_576', sse)
+        self.assertIn('frameLimit: Int = 1_048_576', sse)
+        self.assertIn('line.length == frameLimit', sse)
+        stream = (APP / 'model/ResponsesStream.kt').read_text()
+        self.assertIn('frameLimit = if (imageOutput != null) ResponsesImageOutput.FRAME_LIMIT else 1_048_576', stream)
+        self.assertIn('data.length+value.length>frameLimit', sse)
         self.assertEqual(2, sse.count('ModelStreamStage.SSE_FRAME'))
         self.assertIn('ModelFailure.INCOMPLETE, transportInterrupted = true', sse)
 

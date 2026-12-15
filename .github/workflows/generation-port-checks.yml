@@ -69,7 +69,8 @@ jobs:
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=generation-port-checks/task-graph.json \
             :app:compileDebugKotlin :app:testDebugUnitTest \
-            --tests 'app.daiyu.android.model.generation.*' \
+            --tests '*SseReaderTest' --tests '*ResponsesDeltaBatchTest' --tests '*ResponsesBackgroundResumeTest' \
+            --tests '*ChatTurnMapperTest' --tests 'app.daiyu.android.model.generation.*' \
             --tests '*RunGenerationToolsTest' --tests '*RunOrdinaryGenerationToolsTest' \
             --tests '*ControllerGenerationPreparationTest' --tests '*GenerationInputHostTest' \
             --tests '*SavedCatalogSubAgentModelSourceTest' --tests '*SavedSubAgentRuntimeBindingsTest' \

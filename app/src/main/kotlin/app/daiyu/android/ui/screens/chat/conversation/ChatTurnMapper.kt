@@ -389,7 +389,7 @@ object ChatTurnMapper {
                 val block = message.blocks.getOrNull(index) ?: continue
                 add(when (block) {
                     is MessageBlock.Text -> {
-                        val item = MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block))
+                        val item = displayText(message, block)
                         if (message.role == Message.ASSISTANT_ROLE) item.withoutCitationMarkers(
                             streaming = message.status == RunStatus.RUNNING, reconnect = forceOrdered) else item
                     }
@@ -463,6 +463,13 @@ object ChatTurnMapper {
         )
     }
 
+    private fun displayText(message: RenderMessage, block: MessageBlock.Text): MessageContentUi.Text {
+        val owner = if (message.role == Message.ASSISTANT_ROLE &&
+            app.daiyu.android.media.ReplyImageCache.matches(block.itemId, block.text))
+            MessageImageOwner(message.conversationId.value, message.id.value) else null
+        return MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block), owner)
+    }
+
     private fun mapAssistant(message: RenderMessage, timestamp: String,
         confirmedToolError: (RenderMessage, MessageBlock.Tool) -> Boolean?,
         toolState: (RenderMessage, MessageBlock.Tool) -> WorkStepState?,
@@ -481,11 +488,11 @@ object ChatTurnMapper {
             (message.blocks.getOrNull(index) as? MessageBlock.Text)?.text?.isNotBlank() == true
         }
         val leadingContent = if (hasWorkflow) message.blocks.take(firstStep).filterIsInstance<MessageBlock.Text>()
-            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))
+            .map { displayText(message, it)
                 .withoutCitationMarkers(message.status == RunStatus.RUNNING) } else emptyList()
         val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)
             .filterIsInstance<MessageBlock.Text>()
-            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))
+            .map { displayText(message, it)
                 .withoutCitationMarkers(message.status == RunStatus.RUNNING) }
         val finalText = finalContent.joinToString("\n\n") { it.text }
         val segments = mutableListOf<WorkSegmentUi>()

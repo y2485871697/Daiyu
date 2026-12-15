@@ -24,10 +24,10 @@ internal object ResponsesStream {
         State().read(reader, cancelled, sink)
 
     fun readBuffered(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
-        summaryRequest: Boolean = false): List<String> {
+        summaryRequest: Boolean = false, imageOutput: ResponsesImageOutput? = null): List<String> {
         var deliveryFailure: Exception? = null
         try {
-            return State(bufferDeltas = !summaryRequest, summaryRequest = summaryRequest).read(reader, cancelled, { event ->
+            return State(bufferDeltas = !summaryRequest, summaryRequest = summaryRequest, imageOutput = imageOutput).read(reader, cancelled, { event ->
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             })
         } catch (failure: org.json.JSONException) {
@@ -51,7 +51,7 @@ internal object ResponsesStream {
 
     /** Working deltas are bounded; only an accepted batch advances the resumable cursor. */
     class State(private val bufferDeltas: Boolean = false, private val nanoTime: () -> Long = System::nanoTime,
-        private val summaryRequest: Boolean = false) {
+        private val summaryRequest: Boolean = false, private val imageOutput: ResponsesImageOutput? = null) {
         var responseId: String? = null
             private set
         var acknowledgedSequence: Long? = null
@@ -353,7 +353,8 @@ internal object ResponsesStream {
             sink(ModelEvent.ReasoningFinal(id,combined))
         }
         try {
-        SseReader.read(reader, beforeBlockingRead = ::flushPending) { data ->
+        SseReader.read(reader, beforeBlockingRead = ::flushPending,
+            frameLimit = if (imageOutput != null) ResponsesImageOutput.FRAME_LIMIT else 1_048_576) { data ->
             if(cancelled()) throw InterruptedException()
             if(data=="[DONE]") { flushPending(); return@read false }
             trace?.streamStage = ModelStreamStage.JSON_ENVELOPE
@@ -364,6 +365,19 @@ internal object ResponsesStream {
             }
             checkProtocol(event.has("type"), ModelStreamIssue.JSON_SHAPE)
             val type = event.getString("type")
+            if (imageOutput != null) {
+                if (data.length > 1_048_576) checkProtocol(when (type) {
+                    "response.completed" -> event.optJSONObject("response")?.optJSONArray("output")?.let { items ->
+                        (0 until items.length()).any { items.optJSONObject(it)?.opt("type") == ResponsesImageOutput.TYPE }
+                    } == true
+                    "response.output_item.done" -> event.optJSONObject("item")?.opt("type") == ResponsesImageOutput.TYPE
+                    "response.image_generation_call.partial_image" -> true
+                    else -> false
+                }, ModelStreamIssue.CONTENT_LIMIT)
+                checkProtocol(!type.startsWith("response.function_call_arguments."))
+                if (type == "response.output_item.added" || type == "response.output_item.done")
+                    checkProtocol(event.getJSONObject("item").optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
+            }
             trace?.streamStage = when (type) {
                 "response.created", "response.in_progress", "response.queued" -> ModelStreamStage.RESPONSE_START
                 "response.output_item.added" -> ModelStreamStage.OUTPUT_ITEM_START
@@ -474,7 +488,8 @@ internal object ResponsesStream {
                     else pendingReasoning[item.getString("id")] = item.toString()
                     val doneKey = item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
                         .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
-                    doneItems.putIfAbsent(doneKey, outputIndex(event) to item.toString())
+                    if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) imageOutput.remember(item)
+                    else doneItems.putIfAbsent(doneKey, outputIndex(event) to item.toString())
                     if(item.getString("type")=="function_call") {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
@@ -508,6 +523,7 @@ internal object ResponsesStream {
                         val messageIds = mutableSetOf<String>()
                         for (i in 0 until out.length()) {
                             val item = out.getJSONObject(i)
+                            if (imageOutput != null) checkProtocol(item.optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
                             if (item.optString("type") == "message") {
                                 val id = item.optString("id")
                                 checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
@@ -610,11 +626,13 @@ internal object ResponsesStream {
                     val terminalIds = finalReasoning.map { it.second.getString("id") }.toSet()
                     pendingReasoning.filterKeys { it !in terminalIds }.values.forEach { summaryItem(JSONObject(it)) }
                     pendingReasoning.clear()
-                    output=(0 until out.length()).map {
+                    output=(0 until out.length()).mapNotNull {
                         val item = out.getJSONObject(it)
+                        if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) return@mapNotNull null
                         app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
                         item.toString()
                     }
+                    imageOutput?.finish(out, cancelled, sink)
                     // Tools become executable only after the whole successful terminal is valid.
                     calls.values.forEach { sink(ModelEvent.ToolReady(it)) }
                     // The terminal wire sequence is not ACKed before its derived tail events.

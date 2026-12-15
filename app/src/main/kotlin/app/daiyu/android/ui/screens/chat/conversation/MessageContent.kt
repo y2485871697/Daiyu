@@ -101,8 +101,16 @@ internal fun MessageContent(
                 } else if (visible && (block !is MessageContentUi.Text || block.text.isNotBlank())) {
                     SpacedMessageEntry(index, content, (connectors[index] ?: WorkflowConnector(false, false, false)), entryBody, fillWidth, lastIndex = range.last, lastVisibleIndex = visibleIndices.lastOrNull() ?: -1, lineMotion = lineMotions[index]) {
                         when (block) {
-                            is MessageContentUi.Text -> textBody(block, Modifier.testTag("message-content-text:$index")
-                                .then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier))
+                            is MessageContentUi.Text -> {
+                                val textModifier = Modifier.testTag("message-content-text:$index")
+                                    .then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier)
+                                val owner = block.replyImageOwner
+                                if (owner == null) textBody(block, textModifier)
+                                else androidx.compose.foundation.layout.Column {
+                                    textBody(block, textModifier)
+                                    GeneratedImageCard(owner, block.itemId, mediaInteractive)
+                                }
+                            }
                             is MessageContentUi.Reasoning -> reasoningBody(block.reported, (connectors[index] ?: WorkflowConnector(false, false, false)).after)
                             is MessageContentUi.Image, is MessageContentUi.Video -> MessageMediaGroup(
                                 content, range, imageNumbers, imageLoader, mediaInteractive,

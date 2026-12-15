@@ -298,8 +298,14 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
     }
 
     fun testConfirmedBatchDeletionUsesOneRevisionAndDoesNotSwitchCurrentProvider() {
-        val before = addRows()
+        val repo = fixture.controller.providers
         val settings = fixture.settings.load()
+        val first = repo.register(repo.snapshot().revision, "Selection First")
+        val before = repo.registerConfigured(first.revision, "Selection Second", settings.copy(model = "survivor"),
+            protocolChangeAuthorized = false, enabled = true, admit = {})
+        val survivor = before.providers.last().slotId
+        val original = repo.editing(repo.editor(survivor)).settings
+        assertEquals("survivor", original.model)
         openProviderManagement()
         select(ProviderRegistry.PRIMARY)
         row(before.providers[1].slotId).performClick()
@@ -307,6 +313,7 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         awaitUniqueTag("dialog-confirm")
         node("dialog-cancel").performClick()
         assertEquals(before, fixture.controller.providers.snapshot())
+        assertEquals(settings, fixture.settings.load())
         node("provider-delete-selected").performClick()
         awaitUniqueTag("dialog-confirm")
         awaitNodeWindowFocus(node("dialog-confirm"))
@@ -319,7 +326,11 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         assertNull(after.activeSlotId)
         node("provider-selection-actions").assertDoesNotExist()
         node("page:模型提供商").assertExists()
-        assertEquals(settings, fixture.settings.load())
+        // No active task retains the deleted provider. Its store is cleared asynchronously.
+        awaitControl("deleted provider configuration cleared") { repo.pendingRetirements().isEmpty() }
+        val cleared = fixture.settings.loadForEditing().settings
+        assertTrue(cleared.apiKey.isEmpty() && cleared.model.isEmpty() && cleared.endpoint.isEmpty())
+        assertEquals(original, repo.editing(repo.editor(survivor)).settings)
         assertEquals(0, fixture.opens.get())
     }
 }

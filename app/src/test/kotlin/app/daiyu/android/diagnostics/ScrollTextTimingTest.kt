@@ -135,6 +135,23 @@ class ScrollTextTimingTest {
         assertArrayEquals(longArrayOf(0, 0, 0, 0, 1, 1, 0, 0, 0), sample.drawStats)
     }
 
+    @Test fun reconnectPhasesClipIndependentlyWithoutInflatingDrawCosts() {
+        val t = ScrollTextTiming()
+        t.draws.add(ScrollDrawTiming.Kind.PLAIN_COMPOSE, 6, 11)
+        t.draws.add(ScrollDrawTiming.Kind.WORKFLOW_COMPOSE, 12, 14)
+        t.draws.add(ScrollDrawTiming.Kind.WORKFLOW_COMPOSE, 14, 17)
+        t.draws.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, 11, 18)
+        t.draws.add(ScrollDrawTiming.Kind.RECONNECT_MEASURE, 18, 21)
+        t.draws.add(ScrollDrawTiming.Kind.RECONNECT_PLACE, 21, 28)
+        val sample = t.sample(10, 24)
+        assertArrayEquals(longArrayOf(1, 1, 1, 7, 1, 3, 1, 3, 2, 5, 0), sample.rowPhaseStats)
+        assertNull(sample.drawStats)
+        assertNull(sample.cardDrawStats)
+        assertNull(t.sample(28, 50).rowPhaseStats)
+        repeat(1024) { t.draws.add(ScrollDrawTiming.Kind.GEOMETRY, 30L + it, 31L + it) }
+        assertEquals(1L, t.sample(10, 24).rowPhaseStats!!.last())
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

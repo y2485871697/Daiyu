@@ -9,6 +9,7 @@ import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
@@ -3873,6 +3874,8 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
     onWorkflowSettled: (Boolean) -> Unit, dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
+    val timing = ScrollTextTiming.active?.draws
+    val start = if (timing != null) System.nanoTime() else 0L
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }
     val visualScope = LocalWorkflowVisualScope.current
     val deferred = entrances == null
@@ -3884,7 +3887,6 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     }
     val textPhase = textSources to (work.running && !requestComplete)
     val playback = LocalReplyPlayback.current
-    val entriesSettled = eagerAdmission?.settled(steps) != false
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.active) {
         val currentSteps by rememberUpdatedState(steps)
@@ -3908,7 +3910,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     var settledPhase by remember(ownerKey) { mutableStateOf<Pair<List<MarkdownTypingSource>, Boolean>?>(null) }
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
     val workflowTextSettled = visualScope?.backgroundClosed(ownerKey, steps) == true || !disclosureExpanded ||
-        ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)
+        ((textSources.isEmpty() || settledPhase == textPhase) && eagerAdmission?.settled(steps) != false)
     WorkProcessCard(work, ownerKey, modifier = modifier, nodeMotions = nodeMotions, motionItems = steps,
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
@@ -3966,6 +3968,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 }
             }
         }, toolContent = toolContent)
+    timing?.add(ScrollDrawTiming.Kind.WORKFLOW_COMPOSE, start, System.nanoTime())
 }
 
 internal fun ChatTurnUi.Assistant.workflowDisclosureToolOutput(): List<Any?> {

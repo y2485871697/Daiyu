@@ -298,6 +298,7 @@ internal class PerformanceFrameBatch(
             val uiMeasures = JSONArray()
             val drawStats = JSONArray()
             val cardDrawStats = JSONArray()
+            val rowPhases = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
@@ -305,6 +306,9 @@ internal class PerformanceFrameBatch(
                 sample.drawStats?.let { values -> drawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 sample.cardDrawStats?.let { values ->
                     cardDrawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
+                }
+                sample.rowPhaseStats?.let { values ->
+                    rowPhases.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
                 }
                 sample.firstGroup?.let { group ->
                     firstGroups.put(JSONArray().put(index).put(group.kind.label)
@@ -330,6 +334,9 @@ internal class PerformanceFrameBatch(
             // Inclusive draw callbacks, not GPU time. Do not add nested ink/geometry timings.
             if (cardDrawStats.length() > 0) summary.put(
                 "scroll_card_draw_frame_inside_calls_ns_outside_calls_ns_lost", cardDrawStats)
+            // Inclusive callback intervals. Workflow composition can nest inside either row.
+            if (rowPhases.length() > 0) summary.put(
+                "scroll_row_frame_calls_ns_plain_compose_reconnect_compose_measure_place_workflow_compose_lost", rowPhases)
             if (firstGroups.length() > 0) summary.put(
                 "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
             if (uiMeasures.length() > 0) summary.put(

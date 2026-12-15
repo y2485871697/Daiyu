@@ -27,7 +27,7 @@ class ReasoningStreamCostContract(unittest.TestCase):
         self.assertIn('message.id.value to message.runId.value', owner)
         self.assertIn('CompletionReadOwner(id, generation, revision, completed)', owner)
         self.assertIn('rememberCompletionReceipt(owner)', owner)
-        self.assertIn('chatActions(completionReadAction())', main)
+        self.assertIn('chatActions(completionReadAction(), mediaParameters)', main)
         self.assertIn('onVisibleCompleted = onVisibleCompleted', main)
         self.assertIn('remember(owner) { mutableStateOf<Receipt?>(null) }', source)
         self.assertIn('LaunchedEffect(owner)', source)

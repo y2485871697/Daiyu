@@ -28,6 +28,30 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [30])
 class WorkflowNarrationCompositionTest {
+    @Test fun foldedReconnectBaselineConsumesHiddenEdgesButNotLaterLiveSteps() {
+        val first = MessageContentUi.Tool(WorkStepUi("a", "A", "", WorkStepState.OK))
+        val failed = MessageContentUi.Tool(WorkStepUi("b", "B", "", WorkStepState.FAILED))
+        val thought = MessageContentUi.Reasoning(ReportedReasoning("c", "done"))
+        val hidden = listOf(first, MessageContentUi.Text("n", "between"), failed, thought)
+        val motions = WorkflowNodeMotions(hidden)
+        repeat(2) { motions.suppress(hidden) }
+        assertFalse(motions.appear("tool:a"))
+        assertFalse(motions.complete("tool:a"))
+        assertFalse(motions.fail("tool:b"))
+        assertFalse(motions.complete("reasoning:c"))
+        assertFalse(motions.connect(WorkflowEdge("tool:a", "tool:b")))
+        assertFalse(motions.connect(WorkflowEdge("tool:a", "reasoning:c")))
+        assertFalse(motions.reachedInBackground("tool:b"))
+        motions.suppressBackground(hidden.take(3))
+        assertTrue(motions.reachedInBackground("tool:b"))
+        assertFalse(motions.reachedInBackground("reasoning:c"))
+        assertFalse(motions.reachedInBackground("text:n"))
+        val next = WorkflowEdge("reasoning:c", "tool:live")
+        assertTrue(motions.connect(next))
+        assertFalse(motions.connect(next))
+        assertTrue(motions.appear("tool:live"))
+    }
+
     @Test fun backgroundAdmissionRetainsOnlyReachedEntriesAcrossOtherRunningConversations() {
         val retention = ChatReplyPresentationRetention()
         val control = ReplyPresentationControl("reply", true)

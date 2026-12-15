@@ -24,7 +24,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertNotIn('Text("!"', work)
         self.assertIn('step.state == WorkStepState.FAILED -> colors.error', work)
         self.assertIn('fun fail(key: String) = failed.add(key)', motion)
-        self.assertIn('failed.add(item.workflowKey(index))', motion)
+        self.assertIn('if (item.step.state == WorkStepState.FAILED) failed.add(key)', motion)
 
     def test_terminal_glyph_waits_for_real_incoming_connector_before_its_spring(self):
         motion = (CHAT / 'WorkflowNodeMotion.kt').read_text()
@@ -44,7 +44,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         motion = (CHAT / 'WorkflowNodeMotion.kt').read_text()
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('fun appear(key: String) = appeared.add(key)', motion)
-        self.assertIn('appeared.add(item.workflowKey(index))', motion)
+        self.assertIn('val key = item.workflowKey(index)\n            baselineNodes.add(key)\n            appeared.add(key)', motion)
         appearance = motion[motion.index('internal fun rememberWorkflowToolAppearance'):motion.index('internal fun Modifier.workflowToolAppearance')]
         self.assertIn('remember(owner, key, alreadyReached)', appearance)
         self.assertIn('WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached)', appearance)

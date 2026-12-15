@@ -43,43 +43,33 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
     private val baselineNodes = mutableSetOf<String>()
     private val backgroundNodes = mutableStateMapOf<String, Unit>()
     fun reachedInBackground(key: String) = key in backgroundNodes
-    fun suppressBackground(items: List<MessageContentUi>) {
-        suppress(items)
-        items.forEachIndexed { index, item ->
-            if (item is MessageContentUi.Tool || item is MessageContentUi.Reasoning)
-                backgroundNodes[item.workflowKey(index)] = Unit
-        }
-    }
     init { suppress(initial) }
     fun appear(key: String) = appeared.add(key)
     fun terminalSeen(key: String, failure: Boolean = false) = if (failure) key in failed else key in completed
     fun complete(key: String) = completed.add(key)
     fun fail(key: String) = failed.add(key)
-    fun connect(edge: WorkflowEdge) = connected.add(edge) &&
-        !(edge.from in baselineNodes && edge.to in baselineNodes)
-    fun suppress(items: List<MessageContentUi>) {
+    // A baseline is monotonic. Both ends stay silent even when other steps are inserted
+    // between them, so there is no need to materialize the graph for a folded workflow.
+    fun connect(edge: WorkflowEdge) =
+        !(edge.from in baselineNodes && edge.to in baselineNodes) && connected.add(edge)
+    fun suppressBackground(items: List<MessageContentUi>) = suppress(items, background = true)
+    fun suppress(items: List<MessageContentUi>) = suppress(items, background = false)
+    private fun suppress(items: List<MessageContentUi>, background: Boolean) {
         items.forEachIndexed { index, item ->
-            if (item is MessageContentUi.Tool || item is MessageContentUi.Reasoning) {
-                baselineNodes.add(item.workflowKey(index))
-                appeared.add(item.workflowKey(index))
+            if (item !is MessageContentUi.Tool && item !is MessageContentUi.Reasoning) return@forEachIndexed
+            val key = item.workflowKey(index)
+            baselineNodes.add(key)
+            appeared.add(key)
+            if (item is MessageContentUi.Tool) {
+                if (item.step.state == WorkStepState.OK) completed.add(key)
+                if (item.step.state == WorkStepState.FAILED) failed.add(key)
+            } else if (item is MessageContentUi.Reasoning && item.reported.activeSinceNanos == null) {
+                completed.add(key)
             }
+            if (background) backgroundNodes[key] = Unit
         }
-        items.forEachIndexed { index, item ->
-            if ((item is MessageContentUi.Tool && item.step.state == WorkStepState.OK) ||
-                (item is MessageContentUi.Reasoning && item.reported.activeSinceNanos == null)) {
-                completed.add(item.workflowKey(index))
-            }
-            if (item is MessageContentUi.Tool && item.step.state == WorkStepState.FAILED) {
-                failed.add(item.workflowKey(index))
-            }
-        }
-        connected.addAll(workflowMotionEdges(items))
     }
 }
-
-internal fun workflowMotionEdges(items: List<MessageContentUi>): List<WorkflowEdge> =
-    items.withIndex().filter { it.value is MessageContentUi.Tool || it.value is MessageContentUi.Reasoning }
-        .map { it.value.workflowKey(it.index) }.zipWithNext(::WorkflowEdge)
 
 internal val LocalWorkflowNodeMotions = staticCompositionLocalOf<WorkflowNodeMotions?> { null }
 internal val LocalWorkflowNodeMotionEnabled = staticCompositionLocalOf { true }

@@ -15,6 +15,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.diagnostics.ScrollDrawTiming
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.RunStatus
 
 /** Keep one reply/action owner while the display alone is divided at accepted content. */
@@ -36,11 +38,14 @@ internal fun ReconnectedAssistantTurn(
     preparing: Boolean = false,
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) {
+    val timing = ScrollTextTiming.active?.draws
+    val start = if (timing != null) System.nanoTime() else 0L
     if (parts.parts.isEmpty()) {
         AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
             onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
             onResumeSectionsLaidOut = onResumeSectionsLaidOut,
             preparing = preparing, onTerminalDrawn = onTerminalDrawn)
+        timing?.add(ScrollDrawTiming.Kind.PLAIN_COMPOSE, start, System.nanoTime())
         return
     }
     val ready = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
@@ -103,12 +108,15 @@ internal fun ReconnectedAssistantTurn(
             part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
         } }
     }
+    timing?.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, start, System.nanoTime())
 }
 
 /** Keep invisible parts composed for reply receipts without reserving a gap for them. */
 @Composable
 private fun ReconnectColumn(modifier: Modifier, content: @Composable () -> Unit) {
     Layout(content = content, modifier = modifier) { children, constraints ->
+        val timing = ScrollTextTiming.active?.draws
+        val start = if (timing != null) System.nanoTime() else 0L
         val spacing = 10.dp.roundToPx()
         val positions = IntArray(children.size)
         var width = 0
@@ -124,8 +132,11 @@ private fun ReconnectColumn(modifier: Modifier, content: @Composable () -> Unit)
             width = maxOf(width, placeable.width)
             placeable
         }
+        timing?.add(ScrollDrawTiming.Kind.RECONNECT_MEASURE, start, System.nanoTime())
         layout(constraints.constrainWidth(width), constraints.constrainHeight(height)) {
-            placeables.forEachIndexed { index, placeable -> placeable.placeRelative(0, positions[index]) }
+            ScrollDrawTiming.timed(ScrollDrawTiming.Kind.RECONNECT_PLACE) {
+                placeables.forEachIndexed { index, placeable -> placeable.placeRelative(0, positions[index]) }
+            }
         }
     }
 }

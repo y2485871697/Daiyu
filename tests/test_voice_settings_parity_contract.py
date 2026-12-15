@@ -47,6 +47,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertNotIn('voice-catalog-open:', dialog)
         self.assertIn('ModelCatalogEntryUi(it.speechPickerId, it.name, apiModelId = it.model)', dialog)
         self.assertIn('current = selected?.speechPickerId.orEmpty()', dialog)
+        self.assertIn('includeSpeech = true', dialog)
         self.assertIn('it.connection.provider.slotId == provider && it.speechPickerId == model', dialog)
         self.assertIn('if (identity.isBlank()) "model:$model" else "local:$identity"', dialog)
         model_source = source('ui/screens/settings/SettingsModelSource.kt')

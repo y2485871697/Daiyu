@@ -10,6 +10,12 @@ internal object SpeechModelCapabilities {
     private val creation = listOf("seed-audio", "voiceclone", "voice-clone", "voice_clone",
         "voicedesign", "voice-design", "voice_design")
 
+    // Recognition and voice creation are speech models too, but cannot be used for read-aloud.
+    fun speechOnly(model: String): Boolean {
+        val id = model.lowercase()
+        return synthesis.any { it in id } || recognition.any { it in id } || creation.any { it in id }
+    }
+
     fun readAloud(model: String): Boolean {
         val id = model.lowercase()
         return synthesis.any { it in id } && recognition.none { it in id } && creation.none { it in id }

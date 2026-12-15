@@ -71,6 +71,7 @@ internal fun VoiceModelDialog(initial: VoiceConfiguration, source: SettingsModel
     val providerId = selected?.connection?.provider?.slotId ?: providers.singleOrNull()?.id.orEmpty()
     val state = ChatModelPickerState(
         current = selected?.speechPickerId.orEmpty(), providerId = providerId, providers = providers,
+        includeSpeech = true,
         models = providers.singleOrNull { it.id == providerId }?.models.orEmpty(),
         loading = choices == null, enabled = choices != null && displayed.isNotEmpty(),
         switching = selecting,

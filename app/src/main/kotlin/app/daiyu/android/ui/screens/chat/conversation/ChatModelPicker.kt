@@ -44,6 +44,7 @@ import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
+import app.daiyu.android.voice.providers.SpeechModelCapabilities
 import top.yukonga.miuix.kmp.basic.Text
 import kotlin.math.roundToInt
 
@@ -63,7 +64,28 @@ internal data class ChatModelPickerState(
     val providerId: String = "current",
     val providers: List<ChatModelProviderUi> = emptyList(),
     val switching: Boolean = false,
-)
+    val includeSpeech: Boolean = false,
+) {
+    fun visibleProviders(): List<ChatModelProviderUi> = providers.ifEmpty {
+        listOf(ChatModelProviderUi(providerId, "当前供应商", models))
+    }.mapNotNull { provider ->
+        val visible = if (includeSpeech) provider.models else provider.models.filterNot {
+            SpeechModelCapabilities.speechOnly(it.apiModelId)
+        }
+        if (visible.isEmpty()) null else provider.copy(models = visible)
+    }
+}
+
+internal fun List<ChatModelProviderUi>.matchingModels(search: String): List<ChatModelProviderUi> {
+    if (search.isEmpty()) return this
+    return mapNotNull { provider ->
+        if (provider.name.contains(search, true)) return@mapNotNull provider
+        val models = provider.models.filter {
+            it.apiModelId.contains(search, true) || it.displayName.contains(search, true)
+        }
+        if (models.isEmpty()) null else provider.copy(models = models)
+    }
+}
 
 @Composable
 internal fun ChatModelPicker(
@@ -89,16 +111,10 @@ internal fun ChatModelPicker(
     val search = query.trim()
     val listState = rememberLazyListState()
     LaunchedEffect(search) { listState.scrollToItem(0) }
-    val groups = remember(state.providers, state.models, state.providerId, search) {
-        state.providers.ifEmpty {
-            listOf(ChatModelProviderUi(state.providerId, "当前供应商", state.models))
-        }.mapNotNull { provider ->
-            val models = provider.models.filter {
-                provider.name.contains(search, true) || it.apiModelId.contains(search, true) || it.displayName.contains(search, true)
-            }
-            if (models.isEmpty()) null else provider.copy(models = models)
-        }
+    val providers = remember(state.providers, state.models, state.providerId, state.includeSpeech) {
+        state.visibleProviders()
     }
+    val groups = remember(providers, search) { providers.matchingModels(search) }
     fun isOpen(id: String) = if (search.isNotEmpty()) id !in searchCollapsed else expanded == id
     fun toggle(id: String) {
         val open = isOpen(id)
@@ -139,6 +155,7 @@ internal fun ChatModelPicker(
         hasListContent -> null
         showStatusMessages && status != null -> status
         !state.loading && search.isNotEmpty() -> "没有找到匹配的模型"
+        showStatusMessages && !state.loading && !state.includeSpeech -> "暂无可选模型"
         else -> null
     }
     ChatSelectionSheet(height = 500.dp, title = title, showCloseButton = false, onDismiss = onDismiss,

@@ -6,6 +6,10 @@ import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.model.catalog.CatalogModelSelection
 import app.daiyu.android.model.catalog.SavedCatalogModel
 import app.daiyu.android.storage.ProviderEditorSlot
+import app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState
+import app.daiyu.android.ui.screens.chat.conversation.ChatModelProviderUi
+import app.daiyu.android.ui.screens.chat.conversation.matchingModels
+import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
 import app.daiyu.android.ui.screens.settings.SettingsModelChoice
 import app.daiyu.android.ui.screens.settings.SettingsSpeechModelChoice
 import app.daiyu.android.ui.screens.settings.SettingsVoiceProviderChoice
@@ -174,6 +178,32 @@ class VoiceSettingsParityTest {
         val request = SpeechProtocols.request(original.speech(), "fixture text", original.voice)
         assertEquals("fixture-only", request.header("x-fixture"))
         assertFalse(original.toString().contains("fixture-only"))
+    }
+
+    @Test fun chatPickerFiltersSpeechBeforeProviderCountsAndSearch() {
+        val speech = listOf("mimo-v2.5-tts", "mimo-v2.5-tts-voiceclone", "MIMO-v2.5-TTS-VoiceDesign",
+            "whisper-1", "qwen-asr", "seed-audio-1.0", "voice-clone", "gpt-4o-mini-transcribe").mapIndexed { i, id ->
+            ModelCatalogEntryUi("local:$i", "朗读 $i", id)
+        }
+        val chat = ModelCatalogEntryUi("local:chat", "对话", "mimo-v2.5-pro")
+        val audioChat = ModelCatalogEntryUi("gpt-4o-audio-preview")
+        val mixed = ChatModelProviderUi("mixed", "MiMo 混合", speech + chat + audioChat)
+        val voice = ChatModelProviderUi("voice", "MIMO", speech.take(3))
+        val state = ChatModelPickerState("", speech, providers = listOf(voice, mixed))
+        val visible = state.visibleProviders()
+        assertEquals(listOf(mixed.copy(models = listOf(chat, audioChat))), visible)
+        assertEquals(visible, visible.matchingModels("mimo"))
+        assertEquals(listOf(chat), visible.matchingModels("对话").single().models)
+        assertEquals(listOf(chat), visible.matchingModels("V2.5").single().models)
+        assertTrue(visible.matchingModels("tts").isEmpty())
+        assertTrue(visible.matchingModels("朗读").isEmpty())
+        assertTrue(state.copy(providers = emptyList()).visibleProviders().isEmpty())
+    }
+
+    @Test fun readAloudPickerRetainsItsPreselectedSpeechCatalogAndLocalIdentity() {
+        val tts = ModelCatalogEntryUi("local:123", "朗读", "mimo-v2.5-tts")
+        val state = ChatModelPickerState(tts.id, listOf(tts), includeSpeech = true)
+        assertEquals(tts, state.visibleProviders().matchingModels("TTS").single().models.single())
     }
 
     @Test fun readAloudFilterAcceptsSynthesisAndRejectsChatRecognitionAndCreation() {

@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
@@ -24,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal class MediaLookupFailure(message: String) : Exception(message)
+internal class MediaLookupFailure(message: String, val code: Code? = null) : Exception(message)
 
 /** Only call from an explicit lookup action. The target is data, never the connection to use. */
 internal object MediaCapabilityLookup {
@@ -45,35 +47,55 @@ internal object MediaCapabilityLookup {
     suspend fun query(
         settings: ModelSettings, model: String, host: String, video: Boolean, hasImage: Boolean, protocol: String,
         effort: ReasoningEffort = ReasoningEffort.DEFAULT,
-    ): String = try {
-        withTimeoutOrNull(60_000L) {
-            withContext(Dispatchers.IO) {
-                val snapshot = textSnapshot(settings, effort)
-                require(publicHost(host) && model.matches(Regex("[\\p{L}0-9][\\p{L}0-9._:/+@-]{0,199}")) &&
-                    protocol.matches(Regex("[\\p{L}0-9/][\\p{L}0-9._:/+ -]{0,95}")))
-                val target = JSONObject().put("model", model).put("host", host).put("video", video)
-                    .put("hasImage", hasImage).put("protocol", protocol).toString()
-                require("://" !in target && !sensitive(target, settings))
-                val id = UUID.randomUUID().toString()
-                val question = Message(MessageId(id), ConversationId(id), RunId(id), Message.USER_ROLE,
-                    listOf(MessageBlock.Text(id, target)), RunStatus.COMPLETED)
-                ensureActive()
-                val port = app.daiyu.android.model.usage.UsageRecorder.wrap(ModelFactory.create(snapshot, instructions),
-                    snapshot, inferConversation = false)
-                val session = port.open(listOf(question), emptyList<ToolDefinition>())
-                val result = readOnce(session)
-                ensureActive()
-                val answer = Answer()
-                answer.read(snapshot.protocol, result)
-                answer.validated(host, model, video, settings)
+    ): String {
+        val epoch = RuntimeDiagnostics.currentEpoch()
+        val startedNs = System.nanoTime()
+        var phase = Code.LOOKUP_CONFIG
+        try {
+            return withTimeoutOrNull(60_000L) {
+                withContext(Dispatchers.IO) {
+                    val snapshot = textSnapshot(settings, effort)
+                    phase = Code.LOOKUP_TARGET
+                    require(publicHost(host) && model.matches(Regex("[\\p{L}0-9][\\p{L}0-9._:/+@-]{0,199}")) &&
+                        protocol.matches(Regex("[\\p{L}0-9/][\\p{L}0-9._:/+ -]{0,95}")))
+                    val target = JSONObject().put("model", model).put("host", host).put("video", video)
+                        .put("hasImage", hasImage).put("protocol", protocol).toString()
+                    require("://" !in target && !sensitive(target, settings))
+                    val id = UUID.randomUUID().toString()
+                    val question = Message(MessageId(id), ConversationId(id), RunId(id), Message.USER_ROLE,
+                        listOf(MessageBlock.Text(id, target)), RunStatus.COMPLETED)
+                    ensureActive()
+                    phase = Code.LOOKUP_REQUEST
+                    val port = app.daiyu.android.model.usage.UsageRecorder.wrap(ModelFactory.create(snapshot, instructions),
+                        snapshot, inferConversation = false)
+                    val session = port.open(listOf(question), emptyList<ToolDefinition>())
+                    val result = readOnce(session)
+                    ensureActive()
+                    phase = Code.LOOKUP_SEARCH
+                    val answer = Answer()
+                    answer.read(snapshot.protocol, result)
+                    answer.validated(host, model, video, settings) { phase = it }
+                }
+            } ?: throw MediaLookupFailure("生成能力查询超时", Code.LOOKUP_TIMEOUT)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            val code = (failure as? MediaLookupFailure)?.code ?: phase
+            RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure)
+            if (failure is MediaLookupFailure) throw failure
+            val hint = when {
+                failure is ModelRequestException -> "查询模型：${failure.userMessage}"
+                code == Code.LOOKUP_CONFIG -> "查询模型配置无效，请检查连接配置"
+                code == Code.LOOKUP_TARGET -> "生成接口地址或模型标识不符合查询要求"
+                code == Code.LOOKUP_SEARCH -> "查询模型的搜索回执格式不符"
+                code == Code.LOOKUP_JSON -> "查询模型未返回规范的 JSON 对象"
+                code == Code.LOOKUP_SOURCE -> "查询返回的来源链接格式无效"
+                code == Code.LOOKUP_OPTIONS -> "返回的参数组合不符合格式要求"
+                else -> "查询模型请求失败，请检查连接或更换模型"
             }
-        } ?: throw MediaLookupFailure("生成能力查询超时")
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (failure: Exception) {
-        currentCoroutineContext().ensureActive()
-        if (failure is MediaLookupFailure) throw failure
-        throw MediaLookupFailure("生成能力查询失败或返回数据不符合要求")
+            throw MediaLookupFailure(hint, code)
+        }
     }
 
     internal fun textSnapshot(settings: ModelSettings, effort: ReasoningEffort): ProviderSnapshot {
@@ -107,30 +129,38 @@ internal object MediaCapabilityLookup {
         private var streamed = 0L
         private var text = 0L
 
+        private fun limit(ok: Boolean) {
+            if (!ok) throw MediaLookupFailure("查询返回的数据量超限", Code.LOOKUP_LIMIT)
+        }
+
         fun accept(event: ModelEvent) {
-            require(++events <= 32_768)
+            limit(++events <= 32_768)
             when (event) {
                 // All three adapters emit this before connect, including for automatic continuations.
-                is ModelEvent.InputEstimate -> { require(!started); started = true }
+                is ModelEvent.InputEstimate -> {
+                    if (started) throw MediaLookupFailure("查询需要多轮请求，已停止续查", Code.LOOKUP_CONTINUATION)
+                    started = true
+                }
                 is ModelEvent.ToolReady -> throw MediaLookupFailure("查询不允许调用本地工具")
                 is ModelEvent.NativeSearch -> when (event.phase) {
                     NativeSearchPhase.RUNNING -> Unit
-                    NativeSearchPhase.COMPLETED -> { completed.add(event.itemId); require(completed.size <= 64) }
-                    else -> throw MediaLookupFailure(NO_SOURCE)
+                    NativeSearchPhase.COMPLETED -> { completed.add(event.itemId); limit(completed.size <= 64) }
+                    else -> throw MediaLookupFailure("原生搜索未成功完成", Code.LOOKUP_SEARCH)
                 }
-                is ModelEvent.TextDelta -> { text += event.text.length; require(text <= MAX_JSON) }
+                is ModelEvent.TextDelta -> { text += event.text.length; limit(text <= MAX_JSON) }
                 is ModelEvent.TextFinal -> streamed += event.text.length
                 is ModelEvent.ReasoningDelta -> streamed += event.text.length
                 is ModelEvent.ReasoningFinal -> streamed += event.text.length
                 is ModelEvent.OutputDelta -> streamed += event.text.length
                 is ModelEvent.ProtocolOutput -> {
-                    require(items.isEmpty() && event.items.size in 1..128)
-                    require(event.items.sumOf { it.length.toLong() } <= MAX_WIRE)
+                    if (items.isNotEmpty() || event.items.size !in 1..128)
+                        throw MediaLookupFailure("查询返回的协议记录数量异常", Code.LOOKUP_RECEIPT)
+                    limit(event.items.sumOf { it.length.toLong() } <= MAX_WIRE)
                     items = event.items
                 }
                 is ModelEvent.Usage -> Unit
             }
-            require(streamed <= MAX_WIRE)
+            limit(streamed <= MAX_WIRE)
         }
     }
 
@@ -179,7 +209,8 @@ internal object MediaCapabilityLookup {
 
         fun read(protocol: ProviderProtocol, receipt: Receipt) {
             val rows = receipt.items.map { MessagesRequest.jsonObject(it, 24, rejectDuplicateKeys = true) }
-            if (protocol != ProviderProtocol.GEMINI && receipt.completed.isEmpty()) throw MediaLookupFailure(NO_SOURCE)
+            if (protocol != ProviderProtocol.GEMINI && receipt.completed.isEmpty())
+                throw MediaLookupFailure("未收到原生搜索完成回执，请更换查询模型")
             when (protocol) {
                 ProviderProtocol.RESPONSES -> rows.forEach { row ->
                     when (row.opt("type")) {
@@ -231,23 +262,27 @@ internal object MediaCapabilityLookup {
                 }
                 else -> throw MediaLookupFailure(NO_SOURCE)
             }
-            if (sources.isEmpty()) throw MediaLookupFailure(NO_SOURCE)
+            if (sources.isEmpty()) throw MediaLookupFailure("搜索回执中没有可核对的来源链接")
         }
 
-        fun validated(host: String, model: String, video: Boolean, settings: ModelSettings): String {
+        fun validated(host: String, model: String, video: Boolean, settings: ModelSettings, stage: (Code) -> Unit): String {
+            stage(Code.LOOKUP_JSON)
             val root = MessagesRequest.jsonObject(text.toString(), 3, rejectDuplicateKeys = true)
+            stage(Code.LOOKUP_SOURCE)
             val url = root.opt("source") as? String ?: throw MediaLookupFailure(NO_SOURCE)
-            val title = sources[url] ?: throw MediaLookupFailure(NO_SOURCE)
-            if (!matchesSource(url, host) || sensitive(url, settings)) throw MediaLookupFailure(NO_SOURCE)
+            val title = sources[url] ?: throw MediaLookupFailure("返回的来源链接与搜索回执不一致")
+            if (!matchesSource(url, host) || sensitive(url, settings))
+                throw MediaLookupFailure("来源链接未通过生成接口的可信校验")
             // Reject unrelated pages even on the right domain. Never use model-written prose as a title.
             val topic = url.substringAfter("://").substringAfter('/') + " " + title
             val family = if (video) VIDEO_DOC else IMAGE_DOC
             val name = model.substringAfterLast('/')
             if (!family.containsMatchIn(topic) && !(name.length >= 3 && topic.contains(name, ignoreCase = true)))
                 throw MediaLookupFailure(NO_SOURCE)
+            stage(Code.LOOKUP_OPTIONS)
             require(root.length() == 2)
             val options = root.getJSONArray("options")
-            require(options.length() in 1..120)
+            if (options.length() !in 1..120) throw MediaLookupFailure("参数组合数量应为 1 至 120 项")
             val seen = mutableSetOf<List<Any?>>()
             options.objects { row ->
                 val ratio = row.get("ratio") as String
@@ -257,7 +292,7 @@ internal object MediaCapabilityLookup {
                 val size = if (row.has("size")) row.get("size") as String else null
                 if (size != null) require(size.matches(PIXELS) && (!resolution.matches(PIXELS) || size == resolution))
                 require(row.length() == listOfNotNull(ratio, resolution, duration, size).size)
-                require(seen.add(listOf(ratio, resolution, duration, size)))
+                if (!seen.add(listOf(ratio, resolution, duration, size))) throw MediaLookupFailure("查询返回了重复的参数组合")
             }
             return root.toString().also { require(it.toByteArray().size <= MAX_JSON) }
         }

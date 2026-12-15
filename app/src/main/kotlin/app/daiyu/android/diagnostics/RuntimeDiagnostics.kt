@@ -33,8 +33,10 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, MIMO_PREVIEW, VOICE_SEARCH, DICTATION_STARTUP, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_READ, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_READ, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE, MEDIA_LOOKUP }
     enum class Code {
+        LOOKUP_CONFIG, LOOKUP_TARGET, LOOKUP_REQUEST, LOOKUP_RECEIPT, LOOKUP_SEARCH, LOOKUP_JSON,
+        LOOKUP_SOURCE, LOOKUP_OPTIONS, LOOKUP_TIMEOUT, LOOKUP_CONTINUATION, LOOKUP_LIMIT,
         SCREEN_LAUNCH_REPLY_LOST, SCREEN_LAUNCH_PENDING, SCREEN_LAUNCH_ACCEPTED,
         SCREEN_RESTART_UNSUPPORTED, SCREEN_LAUNCH_REJECTED, SCREEN_LAUNCH_UNKNOWN,
         SCREEN_TREE, SCREEN_TREE_TRUNCATED, SCREEN_CAPTURE_READY, SCREEN_IMAGE_SELECTED,
@@ -583,6 +585,11 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    // Fixed lookup stage and existing closed transport diagnostics only. No model output or URLs.
+    internal fun mediaLookupFailed(code: Code, epoch: Long, startedNs: Long, failure: Exception) =
+        emit(Stage.MEDIA_LOOKUP, code, 0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs),
+            -1, -1, failure, sourceEpoch = epoch, critical = true)
+
     // Only bounded metrics and categorical reasons; no display, call, user or asset identifiers.
     internal enum class CleanupStep { SKIPPED, OK, LEASE_REQUIRED, REJECTED, TIMEOUT, UNREACHABLE, IO, RESPONSE }
     internal data class VirtualCleanup(val prepare: CleanupStep, val release: CleanupStep, val close: CleanupStep,
@@ -929,6 +936,7 @@ internal object RuntimeDiagnostics {
                         appendRetainedRow(COMPOSER_ADMISSIONS, row, limit = COMPOSER_ADMISSION_LIMIT)
                     if (stage == Stage.MIMO_PREVIEW) appendRetainedRow(MIMO_PREVIEWS, row, limit = MIMO_PREVIEW_LIMIT)
                     if (stage == Stage.SCREEN_PIPELINE) appendRetainedRow(SCREEN_EVENTS, row, limit = SCREEN_EVENT_LIMIT)
+                    if (stage == Stage.MEDIA_LOOKUP) appendRetainedRow(MEDIA_LOOKUP_FAILURES, row)
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (retainTls) appendRetainedRow(TLS_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
@@ -1295,6 +1303,7 @@ internal object RuntimeDiagnostics {
         childDropped.set(0)
     }
 
+    private const val MEDIA_LOOKUP_FAILURES = "media-lookup-failures.jsonl"
     private const val TLS_FAILURES = "model-tls-failures.jsonl"
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     private const val RUN_CLEANUP_FAILURES = "run-cleanup-failures.jsonl"
@@ -1327,6 +1336,6 @@ internal object RuntimeDiagnostics {
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS)
+        COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

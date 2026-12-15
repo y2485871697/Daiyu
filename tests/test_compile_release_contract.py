@@ -9,6 +9,17 @@ class CompileReleaseContract(unittest.TestCase):
         self.release = self.workflow.split('  release:\n', 1)[1].split('  synthetic:\n', 1)[0]
         self.smoke = self.workflow.split('  smoke:\n', 1)[1]
 
+    def test_compile_queue_is_per_checked_out_commit_and_variant(self):
+        group, cancel = self.workflow.split('\nconcurrency:\n', 1)[1].split('\njobs:', 1)[0].splitlines()
+        self.assertEqual('  cancel-in-progress: false', cancel)
+        self.assertTrue(group.startswith('  group: daiyu-${{ inputs.mode }}-${{ github.ref }}'))
+        suffix = ("${{ inputs.mode == 'compile' && (inputs.jank_diagnostics && '-diagnostic-' || '-normal-') || '' }}"
+                  "${{ inputs.mode == 'compile' && github.sha || '' }}")
+        self.assertEqual(1, group.count(suffix))
+        for field in ('github.sha', 'inputs.jank_diagnostics', 'inputs.expected_sha',
+                      'inputs.check_id', 'github.run_id'):
+            self.assertNotIn(field, group.replace(suffix, ''))
+
     def test_task_output_cache_is_enabled_without_disabling_cloud_validation(self):
         properties = dict(line.split('=', 1) for line in
                           (ROOT / 'gradle.properties').read_text().splitlines()

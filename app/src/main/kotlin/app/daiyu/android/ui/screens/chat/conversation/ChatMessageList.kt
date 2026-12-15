@@ -3010,8 +3010,17 @@ private fun ChatMessageListContent(
                     RetainNearbyReply(listState, turn.listKey)
                 }
                 val turnContent: @Composable () -> Unit = turnContent@{
-                    // Do not let the candidate row claim live entrances before the snapshot applies.
-                    if (restoreOnEntry && !reopenBaselineApplied && turn.listKey == reopenedSnapshot?.listKey) return@turnContent
+                    // A fresh candidate must wait for its entrance baseline. A sheet, however,
+                    // keeps this very row mounted. Removing its children for one commit would
+                    // measure it at zero and let LazyColumn backfill the previous conversation turn.
+                    val waitingForBaseline = restoreOnEntry && turn.listKey == reopenedSnapshot?.listKey && !reopenBaselineApplied
+                    if (turn is ChatTurnUi.Assistant && reopenedControl?.matches(turn) == true) {
+                        val mounted = remember(reopenedControl, turn.listKey) { mutableStateOf(false) }
+                        if (!mounted.value) {
+                            if (waitingForBaseline) return@turnContent
+                            SideEffect { mounted.value = true }
+                        }
+                    }
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
                     when (turn) {
                         is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,
@@ -3039,11 +3048,11 @@ private fun ChatMessageListContent(
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
                             LocalChatBottomFollowIntent provides followIntentState,
-                            LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed),
+                            LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
                             LocalToolCardPaintFeedback provides { callId, header ->
                                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
-                                if (list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&
+                                if (!waitingForBaseline && list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&
                                     !currentRetainingRows && !initialPositionPending && turn.status == RunStatus.RUNNING) {
                                     val headerBounds = header.boundsInWindow()
                                     val listBounds = list.boundsInWindow()
@@ -3067,7 +3076,7 @@ private fun ChatMessageListContent(
                                 onVisibleAdvance = {
                                     val layout = listState.layoutInfo
                                     val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-                                    if (!turn.workflowPrefixSealed && presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
+                                    if (!waitingForBaseline && !turn.workflowPrefixSealed && presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
                                         !(turn.listKey == tailAssistant?.listKey && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
                                             it.offset < visibleBottom && it.offset + it.size > visibleTop(layout) }) {
                                         if (turn.status == RunStatus.RUNNING) {

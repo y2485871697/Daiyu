@@ -211,6 +211,60 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
     }
 
+    fun testBrowserDismissKeepsMountedWorkflowOnEveryReturnDraw() {
+        val key = "browser-running-tail"
+        var browser by mutableStateOf(false)
+        val reply = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("browser-tool", "测试步骤", "", WorkStepState.OK))))
+        val state = ChatScreenState("浏览器返回", conversationKey = "browser-chat",
+            scrollRequest = ChatScrollRequest(1), turns = listOf(ChatTurnUi.User("prior", "上一条消息"), reply),
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key))
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "chat_list_draw" && row.optBoolean("page_active") &&
+                row.optBoolean("presentation_active") && row.optBoolean("drawing")) rows += row
+        }
+        fun frames(n: Int) = repeat(n) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        try {
+            mainThread {
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        // Browser covers chat but, unlike a full settings page, leaves it placed.
+                        app.daiyu.android.ui.navigation.PageRetainedContent(visible = true, active = !browser) { active ->
+                            CompositionLocalProvider(LocalChatPresentationActive provides active) {
+                                DaiyuChatScreen(state, ChatScreenActions(), turnExtras = {
+                                    // Put the previous message above the viewport without relying on tool animation timing.
+                                    Box(Modifier.height(1100.dp))
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitForIdle()
+            ui.mainClock.autoAdvance = false
+            frames(4)
+            val before = rows.last()
+            assertTrue(before.toString(), before.getInt("tail_measured_px") > 0)
+            assertEquals(before.toString(), 1, before.getInt("first_index"))
+            mainThread { browser = true }
+            frames(4)
+            mainThread { rows.clear(); browser = false }
+            frames(10)
+            assertTrue("No return draw", rows.isNotEmpty())
+            for (draw in rows) {
+                assertEquals(draw.toString(), before.getInt("tail_measured_px"), draw.getInt("tail_measured_px"))
+                assertEquals(draw.toString(), before.getInt("tail_offset_px"), draw.getInt("tail_offset_px"))
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testRetainedRouteReturnSkipsReceivedWorkflowButKeepsNewStepsLive() {
         val key = "retained-route-reply"
         val text = "离开聊天页面时已经收到的正文。"

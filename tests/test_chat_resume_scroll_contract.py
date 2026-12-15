@@ -178,7 +178,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('suspended = !ready', self.chat)
         self.assertIn('testCoveredReturnRestartsFollowOnceAndKeepsReaderPosition', DEVICE.read_text())
         self.assertNotIn('revealResetEpoch++', self.chat)
-        self.assertIn('LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed)', self.chat)
+        self.assertIn('LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed)', self.chat)
         self.assertIn('revealResetEpoch = revealResetEpoch', self.chat)
         self.assertIn(
             'rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming, '

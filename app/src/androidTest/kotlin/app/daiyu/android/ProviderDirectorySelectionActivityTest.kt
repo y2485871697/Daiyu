@@ -1,6 +1,14 @@
 package app.daiyu.android
 
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.settings.ProviderDirectoryPage
+import app.daiyu.android.ui.screens.settings.ProviderSettingsTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.AlignmentLine
@@ -23,6 +31,66 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
     }
     private fun row(slot: String) = reveal("provider-open-$slot", "模型提供商")
     private fun select(slot: String) { row(slot).performTouchInput { longClick() } }
+
+    fun testManageAndLongPressKeepCardSearchFilterAndRowInPlace() {
+        val before = addRows()
+        openProviderManagement()
+        node("provider-search").performTextReplacement("Selection")
+        dismissIme()
+        val disabled = "已停用 ${before.providers.count { !it.enabled }}"
+        ui.onNodeWithText(disabled).performClick()
+        awaitVisualIdle()
+        val first = "provider-open-${before.providers[1].slotId}"
+        val positions = listOf("provider-current-card", "provider-search", "provider-filters", first)
+            .associateWith { node(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top }
+        fun assertUnmoved() {
+            awaitVisualIdle()
+            positions.forEach { (tag, top) ->
+                assertEquals(tag, top, node(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+            }
+            node("provider-search").assertEditableText("Selection")
+            ui.onNodeWithText(disabled).assertIsSelected()
+        }
+        node("provider-manage").performClick()
+        assertUnmoved()
+        node(first).assertIsOff()
+        node("provider-manage").assertTextEquals("完成").performClick()
+        assertUnmoved()
+        node(first).performTouchInput { longClick() }
+        assertUnmoved()
+        node(first).assertIsOn()
+        node("provider-count-title").assertTextEquals("已选择 1 个")
+        node("provider-cancel-selection").performClick()
+        assertUnmoved()
+        assertEquals(before, fixture.controller.providers.snapshot())
+    }
+
+    fun testAllEmptyTabsCenterMessageBetweenFiltersAndSafeBottom() {
+        var inset = 0
+        val registry = ProviderRegistrySnapshot(1L, emptyList(), null)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ProviderSettingsTheme {
+                    inset = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+                    ProviderDirectoryPage(registry, emptyMap(), "", {}, true, null, {}, {}, {}, {}, {})
+                }
+            }
+        } }
+        awaitUniqueTag("provider-empty-message")
+        for (tab in listOf("全部 0", "已启用 0", "已停用 0")) {
+            ui.onNodeWithText(tab).performClick()
+            awaitVisualIdle()
+            ui.onNodeWithText(tab).assertIsSelected()
+            val page = node("page:模型提供商").fetchSemanticsNode().boundsInRoot
+            val filters = node("provider-filters").fetchSemanticsNode().boundsInRoot
+            val message = node("provider-empty-message").assertTextEquals("还没有提供商")
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals(tab, filters.center.x, message.center.x, 1f)
+            assertEquals(tab, (filters.bottom + page.bottom - inset) / 2f, message.center.y, 2f)
+            ui.onNodeWithText("查看全部").assertDoesNotExist()
+            node("provider-library-add").assertIsEnabled()
+        }
+    }
 
     fun testLongPressSelectsInlineAndCancelBackAndPauseNeverWrite() {
         val before = addRows()
@@ -76,8 +144,8 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         node("page:模型提供商").performScrollToKey(last.slotId)
         awaitVisualIdle()
         val card = node("provider-open-${last.slotId}").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val cancel = node("provider-cancel-selection").fetchSemanticsNode().boundsInRoot
-        assertTrue("last provider clears the floating buttons", card.bottom <= cancel.top + 1f)
+        val actions = node("provider-selection-actions").fetchSemanticsNode().boundsInRoot
+        assertTrue("last provider clears the floating buttons", card.bottom <= actions.top + 1f)
         node("provider-open-${last.slotId}").performTouchInput { click() }
         node("provider-open-${last.slotId}").assertIsOn()
         node("provider-cancel-selection").performClick()
@@ -138,8 +206,8 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
     }
 
     private fun assertCountAndSelectAllTypography() {
-        val title = reveal("provider-count-title", "模型提供商", "provider-count")
-        val selectAll = reveal("provider-select-all", "模型提供商", "provider-count")
+        val title = node("provider-count-title").assertIsDisplayed()
+        val selectAll = node("provider-select-all").assertIsDisplayed()
         val titleLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         val actionLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         title.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
@@ -161,7 +229,7 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         }
         assertFits(title, titleLayout)
         assertFits(selectAll, actionLayout)
-        val invert = reveal("provider-invert-selection", "模型提供商", "provider-count")
+        val invert = node("provider-invert-selection").assertIsDisplayed()
         val invertLayouts = mutableListOf<TextLayoutResult>()
         invert.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(invertLayouts) }
         val invertLayout = invertLayouts.single()
@@ -193,7 +261,8 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         openProviderManagement()
         select(ProviderRegistry.PRIMARY)
         reveal("provider-search", "模型提供商").performTextReplacement("Selection First")
-        reveal("provider-select-all", "模型提供商", "provider-count").performClick()
+        dismissIme()
+        node("provider-select-all").assertIsDisplayed().performClick()
         row(before.providers[1].slotId).assertIsOn()
         reveal("provider-search", "模型提供商").performTextReplacement("")
         row(ProviderRegistry.PRIMARY).assertIsOn()
@@ -211,16 +280,20 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         val before = addRows()
         openProviderManagement(); select(ProviderRegistry.PRIMARY)
         reveal("provider-search", "模型提供商").performTextReplacement("Selection First")
-        reveal("provider-invert-selection", "模型提供商", "provider-count").performClick()
+        dismissIme()
+        node("provider-invert-selection").assertIsDisplayed().performClick()
         row(before.providers[1].slotId).assertIsOn()
-        reveal("provider-invert-selection", "模型提供商", "provider-count").performClick()
+        node("provider-invert-selection").assertIsDisplayed().performClick()
         row(before.providers[1].slotId).assertIsOff()
         reveal("provider-search", "模型提供商").performTextClearance()
         row(ProviderRegistry.PRIMARY).assertIsOn(); row(before.providers[2].slotId).assertIsOff()
         row(ProviderRegistry.PRIMARY).performClick()
         node("provider-delete-selected").assertIsNotEnabled(); node("provider-selection-actions").assertIsDisplayed()
         reveal("provider-search", "模型提供商").performTextReplacement("not-a-provider")
-        reveal("provider-invert-selection", "模型提供商", "provider-count").assertIsNotEnabled()
+        dismissIme()
+        node("provider-invert-selection").assertIsDisplayed().assertIsNotEnabled()
+        node("provider-empty-message").assertTextEquals("没有匹配的提供商").assertIsDisplayed()
+        ui.onNodeWithText("查看全部").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot()); assertEquals(0, fixture.opens.get())
     }
 

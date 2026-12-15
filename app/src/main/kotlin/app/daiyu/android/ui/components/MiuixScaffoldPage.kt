@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.layout.WidePageContent
@@ -28,6 +30,22 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+// The scaffold owns the last slot (system insets or floating controls). Only distribute
+// spare viewport space around the preceding empty message; long pages still scroll normally.
+private object CenterLastContentItem : Arrangement.Vertical {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+        var top = 0
+        for (index in sizes.indices) {
+            outPositions[index] = top
+            top += sizes[index]
+        }
+        if (sizes.size < 2 || top >= totalSize) return
+        val remaining = totalSize - top
+        outPositions[sizes.lastIndex - 1] += remaining / 2
+        outPositions[sizes.lastIndex] += remaining
+    }
+}
 
 /**
  * 二级列表页的统一骨架：手机折叠大标题、宽屏固定小标题、顶栏毛玻璃、横屏安全区、
@@ -47,6 +65,7 @@ fun MiuixScaffoldPage(
     containerColor: Color = MiuixTheme.colorScheme.surface,
     compactTitle: Boolean = false,
     bottomSpacerMinHeight: Dp = 0.dp,
+    centerLastContentItem: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) {
     app.daiyu.android.diagnostics.ObserveFrameContext("screen", title)
@@ -81,6 +100,7 @@ fun MiuixScaffoldPage(
             // 保留 MiuixTheme 注入的默认越界工厂，让短内容页也能回弹到顶栏采样区。
             LazyColumn(
                 state = listState,
+                verticalArrangement = if (centerLastContentItem) CenterLastContentItem else Arrangement.Top,
                 modifier = listModifier.testTag("page:$title")
                     .fillMaxSize()
                     .horizontalCutoutPadding()
@@ -95,7 +115,8 @@ fun MiuixScaffoldPage(
             ) {
                 content()
                 item(key = "bottom_spacer") {
-                    MiuixPageBottomSpacer(Modifier.heightIn(min = bottomSpacerMinHeight))
+                    if (centerLastContentItem) Spacer(Modifier.heightIn(min = bottomSpacerMinHeight).navigationBarsPadding())
+                    else MiuixPageBottomSpacer(Modifier.heightIn(min = bottomSpacerMinHeight))
                 }
             }
         }

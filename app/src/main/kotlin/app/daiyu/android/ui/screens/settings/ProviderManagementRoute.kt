@@ -867,7 +867,6 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 },
                 onOpen = { if (current(p) && modelDeletionEnabled) open(it.slotId) },
                 navigationEnabled = modelDeletionEnabled,
-                tasksRunning = controller.taskConfigurationBusy(),
                 addEnabled = configurationEnabled && registry != null,
                 currentProviderSlotId = currentProviderSlotId,
                 onSelect = { if (current(p) && enabled && registry === displayedRegistry && selectedSlots == null) selectedSlots = setOf(it.slotId) },

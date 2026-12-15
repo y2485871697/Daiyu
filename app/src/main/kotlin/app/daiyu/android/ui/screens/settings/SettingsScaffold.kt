@@ -38,13 +38,14 @@ internal fun SettingsScaffoldPage(
     scrollBehavior: ScrollBehavior = MiuixScrollBehavior(),
     compactTitle: Boolean = true,
     bottomSpacerMinHeight: Dp = 0.dp,
+    centerLastContentItem: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) {
     CompositionLocalProvider(LocalSettingsPageStyle provides true) {
         MiuixScaffoldPage(title = title, onBack = onBack, modifier = modifier, actions = actions, listState = listState,
             containerColor = settingsPageBackground(), scrollBehavior = scrollBehavior,
             listModifier = Modifier.background(settingsPageBackground()), compactTitle = compactTitle,
-            bottomSpacerMinHeight = bottomSpacerMinHeight, content = content)
+            bottomSpacerMinHeight = bottomSpacerMinHeight, centerLastContentItem = centerLastContentItem, content = content)
     }
 }
 

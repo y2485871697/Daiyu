@@ -16,6 +16,22 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class ProviderDirectoryScopeTest(unittest.TestCase):
+    def test_only_exact_directory_smoke_uses_directory_contracts(self):
+        name = "app.daiyu.android.ProviderDirectorySelectionActivityTest"
+        def command(mode, classes):
+            return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=classes))
+        args, scope = command("smoke", name)
+        self.assertEqual("provider-directory-targeted", scope)
+        self.assertEqual(["python3", "-B", "-m", "unittest", *recorder.PROVIDER_DIRECTORY_MODULES, "-v"], args)
+        for module in ("test_provider_directory_selection_contract", "test_provider_visual_contract",
+                       "test_floating_page_actions_contract", "test_acceptance_tool_receipt"):
+            self.assertIn(module, args)
+        for mode, classes in (("smoke", name + "," + name), ("smoke", name + ",app.daiyu.android.OtherTest"),
+                              ("smoke", name + "Extra"), ("compile", name), ("release", name), ("smoke", "")):
+            self.assertEqual("full", command(mode, classes)[1])
+
+
 class ProviderFloatingScopeTest(unittest.TestCase):
     def test_only_exact_floating_activity_uses_floating_contracts(self):
         name = "app.daiyu.android.FloatingPageActionsActivityTest"

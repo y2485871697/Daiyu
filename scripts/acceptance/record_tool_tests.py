@@ -724,6 +724,15 @@ SEARCH_BROWSER_MODULES = tuple(dict.fromkeys(
 ))
 
 
+PROVIDER_DIRECTORY_MODULES = (
+    "test_provider_directory_selection_contract", "test_floating_page_actions_contract",
+    "test_provider_visual_contract", "test_provider_brand_cards", "test_model_bulk_selection_contract",
+    "test_provider_conversation_indicator_contract", "test_selection_accent_contract",
+    "test_record_tool_tests_scope.ProviderDirectoryScopeTest", "test_acceptance_tool_receipt",
+    "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
+)
+
+
 PROVIDER_FLOATING_MODULES = (
     "test_floating_page_actions_contract", "test_release_raster_receipt_fixtures_contract",
     "test_provider_visual_contract", "test_provider_save_position_contract",
@@ -1202,6 +1211,9 @@ def command_for(python, env):
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(SEARCH_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *SEARCH_MODULES, "-v"], "search-targeted"
+    if (env.get("SMOKE_MODE") == "smoke"
+            and env.get("SMOKE_TEST_CLASSES") == "app.daiyu.android.ProviderDirectorySelectionActivityTest"):
+        return [python, "-B", "-m", "unittest", *PROVIDER_DIRECTORY_MODULES, "-v"], "provider-directory-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and env.get("SMOKE_TEST_CLASSES") == "app.daiyu.android.FloatingPageActionsActivityTest"):
         return [python, "-B", "-m", "unittest", *PROVIDER_FLOATING_MODULES, "-v"], "provider-floating-targeted"

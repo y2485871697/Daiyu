@@ -73,7 +73,7 @@ class ProviderVisualContractTest(unittest.TestCase):
                 count -= 1
             calls.extend([path.name] * count)
         self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderBalanceFields.kt',
-                                      'ProviderBrandCards.kt', 'ProviderDirectoryPage.kt', 'ProviderModelsComponents.kt'])
+                                      'ProviderBrandCards.kt', 'ProviderModelsComponents.kt'])
 
     def test_connection_uses_primary_helper_only_on_provider_page(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.Role
@@ -99,7 +101,6 @@ internal fun ProviderDirectoryPage(
     onToggle: (RegisteredProvider) -> Unit = {},
     onManage: () -> Unit = {},
     directory: ProviderDirectoryState = remember { ProviderDirectoryState() },
-    tasksRunning: Boolean = false,
 ) {
     val filter = directory.filter
     val order = directory.order
@@ -122,6 +123,7 @@ internal fun ProviderDirectoryPage(
             else -> filtered
         }
     }
+    val empty = registry != null && rows.isEmpty()
     if (sorting) OptionSelectionSheet("排序方式", onDismiss = { sorting = false }) {
         listOf("默认顺序", "按名称排序", "按模型数量从多到少", "最近添加优先").forEachIndexed { index, name ->
             OptionSelectionItem(name, index == order) { directory.order = index; sorting = false }
@@ -140,7 +142,7 @@ internal fun ProviderDirectoryPage(
     }
     FloatingPageActionsLayout(modifier.fillMaxSize().background(settingsPageBackground()), content = { bottomSpacerMinHeight ->
         SettingsScaffoldPage("模型提供商", onBack, Modifier.fillMaxSize(), listState = listState,
-            bottomSpacerMinHeight = bottomSpacerMinHeight, actions = {
+            bottomSpacerMinHeight = bottomSpacerMinHeight, centerLastContentItem = empty, actions = {
                 if (selectedSlots == null) {
                     IconButton(onClick = { directory.showTemplates = true }, enabled = addEnabled,
                         modifier = Modifier.size(48.dp).testTag("provider-library-add")) {
@@ -151,7 +153,7 @@ internal fun ProviderDirectoryPage(
                     }
                 }
             }) {
-            if (selectedSlots == null) item("provider-hero") {
+            item("provider-hero") {
                 val card = current?.let { summaries[it.slotId] }
                 val brand = remember(current, card) {
                     current?.let { card?.brandFor(it.name) }
@@ -165,53 +167,25 @@ internal fun ProviderDirectoryPage(
                     ProviderSearch(query, onQuery, "搜索提供商或模型", "provider-search", sort = { sorting = true }, sorted = order != 0)
                 }
             }
-            if (tasksRunning && registry != null && selectedSlots == null) item("provider-running") {
-                SettingsNote("主任务下次发送时使用新配置。文本子代理切换模型后，下次请求使用新配置。")
-            }
             notice?.let { item("provider-notice") { SettingsNote(it, error = true) } }
-            if (selectedSlots == null) item("provider-filter") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            item("provider-filter") {
+                Row(Modifier.fillMaxWidth().testTag("provider-filters").padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         ProviderChips(listOf("全部 ${providers.size}", "已启用 $activeCount", "已停用 ${providers.size - activeCount}"), filter) { directory.filter = it }
                     }
-                    Text("管理", color = MiuixTheme.colorScheme.primary, fontSize = 13.sp,
-                        modifier = Modifier.testTag("provider-manage").clickable(enabled = enabled && providers.isNotEmpty(),
-                            role = Role.Button, onClick = onManage).padding(horizontal = 8.dp, vertical = 12.dp))
+                    Text(if (selectedSlots == null) "管理" else "完成", color = MiuixTheme.colorScheme.primary, fontSize = 13.sp,
+                        modifier = Modifier.testTag("provider-manage").clickable(
+                            enabled = enabled && (selectedSlots != null || rows.isNotEmpty()), role = Role.Button,
+                            onClick = if (selectedSlots == null) onManage else onCancelSelection)
+                            .padding(horizontal = 8.dp, vertical = 12.dp))
                 }
             }
-            if (rows.isEmpty() && registry != null) item("provider-no-results") {
-                SettingsNote(if (providers.isEmpty()) "还没有提供商" else "没有匹配的提供商")
-                if (selectedSlots == null) ProviderActionButton(if (providers.isEmpty()) "添加提供商" else "查看全部", {
-                    if (providers.isEmpty()) directory.showTemplates = true else { onQuery(""); directory.filter = 0 }
-                }, Modifier.padding(horizontal = 16.dp), enabled = providers.isNotEmpty() || addEnabled)
-            }
-            if (selectedSlots != null) item("provider-count") {
-                val grouped = LocalSettingsPageStyle.current
-                val titleStyle = MiuixTheme.textStyles.body2.copy(
-                    fontSize = if (grouped) 13.sp else 14.sp,
-                    fontWeight = if (grouped) FontWeight.Medium else FontWeight.SemiBold)
-                val titleColor = if (grouped) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface
-                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)
-                    .padding(top = if (grouped) 16.dp else 20.dp, bottom = if (grouped) 1.dp else 2.dp)) {
-                    Text("已选择 ${selectedSlots.size} 个", style = titleStyle,
-                        color = titleColor, modifier = Modifier.weight(1f).alignByBaseline()
-                            .testTag("provider-count-title").padding(vertical = 8.dp))
-                    run {
-                        val visibleIds = rows.map { it.slotId }.toSet()
-                        val allSelected = visibleIds.isNotEmpty() && selectedSlots.containsAll(visibleIds)
-                        Text(text = if (allSelected) "取消全选" else "全选", style = titleStyle,
-                            color = titleColor.copy(alpha = if (enabled && visibleIds.isNotEmpty()) 1f else .38f),
-                            modifier = Modifier.alignByBaseline().testTag("provider-select-all")
-                                .clickable(enabled = enabled && visibleIds.isNotEmpty(), role = Role.Button,
-                                    onClick = { onSelectionChange(if (allSelected) selectedSlots - visibleIds else selectedSlots + visibleIds) })
-                                .padding(vertical = 8.dp))
-                        Text(text = "反选", style = titleStyle,
-                            color = titleColor.copy(alpha = if (enabled && visibleIds.isNotEmpty()) 1f else .38f),
-                            modifier = Modifier.alignByBaseline().padding(start = 12.dp).testTag("provider-invert-selection")
-                                .clickable(enabled = enabled && visibleIds.isNotEmpty(), role = Role.Button,
-                                    onClick = { onSelectionChange((selectedSlots - visibleIds) + (visibleIds - selectedSlots)) })
-                                .padding(vertical = 8.dp))
-                    }
+            if (empty) item("provider-no-results") {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(if (providers.isEmpty()) "还没有提供商" else "没有匹配的提供商",
+                        modifier = Modifier.testTag("provider-empty-message"), textAlign = TextAlign.Center,
+                        style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }
             rows.forEachIndexed { index, registration -> item(registration.slotId) {
@@ -236,7 +210,7 @@ internal fun ProviderDirectoryPage(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(registration.name, modifier = Modifier.weight(1f, fill = false), fontSize = 16.sp,
                                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (currentProviderSlotId == registration.slotId && selectedSlots == null) {
+                                if (currentProviderSlotId == registration.slotId) {
                                     CurrentBadge(Modifier.testTag("provider-current-${registration.slotId}")
                                         .semantics { contentDescription = "当前提供商" })
                                 }
@@ -275,19 +249,42 @@ internal fun ProviderDirectoryPage(
         }
     }) {
         if (selectedSlots != null) WidePageContent(fillHeight = false) { sidePadding ->
-            Row(Modifier.fillMaxWidth().horizontalCutoutPadding().padding(horizontal = sidePadding)
+            Column(Modifier.fillMaxWidth().horizontalCutoutPadding().padding(horizontal = sidePadding)
                 .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("provider-selection-actions"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val accents = resolveAppearanceActions(LocalAppearanceDark.current)
-                TextButton(text = "取消", enabled = enabled, onClick = onCancelSelection,
-                    colors = ButtonDefaults.textButtonColors(
-                        color = accents.secondaryContainer.compositeOver(settingsPageBackground()), textColor = accents.onSecondary),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-cancel-selection")
-                        .semantics { this[RetainedListSelectionAction] = onCancelSelection })
-                TextButton(text = "删除", enabled = enabled && selectedSlots.isNotEmpty(), onClick = onDeleteSelected,
-                    colors = deletionButtonColors(),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-delete-selected")
-                        .semantics { this[RetainedListSelectionAction] = onDeleteSelected })
+                .testTag("provider-selection-actions"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val visibleIds = remember(rows) { rows.map { it.slotId }.toSet() }
+                val allSelected = visibleIds.isNotEmpty() && selectedSlots.containsAll(visibleIds)
+                val canSelect = enabled && visibleIds.isNotEmpty()
+                val titleStyle = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                val titleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                val actionColor = titleColor.copy(alpha = if (canSelect) 1f else .38f)
+                Row(Modifier.fillMaxWidth().background(settingsPageBackground(), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp)) {
+                    Text("已选择 ${selectedSlots.size} 个", style = titleStyle, color = titleColor,
+                        modifier = Modifier.weight(1f).alignByBaseline().testTag("provider-count-title").padding(vertical = 8.dp))
+                    Text(if (allSelected) "取消全选" else "全选", style = titleStyle, color = actionColor,
+                        modifier = Modifier.alignByBaseline().testTag("provider-select-all")
+                            .clickable(enabled = canSelect, role = Role.Button) {
+                                onSelectionChange(if (allSelected) selectedSlots - visibleIds else selectedSlots + visibleIds)
+                            }.padding(vertical = 8.dp))
+                    Text("反选", style = titleStyle, color = actionColor,
+                        modifier = Modifier.alignByBaseline().padding(start = 16.dp).testTag("provider-invert-selection")
+                            .clickable(enabled = canSelect, role = Role.Button) {
+                                onSelectionChange((selectedSlots - visibleIds) + (visibleIds - selectedSlots))
+                            }.padding(vertical = 8.dp))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val accents = resolveAppearanceActions(LocalAppearanceDark.current)
+                    TextButton(text = "取消", enabled = enabled, onClick = onCancelSelection,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = accents.secondaryContainer.compositeOver(settingsPageBackground()), textColor = accents.onSecondary),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-cancel-selection")
+                            .semantics { this[RetainedListSelectionAction] = onCancelSelection })
+                    TextButton(text = "删除", enabled = enabled && selectedSlots.isNotEmpty(), onClick = onDeleteSelected,
+                        colors = deletionButtonColors(),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-delete-selected")
+                            .semantics { this[RetainedListSelectionAction] = onDeleteSelected })
+                }
             }
         }
     }

@@ -92,6 +92,19 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         self.assertNotIn('readSample(', first)
         self.assertNotIn('resources.voices.create(', first)
 
+    def test_picker_admission_is_separate_from_configuration_warning(self):
+        host = (SRC / 'ProductionVoiceAccountPage.kt').read_text()
+        self.assertIn('configurationCurrent = ::configurationCurrent,', host)
+        self.assertIn('fun configurationCurrent() = if (standalone) runtime.accountCurrent(frozen) else runtime.current(frozen, profile)', host)
+        self.assertIn('&& latestCurrent() },', host)
+        self.assertIn('fun current() = latestCurrent(frozenConfiguration) && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', self.panel)
+        self.assertNotIn('if (!latestCurrent(frozenConfiguration)) item', self.panel)
+        self.assertNotIn('checkCreationOnce', self.steps[1])
+        final = self.steps[2]
+        self.assertEqual(1, self.panel.count('resources.voices.checkCreationOnce('))
+        self.assertLess(final.index('resources.voices.create('), final.index('resources.voices.checkCreationOnce('))
+        self.assertIn('current() && page == "LIST" && feedback.visit == listVisit', final)
+
     def test_sample_selection_does_not_read_or_upload_audio(self):
         sample = self.steps[1]
         for required in ('tag = "voice-training-sample"', 'if (!enabled || pickerPending) null',
@@ -138,7 +151,7 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         self.assertIn('page = parentPage', back)
         self.assertIn('if (notice.isNotBlank()) item { SettingsNote(notice) }', self.panel)
         self.assertIn('previewState.error?.let', self.panel)
-        self.assertIn('if (!latestCurrent(frozenConfiguration)) item', self.panel)
+        self.assertIn('if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item', self.panel)
         self.assertIn('catch (cancelled: CancellationException) { throw cancelled }', self.panel)
 
     def test_import_stays_on_its_original_card_and_query_only_path(self):

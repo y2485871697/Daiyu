@@ -100,6 +100,7 @@ internal fun ProductionVoiceAccountPage(
                     app.daiyu.android.voice.ActivityVoiceAudio.gate.releaseHealthy()
                 }
             },
+            configurationCurrent = ::configurationCurrent,
             isCurrent = { (if (standalone) runtime.accountCurrent(it) else runtime.current(it, profile)) && latestCurrent() },
             onSelect = { original, personal ->
                 val origin = feedback.visit

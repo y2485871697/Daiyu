@@ -43,7 +43,7 @@ class VoiceLocalNameContractTest(unittest.TestCase):
         self.assertEqual(1, panel.count('resources.voices.create('))
         self.assertIn('AccountField("声音名称", name, busy)', panel)
         self.assertIn('AccountField("备注名称（可空）", name, busy)', panel)
-        self.assertIn('summary = voiceStatus(voice), showChevron = false', panel)
+        self.assertIn('summary = if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice), showChevron = false', panel)
 
     def test_catalog_queries_and_initial_alias_defaults_remain(self):
         store = (SRC / "voice/account/PersonalVoices.kt").read_text()

@@ -41,6 +41,7 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
         val unused get() = catalogState == "Unknown" && status !in 1..4 && !uncertain
         val showInMyVoices get() = !unused
         val ready get() = status == 2 || status == 4
+        val needsCreationCheck get() = uncertain || status == 1 || (ready && models.isEmpty())
         val tts get() = ready && models.any { it == 4 || it == 5 } && !uncertain
         val canImport get() = tts && catalogState in setOf("Success", "Active") && error.isBlank()
         fun providerVoice() = DoubaoPersonalVoice(id, account, if (uncertain) -1 else status, models.toSet(), accepted)
@@ -246,6 +247,23 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
             return id
         } finally { sample.clear(); finish(account.fingerprint, id) }
     }
+    /** One read following an acknowledged upload only; never on page entry or after cancellation. */
+    suspend fun checkCreationOnce(voice: Voice, config: SpeechProviderConfig, current: () -> Boolean) {
+        currentCoroutineContext().ensureActive()
+        if (!voice.needsCreationCheck || !current() || find(voice.id, config) !== voice) return
+        val account = VoiceAccountIdentity.from(config)
+        begin(voice.account, voice.id)
+        try {
+            val result = updated(voice, request("get_voice", account.key, identity(voice)))
+            currentCoroutineContext().ensureActive()
+            if (!current() || result.status !in 1..4) return
+            // A lagging lookup must not downgrade a confirmed receipt or erase newer edits.
+            if (voice.ready && (!result.ready || result.models.isEmpty())) return
+            synchronized(this) { if (find(voice.id, config) === voice) save(result, false) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Keep the original receipt and the manual status action. */ }
+        finally { finish(voice.account, voice.id) }
+    }
     private suspend fun request(path: String, key: String, body: JSONObject): JSONObject {
         check(path in setOf("get_voice", "voice_clone"))
         val request = Request.Builder().url("https://openspeech.bytedance.com/api/v3/tts/$path")
@@ -258,32 +276,35 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
             if (path == "get_voice") throw PersonalVoiceQueryFailure("音色查询响应格式无效，请重新查询。")
             throw failure
         }
-        if (path == "get_voice") {
-            val code = root.opt("code")
-            val codedSuccess = (code is Int || code is Long) && (code as Number).toLong() in setOf(0L, 20000000L)
-            // get_voice's documented HTTP 200 response can omit code; require the actual query payload instead.
-            if (root.has("code")) {
-                if (!codedSuccess) throw queryFailure(response.status)
-            } else {
-                val status = root.opt("status")
-                val models = root.opt("speaker_status")
-                val responseId = root.opt("speaker_id") as? String
-                val expectedCustomId = body.opt("custom_speaker_id") as? String
-                val identityMatches = if (expectedCustomId == null) responseId == body.opt("speaker_id")
-                    else responseId == expectedCustomId || (responseId == "custom_speaker_id" &&
-                        root.opt("custom_speaker_id") == expectedCustomId)
-                val returnedIdentity = root.has("speaker_id") || root.has("custom_speaker_id")
-                val validModels = models is JSONArray && (0 until models.length()).all {
-                    val model = models.optJSONObject(it)?.opt("model_type")
-                    model is Int || model is Long
-                }
-                if (response.status != 200 || (returnedIdentity && !identityMatches) || status !is Int || status !in 0..4 ||
-                    (status in setOf(2, 4) && !validModels) ||
-                    (root.has("speaker_status") && !validModels)) {
-                    throw PersonalVoiceQueryFailure("音色查询响应不完整或音色 ID 不匹配，请重新查询。")
-                }
-            }
-        } else if (response.status !in 200..299 || root.optInt("code", -1) !in setOf(0, 20000000)) {
+        // Both V3 endpoints allow HTTP 200 without code. An explicit error always wins.
+        val query = path == "get_voice"
+        val code = root.opt("code")
+        val codedSuccess = (code is Int || code is Long) && (code as Number).toLong() in setOf(0L, 20000000L)
+        if (response.status != 200 || (root.has("code") && !codedSuccess)) {
+            if (query) throw queryFailure(response.status)
+            throw VoiceRequestException(response.status)
+        }
+        val expectedCustomId = body.opt("custom_speaker_id") as? String
+        val returnedIdentity = root.has("speaker_id") || root.has("custom_speaker_id")
+        val responseId = root.opt("speaker_id") as? String
+        val identityMatches = if (expectedCustomId == null) {
+            responseId == body.opt("speaker_id") && !root.has("custom_speaker_id")
+        } else {
+            (responseId == expectedCustomId && (!root.has("custom_speaker_id") || root.opt("custom_speaker_id") == expectedCustomId)) ||
+                (responseId == "custom_speaker_id" && root.opt("custom_speaker_id") == expectedCustomId)
+        }
+        val status = root.opt("status")
+        val models = root.opt("speaker_status")
+        val validModels = models is JSONArray && (0 until models.length()).all {
+            val model = models.optJSONObject(it)?.opt("model_type")
+            model is Int || (model is Long && model in 0L..Int.MAX_VALUE.toLong())
+        }
+        // An ID-only or success-code-only submission is a receipt, not proof of a usable voice.
+        val receiptOnly = !query && !root.has("status") && (codedSuccess || identityMatches)
+        if ((returnedIdentity && !identityMatches) || (!receiptOnly && (status !is Int || status !in 0..4)) ||
+            (query && (status == 2 || status == 4) && !validModels) ||
+            (root.has("speaker_status") && !validModels)) {
+            if (query) throw PersonalVoiceQueryFailure("音色查询响应不完整或音色 ID 不匹配，请重新查询。")
             throw VoiceRequestException(response.status)
         }
         return root

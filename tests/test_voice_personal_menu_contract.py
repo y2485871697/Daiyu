@@ -37,7 +37,7 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
         self.assertIn('items(visibleVoices.size, key = { visibleVoices[it].id })', panel)
         self.assertIn('if (notice.isNotBlank()) item { SettingsNote(notice) }', panel)
         self.assertIn('previewState.error?.let { value -> item { SettingsNote(value, error = true) } }', panel)
-        self.assertIn('if (!latestCurrent(frozenConfiguration)) item { SettingsNote(', panel)
+        self.assertIn('if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item { SettingsNote(', panel)
         self.assertIn('content()', scaffold)
 
     def test_sheet_reuses_attachment_shell_and_row_geometry(self):
@@ -114,7 +114,7 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
             self.assertIn(token, row)
         self.assertIn('runCatching { resources.voices.selected(voice.id, speech!!) }.getOrNull()', row)
         self.assertNotIn('TextButton(', row)
-        self.assertIn('summary = voiceStatus(voice)', row)
+        self.assertIn('summary = if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice)', row)
 
     def test_record_menu_has_status_local_rename_and_removal_with_live_summary(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()

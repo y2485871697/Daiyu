@@ -343,21 +343,97 @@ class PersonalVoiceImportTest {
         }
     }
 
-    @Test fun codeLessTrainingResponseStillKeepsUnknownSubmissionAndDoesNotRetry() = runBlocking {
-        val index = File(folder.root, "training.json")
-        var calls = 0
-        val store = PersonalVoices(index, AccountHttpTransport { request, _ ->
-            assertTrue(request.url.encodedPath.endsWith("/voice_clone")); calls++
-            response(voice(2).apply { remove("code"); put("speaker_id", "S_existing") })
-        })
-        store.load()
-        try {
-            store.create(config(), PersonalVoices.Sample.of(byteArrayOf(1, 2), "wav"), "name", "S_existing", true)
-            fail("Training must not borrow query's code-less success rule")
-        } catch (_: IllegalStateException) { }
-        assertEquals(1, calls)
-        assertTrue(store.state.value.single().uncertain)
-        assertEquals("S_existing", store.state.value.single().id)
+    @Test fun codeLessTrainingSuccessIsSavedWithoutAnotherRequestOrConsent() = runBlocking {
+        for (echo in listOf(true, false)) {
+            val index = File(folder.root, "complete-$echo.json")
+            var calls = 0
+            val store = PersonalVoices(index, AccountHttpTransport { request, _ ->
+                assertTrue(request.url.encodedPath.endsWith("/voice_clone")); calls++
+                response(voice(2).apply { remove("code"); if (echo) put("speaker_id", "S_existing") })
+            })
+            store.load()
+            val id = store.create(config(), PersonalVoices.Sample.of(byteArrayOf(1), "wav"), "name", "S_existing", true)
+            val created = store.state.value.single()
+            store.checkCreationOnce(created, config()) { true }
+            assertEquals(1, calls); assertEquals("S_existing", id)
+            assertFalse(created.uncertain); assertTrue(created.tts); assertFalse(created.accepted)
+            assertEquals(2, JSONArray(index.readText()).getJSONObject(0).getInt("status"))
+        }
+    }
+
+    @Test fun incompleteReceiptChecksOnlyOriginalIdOnceAndNeverResendsRecording() = runBlocking {
+        for (status in listOf(null, 0, 1, 2)) {
+            val paths = mutableListOf<String>()
+            val store = PersonalVoices(File(folder.root, "pending-$status.json"), AccountHttpTransport { request, _ ->
+                val data = body(request)
+                paths += request.url.encodedPath.substringAfterLast('/')
+                assertEquals("S_existing", data.getString("speaker_id"))
+                if (paths.size == 1) {
+                    assertTrue(data.has("audio"))
+                    response(JSONObject().put("speaker_id", "S_existing").apply { if (status != null) put("status", status) })
+                } else {
+                    assertFalse(data.has("audio"))
+                    response(voice(2).apply { remove("code"); put("speaker_id", "S_existing") })
+                }
+            })
+            store.load()
+            store.create(config(), PersonalVoices.Sample.of(byteArrayOf(1), "wav"), "name", "S_existing", true)
+            val created = store.state.value.single()
+            assertTrue(created.needsCreationCheck)
+            store.checkCreationOnce(created, config()) { false }
+            assertEquals(listOf("voice_clone"), paths)
+            store.checkCreationOnce(created, config()) { true }
+            assertEquals(listOf("voice_clone", "get_voice"), paths)
+            val result = store.state.value.single()
+            assertTrue(result.tts); assertFalse(result.accepted); assertFalse(result.uncertain)
+        }
+    }
+
+    @Test fun failedStaleOrCancelledCheckDoesNotErasePendingRecordOrRetry() = runBlocking {
+        for (mode in listOf("offline", "stale", "cancel", "mismatch", "not-found")) {
+            var calls = 0
+            var active = true
+            val store = PersonalVoices(File(folder.root, "check-$mode.json"), AccountHttpTransport { request, _ ->
+                if (++calls == 1) response(JSONObject().put("code", 0)) else {
+                    assertTrue(request.url.encodedPath.endsWith("/get_voice"))
+                    when (mode) {
+                        "offline" -> throw IOException()
+                        "cancel" -> throw CancellationException("cancel")
+                        "mismatch" -> response(voice(2).put("speaker_id", "S_other"))
+                        "not-found" -> response(voice(0))
+                        else -> { active = false; response(voice(2)) }
+                    }
+                }
+            })
+            store.load()
+            store.create(config(), PersonalVoices.Sample.of(byteArrayOf(1), "wav"), "name", "S_existing", true)
+            val receipt = store.state.value.single()
+            try {
+                store.checkCreationOnce(receipt, config()) { active }
+                assertNotEquals("cancel", mode)
+            } catch (_: CancellationException) { assertEquals("cancel", mode) }
+            assertEquals(2, calls); assertEquals(receipt, store.state.value.single())
+            assertTrue(receipt.uncertain); assertFalse(receipt.canTrain)
+        }
+    }
+
+    @Test fun invalidTrainingPayloadCannotConfirmUploadOrRetry() = runBlocking {
+        val cases = listOf(JSONObject(), voice(2).put("code", 12345), voice(2).put("code", "0"),
+            voice(2).apply { remove("code"); put("speaker_id", "S_other") },
+            voice(2).apply { remove("code"); put("status", "2") },
+            voice(2).apply { remove("code"); put("speaker_status", JSONArray().put("bad")) })
+        for ((number, payload) in cases.withIndex()) {
+            var calls = 0
+            val store = PersonalVoices(File(folder.root, "invalid-$number.json"), AccountHttpTransport { _, _ ->
+                calls++; response(payload)
+            })
+            store.load()
+            try {
+                store.create(config(), PersonalVoices.Sample.of(byteArrayOf(1), "wav"), "name", "S_existing", true)
+                fail("Invalid training response accepted")
+            } catch (_: IllegalStateException) { }
+            assertEquals(1, calls); assertTrue(store.state.value.single().uncertain)
+        }
     }
 
     @Test fun importEligibilityIsNotTrainingQuotaOrLocalAcceptance() {

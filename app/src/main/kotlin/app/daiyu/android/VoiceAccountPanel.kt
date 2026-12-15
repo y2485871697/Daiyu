@@ -103,12 +103,15 @@ internal fun VoiceAccountPanel(
     onAccountKeyChange: (suspend (String) -> Unit)? = null,
     onPreviewRequest: () -> Unit = {},
     onPageChanged: () -> Unit = {},
+    // Foreground/route admission can lapse while the system picker covers this screen.
+    configurationCurrent: () -> Boolean = { isCurrent(frozenConfiguration) },
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val latestCurrent by rememberUpdatedState(isCurrent)
+    val latestConfigurationCurrent by rememberUpdatedState(configurationCurrent)
     val latestStrictStop by rememberUpdatedState(stopPreviewStrictly)
     val latestPageChanged by rememberUpdatedState(onPageChanged)
     val speech = remember(frozenConfiguration.revision) { runCatching { frozenConfiguration.speech() }.getOrNull() }
@@ -225,6 +228,7 @@ internal fun VoiceAccountPanel(
     var manualId by remember { mutableStateOf(false) }
     var advancedCreation by remember { mutableStateOf(false) }
     var agreed by remember { mutableStateOf(false) }
+    var checkingId by remember(frozenConfiguration.revision) { mutableStateOf<String?>(null) }
     var projectPicker by remember { mutableStateOf(false) }
     var voiceMenu by remember { mutableStateOf<PersonalVoices.Voice?>(null) }
     var accountKey by remember(frozenConfiguration.revision) { mutableStateOf(frozenConfiguration.key) }
@@ -300,7 +304,7 @@ internal fun VoiceAccountPanel(
                     val voice = visibleVoices[index]
                     VoiceSettingsCard {
                         val playing = previewState.matches(voice.account, voice.id)
-                        SettingsRow(voice.name, summary = voiceStatus(voice), showChevron = false,
+                        SettingsRow(voice.name, summary = if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice), showChevron = false,
                             onClick = if (!enabled || !voice.tts || !voice.accepted) null else ({
                                 if (current() && !busy) {
                                     val selectedVoice = runCatching { resources.voices.selected(voice.id, speech!!) }.getOrNull()
@@ -564,17 +568,26 @@ internal fun VoiceAccountPanel(
                             try {
                                 currentCoroutineContext().ensureActive()
                                 if (!current() || feedback.visit != origin) throw CancellationException("account_page_changed")
-                                resources.voices.create(speech!!, sample, n, slot, confirmed = true)
+                                val id = resources.voices.create(speech!!, sample, n, slot, confirmed = true)
                                 currentCoroutineContext().ensureActive()
                                 check(current() && feedback.visit == origin)
                                 clearPageFeedback(); page = "LIST"; step = 0
-                                feedback = feedback.report(feedback.visit, "已提交制作，请在原音色菜单查询状态，不要重复提交。")
+                                val listVisit = feedback.visit
+                                val created = resources.voices.find(id, speech)
+                                if (created != null && created.needsCreationCheck) {
+                                    checkingId = id
+                                    try {
+                                        resources.voices.checkCreationOnce(created, speech) {
+                                            current() && page == "LIST" && feedback.visit == listVisit
+                                        }
+                                    } finally { checkingId = null }
+                                }
                             } finally { sample.clear(); sampleUri = null; agreed = false }
                         }
                     }))
                 } }
             }
-            if (!latestCurrent(frozenConfiguration)) item { SettingsNote("配置已变化，请退出后重新打开。", error = true) }
+            if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item { SettingsNote("配置已变化，请退出后重新打开。", error = true) }
             if (notice.isNotBlank()) item { SettingsNote(notice) }
             previewState.error?.let { value -> item { SettingsNote(value, error = true) } }
         }
@@ -705,7 +718,7 @@ private fun AccountField(label: String, value: String, readOnly: Boolean, secret
 }
 
 internal fun voiceStatus(voice: PersonalVoices.Voice): String = when {
-    voice.uncertain -> "提交结果未知，请先查询原音色状态"
+    voice.uncertain -> "提交结果未知，请在菜单中查看状态，勿重复提交"
     voice.catalogState == "Expired" -> "已到期"
     voice.catalogState == "Reclaimed" -> "已回收"
     voice.status == 1 || voice.catalogState == "Training" -> "训练中"

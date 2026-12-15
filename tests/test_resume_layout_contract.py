@@ -21,7 +21,7 @@ class ResumeLayoutContractTest(unittest.TestCase):
             self.assertNotIn(workaround, row)
 
     def test_all_audited_temporary_actions_keep_their_existing_chevron_slot(self):
-        expected = {'ui/screens/settings/BackupScreen.kt': 2, 'ui/screens/settings/CompressionSettingsForm.kt': 1, 'ui/screens/settings/LinuxSettingsScreen.kt': 2, 'ui/screens/settings/PetSettingsScreen.kt': 1, 'ui/screens/settings/BrowserSettingsScreen.kt': 1, 'ui/screens/settings/IndependentModelScreen.kt': 1, 'ui/screens/settings/OfflineSpeechSettingsScreen.kt': 1, 'ui/screens/settings/ModelSettingsScreen.kt': 1, 'ui/screens/settings/GuiSettingsPanel.kt': 4, 'ui/screens/settings/McpSettingsScreen.kt': 2, 'ui/screens/settings/SettingsHomeScreen.kt': 1, 'ui/screens/settings/SettingsDiagnosticsHost.kt': 2, 'ui/screens/settings/RequestBodyFieldsEditor.kt': 1, 'ui/screens/settings/ProviderDirectoryPage.kt': 2, 'title/TitleModelSettingsPanel.kt': 1, 'VoiceAccountPanel.kt': 11, 'VoiceSettingsPanel.kt': 14, 'VoiceSettingsPreview.kt': 1}
+        expected = {'ui/screens/settings/BackupScreen.kt': 2, 'ui/screens/settings/CompressionSettingsForm.kt': 1, 'ui/screens/settings/LinuxSettingsScreen.kt': 2, 'ui/screens/settings/PetSettingsScreen.kt': 1, 'ui/screens/settings/BrowserSettingsScreen.kt': 1, 'ui/screens/settings/IndependentModelScreen.kt': 1, 'ui/screens/settings/OfflineSpeechSettingsScreen.kt': 1, 'ui/screens/settings/ModelSettingsScreen.kt': 1, 'ui/screens/settings/GuiSettingsPanel.kt': 4, 'ui/screens/settings/McpSettingsScreen.kt': 2, 'ui/screens/settings/SettingsHomeScreen.kt': 1, 'ui/screens/settings/SettingsDiagnosticsHost.kt': 2, 'ui/screens/settings/RequestBodyFieldsEditor.kt': 1, 'ui/screens/settings/ProviderDirectoryPage.kt': 2, 'title/TitleModelSettingsPanel.kt': 1, 'VoiceAccountPanel.kt': 2, 'VoiceSettingsPanel.kt': 10, 'VoiceSettingsPreview.kt': 1}
         for path, count in expected.items():
             with self.subTest(path=path):
                 text = (SRC / path).read_text()
@@ -34,12 +34,23 @@ class ResumeLayoutContractTest(unittest.TestCase):
         voice = (SRC / "VoiceSettingsPanel.kt").read_text()
         self.assertIn('TextButton("保存连接设置"', voice)
         self.assertNotIn('SettingsRow("保存连接设置"', voice)
-        self.assertIn('VoiceAccountSaveButton("保存账户", "voice-account-save",', voice)
-        helper = (SRC / "VoiceSettingsComponents.kt").read_text()
-        self.assertIn('internal fun VoiceAccountSaveButton(', helper)
-        self.assertIn('ButtonDefaults.textButtonColorsPrimary(color = colors.primary, textColor = colors.onPrimary)', helper)
-        self.assertNotIn('SettingsRow("保存账户"', voice)
-        self.assertIn('TextButton("保存参考声音"', voice)
+        account = (SRC / "VoiceAccountPanel.kt").read_text()
+        for state in ("advancedCreation", "manualId"):
+            self.assertIn(f'Modifier.settingsDisclosureRotation({state})', account)
+        self.assertIn('DoubaoAccountForm(accountKeyDraft, access,', voice)
+        self.assertIn('enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure()', voice)
+        self.assertIn('DoubaoAccountForm(accountKey, accessDraft,', account)
+        self.assertIn('enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current()', account)
+        form = (SRC / "DoubaoAccountForm.kt").read_text()
+        self.assertIn('AccountToolbar(title, small, busy, canSave, ::back, ::save)', form)
+        toolbar = form.split('private fun AccountToolbar(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('Box(Modifier.size(46.dp).testTag("voice-account-save")', toolbar)
+        self.assertIn('clickable(enabled = canSave && !busy, role = Role.Button, onClick = onSave)', toolbar)
+        self.assertIn('if (busy) CircularProgressIndicator(', toolbar)
+        self.assertIn('else Icon(DaiyuIcons.Check, "保存"', toolbar)
+        self.assertNotIn('SettingsRow("保存账户"', voice + account + form)
+        self.assertIn('StudioButton("保存参考声音"', voice)
+        self.assertIn('enabled = !busy && selectedSample != null', voice)
         self.assertNotIn('SettingsRow("保存参考声音"', voice)
 
     def test_provider_revalidation_and_callback_revocation_are_preserved(self):

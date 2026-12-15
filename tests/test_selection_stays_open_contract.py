@@ -63,12 +63,24 @@ class SelectionStaysOpenContractTest(unittest.TestCase):
         self.assertNotIn("dialog =", choice)
         self.assertNotIn("rememberBottomSheetAction", asr)
         self.assertNotIn("finishSelection", asr)
-        self.assertIn('if (kind == "DOUBAO") dialog = null', panel)
-        self.assertNotIn("dialog = null; busy = true", panel)
+        provider = panel.split('onSelect = { choice, settings ->', 1)[1].split('}, onDismiss =', 1)[0]
+        self.assertIn('if (current() && !busy && stopAudio())', provider)
+        duplex, record = provider.split('if (dialog == "DUPLEX_PROVIDER") {', 1)[1].split('} else {', 1)
+        self.assertIn('save(realtimeConfiguration().copy(duplexKey = settings.apiKey, duplexProvider = choice.provider.slotId))', duplex)
+        self.assertNotIn('dialog = null', duplex)
+        self.assertIn('if (kind == "MIMO") invalidatePicker() dialog = null busy = true', ' '.join(record.split()))
+        self.assertLess(record.index('dialog = null'), record.index('runtime.saveAccount(value)'))
         account = (SRC / "VoiceAccountPanel.kt").read_text()
-        self.assertIn("voiceMenu = null", account)
-        self.assertNotIn("confirmation = null; slotPicker = false", account)
-        self.assertNotIn("existingId = voice.id; confirmation = null; importSlotPicker = false", account)
+        self.assertIn('onSelect = { action -> voiceMenu = null', ' '.join(account.split()))
+        for picker, candidates, permission, target in (
+            ('slotPicker', 'creationSlots', 'canTrain', 'slotId'),
+            ('importSlotPicker', 'importCandidates', 'canImport', 'existingId'),
+        ):
+            sheet = account.split(f'if ({picker} && page ==', 1)[1].split('\n        )', 1)[0]
+            select = sheet.split('onSelect = { id ->', 1)[1]
+            self.assertIn('voice != null && enabled && !busy && current()', select)
+            self.assertIn(f'{candidates}.any {{ it.account == account?.fingerprint && it.id == voice.id && it.{permission} }}', select)
+            self.assertLess(select.index(f'{target} = voice.id'), select.index(f'confirmation = null; {picker} = false'))
     def test_title_and_conversation_compression_models_retain_picker_after_selection(self):
         title = (SRC / "title/TitleModelSettingsScreen.kt").read_text().split('if (picker) SettingsModelPicker("标题模型"', 1)[1]
         selected, dismiss = title.split("onDismiss =", 1)

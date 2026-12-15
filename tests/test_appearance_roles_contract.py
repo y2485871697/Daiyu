@@ -29,7 +29,14 @@ class AppearanceRolesContractTest(unittest.TestCase):
             self.assertIn(role, palette); self.assertIn(role, pane)
         self.assertNotIn('conversationPanePreviewPalette().bubble', pane)
         self.assertIn('val danger = Color(0xFFBC6575)', palette)
-        self.assertIn('val folder = if (dark) Color(0xFF786A89) else Color(0xFF786C83)', palette)
+        self.assertIn('val selectionContainer = if (dark) Color(0x2AC0ACD7) else Color(0xFFEBE4F5)', palette)
+        self.assertIn('val selectionContent = if (dark) text else Color(0xFF573C73)', palette)
+        self.assertIn('val folder = if (dark) Color(0xFF786A89) else Color(0xFFE8DFF5)', palette)
+        self.assertIn('val folderText = if (dark) Color(0xFFF5EFFA) else Color(0xFF603F80)', palette)
+        chip = pane.split('private fun DrawerChip(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('selected -> colors.folder\n', chip)
+        self.assertIn('selected -> colors.folderText', chip)
+        self.assertIn('else -> colors.folderIdle\n', chip)
         self.assertIn('val selectionBackground = colors.selectionContainer', source('ui/screens/chat/conversation/ChatMenus.kt'))
         self.assertIn('val selectedBackground = colors.selectionContainer', source('ui/screens/chat/conversation/ChatModelPicker.kt'))
 

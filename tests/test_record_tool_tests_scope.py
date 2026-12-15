@@ -16,6 +16,25 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class SettingsPagesScopeTest(unittest.TestCase):
+    def test_exact_page_selection_includes_all_screen_contracts(self):
+        classes = recorder.SETTINGS_PAGES_CLASSES
+        self.assertEqual(26, len(set(classes)))
+        for name in ("UsagePresentationActivityTest", "ProviderBalanceFrontendTest", "ProviderSavePositionActivityTest",
+                     "LocalCatalogModelsActivityTest", "VoiceSaveButtonTest", "SidebarShortcutNavigationTest"):
+            self.assertIn("app.daiyu.android." + name, classes)
+        def command(mode, names):
+            return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))
+        args, scope = command("smoke", reversed(classes))
+        self.assertEqual("settings-pages-targeted", scope)
+        for module in ("test_usage_tab_retention_contract", "test_appearance_roles_contract", "test_provider_visual_contract",
+                       "test_voice_settings_palette_contract", "test_resume_layout_contract", "test_page_performance_contract"):
+            self.assertIn(module, args)
+        for mode, names in (("release", classes), ("compile", classes), ("smoke", classes[:-1]),
+                            ("smoke", classes + classes[:1]), ("smoke", classes + ("app.daiyu.android.OtherTest",))):
+            self.assertEqual("full", command(mode, names)[1])
+
+
 class ProviderDirectoryScopeTest(unittest.TestCase):
     def test_only_exact_directory_smoke_uses_directory_contracts(self):
         name = "app.daiyu.android.ProviderDirectorySelectionActivityTest"

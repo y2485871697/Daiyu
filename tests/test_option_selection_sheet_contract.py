@@ -39,7 +39,8 @@ class OptionSelectionSheetContractTest(unittest.TestCase):
         self.assertNotIn('.height(32.dp)', text)
 
     def test_provider_preserves_tags_lifecycle_and_exact_callback(self):
-        text = source('ui/screens/settings/ProviderSettingsComponents.kt')
+        components = source('ui/screens/settings/ProviderSettingsComponents.kt')
+        text = components.split('fun ProviderChoiceRow(', 1)[1].split('\n}', 1)[0]
         self.assertIn('if (expanded && enabled) OptionSelectionSheet(title', text)
         self.assertIn('Modifier.testTag("$tag-menu")', text)
         self.assertIn('OptionSelectionItem(choice, selected = index == selectedIndex', text)
@@ -57,22 +58,30 @@ class OptionSelectionSheetContractTest(unittest.TestCase):
         self.assertIn('this[RetainedProviderChoice] = select },\n                    onClick = select)', text)
         self.assertIn('remember(tag) { mutableStateOf(false) }', text)
         self.assertIn('DisposableEffect(lifecycle, tag, enabled)', text)
-        self.assertNotIn('DropdownMenu(', text)
+        self.assertNotIn('DropdownMenu(', components)
 
     def test_all_five_provider_choice_callers_keep_their_business(self):
         settings = SRC / 'ui/screens/settings'
         sources = {p.name: p.read_text() for p in settings.glob('*.kt')}
         calls = {name: text for name, text in sources.items() if 'ProviderChoiceRow(' in text}
-        # Five provider/settings calls retain the open sheet; two appearance calls share the row.
+        # Four settings choices keep the sheet open; balance presets use inline segments.
         self.assertEqual({name: text.count('ProviderChoiceRow("') for name, text in calls.items()}, {
-            'ProviderSettingsComponents.kt': 1, 'ModelSettingsScreen.kt': 1, 'ProviderBalanceFields.kt': 1,
+            'ProviderSettingsComponents.kt': 1, 'ModelSettingsScreen.kt': 1,
             'CompressionSettingsForm.kt': 1, 'DaiyuPromptCacheFields.kt': 1, 'AppearanceSettingsScreen.kt': 2,
         })
         for name, text in calls.items():
             if name != 'AppearanceSettingsScreen.kt':
                 self.assertNotIn('dismissOnSelection = true', text, name)
         self.assertIn('draft.selectProtocol(protocols[choice])', calls['ProviderSettingsComponents.kt'])
-        self.assertIn('BalanceOption.applyPreset', calls['ProviderBalanceFields.kt'])
+        balance = sources['ProviderBalanceFields.kt']
+        self.assertIn('ProviderSegments(names, presets.map { "provider-balance-preset:$it" }, presets.indexOf(options.preset)', balance)
+        self.assertIn('change(BalanceOption.applyPreset(presets[it], options))', balance)
+        self.assertIn('visit.get() && latestEnabled && latestDraft === draft && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', balance)
+        self.assertIn('latestChange(draft.copy(balanceOption = value))', balance)
+        segments = sources['ProviderSettingsComponents.kt'].split('fun ProviderSegments(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('testTag(tags[index]).selectable(selected = selected, enabled = enabled, role = Role.Tab', segments)
+        self.assertIn('onClick = { if (!selected) onSelect(index) }', segments)
+        self.assertEqual(segments.count('onSelect(index)'), 1)
         self.assertIn('changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))',
                       calls['ModelSettingsScreen.kt'])
         self.assertIn('selectedIndex = selected, busy = saving', calls['CompressionSettingsForm.kt'])

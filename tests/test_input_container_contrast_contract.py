@@ -20,7 +20,10 @@ class InputContainerContrastContractTest(unittest.TestCase):
     def test_regular_compact_and_embedded_settings_share_the_same_fill(self):
         source = (UI / "screens/settings/SettingsUiComponents.kt").read_text()
         field = source.split("internal fun SettingsTextField(", 1)[1].split("internal fun SettingsNote(", 1)[0]
-        self.assertIn("val container = daiyuInputContainerColor()", field)
+        self.assertIn("inlineLabel: Boolean = false", field)
+        self.assertIn("val container = if (inlineLabel && !app.daiyu.android.ui.app.LocalAppearanceDark.current) "
+                      "settingsPageBackground() else daiyuInputContainerColor()", " ".join(field.split()))
+        self.assertIn("if (inlineLabel) ProviderInlineLabel(label)", field)
         self.assertEqual(2, field.count(".background(container)"))
         self.assertNotIn(".background(MiuixTheme.colorScheme.surfaceVariant)", field)
         self.assertIn("minLines = if (multiline && !embedded) 4 else 1", field)

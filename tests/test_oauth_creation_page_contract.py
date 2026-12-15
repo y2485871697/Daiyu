@@ -19,8 +19,11 @@ class OAuthCreationPageContractTest(unittest.TestCase):
     def test_inline_login_and_create_require_real_auth_without_a_placeholder(self):
         screen = (UI / "ModelSettingsScreen.kt").read_text()
         for fragment in ('testTag("provider-oauth-login")', '"使用 OpenAI 登录"',
-                         'text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置"',
-                         'enabled && (!oauthOnly || draft.oauth != null)',
+                         'IconButton(onClick = submit, enabled = canSave, modifier = Modifier.testTag("model-save")',
+                         'DaiyuIcon(DaiyuIcons.Check, if (providerName.isEmpty()) "保存并管理模型" else "保存配置"',
+                         'val canSave = enabled && hasChanges && (!oauthOnly || draft.oauth != null) && '
+                         '!LocalProviderConfigurationSavePending.current',
+                         'if (latestEnabled && latestDraft === draft && (!oauthOnly || draft.oauth != null))',
                          'else if (!oauthOnly) SettingsTextField("API Key"'):
             self.assertIn(fragment, screen)
         route = (UI / "ProviderManagementRoute.kt").read_text()

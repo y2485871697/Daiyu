@@ -56,7 +56,12 @@ class PagePerformanceContract(unittest.TestCase):
     def test_cached_model_tickets_do_not_reuse_editor_or_confirmation_authority(self):
         models = (MAIN / 'ui/screens/settings/LocalCatalogModelsScreen.kt').read_text()
         self.assertIn('editorStale = false; editing = ticket.copy()', models)
-        self.assertIn('editing = null; deleting = selection.copy()', models)
+        self.assertIn('confirmingDelete = deleting != null', models)
+        self.assertIn('onDelete = { if (editing === selection && deleting == null && current() && currentEnabled && '
+                      'request == null && matches(selection)) { deleting = selection.copy() } }', models)
+        self.assertIn('if (editing === selection && deleting == null) saveForm(it, selection)', models)
+        self.assertIn('if (request == null && deleting == null && editing === selection) editing = null', models)
+        self.assertIn('if (deleting === selection) deleting = null', models)
         self.assertIn('if (deleting === selection && current() && matches(selection))', models)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/LocalCatalogModelsActivityTest.kt').read_text()
         self.assertIn('testCancelledEditorCallbacksCannotModifyOrDismissFreshEditor', runtime)

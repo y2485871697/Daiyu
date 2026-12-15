@@ -14,8 +14,12 @@ def method(source, name):
 class FormalDesignFixtureContractTests(unittest.TestCase):
     def test_bodyless_provider_confirmation_still_checks_cancel_and_hit_targets(self):
         source = (TESTS / 'ProviderSettingsLayoutActivityTest.kt').read_text()
-        body = method(source, 'testProviderFooterKeepsSaveConfigurationAndAlignedDeleteButtons')
-        for token in ('ui.onNodeWithText("不会自动切换", substring = true).assertDoesNotExist()',
+        body = method(source, 'testProviderTopBarHasSeparateSaveAndDeleteIconsAndCancelKeepsConfiguration')
+        for token in ('providerSave().assertContentDescriptionEquals("保存配置").assertIsNotEnabled()',
+                      'providerDelete().assertIsEnabled()', 'listOf(saveTouch, deleteTouch)',
+                      'minOf(target.width, target.height) >= 48f * density - 1f',
+                      'deleteTouch.right <= saveTouch.left', 'delete.performClick()',
+                      'ui.onNodeWithText("不会自动切换", substring = true).assertDoesNotExist()',
                       'listOf("dialog-confirm", "dialog-cancel")',
                       'touch.width / density >= 48f', 'touch.height / density >= 48f',
                       'node("dialog-cancel").performTouchInput { click() }',

@@ -1062,7 +1062,83 @@ SETTINGS_TOOL_VISUAL_MODULES = (
 )
 
 
+# Exact cross-page regression set. Subsets, duplicates and release checks retain the default scope.
+SETTINGS_PAGES_CLASSES = (
+    "app.daiyu.android.ActivityLifecycleTest",
+    "app.daiyu.android.BalanceProductionActivityTest",
+    "app.daiyu.android.BottomSheetEdgeActivityTest",
+    "app.daiyu.android.ConversationFolderPickerActivityTest",
+    "app.daiyu.android.FloatingPageActionsActivityTest",
+    "app.daiyu.android.IntegrationSettingsActivityTest",
+    "app.daiyu.android.LocalCatalogModelsActivityTest",
+    "app.daiyu.android.ModelConnectionActivityTest",
+    "app.daiyu.android.ModelSaveOwnerActivityTest",
+    "app.daiyu.android.ProviderAuthenticationChoiceActivityTest",
+    "app.daiyu.android.ProviderBalanceFrontendTest",
+    "app.daiyu.android.ProviderOAuthCreationActivityTest",
+    "app.daiyu.android.ProviderPagePositionActivityTest",
+    "app.daiyu.android.ProviderSavePositionActivityTest",
+    "app.daiyu.android.ProviderSettingsLayoutActivityTest",
+    "app.daiyu.android.ProviderSettingsTabsActivityTest",
+    "app.daiyu.android.RequestBodyFieldsActivityTest",
+    "app.daiyu.android.ResponsesSearchSettingsActivityTest",
+    "app.daiyu.android.SidebarShortcutNavigationTest",
+    "app.daiyu.android.UsagePresentationActivityTest",
+    "app.daiyu.android.VoiceQuotaSelectionActivityTest",
+    "app.daiyu.android.VoiceSaveButtonTest",
+    "app.daiyu.android.VoiceSettingsPaletteActivityTest",
+    "app.daiyu.android.VoiceSettingsStructureActivityTest",
+    "app.daiyu.android.ui.screens.settings.CatalogModelEditorLayoutTest",
+    "app.daiyu.android.ui.screens.settings.ProviderSaveValidationTest",
+)
+SETTINGS_PAGES_MODULES = (
+    "test_acceptance_tool_receipt",
+    "test_appearance_roles_contract",
+    "test_background_page_retention_contract",
+    "test_bottom_sheet_edge_contract",
+    "test_candidate_current_fixture_contract",
+    "test_deletion_vivid_red_contract",
+    "test_doubao_provider_port_contract",
+    "test_embedded_input_placeholder_contract",
+    "test_floating_page_actions_contract",
+    "test_formal_design_fixture_contract",
+    "test_full_regression_event_boundaries_contract",
+    "test_ime_frame_contract",
+    "test_input_container_contrast_contract",
+    "test_local_model_save_feedback_contract",
+    "test_model_editor_defaults_contract",
+    "test_model_save_owner_lease_contract",
+    "test_oauth_creation_page_contract",
+    "test_option_selection_sheet_contract",
+    "test_page_performance_contract",
+    "test_provider_assistant_copy_cleanup_contract",
+    "test_provider_brand_cards",
+    "test_provider_catalog_tabs_contract",
+    "test_provider_model_search_layout_contract",
+    "test_provider_save_position_contract",
+    "test_provider_save_validation_contract",
+    "test_provider_search_save_contract",
+    "test_provider_visual_contract",
+    "test_r53_batch_contract",
+    "test_record_tool_tests_scope",
+    "test_resume_layout_contract",
+    "test_selection_stays_open_contract",
+    "test_settings_page_palette_contract",
+    "test_sidebar_selection_contract",
+    "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
+    "test_usage_heatmap_contract",
+    "test_usage_tab_retention_contract",
+    "test_voice_disclosure_buttons_contract",
+    "test_voice_settings_palette_contract",
+    "test_voice_settings_parity_contract",
+    "test_voice_sync_layout_contract",
+)
+
+
 def command_for(python, env):
+    if (env.get("SMOKE_MODE") == "smoke"
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(SETTINGS_PAGES_CLASSES)):
+        return [python, "-B", "-m", "unittest", *SETTINGS_PAGES_MODULES, "-v"], "settings-pages-targeted"
     if (env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") ==
             "app.daiyu.android.ui.screens.chat.conversation.QueuedMessagesDialogTest,app.daiyu.android.ControllerSupplementQueueTest"):
         return [python, "-B", "-m", "unittest", "test_message_composer_edit_contract",
@@ -1417,7 +1493,7 @@ def record(python):
         child_env = os.environ.copy()
         child_env["PYTHONPATH"] = str(Path("tests").resolve()) + os.pathsep + child_env.get("PYTHONPATH", "")
     validation_cwd = None
-    if scope in ("provider-floating-targeted", "settings-tool-visual-targeted", "chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
+    if scope in ("settings-pages-targeted", "provider-floating-targeted", "settings-tool-visual-targeted", "chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
             scope == "child-task-cards-targeted" and sorted(os.environ.get("SMOKE_TEST_CLASSES", "").split(","))
             == sorted(CHILD_TASK_CARD_READ_ONLY_CLASSES)):
         validation_cwd = Path(__file__).resolve().parents[2]

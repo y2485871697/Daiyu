@@ -824,6 +824,28 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             }
             val displayedRegistry = registry
             val selection = selectedSlots
+            fun setDirectoryEnabled(slots: Set<String>, targetEnabled: Boolean) {
+                val expected = displayedRegistry ?: return
+                fun canChange() = current(p) && enabled && registry === expected && selectedSlots === selection &&
+                    creating == null && !authentication && detail == null && confirmation == null &&
+                    !checkingRegistry && !loading && busy == null
+                if (slots.isEmpty() || !canChange()) return
+                fun change() {
+                    if (!canChange()) return
+                    mutate(expected, p, completed = {
+                        if (selectedSlots === selection) selectedSlots = null
+                        refresh()
+                    }) { repo, revision, admit -> repo.setSelectedEnabled(revision, slots, targetEnabled, admit) }
+                }
+                val currentProvider = expected.providers.firstOrNull { provider ->
+                    provider.enabled && currentProviderSlotId == provider.slotId && provider.slotId in slots
+                }
+                if (!targetEnabled && currentProvider != null) {
+                    val target = if (slots.size == 1) "“${currentProvider.name}”" else "包括“${currentProvider.name}”在内的 ${slots.size} 个提供商"
+                    confirmation = ProviderConfirm("停用当前提供商？",
+                        "停用${target}不会中断任务，也不会删除配置和模型。相关会话下次发送前需重新选择模型。", false, label = "停用", action = ::change)
+                } else change()
+            }
             ProviderDirectoryPage(registry, summaries, query, { query = it }, enabled && registry != null && !authentication,
                 notice, onBack = { back() }, directory = directory,
                 onAddOpenAi = { if (current(p) && configurationEnabled) authentication = true },
@@ -850,20 +872,10 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     if (current(p) && enabled && registry === displayedRegistry && selectedSlots == null) selectedSlots = emptySet()
                 },
                 onToggle = { provider ->
-                    val expected = displayedRegistry
-                    if (current(p) && enabled && expected != null && registry === expected && selectedSlots == null &&
-                        creating == null && !authentication && detail == null && confirmation == null) {
-                        val change: () -> Unit = {
-                            if (selectedSlots == null && !authentication && creating == null && current(p)) {
-                                mutate(expected, p) { repo, revision, admit ->
-                                    repo.setEnabled(revision, provider.slotId, !provider.enabled, admit)
-                                }
-                            }
-                        }
-                        if (provider.enabled && currentProviderSlotId == provider.slotId) confirmation = ProviderConfirm("停用当前提供商？",
-                            "停用“${provider.name}”不会中断任务，也不会删除配置和模型。相关会话下次发送前需重新选择模型。", false, label = "停用", action = change)
-                        else change()
-                    }
+                    if (selection == null) setDirectoryEnabled(setOf(provider.slotId), !provider.enabled)
+                },
+                onSetSelectedEnabled = { targetEnabled ->
+                    if (selection != null) setDirectoryEnabled(selection, targetEnabled)
                 },
                 onOpen = { if (current(p) && modelDeletionEnabled) open(it.slotId) },
                 navigationEnabled = modelDeletionEnabled,

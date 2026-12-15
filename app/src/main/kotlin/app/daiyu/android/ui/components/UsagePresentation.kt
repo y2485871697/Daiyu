@@ -56,8 +56,13 @@ internal data class UsagePalette(val dark: Boolean) {
 internal fun usagePalette() = UsagePalette(LocalAppearanceDark.current)
 
 @Composable
-internal fun Modifier.settingsOptionCardSurface(): Modifier =
-    clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(usagePalette().sheet))
+internal fun Modifier.settingsOptionCardSurface(first: Boolean = true, last: Boolean = true): Modifier {
+    val top = if (first) 22.dp else 0.dp
+    val bottom = if (last) 22.dp else 0.dp
+    val base = clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
+    return if (LocalAppearanceDark.current) base.background(Brush.linearGradient(usagePalette().sheet))
+        else base.background(Color.White)
+}
 
 @Composable
 internal fun Modifier.usageCardSurface(first: Boolean = true, last: Boolean = true): Modifier {

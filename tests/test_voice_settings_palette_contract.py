@@ -32,9 +32,16 @@ class VoiceSettingsPaletteContractTest(unittest.TestCase):
         self.assertIn('containerColor = settingsPageBackground()', settings)
         self.assertIn('MiuixTheme.colorScheme.background == Color.Black', settings)
         self.assertIn('MiuixTheme.colorScheme.surfaceContainerHigh', settings)
+        self.assertIn('!LocalAppearanceDark.current -> Color(0xFFF6F6F9)', settings)
+        cards = (SRC / 'ui/components/UsagePresentation.kt').read_text()
+        self.assertIn('else base.background(Color.White)', cards)
+        for page in ('ui/SubAgentSettingsScreen.kt', 'ui/components/SubAgentPresetCard.kt',
+                     'ui/screens/settings/SettingsHomeScreen.kt', 'ui/screens/settings/SettingsUiComponents.kt',
+                     'ui/screens/settings/SkillManagementScreen.kt', 'ui/screens/settings/ProviderDetailComponents.kt'):
+            self.assertIn('.settingsOptionCardSurface(', (SRC / page).read_text(), page)
         shell = (SRC / 'VoicePersonalScaffold.kt').read_text()
         self.assertIn('LocalSettingsPageStyle provides true', shell)
-        self.assertIn('if (c.dark) Color(0xFF17151E) else Color(0xFFF6F4F9)', shell)
+        self.assertIn('if (c.dark) Color(0xFF17151E) else settingsPageBackground()', shell)
         for override in ('MaterialTheme(', 'MiuixTheme('):
             self.assertNotIn(override, shell)
 

@@ -74,7 +74,10 @@ internal fun SettingsIcon(icon: androidx.compose.ui.graphics.vector.ImageVector)
 @Composable
 internal fun SettingsSearch(query: String, onQueryChange: (String) -> Unit,
     placeholder: String = "搜索设置", tag: String = "settings-search",
-    containerColor: Color = if (LocalSettingsPageStyle.current) MiuixTheme.colorScheme.surfaceContainerHighest
+    containerColor: Color = if (LocalSettingsPageStyle.current) {
+        if (app.daiyu.android.ui.app.LocalAppearanceDark.current) MiuixTheme.colorScheme.surfaceContainerHighest
+        else settingsCardColor()
+    }
         else MiuixTheme.colorScheme.surfaceContainerHigh) {
     val colors = MiuixTheme.colorScheme
     Row(Modifier.padding(horizontal = if (LocalSettingsPageStyle.current) 16.dp else 20.dp, vertical = 8.dp).fillMaxWidth()

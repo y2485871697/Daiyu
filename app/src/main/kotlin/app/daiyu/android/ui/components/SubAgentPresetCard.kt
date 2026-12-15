@@ -13,7 +13,6 @@ import app.daiyu.android.ui.haptics.material.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -109,7 +108,7 @@ internal fun SubAgentPresetCard(preset: SubAgentPreset, enabled: Boolean, action
             else -> MaterialTheme.colorScheme.surfaceContainer
         },
         contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = if (settingsStyle && !selected) Modifier.background(Brush.linearGradient(usagePalette().sheet))
+        Row(modifier = if (settingsStyle && !selected) Modifier.settingsOptionCardSurface()
             else Modifier, verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 96.dp).semantics { contentDescription = actionLabel }
                 .clickable(enabled = enabled, role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {

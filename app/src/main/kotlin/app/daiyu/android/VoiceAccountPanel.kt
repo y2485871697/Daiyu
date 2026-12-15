@@ -13,15 +13,25 @@ import app.daiyu.android.ui.components.VoiceConsentDialog
 import app.daiyu.android.ui.screens.settings.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -37,10 +47,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
+import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.haptics.miuix.IconButton
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -423,11 +435,14 @@ internal fun VoiceAccountPanel(
                         }, onStop = { preview.stop() }, editable = custom)
                 }
                 item {
-                    Row(Modifier.fillMaxWidth().padding(top = 15.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        StudioButton("制作声音", Modifier.weight(1f).testTag("voice-account-add"), enabled,
-                            icon = DaiyuIcons.Voice) { beginFlow("CREATE") }
-                        StudioButton("导入声音", Modifier.weight(1f).testTag("voice-account-import"), enabled,
-                            primary = false, icon = DaiyuIcons.Import) { beginFlow("IMPORT") }
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp)
+                        .clip(RoundedCornerShape(22.dp)).background(studioSurface()),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        DoubaoVoiceEntry("制作声音", DaiyuIcons.Voice, Modifier.weight(1f).testTag("voice-account-add"),
+                            enabled) { beginFlow("CREATE") }
+                        Spacer(Modifier.size(1.dp, 26.dp).background(assistantPreviewPalette().line))
+                        DoubaoVoiceEntry("导入声音", DaiyuIcons.Import, Modifier.weight(1f).testTag("voice-account-import"),
+                            enabled) { beginFlow("IMPORT") }
                     }
                 }
                 item { StudioLibraryHeader(studio, visibleVoices.size) }
@@ -886,3 +901,19 @@ internal fun personalVoiceSlots(voices: List<PersonalVoices.Voice>, creating: Bo
 
 internal fun personalVoiceSlotTitle(voice: PersonalVoices.Voice, index: Int): String =
     if (voice.name == voice.id) "音色名额 ${index + 1}" else voice.name
+
+@Composable
+private fun DoubaoVoiceEntry(
+    label: String, icon: ImageVector, modifier: Modifier, enabled: Boolean, onClick: () -> Unit,
+) {
+    val c = assistantPreviewPalette()
+    Row(modifier.alpha(if (enabled) 1f else .52f)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 70.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(35.dp).background(c.fieldBackground, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(20.dp), tint = c.accent)
+        }
+        Text(label, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}

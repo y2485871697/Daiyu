@@ -35,9 +35,12 @@ class SettingsCenteredTitleContract(unittest.TestCase):
         for path in ('ui/screens/settings/SettingsHomeScreen.kt',
                      'ui/screens/settings/WorkspaceSettingsScreen.kt',
                      'ui/screens/stats/UsageStatsScreen.kt',
-                     'VoicePersonalScaffold.kt', 'ui/GenerationSettingsHost.kt'):
+                     'ui/GenerationSettingsHost.kt'):
             with self.subTest(path=path):
                 self.assertIn('compactTitle = true', read(path))
+        voice = read('VoicePersonalScaffold.kt')
+        self.assertIn('heightIn(min = 44.dp)', voice)
+        self.assertIn('Text(title, modifier = Modifier.weight(1f)', voice)
         self.assertIn('if (session == null) SettingsScaffoldPage(', read('ui/screens/shizuku/ShizukuScreen.kt'))
         self.assertNotIn('compactTitle = integratedLinux', read('ui/screens/settings/WorkspaceSettingsScreen.kt'))
 

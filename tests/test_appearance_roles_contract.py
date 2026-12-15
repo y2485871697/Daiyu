@@ -72,9 +72,10 @@ class AppearanceRolesContractTest(unittest.TestCase):
             self.assertIn(fragment, dialog)
 
     def test_direct_delete_controls_use_semantic_pair_or_foreground_only(self):
-        for path in ('ui/screens/settings/ProviderDirectoryPage.kt', 'ui/screens/settings/RequestBodyFieldsEditor.kt',
+        for path in ('ui/screens/settings/RequestBodyFieldsEditor.kt',
                      'ui/screens/settings/GenerationSettingsScreen.kt'):
-            self.assertIn('deletionButtonColors()', source(path))
+            self.assertIn('deletionButtonColors()', source(path), path)
+        self.assertIn('else destructiveColors().container', source('ui/screens/settings/ProviderDirectoryPage.kt'))
         inline = source('ui/screens/settings/ProviderInlineEditors.kt')
         self.assertIn('containerColor = destructiveColors().container', inline)
         self.assertIn('contentColor = destructiveColors().content', inline)

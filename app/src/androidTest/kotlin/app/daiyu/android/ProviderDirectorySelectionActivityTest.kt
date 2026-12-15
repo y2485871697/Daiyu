@@ -11,9 +11,6 @@ import app.daiyu.android.ui.screens.settings.ProviderDirectoryPage
 import app.daiyu.android.ui.screens.settings.ProviderSettingsTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.layout.AlignmentLine
-import androidx.compose.ui.layout.FirstBaseline
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -32,7 +29,7 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
     private fun row(slot: String) = reveal("provider-open-$slot", "模型提供商")
     private fun select(slot: String) { row(slot).performTouchInput { longClick() } }
 
-    fun testManageAndLongPressKeepCardSearchFilterAndRowInPlace() {
+    fun testManageAndLongPressCollapseCardAndRestoreSearchAndFilter() {
         val before = addRows()
         openProviderManagement()
         node("provider-search").performTextReplacement("Selection")
@@ -51,15 +48,26 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
             node("provider-search").assertEditableText("Selection")
             ui.onNodeWithText(disabled).assertIsSelected()
         }
+        fun assertManaging() {
+            awaitVisualIdle()
+            node("provider-current-card").assertDoesNotExist()
+            node("provider-search").assertEditableText("Selection")
+            ui.onNodeWithText(disabled).assertIsSelected()
+            node("provider-manage").assertDoesNotExist()
+            node("provider-enable-selected").assertIsDisplayed()
+            node("provider-disable-selected").assertIsNotEnabled()
+        }
         node("provider-manage").performClick()
-        assertUnmoved()
+        assertManaging()
+        node("provider-enable-selected").assertIsNotEnabled()
         node(first).assertIsOff()
-        node("provider-manage").assertTextEquals("完成").performClick()
+        node("provider-cancel-selection").assertTextEquals("取消").performClick()
         assertUnmoved()
         node(first).performTouchInput { longClick() }
-        assertUnmoved()
+        assertManaging()
+        node("provider-enable-selected").assertIsEnabled()
         node(first).assertIsOn()
-        node("provider-count-title").assertTextEquals("已选择 1 个")
+        node("provider-count-title").assertTextEquals("已选择 1 项")
         node("provider-cancel-selection").performClick()
         assertUnmoved()
         assertEquals(before, fixture.controller.providers.snapshot())
@@ -102,12 +110,13 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         val page = node("page:模型提供商").fetchSemanticsNode().boundsInRoot
         val actions = node("provider-selection-actions").fetchSemanticsNode().boundsInRoot
         assertTrue("selection retains a visible list", page.height > actions.height)
-        assertTrue("list continues behind the transparent floating actions", actions.top < page.bottom)
-        assertTrue("floating actions remain inside the page", actions.bottom <= page.bottom + 1f)
+        assertTrue("toolbar reserves its own space", page.bottom <= actions.top + 1f)
         val delete = node("provider-delete-selected").fetchSemanticsNode().boundsInRoot
-        val cancel = node("provider-cancel-selection").fetchSemanticsNode().boundsInRoot
-        assertTrue("cancel precedes delete without overlap", cancel.right <= delete.left)
-        assertEquals(delete.width, cancel.width, 1f)
+        val pause = node("provider-disable-selected").assertIsEnabled().fetchSemanticsNode().boundsInRoot
+        val enable = node("provider-enable-selected").assertIsNotEnabled().fetchSemanticsNode().boundsInRoot
+        assertTrue(enable.right <= pause.left && pause.right <= delete.left)
+        assertEquals(delete.width, pause.width, 1f)
+        assertEquals(delete.width, enable.width, 1f)
         ui.onNodeWithText("配置与模型").assertDoesNotExist()
         node("dialog-confirm").assertDoesNotExist()
         row(before.providers[1].slotId).performClick()
@@ -166,8 +175,12 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
                     kotlin.math.abs(pixel.blue - expected.blue) < .025f) red++
                 if (pixel.red > .97f && pixel.green > .97f && pixel.blue > .97f) white++
             }
-            assertTrue("opaque original-red fill: $tag", red > pixels.width * pixels.height * .35f)
-            assertTrue("white label: $tag", white > 8)
+            if (tag == "provider-delete-selected") {
+                assertTrue("red icon and label on white", red > 8 && white > pixels.width * pixels.height * .5f)
+            } else {
+                assertTrue("opaque original-red fill: $tag", red > pixels.width * pixels.height * .35f)
+                assertTrue("white label: $tag", white > 8)
+            }
         }
         assertOriginalRed("provider-delete-selected")
         node("provider-delete-selected").performClick()
@@ -186,25 +199,6 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
             constraints = Constraints.fixed(size.width, size.height))
     }
 
-    private fun actualFirstBaseline(target: SemanticsNodeInteraction): Float {
-        val layoutInfo = target.fetchSemanticsNode().layoutInfo
-        return ui.runOnIdle {
-            var coordinates = layoutInfo.coordinates
-            assertTrue(coordinates.isAttached)
-            val parentLayout = coordinates.parentLayoutCoordinates
-            var baseline = coordinates[FirstBaseline]
-            while (baseline == AlignmentLine.Unspecified) {
-                val parent = coordinates.parentCoordinates
-                assertTrue("Text must expose FirstBaseline within its own layout modifiers",
-                    parent != null && parent !== parentLayout)
-                coordinates = checkNotNull(parent)
-                assertTrue(coordinates.isAttached)
-                baseline = coordinates[FirstBaseline]
-            }
-            coordinates.positionInRoot().y + baseline
-        }
-    }
-
     private fun assertCountAndSelectAllTypography() {
         val title = node("provider-count-title").assertIsDisplayed()
         val selectAll = node("provider-select-all").assertIsDisplayed()
@@ -214,14 +208,11 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         selectAll.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(actionLayouts) }
         val titleLayout = titleLayouts.single()
         val actionLayout = actionLayouts.single()
-        assertEquals(titleLayout.layoutInput.style.fontSize, actionLayout.layoutInput.style.fontSize)
-        assertEquals(titleLayout.layoutInput.style.fontWeight, actionLayout.layoutInput.style.fontWeight)
+        assertTrue(titleLayout.layoutInput.style.fontSize.value > actionLayout.layoutInput.style.fontSize.value)
         fun assertFits(target: SemanticsNodeInteraction, raw: TextLayoutResult) {
             val node = target.fetchSemanticsNode()
             assertEquals(node.config[SemanticsProperties.Text].single(), raw.layoutInput.text)
-            val verticalPadding = with(raw.layoutInput.density) { 8.dp.roundToPx() }
-            assertEquals(node.size.width, raw.size.width)
-            assertEquals(node.size.height, raw.size.height + 2 * verticalPadding)
+            assertTrue(node.size.width >= raw.size.width && node.size.height >= raw.size.height)
             val measured = measuredTextLayout(raw)
             assertFalse("${raw.layoutInput.text.text}: box=${raw.size} paragraph=${raw.multiParagraph.width}x${raw.multiParagraph.height}",
                 measured.hasVisualOverflow)
@@ -229,25 +220,22 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         }
         assertFits(title, titleLayout)
         assertFits(selectAll, actionLayout)
-        val invert = node("provider-invert-selection").assertIsDisplayed()
-        val invertLayouts = mutableListOf<TextLayoutResult>()
-        invert.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(invertLayouts) }
-        val invertLayout = invertLayouts.single()
-        assertEquals(titleLayout.layoutInput.style.fontSize, invertLayout.layoutInput.style.fontSize)
-        assertEquals(titleLayout.layoutInput.style.fontWeight, invertLayout.layoutInput.style.fontWeight)
-        assertFits(invert, invertLayout)
-        assertEquals(actualFirstBaseline(title), actualFirstBaseline(invert), 1f)
-        assertEquals(actualFirstBaseline(title), actualFirstBaseline(selectAll), 1f)
+        val center = title.fetchSemanticsNode().boundsInRoot
+        val right = selectAll.fetchSemanticsNode().boundsInRoot
+        val left = node("provider-cancel-selection").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right <= center.left && center.right <= right.left)
+        assertEquals(center.center.y, right.center.y, 1f)
+        assertEquals(center.center.y, left.center.y, 1f)
     }
 
-    fun testSelectAllMatchesCountTypographyAndBaselineInBothStates() {
+    fun testSelectionHeaderFitsAndStaysCenteredInBothStates() {
         val before = addRows()
         openProviderManagement()
         select(ProviderRegistry.PRIMARY)
         node("provider-select-all").assertTextEquals("全选")
         assertCountAndSelectAllTypography()
         node("provider-select-all").performClick()
-        node("provider-select-all").assertTextEquals("取消全选")
+        node("provider-select-all").assertTextEquals("全不选")
         assertCountAndSelectAllTypography()
         node("provider-select-all").performClick()
         node("provider-delete-selected").assertIsNotEnabled()
@@ -295,6 +283,28 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         node("provider-empty-message").assertTextEquals("没有匹配的提供商").assertIsDisplayed()
         ui.onNodeWithText("查看全部").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot()); assertEquals(0, fixture.opens.get())
+    }
+
+    fun testBatchEnableThenDisableOnlySelectedInOneRevisionEach() {
+        val before = addRows()
+        val repo = fixture.controller.providers
+        openProviderManagement()
+        fun pickAdded() {
+            select(before.providers[1].slotId)
+            row(before.providers[2].slotId).performClick()
+            node("provider-count-title").assertTextEquals("已选择 2 项")
+        }
+        pickAdded()
+        node("provider-enable-selected").assertIsEnabled().performClick()
+        awaitControl("batch enable") { repo.snapshot().providers.drop(1).all { it.enabled } }
+        assertEquals(before.revision + 1, repo.snapshot().revision)
+        awaitUniqueTag("provider-manage")
+        awaitVisualIdle()
+        pickAdded()
+        node("provider-disable-selected").assertIsEnabled().performClick()
+        awaitControl("batch disable") { repo.snapshot().providers == before.providers }
+        assertEquals(before.revision + 2, repo.snapshot().revision)
+        assertEquals(before.activeSlotId, repo.snapshot().activeSlotId)
     }
 
     fun testConfirmedBatchDeletionUsesOneRevisionAndDoesNotSwitchCurrentProvider() {

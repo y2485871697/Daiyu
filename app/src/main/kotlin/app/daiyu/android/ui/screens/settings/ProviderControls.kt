@@ -38,7 +38,7 @@ internal fun ProviderSearch(query: String, onQuery: (String) -> Unit, placeholde
     val c = MiuixTheme.colorScheme
     val size = if (inSheet) 13.sp else 14.sp
     Row(Modifier.padding(horizontal = inset).fillMaxWidth()
-        .background(if (inSheet) c.surfaceContainerHighest else c.surface, RoundedCornerShape(15.dp))
+        .background(if (inSheet) c.surfaceContainerHighest else settingsCardColor(), RoundedCornerShape(15.dp))
         .heightIn(min = if (inSheet) 43.dp else 47.dp).padding(start = 14.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically) {
         DaiyuIcon(DaiyuIcons.Search, null, tint = c.onSurfaceVariantSummary, size = 19.dp)

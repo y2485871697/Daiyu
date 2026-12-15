@@ -21,7 +21,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -194,7 +193,7 @@ private fun SubAgentPresetDetail(editor: ConversationSubAgentEditor, groupName: 
                     if (config != null) {
                         items(profiles, key = { it.id }) { profile ->
                             Column(Modifier.fillMaxWidth().padding(top = 12.dp).alpha(if (editable) 1f else 0.38f)
-                                .clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(usagePalette().sheet))
+                                .settingsOptionCardSurface()
                                 .padding(16.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

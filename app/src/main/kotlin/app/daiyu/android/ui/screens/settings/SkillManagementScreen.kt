@@ -16,8 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import android.os.Handler
 import android.os.Looper
-import androidx.compose.ui.graphics.Brush
-import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.components.settingsOptionCardSurface
 import androidx.compose.foundation.background
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -212,14 +211,10 @@ internal fun SkillManagementScreen(
                 if (entries.isNotEmpty()) {
                     item(key = "skills-heading:$builtin") { SettingsSectionTitle(title) }
                     itemsIndexed(entries, key = { _, entry -> "skill:${entry.id}" }) { index, entry ->
-                        val top = if (index == 0) 22.dp else 0.dp
-                        val bottom = if (index == entries.lastIndex) 22.dp else 0.dp
                         Column(Modifier.padding(horizontal = 16.dp)
                             .padding(top = if (index == 0) 4.dp else 0.dp,
                                 bottom = if (index == entries.lastIndex) 4.dp else 0.dp)
-                            .fillMaxWidth().clip(RoundedCornerShape(topStart = top, topEnd = top,
-                                bottomStart = bottom, bottomEnd = bottom))
-                            .background(Brush.linearGradient(usagePalette().sheet))) {
+                            .fillMaxWidth().settingsOptionCardSurface(index == 0, index == entries.lastIndex)) {
                             SkillProductRow(entry, !controller.busy && controller.confirmed,
                                 onDetails = { details = entry }, onRemove = { controller.prepareRemoval(entry) })
                         }

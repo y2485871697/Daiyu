@@ -66,6 +66,7 @@ fun MiuixScaffoldPage(
     compactTitle: Boolean = false,
     bottomSpacerMinHeight: Dp = 0.dp,
     centerLastContentItem: Boolean = false,
+    alternateTopBar: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     app.daiyu.android.diagnostics.ObserveFrameContext("screen", title)
@@ -83,7 +84,7 @@ fun MiuixScaffoldPage(
         containerColor = containerColor,
         modifier = modifier.fillMaxSize().then(pageGestures),
         topBar = {
-            TopBarBackdrop(backdrop, containerColor) {
+            if (alternateTopBar != null) alternateTopBar() else TopBarBackdrop(backdrop, containerColor) {
                 AdaptiveTopAppBar(
                     title = title,
                     compactTitle = compactTitle,

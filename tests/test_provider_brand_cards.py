@@ -69,7 +69,7 @@ class ProviderBrandCardsTest(unittest.TestCase):
         self.assertNotIn('providerCardExamples', source)
         self.assertNotIn('provider-gallery', page)
         self.assertIn('size(48.dp).testTag("provider-library-add")', page)
-        self.assertIn('size(28.dp).background(MiuixTheme.colorScheme.primary, CircleShape)', page)
+        self.assertIn('size(38.dp).background(settingsCardColor(), CircleShape)', page)
 
     def test_provider_switches_share_the_parent_settings_colors(self):
         for name in ('ProviderDirectoryPage.kt', 'ProviderDetailComponents.kt', 'SettingsUiComponents.kt'):

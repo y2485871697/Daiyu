@@ -1,18 +1,24 @@
 package app.daiyu.android.ui.screens.settings
 
 import app.daiyu.android.ui.app.DaiyuPalette
-import app.daiyu.android.ui.components.deletionButtonColors
+import app.daiyu.android.ui.app.destructiveColors
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import app.daiyu.android.ui.app.LocalAppearanceDark
-import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import androidx.compose.foundation.ExperimentalFoundationApi
 import app.daiyu.android.ui.haptics.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import app.daiyu.android.ui.layout.FloatingPageActionsLayout
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +52,6 @@ import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.OptionSelectionItem
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.compositeOver
 import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
@@ -93,6 +98,7 @@ internal fun ProviderDirectoryPage(
     selectedSlots: Set<String>? = null,
     onSelectionChange: (Set<String>) -> Unit = {},
     onDeleteSelected: () -> Unit = {},
+    onSetSelectedEnabled: (Boolean) -> Unit = {},
     onCancelSelection: () -> Unit = {},
     navigationEnabled: Boolean = enabled,
     currentProviderSlotId: String? = null,
@@ -140,26 +146,55 @@ internal fun ProviderDirectoryPage(
             }
         }
     }
-    FloatingPageActionsLayout(modifier.fillMaxSize().background(settingsPageBackground()), content = { bottomSpacerMinHeight ->
-        SettingsScaffoldPage("模型提供商", onBack, Modifier.fillMaxSize(), listState = listState,
-            bottomSpacerMinHeight = bottomSpacerMinHeight, centerLastContentItem = empty, actions = {
+    val visibleIds = remember(rows) { rows.map { it.slotId }.toSet() }
+    val canSelect = enabled && visibleIds.isNotEmpty()
+    val dark = LocalAppearanceDark.current
+    val accent = if (dark) MiuixTheme.colorScheme.primary else Color(0xff685480)
+    val selectionBar: (@Composable () -> Unit)? = if (selectedSlots == null) null else {
+        {
+            val allSelected = visibleIds.isNotEmpty() && selectedSlots.containsAll(visibleIds)
+            Row(Modifier.fillMaxWidth().background(settingsPageBackground()).statusBarsPadding()
+                .horizontalCutoutPadding().heightIn(min = 56.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("取消", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(min = 60.dp).testTag("provider-cancel-selection")
+                        .semantics { this[RetainedListSelectionAction] = onCancelSelection }
+                        .clickable(enabled = enabled, role = Role.Button, onClick = onCancelSelection).padding(vertical = 13.dp))
+                Text("已选择 ${selectedSlots.size} 项", textAlign = TextAlign.Center, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).testTag("provider-count-title"))
+                Text(if (allSelected) "全不选" else "全选", fontSize = 15.sp, textAlign = TextAlign.Center,
+                    color = if (canSelect) accent else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.widthIn(min = 60.dp).testTag("provider-select-all")
+                        .clickable(enabled = canSelect, role = Role.Button) {
+                            onSelectionChange(if (allSelected) selectedSlots - visibleIds else selectedSlots + visibleIds)
+                        }.padding(vertical = 13.dp))
+            }
+        }
+    }
+    Column(modifier.fillMaxSize().background(settingsPageBackground())) {
+        SettingsScaffoldPage("模型提供商", onBack, Modifier.weight(1f).fillMaxWidth(), listState = listState,
+            alternateTopBar = selectionBar, centerLastContentItem = empty, actions = {
                 if (selectedSlots == null) {
                     IconButton(onClick = { directory.showTemplates = true }, enabled = addEnabled,
                         modifier = Modifier.size(48.dp).testTag("provider-library-add")) {
-                        Box(Modifier.size(28.dp).background(MiuixTheme.colorScheme.primary, CircleShape),
+                        Box(Modifier.size(38.dp).background(settingsCardColor(), CircleShape),
                             contentAlignment = Alignment.Center) {
-                            DaiyuIcon(DaiyuIcons.Add, "添加提供商", tint = MiuixTheme.colorScheme.onPrimary, size = 18.dp)
+                            DaiyuIcon(DaiyuIcons.Add, "添加提供商", tint = accent, size = 23.dp)
                         }
                     }
                 }
             }) {
             item("provider-hero") {
-                val card = current?.let { summaries[it.slotId] }
-                val brand = remember(current, card) {
-                    current?.let { card?.brandFor(it.name) }
-                }
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    ProviderHero(brand, current?.name.orEmpty(), card?.current)
+                androidx.compose.animation.AnimatedVisibility(visible = selectedSlots == null,
+                    enter = expandVertically(tween(200)), exit = shrinkVertically(tween(180))) {
+                    val card = current?.let { summaries[it.slotId] }
+                    val brand = remember(current, card) {
+                        current?.let { card?.brandFor(it.name) }
+                    }
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        ProviderHero(brand, current?.name.orEmpty(), card?.current)
+                    }
                 }
             }
             item("provider-search") {
@@ -174,11 +209,20 @@ internal fun ProviderDirectoryPage(
                     Box(Modifier.weight(1f)) {
                         ProviderChips(listOf("全部 ${providers.size}", "已启用 $activeCount", "已停用 ${providers.size - activeCount}"), filter) { directory.filter = it }
                     }
-                    Text(if (selectedSlots == null) "管理" else "完成", color = MiuixTheme.colorScheme.primary, fontSize = 13.sp,
-                        modifier = Modifier.testTag("provider-manage").clickable(
-                            enabled = enabled && (selectedSlots != null || rows.isNotEmpty()), role = Role.Button,
-                            onClick = if (selectedSlots == null) onManage else onCancelSelection)
-                            .padding(horizontal = 8.dp, vertical = 12.dp))
+                    if (selectedSlots == null) {
+                        Row(Modifier.testTag("provider-manage").clickable(enabled = canSelect, role = Role.Button,
+                            onClick = onManage).padding(horizontal = 5.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            DaiyuIcon(DaiyuIcons.Edit, null, tint = accent, size = 16.dp)
+                            Text("管理", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    } else {
+                        Text("反选", color = if (canSelect) accent else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 13.sp, modifier = Modifier.testTag("provider-invert-selection")
+                                .clickable(enabled = canSelect, role = Role.Button) {
+                                    onSelectionChange((selectedSlots - visibleIds) + (visibleIds - selectedSlots))
+                                }.padding(horizontal = 10.dp, vertical = 12.dp))
+                    }
                 }
             }
             if (empty) item("provider-no-results") {
@@ -192,7 +236,10 @@ internal fun ProviderDirectoryPage(
                 val info = summaries[registration.slotId]
                 val brand = remember(registration.name, info) { info?.brandFor(registration.name) }
                 ProviderGroupItem(first = index == 0, last = index == rows.lastIndex) {
-                    Row(Modifier.fillMaxWidth().testTag("provider-open-${registration.slotId}").semantics {
+                    val checked = registration.slotId in selectedSlots.orEmpty()
+                    val highlight = if (dark) DaiyuPalette.selectionAccent.copy(alpha = .20f) else Color(0xfff0ecf7)
+                    Row(Modifier.fillMaxWidth().background(if (checked) highlight else Color.Transparent)
+                        .testTag("provider-open-${registration.slotId}").semantics {
                             if (selectedSlots != null) {
                                 role = Role.Checkbox
                                 toggleableState = if (registration.slotId in selectedSlots) ToggleableState.On else ToggleableState.Off
@@ -203,7 +250,7 @@ internal fun ProviderDirectoryPage(
                                 else onSelectionChange(if (registration.slotId in selectedSlots) selectedSlots - registration.slotId
                                     else selectedSlots + registration.slotId)
                             }, onLongClickLabel = "选择提供商",
-                            onLongClick = { if (enabled && selectedSlots == null) onSelect(registration) }).heightIn(min = 70.dp).padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+                            onLongClick = { if (enabled && selectedSlots == null) onSelect(registration) }).heightIn(min = 74.dp).padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         ProviderMark(brand, 44.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp, end = 5.dp).modelNameOpticalAlignment()) {
@@ -224,69 +271,59 @@ internal fun ProviderDirectoryPage(
                                     card.protocol == ProviderProtocol.GEMINI -> "Gemini API"
                                     else -> "未知协议"
                                 }
-                                Text(listOfNotNull(format, card.modelCount?.let { "$it 个模型" }).joinToString(" · "),
-                                    fontSize = 13.sp, lineHeight = 19.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                val status = "已停用".takeIf { selectedSlots != null && !registration.enabled }
+                                Text(listOfNotNull(status, format, card.modelCount?.let { "$it 个模型" }).joinToString(" · "),
+                                    fontSize = 13.sp, lineHeight = 19.sp, color = if (dark) MiuixTheme.colorScheme.onSurfaceVariantSummary else Color(0xff70717e),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (selectedSlots != null) {
-                            val checked = registration.slotId in selectedSlots
-                            val colors = MiuixTheme.colorScheme
-                            Box(Modifier.size(24.dp).clip(CircleShape)
-                                .background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)
+                            val ring = if (dark) Color(0xffb5b2bf) else Color(0xff989aa7)
+                            val fill = if (dark) MiuixTheme.colorScheme.primary else Color(0xff806895)
+                            Box(Modifier.padding(horizontal = 7.dp).size(22.dp).clip(CircleShape)
+                                .border(1.8.dp, if (checked) fill else ring, CircleShape)
+                                .background(if (checked) fill else Color.Transparent)
                                 .testTag("provider-selection-${registration.slotId}"), contentAlignment = Alignment.Center) {
-                                if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
+                                if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = MiuixTheme.colorScheme.onPrimary, size = 16.dp)
                             }
                         } else {
                             SettingsSwitch(registration.enabled, { onToggle(registration) },
                                 modifier = Modifier.testTag("provider-toggle-${registration.slotId}")
                                     .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled, colors = settingsRowSwitchColors())
-                            DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 16.dp)
+                            DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .65f), size = 16.dp)
                         }
                     }
                 }
             } }
         }
-    }) {
         if (selectedSlots != null) WidePageContent(fillHeight = false) { sidePadding ->
-            Column(Modifier.fillMaxWidth().horizontalCutoutPadding().padding(horizontal = sidePadding)
-                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("provider-selection-actions"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val visibleIds = remember(rows) { rows.map { it.slotId }.toSet() }
-                val allSelected = visibleIds.isNotEmpty() && selectedSlots.containsAll(visibleIds)
-                val canSelect = enabled && visibleIds.isNotEmpty()
-                val titleStyle = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                val titleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                val actionColor = titleColor.copy(alpha = if (canSelect) 1f else .38f)
-                Row(Modifier.fillMaxWidth().background(settingsPageBackground(), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp)) {
-                    Text("已选择 ${selectedSlots.size} 个", style = titleStyle, color = titleColor,
-                        modifier = Modifier.weight(1f).alignByBaseline().testTag("provider-count-title").padding(vertical = 8.dp))
-                    Text(if (allSelected) "取消全选" else "全选", style = titleStyle, color = actionColor,
-                        modifier = Modifier.alignByBaseline().testTag("provider-select-all")
-                            .clickable(enabled = canSelect, role = Role.Button) {
-                                onSelectionChange(if (allSelected) selectedSlots - visibleIds else selectedSlots + visibleIds)
-                            }.padding(vertical = 8.dp))
-                    Text("反选", style = titleStyle, color = actionColor,
-                        modifier = Modifier.alignByBaseline().padding(start = 16.dp).testTag("provider-invert-selection")
-                            .clickable(enabled = canSelect, role = Role.Button) {
-                                onSelectionChange((selectedSlots - visibleIds) + (visibleIds - selectedSlots))
-                            }.padding(vertical = 8.dp))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val accents = resolveAppearanceActions(LocalAppearanceDark.current)
-                    TextButton(text = "取消", enabled = enabled, onClick = onCancelSelection,
-                        colors = ButtonDefaults.textButtonColors(
-                            color = accents.secondaryContainer.compositeOver(settingsPageBackground()), textColor = accents.onSecondary),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-cancel-selection")
-                            .semantics { this[RetainedListSelectionAction] = onCancelSelection })
-                    TextButton(text = "删除", enabled = enabled && selectedSlots.isNotEmpty(), onClick = onDeleteSelected,
-                        colors = deletionButtonColors(),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("provider-delete-selected")
-                            .semantics { this[RetainedListSelectionAction] = onDeleteSelected })
-                }
+            val selectedProviders = providers.filter { it.slotId in selectedSlots }
+            Row(Modifier.fillMaxWidth().horizontalCutoutPadding().padding(horizontal = sidePadding)
+                .background(settingsCardColor(), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("provider-selection-actions")) {
+                DirectoryAction("启用", DaiyuIcons.Check, "provider-enable-selected", accent,
+                    enabled && selectedProviders.any { !it.enabled }) { onSetSelectedEnabled(true) }
+                DirectoryAction("停用", DaiyuIcons.Pause, "provider-disable-selected", accent,
+                    enabled && selectedProviders.any { it.enabled }) { onSetSelectedEnabled(false) }
+                DirectoryAction("删除", DaiyuIcons.Delete, "provider-delete-selected",
+                    if (dark) Color(0xffff99a3) else destructiveColors().container,
+                    enabled && selectedSlots.isNotEmpty(), onDeleteSelected)
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.DirectoryAction(label: String, icon: ImageVector, tag: String, tint: Color,
+    enabled: Boolean, onClick: () -> Unit) {
+    val color = if (enabled) tint else if (LocalAppearanceDark.current) Color(0xff9996a2) else Color(0xff878894)
+    Column(Modifier.weight(1f).heightIn(min = 60.dp).testTag(tag)
+        .semantics { this[RetainedListSelectionAction] = onClick }
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+        DaiyuIcon(icon, null, tint = color, size = 22.dp)
+        Text(label, fontSize = 13.sp, color = color, fontWeight = FontWeight.Medium)
     }
 }
 

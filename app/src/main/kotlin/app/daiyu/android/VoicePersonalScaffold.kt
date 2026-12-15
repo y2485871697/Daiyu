@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import app.daiyu.android.ui.screens.settings.settingsPageBackground
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -42,7 +43,7 @@ internal fun VoicePersonalScaffold(
     app.daiyu.android.diagnostics.ObserveFrameContext("screen", title)
     CompositionLocalProvider(LocalSettingsPageStyle provides true) {
         BoxWithConstraints(Modifier.fillMaxSize().testTag(if (onMimoAdd != null) "voice-settings" else "voice-account")
-            .background(if (c.dark) Color(0xFF17151E) else Color(0xFFF6F4F9))
+            .background(if (c.dark) Color(0xFF17151E) else settingsPageBackground())
             .safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val small = maxWidth < 356.dp
             val gutter = if (small) 12.dp else 16.dp

@@ -67,12 +67,16 @@ internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: Provide
     val end = if (brand == null) scheme.primary.copy(alpha = .28f).compositeOver(start) else if (dark) {
         androidx.compose.ui.graphics.lerp(start, Color(brand.end), .24f)
     } else Color(brand.end)
+    val gradient = if (dark) listOf(start, end) else listOf(
+        androidx.compose.ui.graphics.lerp(start, Color.White, .80f),
+        androidx.compose.ui.graphics.lerp(end, Color.White, .43f),
+    )
     val ink = when {
         brand == null -> scheme.onSurface
         dark -> Color.White
-        else -> Color(brand.ink)
+        else -> Color(0xff282831)
     }
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.horizontalGradient(listOf(start, end)))
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.horizontalGradient(gradient))
         .heightIn(min = 124.dp).testTag("provider-current-card")) {
         if (brand != null) {
             Image(painterResource(if (dark) brand.dark else brand.light), null,
@@ -90,7 +94,7 @@ internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: Provide
             Text(model?.name ?: "尚未选择模型", modifier = Modifier.modelNameOpticalAlignment(), color = ink, fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (brand != null) ProviderMark(brand, 19.dp)
+                if (dark && brand != null) ProviderMark(brand, 19.dp)
                 if (model == null) Text("在提供商的「模型管理」中选择模型", color = ink, fontSize = 12.sp)
                 else {
                     Text(name, Modifier.weight(1f, fill = false), color = ink.copy(alpha = .86f), fontSize = 12.sp,
@@ -122,16 +126,19 @@ internal fun ProviderCardSummary.brandFor(name: String): ProviderTemplate? {
 @Composable
 internal fun ProviderChips(labels: List<String>, index: Int, even: Boolean = false, onChange: (Int) -> Unit) {
     val c = MiuixTheme.colorScheme
+    val lightTab = !even && !LocalAppearanceDark.current
+    val selectedFill = if (lightTab) Color(0xffeae5f3) else c.primaryContainer
+    val selectedText = if (lightTab) Color(0xff685480) else c.onPrimaryContainer
     Row(if (even) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         labels.forEachIndexed { i, label ->
             val active = index == i
-            Box((if (even) Modifier.weight(1f) else Modifier).clip(RoundedCornerShape(12.dp))
-                .background(if (active) c.primaryContainer else Color.Transparent)
+            Box((if (even) Modifier.weight(1f) else Modifier).clip(if (even) RoundedCornerShape(12.dp) else CircleShape)
+                .background(if (active) selectedFill else Color.Transparent)
                 .semantics { selected = active }.clickable(role = Role.Tab) { onChange(i) }
                 .heightIn(min = 34.dp).padding(horizontal = if (even) 1.dp else 9.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center) {
-                Text(label, color = if (active) c.onPrimaryContainer else c.onSurfaceVariantSummary,
+                Text(label, color = if (active) selectedText else if (lightTab) Color(0xff666773) else c.onSurfaceVariantSummary,
                     fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
             }
         }

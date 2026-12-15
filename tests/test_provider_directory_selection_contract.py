@@ -37,13 +37,13 @@ class ProviderDirectorySelectionContractTest(unittest.TestCase):
         for fragment in ("clip(CircleShape)", "role = Role.Checkbox", "ToggleableState.On", "ToggleableState.Off"):
             self.assertIn(fragment, page)
 
-    def test_selection_keeps_directory_headers_and_empty_state_uses_the_remaining_space(self):
+    def test_selection_keeps_search_and_filters_and_empty_state_uses_the_remaining_space(self):
         page = (UI / "ProviderDirectoryPage.kt").read_text()
         for key in ("provider-hero", "provider-search", "provider-filter"):
             self.assertIn(f'\n            item("{key}") {{', page)
         for removed in ('item("provider-count")', 'provider-running', '主任务下次发送时使用新配置', '查看全部'):
             self.assertNotIn(removed, page)
-        self.assertIn('onClick = if (selectedSlots == null) onManage else onCancelSelection', page)
+        self.assertIn('onClick = onManage', page)
         self.assertIn('val empty = registry != null && rows.isEmpty()', page)
         self.assertIn('centerLastContentItem = empty', page)
         self.assertIn('testTag("provider-empty-message"), textAlign = TextAlign.Center', page)
@@ -53,46 +53,36 @@ class ProviderDirectorySelectionContractTest(unittest.TestCase):
         self.assertIn('centerLastContentItem: Boolean = false', scaffold)
         self.assertIn('if (centerLastContentItem) CenterLastContentItem else Arrangement.Top', scaffold)
 
-    def test_footer_is_outside_lazy_content_and_keeps_both_actions(self):
+    def test_selection_reserves_a_separate_toolbar_and_only_one_cancel(self):
         page = (UI / "ProviderDirectoryPage.kt").read_text()
-        footer = page.split("if (selectedSlots != null) WidePageContent(fillHeight = false)", 1)[1]
-        for fragment in ('text = "删除"', 'text = "取消"', 'navigationBarsPadding()',
-                         'selectedSlots.isNotEmpty()', 'testTag("provider-selection-actions")'):
+        header, footer = page.split('if (selectedSlots != null) WidePageContent(fillHeight = false)', 1)
+        self.assertIn('Modifier.weight(1f).fillMaxWidth(), listState = listState', header)
+        self.assertIn('alternateTopBar = selectionBar', header)
+        self.assertIn('AnimatedVisibility(visible = selectedSlots == null', header)
+        self.assertIn('selectedSlots - visibleIds else selectedSlots + visibleIds', header)
+        self.assertIn('val visibleIds = remember(rows) { rows.map { it.slotId }.toSet() }', header)
+        for tag in ('provider-count-title', 'provider-select-all', 'provider-cancel-selection'):
+            self.assertIn(f'testTag("{tag}")', header)
+        self.assertNotIn('"完成"', page)
+        self.assertNotIn('"取消"', footer)
+        self.assertIn('border(1.8.dp, if (checked) fill else ring, CircleShape)', page)
+        for fragment in ('testTag("provider-selection-actions")', 'navigationBarsPadding()',
+                         'DirectoryAction("删除"', 'DirectoryAction("启用"', 'DirectoryAction("停用"',
+                         'destructiveColors().container', 'enabled && selectedSlots.isNotEmpty()',
+                         'selectedProviders.any { !it.enabled }', 'selectedProviders.any { it.enabled }'):
             self.assertIn(fragment, footer)
-        self.assertEqual(2, footer.count("Modifier.weight(1f).heightIn(min = 48.dp)"))
-        self.assertIn('Modifier.fillMaxSize(), listState = listState', page)
-        self.assertIn('bottomSpacerMinHeight = bottomSpacerMinHeight', page)
-        self.assertIn("selectedSlots - visibleIds else selectedSlots + visibleIds", page)
-        self.assertIn("val visibleIds = remember(rows) { rows.map { it.slotId }.toSet() }", footer)
-        layout = (MAIN / "ui/layout/AdaptivePageLayout.kt").read_text()
-        self.assertIn("fillHeight: Boolean = true", layout)
-        self.assertIn("if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()", layout)
+        self.assertNotIn('FloatingPageActionsLayout', page)
 
-    def test_cancel_uses_secondary_role_and_precedes_danger_delete(self):
-        page = (UI / "ProviderDirectoryPage.kt").read_text()
-        footer = page.split("if (selectedSlots != null) WidePageContent(fillHeight = false)", 1)[1].split("internal fun ProviderAuthenticationPage", 1)[0]
-        self.assertLess(footer.index('text = "取消"'), footer.index('text = "删除"'))
-        cancel, delete = footer.split('TextButton(text = "取消"', 1)[1].split('TextButton(text = "删除"', 1)
-        self.assertIn('resolveAppearanceActions(LocalAppearanceDark.current)', footer)
-        self.assertIn('color = accents.secondaryContainer', cancel)
-        self.assertIn('textColor = accents.onSecondary', cancel)
-        self.assertIn('onClick = onCancelSelection', cancel)
-        self.assertIn('colors = deletionButtonColors()', delete)
-        self.assertIn('enabled = enabled && selectedSlots.isNotEmpty()', delete)
-
-    def test_count_and_select_all_share_typography_and_text_baseline(self):
-        page = (UI / "ProviderDirectoryPage.kt").read_text()
-        header = page.split('testTag("provider-selection-actions")', 1)[1].split('val accents =', 1)[0]
-        self.assertIn('val titleStyle = MiuixTheme.textStyles.body2.copy', header)
-        self.assertIn('fontSize = 13.sp, fontWeight = FontWeight.Medium', header)
-        self.assertEqual(3, header.count('style = titleStyle'))
-        self.assertEqual(3, header.count('.alignByBaseline()'))
-        self.assertIn('testTag("provider-count-title")', header)
-        self.assertIn('testTag("provider-select-all")', header)
-        self.assertIn('role = Role.Button', header)
-        self.assertIn('val canSelect = enabled && visibleIds.isNotEmpty()', header)
-        self.assertEqual(2, header.count('enabled = canSelect'))
-        self.assertNotIn('TextButton(', header)
+    def test_batch_toggle_uses_one_registry_change_and_checks_all_ids(self):
+        route = (UI / 'ProviderManagementRoute.kt').read_text()
+        self.assertIn('if (selection != null) setDirectoryEnabled(selection, targetEnabled)', route)
+        self.assertIn('if (!targetEnabled && currentProvider != null)', route)
+        self.assertIn('repo.setSelectedEnabled(revision, slots, targetEnabled, admit)', route)
+        repo = (MAIN / 'storage/ProviderRepository.kt').read_text()
+        change = repo.split('fun setSelectedEnabled(', 1)[1].split('fun delete(', 1)[0]
+        self.assertEqual(1, change.count('registry.change(expectedRevision)'))
+        self.assertIn('admit(); selected.forEach { requireProvider(old, it) }', change)
+        self.assertIn('activeSlotId = old.activeSlotId.takeUnless { !enabled && it in selected }', change)
 
     def test_selection_cancel_pause_and_back_keep_the_directory(self):
         route = (UI / "ProviderManagementRoute.kt").read_text()

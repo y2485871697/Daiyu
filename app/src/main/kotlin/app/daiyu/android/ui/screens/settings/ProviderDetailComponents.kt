@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.components.subagent.conversationAgentColors
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.components.settingsOptionCardSurface
 import app.daiyu.android.ui.components.usageCardSurface
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.toggleable
@@ -82,7 +84,10 @@ internal fun ProviderGroupItem(
     first: Boolean, last: Boolean, modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().usageCardSurface(first, last).then(modifier)) {
+    val base = Modifier.padding(horizontal = 16.dp).fillMaxWidth()
+    val surface = if (LocalAppearanceDark.current) base.usageCardSurface(first, last)
+        else base.settingsOptionCardSurface(first, last)
+    Column(surface.then(modifier)) {
         content()
         if (!last) HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = Dp.Hairline, color = usagePalette().line)
     }

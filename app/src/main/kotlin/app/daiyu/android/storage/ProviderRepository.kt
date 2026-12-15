@@ -48,10 +48,17 @@ internal class ProviderRepository(
         admit(); requireProvider(old, slotId); ProviderRegistry.requireValidName(name)
         old.copy(providers = old.providers.map { if (it.slotId == slotId) it.copy(name = name) else it })
     }
-    fun setEnabled(expectedRevision: Long, slotId: String, enabled: Boolean, admit: () -> Unit = {}) = registry.change(expectedRevision) { old ->
-        admit(); requireProvider(old, slotId)
-        old.copy(providers = old.providers.map { if (it.slotId == slotId) it.copy(enabled = enabled) else it },
-            activeSlotId = old.activeSlotId.takeUnless { !enabled && it == slotId })
+    fun setEnabled(expectedRevision: Long, slotId: String, enabled: Boolean, admit: () -> Unit = {}) =
+        setSelectedEnabled(expectedRevision, setOf(slotId), enabled, admit)
+
+    fun setSelectedEnabled(expectedRevision: Long, slotIds: Set<String>, enabled: Boolean, admit: () -> Unit = {}): ProviderRegistrySnapshot {
+        val selected = slotIds.toSet()
+        require(selected.isNotEmpty())
+        return registry.change(expectedRevision) { old ->
+            admit(); selected.forEach { requireProvider(old, it) }
+            old.copy(providers = old.providers.map { if (it.slotId in selected) it.copy(enabled = enabled) else it },
+                activeSlotId = old.activeSlotId.takeUnless { !enabled && it in selected })
+        }
     }
     /** Unpublish atomically; the controller drains retired stores after the last task exits. */
     fun delete(expectedRevision: Long, slotId: String, admit: () -> Unit = {}) =

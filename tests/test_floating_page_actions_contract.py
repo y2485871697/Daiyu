@@ -14,8 +14,8 @@ class FloatingPageActionsContract(unittest.TestCase):
         for forbidden in (".background(", ".border(", "Surface(", ".clickable(", "pointerInput", "48.dp"):
             self.assertNotIn(forbidden, text)
 
-    def test_both_page_entries_use_full_height_content_and_measured_tail_clearance(self):
-        for filename in ("ProviderDirectoryPage.kt", "LocalCatalogModelsScreen.kt"):
+    def test_local_model_page_uses_full_height_content_and_measured_tail_clearance(self):
+        for filename in ("LocalCatalogModelsScreen.kt",):
             text = (UI / "screens/settings" / filename).read_text()
             with self.subTest(filename=filename):
                 self.assertIn("FloatingPageActionsLayout(", text)
@@ -27,8 +27,8 @@ class FloatingPageActionsContract(unittest.TestCase):
                 self.assertIn("colors = deletionButtonColors()", text)
                 self.assertIn("color = accents.secondaryContainer", text)
 
-    def test_cancel_fill_is_precomposited_only_on_both_floating_pages(self):
-        for filename in ("ProviderDirectoryPage.kt", "LocalCatalogModelsScreen.kt"):
+    def test_cancel_fill_is_precomposited_on_floating_model_page(self):
+        for filename in ("LocalCatalogModelsScreen.kt",):
             text = (UI / "screens/settings" / filename).read_text()
             cancel = text.split('TextButton(text = "取消"', 1)[1].split('TextButton(text = "删除"', 1)[0]
             with self.subTest(filename=filename):

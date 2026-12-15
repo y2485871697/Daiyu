@@ -510,7 +510,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         var message by mutableStateOf("first")
         mainThread {
             owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
-            activity.setContent {
+            activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                         ChatPageHost("chat", onPresentedDraw = { presented.incrementAndGet() },

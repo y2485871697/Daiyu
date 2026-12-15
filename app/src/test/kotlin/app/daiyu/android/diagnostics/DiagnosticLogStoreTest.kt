@@ -1,6 +1,10 @@
 package app.daiyu.android.diagnostics
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.ProviderRequestTrace
+import app.daiyu.android.model.reconnect.FrozenReconnectAdapter
+import app.daiyu.android.model.reconnect.ReconnectSettings
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,6 +19,77 @@ class DiagnosticLogStoreTest {
         try { val file = File(root, "diagnostics/state.json"); work(file, DiagnosticLogStore(file, clock = { 123L })) }
         finally { root.deleteRecursively() }
     }
+    @Test fun reconnectDistinguishesRepeated524FromAnUnsentAttemptAndOmitsProviderText() = fixture { _, store ->
+        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-reconnect").toFile())
+        RuntimeDiagnostics.awaitWrites(); store.setEnabled(true); store.clear()
+        val failure = ModelRequestDiagnostic(524, providerDetail = ModelProviderDetail.sanitized(
+            message = "private-canary", requestId = "sensitive-id"))
+        val adapter = FrozenReconnectAdapter.freeze(ReconnectSettings(), ProviderProtocol.RESPONSES)
+        val budget = checkNotNull(adapter.runnerPolicy().budgetFactory).create(1, ModelFailure.SERVER, failure)
+        try {
+            repeat(2) {
+                val binding = budget.attach {}
+                try {
+                    val trace = ProviderRequestTrace()
+                    trace.phase = ModelTransportPhase.SENDING
+                    trace.phase = ModelTransportPhase.WAITING_HEADERS
+                    trace.headersReceived()
+                } finally { binding.close() }
+                assertNull(ReconnectAttemptLog.current())
+                budget.updateReason(ModelFailure.SERVER, failure)
+            }
+            budget.attach {}.close()
+            budget.updateReason(ModelFailure.NETWORK, null)
+            val scope = budget.attach {}
+            try {
+                val trace = ProviderRequestTrace(ModelRequestKind.RESUME)
+                trace.phase = ModelTransportPhase.WAITING_HEADERS
+                trace.headersReceived()
+                budget.recovered()
+            } finally { scope.close() }
+            RuntimeDiagnostics.awaitWrites()
+            val rows = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8)).getJSONArray("reconnect_attempts")
+            val events = (0 until rows.length()).map { rows.getJSONObject(it) }
+            assertEquals(1, events.map { it.getString("segment") }.distinct().size)
+            assertEquals("WAITING_RETRY", events.first().getString("step"))
+            val sent = events.filter { it.getString("step") == "WAITING_HEADERS" }
+            assertEquals(listOf(1, 2, 4), sent.map { it.getInt("attempt") })
+            assertEquals("RESUME", sent.last().getString("request_kind"))
+            val errors = events.filter { it.getString("step") == "ATTEMPT_FAILED" }
+            assertEquals(listOf(524, 524, -1), errors.map { it.optInt("http_status", -1) })
+            assertTrue(errors.all { it.getLong("attempt_elapsed_ms") >= 0 })
+            assertFalse(errors.last().has("sent_at_ms"))
+            assertEquals(3, events.last().getInt("send_count"))
+            assertEquals("RECOVERED", events.last().getString("step"))
+            assertFalse(rows.toString().contains("private-canary")); assertFalse(rows.toString().contains("sensitive-id"))
+        } finally { budget.finish("stopped"); store.clear(); store.setEnabled(false) }
+    }
+
+    @Test fun reconnectLogIsOptInBoundedAndFencesClearedAndDetachedCallbacks() = fixture { _, store ->
+        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-reconnect-bounds").toFile())
+        RuntimeDiagnostics.awaitWrites(); store.setEnabled(false); store.clear()
+        try {
+            val trace = ReconnectAttemptLog("test", 1)
+            trace.waiting(ModelFailure.NETWORK, null)
+            assertNull(trace.attach())
+            store.setEnabled(true)
+            val scope = checkNotNull(trace.attach())
+            val late = try { ProviderRequestTrace() } finally { scope.close() }
+            store.clear()
+            late.phase = ModelTransportPhase.WAITING_HEADERS
+            trace.finish("stopped", false)
+            RuntimeDiagnostics.awaitWrites()
+            assertEquals(0, RuntimeDiagnostics.exportReconnects().length())
+            repeat(7) { chunk ->
+                repeat(30) { ReconnectAttemptLog("test", chunk * 30 + it).waiting(ModelFailure.SERVER, null) }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            val tail = RuntimeDiagnostics.exportReconnects()
+            assertEquals(192, tail.length()); assertEquals(18, tail.getJSONObject(0).getInt("round"))
+            store.clear(); assertEquals(0, RuntimeDiagnostics.exportReconnects().length())
+        } finally { store.clear(); store.setEnabled(false) }
+    }
+
     @Test fun tlsFailureSurvivesTraceRotationWithoutCredentialsAndClearsWithDiagnostics() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-model-tls").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true

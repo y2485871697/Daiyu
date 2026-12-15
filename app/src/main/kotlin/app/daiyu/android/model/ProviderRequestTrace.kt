@@ -12,6 +12,7 @@ internal class ProviderRequestTrace(
     private val now: () -> Long = System::nanoTime,
     private val progress: ModelStreamProgress.Request? = null,
 ) {
+    private val retry = app.daiyu.android.diagnostics.ReconnectAttemptLog.current()
     private val redactions = mutableListOf<String>()
     val diagnosticRedactions: List<String> get() = redactions.toList()
     fun inheritRedactions(values: Collection<String>) { redactions += values }
@@ -33,6 +34,10 @@ internal class ProviderRequestTrace(
     private var completed = false
     @Volatile private var locallyDisconnected = false
     var phase = ModelTransportPhase.PREPARING
+        set(value) {
+            field = value
+            if (value == ModelTransportPhase.WAITING_HEADERS) retry?.sent(kind)
+        }
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
     var announcedToolCalls: Int? = null
@@ -46,7 +51,7 @@ internal class ProviderRequestTrace(
     var promptCache: PromptCacheRequestTrace? = null
 
     fun localDisconnectRequested() { locallyDisconnected = true }
-    fun headersReceived() { headersSeen = true }
+    fun headersReceived() { headersSeen = true; retry?.headers(kind) }
     fun reader(input: InputStream): BufferedReader {
         streamStarted = now()
         phase = ModelTransportPhase.READING_STREAM

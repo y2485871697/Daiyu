@@ -43,7 +43,8 @@ class FrozenReconnectAdapter private constructor(
                 override fun attach(disconnect: () -> Unit): AutoCloseable {
                     val scope = ReconnectTransportScope(disconnect)
                     retained.attach(scope)
-                    return AutoCloseable { retained.detach(scope) }
+                    val trace = retained.bindAttemptTrace()
+                    return AutoCloseable { try { trace?.close() } finally { retained.detach(scope) } }
                 }
                 override fun finish(status: String) = retained.finish(status)
                 override fun recovered() = retained.recovered()

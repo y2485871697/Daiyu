@@ -59,6 +59,7 @@ internal class ModelErrorReconnect(
     private val lock = Any()
     private val startedMs = timing.nowMs()
     private val id = UUID.randomUUID().toString()
+    private val trace = app.daiyu.android.diagnostics.ReconnectAttemptLog(id, round)
     private var pausedAtMs: Long? = null
     private var pauseRevision = -1L
     private var pausedDurationMs = 0L
@@ -79,6 +80,7 @@ internal class ModelErrorReconnect(
     fun start() = synchronized(lock) {
         if (terminal) return@synchronized
         started = true
+        trace.waiting(lastReason, lastDiagnostic)
         if (pausedAtMs != null) return@synchronized
         if (windowMs == 0L) finishLocked("failed")
         else { sendLocked("running"); scheduleLocked() }
@@ -114,6 +116,7 @@ internal class ModelErrorReconnect(
                 if (pausedAtMs != null) return
                 elapsedLocked()
                 pausedAtMs = timing.nowMs()
+                trace.pause(true)
                 wakeupGeneration++
                 wakeup?.close()
                 wakeup = null
@@ -123,6 +126,7 @@ internal class ModelErrorReconnect(
                 val pauseStart = pausedAtMs ?: return
                 pausedDurationMs += (timing.nowMs() - pauseStart).coerceAtLeast(0)
                 pausedAtMs = null
+                trace.pause(false)
                 if (started) { sendLocked("running"); scheduleLocked() }
                 null
             }
@@ -133,11 +137,16 @@ internal class ModelErrorReconnect(
     }
 
     fun updateReason(reason: ModelFailure, diagnostic: ModelRequestDiagnostic? = null) = synchronized(lock) {
-        if (terminal || lastReason == reason && lastDiagnostic == diagnostic) return@synchronized
+        if (terminal) return@synchronized
+        // The UI coalesces identical failures. Diagnostics must keep each occurrence.
+        trace.failure(reason, diagnostic)
+        if (lastReason == reason && lastDiagnostic == diagnostic) return@synchronized
         lastReason = reason
         lastDiagnostic = diagnostic
         if (started) sendLocked(if (pausedAtMs != null) "stopped" else "running")
     }
+
+    fun bindAttemptTrace(): AutoCloseable? = trace.attach()
 
     fun attach(scope: ReconnectTransportScope) {
         val cancel = synchronized(lock) {
@@ -190,6 +199,7 @@ internal class ModelErrorReconnect(
     }
     private fun finishLocked(status: String) {
         terminal = true
+        trace.finish(status, expired)
         wakeupGeneration++
         wakeup?.close()
         wakeup = null

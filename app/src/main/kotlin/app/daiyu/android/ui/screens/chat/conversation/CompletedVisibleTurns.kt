@@ -10,7 +10,7 @@ import java.lang.ref.WeakReference
 /** The same immutable snapshots are checked by layout, projection and reveal, often
  * several times per draw. Share one exact comparison across those reads and writes.
  * Weak keys don't pin superseded tool payloads. Losing an entry only costs a comparison. */
-private class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant?> {
+internal class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant?> {
     private class Comparison(a: ChatTurnUi.Assistant, b: ChatTurnUi.Assistant, val equal: Boolean) {
         val left = WeakReference(a)
         val right = WeakReference(b)
@@ -31,7 +31,7 @@ private class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant?
 
 /** Reading one row's receipt must not subscribe its layout to every other row. */
 internal class ReplyRowReceipt {
-    private val revision = ReplyRevisionPolicy()
+    val revision = ReplyRevisionPolicy()
     var ready by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
     var resumeSectionsLaidOut by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
     var revealed by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)

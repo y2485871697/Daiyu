@@ -13,8 +13,11 @@ internal class ReplyPresentationControl(
     initiallyLive: Boolean,
 ) {
     private var observedLive by mutableStateOf(initiallyLive)
-    private var settledTurn by mutableStateOf<ChatTurnUi.Assistant?>(null)
-    private var terminalDrawReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    // The control can outlive the mounted row. Keep its own weak comparison,
+    // not the row or its readiness state, across repeated pending/settled checks.
+    private val revision = ReplyRevisionPolicy()
+    private var settledTurn by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
+    private var terminalDrawReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
     private var runtimeObserved by mutableStateOf(initiallyLive)
     // Diagnostic observation only. Updating it during SideEffect must not recompose the reply.
     private var terminalGateObservation: Pair<ChatTurnUi.Assistant, TerminalReplyGates>? = null
@@ -27,7 +30,7 @@ internal class ReplyPresentationControl(
     fun terminalGates(turn: ChatTurnUi.Assistant): TerminalReplyGates? =
         terminalGateObservation?.takeIf { it.first == turn }?.second
 
-    private var backgroundControlReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    private var backgroundControlReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
     var pauseRequested by mutableStateOf(false)
         private set
     var finished by mutableStateOf(false)
@@ -53,7 +56,7 @@ internal class ReplyPresentationControl(
 
     // Workflow motion can keep the composer busy without a glyph left to pulse.
     private fun terminalInkPending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
-        !hasTerminalDrawReceipt(turn) && (settledTurn != turn || hasUnspentInk())
+        !hasTerminalDrawReceipt(turn) && (!revision.equivalent(settledTurn, turn) || hasUnspentInk())
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive(runtimeOwnsRun: Boolean = false) {
@@ -76,11 +79,11 @@ internal class ReplyPresentationControl(
             RunStatus.RUNNING, RunStatus.COMPLETED -> true
             else -> false
         }
-    fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = terminalDrawReceipt == turn
+    fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = revision.equivalent(terminalDrawReceipt, turn)
     // A failed or interrupted reply may still need layout, but that work cannot expose run controls.
     fun pending(turn: ChatTurnUi.Assistant) = (turn.status == RunStatus.RUNNING || turn.status == RunStatus.COMPLETED) &&
         matches(turn) && observedLive && !finished && !hasTerminalDrawReceipt(turn) &&
-        (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
+        (!revision.equivalent(settledTurn, turn) || pendingLanes.isNotEmpty() || hasUnspentInk())
     private fun hasUnspentInk() = lanes.values.any { lane -> lane.inks.values.any { it.hasRemaining } }
     fun setSettled(turn: ChatTurnUi.Assistant, settled: Boolean) {
         if (!matches(turn)) return
@@ -89,7 +92,7 @@ internal class ReplyPresentationControl(
             if (turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)) terminalFeedbackArmed = false
         }
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
-        else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null
+        else if (turn.status == RunStatus.RUNNING && revision.equivalent(settledTurn, turn)) settledTurn = null
     }
     fun confirmTerminalDraw(turn: ChatTurnUi.Assistant) {
         if (!matches(turn) || finished || turn.status != RunStatus.COMPLETED || turn.stopRequested) return
@@ -98,7 +101,7 @@ internal class ReplyPresentationControl(
         terminalFeedbackArmed = false
     }
     fun canReleaseDetachedControls(turn: ChatTurnUi.Assistant) = turn.status == RunStatus.COMPLETED &&
-        needsComposerControls(turn) && settledTurn == turn && pendingLanes.isEmpty() && !hasUnspentInk()
+        needsComposerControls(turn) && revision.equivalent(settledTurn, turn) && pendingLanes.isEmpty() && !hasUnspentInk()
 
     // The current mounted row reports terminal presentation complete, but scroll detachment
     // forbids a foreground draw receipt. Relinquish only the composer, not the cursor or draw state.

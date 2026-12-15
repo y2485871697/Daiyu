@@ -55,7 +55,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("composerVisualTopInset", source)
         for token in ("clearance = { currentOcclusionPx + currentFollowClearancePx }",
                       "preserveTextClearance = turn.listKey == currentTailKey &&",
-                      "turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn",
+                      "turn.status == RunStatus.RUNNING || !revision.equivalent(releasedClearanceTurn, turn)",
                       "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)",
                       "if (terminalRevealSettled) releasedClearanceTurn = turn",
                       "releasedClearanceTurn = turn",

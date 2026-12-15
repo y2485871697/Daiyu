@@ -74,6 +74,30 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
         assertTrue(receipt.laidOutFor(original))
         receipt.revealed = null
         assertFalse(receipt.revealedFor(copy))
+
+        // Clearance belongs to the mounted viewport but uses its row's exact checks.
+        val clearance = mutableStateOf<ChatTurnUi.Assistant?>(original, receipt.revision)
+        val control = ReplyPresentationControl(original.listKey, initiallyLive = true)
+        control.setSettled(original, true)
+        val before = comparisons
+        repeat(100) {
+            assertTrue(receipt.laidOutFor(copy))
+            assertTrue(receipt.revision.equivalent(clearance.value, copy))
+            clearance.value = copy
+            assertFalse(control.pending(copy))
+            control.setSettled(copy, true)
+            assertTrue(control.canReleaseDetachedControls(copy))
+        }
+        assertEquals(before + 2, comparisons) // One exact check per independent owner.
+        assertFalse(receipt.revision.equivalent(clearance.value, changed))
+        assertTrue(control.pending(changed))
+        assertFalse(control.canReleaseDetachedControls(changed))
+        control.confirmTerminalDraw(original)
+        assertTrue(control.hasTerminalDrawReceipt(copy))
+        assertFalse(control.hasTerminalDrawReceipt(changed))
+        assertTrue(control.pending(changed))
+        clearance.value = changed
+        assertTrue(clearance.value === changed)
     }
 
     fun testReturnProjectionUsesNewestEqualRowsWithoutReadingToolPayloads() {

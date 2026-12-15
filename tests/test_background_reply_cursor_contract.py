@@ -128,7 +128,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         self.assertIn('terminalDrawReceipt = turn', control)
         self.assertIn('!hasTerminalDrawReceipt(turn) &&', control)
         motor_gate = control.split('private fun terminalInkPending', 1)[1].split('fun matches', 1)[0]
-        self.assertIn('settledTurn != turn || hasUnspentInk()', motor_gate)
+        self.assertIn('!revision.equivalent(settledTurn, turn) || hasUnspentInk()', motor_gate)
         self.assertNotIn('pendingLanes', motor_gate)
         self.assertNotIn('admissionWasVisible', (CHAT / 'ChatMessageList.kt').read_text())
 

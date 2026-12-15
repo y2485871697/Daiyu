@@ -11,10 +11,13 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
     def test_terminal_clearance_release_survives_its_own_layout_disposal(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         viewport = source.split('if (turn is ChatTurnUi.Assistant && viewportState != null)', 1)[1].split('else Column(turnModifier)', 1)[0]
-        self.assertIn('remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }', viewport)
+        self.assertIn('val revision = viewportState.receipt.revision', viewport)
+        self.assertIn('var releasedClearanceTurn by remember(viewportState) {', viewport)
+        self.assertIn('mutableStateOf<ChatTurnUi.Assistant?>(null, revision)', viewport)
+        self.assertIn('terminalRevealSettled && !revision.equivalent(releasedClearanceTurn, turn)', viewport)
         self.assertIn('turn.status != RunStatus.RUNNING && revealSettled(turn)', viewport)
         self.assertIn('releasedClearanceTurn = turn', viewport)
-        self.assertIn('turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn', viewport)
+        self.assertIn('turn.status == RunStatus.RUNNING || !revision.equivalent(releasedClearanceTurn, turn)', viewport)
         preserve = viewport.split('preserveTextClearance =', 1)[1].split('documentFollow =', 1)[0]
         self.assertNotIn('revealSettled(', preserve)
 

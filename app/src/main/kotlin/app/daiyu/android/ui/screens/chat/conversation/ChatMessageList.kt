@@ -3060,11 +3060,14 @@ internal fun ChatMessageList(
                     if (coordinates.isAttached) scheduleFollowClearance()
                 } else Modifier)
                 if (turn is ChatTurnUi.Assistant && viewportState != null) {
-                    var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
+                    val revision = viewportState.receipt.revision
+                    var releasedClearanceTurn by remember(viewportState) {
+                        mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
+                    }
                     val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)
                     // Changing the clearance invalidates its text readers. Keep
                     // the established tree for this detached fling only, not the reply gates.
-                    val deferClearance = terminalRevealSettled && releasedClearanceTurn != turn &&
+                    val deferClearance = terminalRevealSettled && !revision.equivalent(releasedClearanceTurn, turn) &&
                         turn.status == RunStatus.COMPLETED && turn.listKey == currentTailKey &&
                         historyPin != null && !followBottom && !viewportState.bounded &&
                         (currentDragging || listState.isScrollInProgress)
@@ -3082,7 +3085,7 @@ internal fun ChatMessageList(
                         viewportHeight = tailViewportHeight,
                         // Once the terminal row has ink receipts, the outer viewport clip is enough.
                         preserveTextClearance = turn.listKey == currentTailKey &&
-                            (turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn),
+                            (turn.status == RunStatus.RUNNING || !revision.equivalent(releasedClearanceTurn, turn)),
                         documentFollow = turn.listKey == documentFollowOwner,
                         paceDocumentFollow = turn.listKey == pacedDocumentOwner,
                         reserveNextLine = turn.listKey != reasoningDocumentOwner && turn.listKey != workflowTailOwner,

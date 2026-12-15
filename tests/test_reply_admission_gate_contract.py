@@ -107,7 +107,7 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertNotIn('.finish()', receipt)
         self.assertNotIn('admissionWasVisible', listing)
         control = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        self.assertIn('settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk()', control)
+        self.assertIn('!revision.equivalent(settledTurn, turn) || pendingLanes.isNotEmpty() || hasUnspentInk()', control)
         self.assertIn('terminalDrawReceipt = turn', control.split('fun confirmTerminalDraw', 1)[1])
         self.assertNotIn('terminalDrawReceipt = turn', control.split('fun setSettled', 1)[1].split('fun confirmTerminalDraw', 1)[0])
         self.assertIn('revealSettled && workflowSettled.value', listing)

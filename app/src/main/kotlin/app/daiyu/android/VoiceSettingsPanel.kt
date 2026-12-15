@@ -35,6 +35,7 @@ import app.daiyu.android.ui.screens.settings.*
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.voice.ActivityVoiceAudio
+import app.daiyu.android.voice.personal.MimoPersonalVoices
 import app.daiyu.android.voice.duplex.DoubaoDuplexProtocol
 import app.daiyu.android.voice.providers.DoubaoAsrProtocol
 import kotlinx.coroutines.CancellationException
@@ -117,7 +118,11 @@ internal fun VoiceSettingsPanel(
         duplexKey = draft.duplexKey, duplexProvider = draft.duplexProvider, duplexVoice = draft.duplexVoice, instructions = draft.instructions)
     fun save(value: VoiceConfiguration, speechOnly: Boolean = false, onSaved: () -> Unit = {}, onFailed: () -> Unit = {}) {
         if (!current() || busy) return
-        val next = if (speechOnly) (saved ?: VoiceConfiguration()).withSpeech(value) else value
+        val next = if (speechOnly) {
+            val speech = value.resolveSpeechTone(runtime.personal.state.value)
+            if (speech == null) { notice = "未保存，当前提供商下找不到这个个人音色，请重新选择。"; onFailed(); return }
+            (saved ?: VoiceConfiguration()).withSpeech(speech)
+        } else value
         if (next.engine != "SYSTEM" && next.voice.isBlank()) { notice = "请选择音色后保存。"; onFailed(); return }
         val target = profile
         if (!stopAudio()) { onFailed(); return }
@@ -127,6 +132,7 @@ internal fun VoiceSettingsPanel(
                 runtime.save(next, target)
                 preferences.rememberCloud(target, next)
                 if (speechOnly) preferences.setCloudEnabled(target, next.engine != "SYSTEM")
+                if (speechOnly && alive.get()) draft = draft.withSpeech(next)
                 if (alive.get()) { onSaved(); notice = "" }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (alive.get()) {
@@ -399,7 +405,7 @@ internal fun VoiceSettingsPanel(
                                     ::current, installPreviewRevoke, sampleText, configuration = preview?.configuration,
                                     personalPreview = preview, embedded = true)
                                 SettingsRow("用于朗读", showChevron = true, onClick = if (busy || mimoConnection()?.referenceOwner() != voice.providerId) null else ({
-                                    mimoConnection()?.let { save(it.copy(voice = voice.id, model = app.daiyu.android.voice.personal.MimoPersonalVoices.MODEL), speechOnly = true) }
+                                    mimoConnection()?.let { save(it.copy(voice = voice.id), speechOnly = true) }
                                 }))
                                 SettingsRow("删除", showChevron = true, onClick = if (busy) null else ({ removing = voice.id }))
                             }
@@ -432,7 +438,12 @@ internal fun VoiceSettingsPanel(
                                                 onSaved = { cloud = false })
                                         } else {
                                             val engine = preferences.cloudEngine(profile)
-                                            val voice = preferences.cloudVoice(profile, draft.referenceOwner(), draft.historyModel)
+                                            val owner = draft.referenceOwner()
+                                            val voice = preferences.cloudVoice(profile, owner, draft.historyModel).ifBlank {
+                                                // Before base-model tracking, built-in clones used the request model as history key.
+                                                if (engine == "MIMO" && draft.model == MimoPersonalVoices.MODEL && draft.modelIdentity.isBlank())
+                                                    preferences.cloudVoice(profile, owner, draft.model) else ""
+                                            }
                                             if (engine != null && voice.isNotBlank()) {
                                                 save(draft.copy(engine = engine, voice = voice), speechOnly = true,
                                                     onSaved = { cloud = true })
@@ -444,10 +455,13 @@ internal fun VoiceSettingsPanel(
                                 }
                             } }
                             if (cloud) item { VoiceSettingsCard {
-                                SettingsRow("朗读模型", summary = draft.model.takeIf { it.isNotBlank() }?.let { draft.modelLabel.ifBlank { "${modelSource.providerName(draft.provider).orEmpty()} · $it" } } ?: "选择朗读模型",
+                                SettingsRow("朗读模型", summary = draft.pickerModel.takeIf { it.isNotBlank() }?.let { draft.modelLabel.ifBlank { "${modelSource.providerName(draft.provider).orEmpty()} · $it" } } ?: "选择朗读模型",
                                     tag = "voice-model-open", showChevron = true, onClick = if (busy) null else ({ dialog = "MODEL" }))
-                                val catalog = SpeechEngine.entries.firstOrNull { it.name == draft.engine }?.let { SpeechVoices.catalog(it, draft.model) }.orEmpty()
-                                SettingsRow("音色", summary = catalog.firstOrNull { it.id == draft.voice }?.name ?: draft.voice.ifBlank { "选择音色" },
+                                val catalog = SpeechEngine.entries.firstOrNull { it.name == draft.engine }?.let { SpeechVoices.catalog(it, draft.pickerModel) }.orEmpty()
+                                val toneName = if (draft.voice.startsWith(MimoPersonalVoices.PREFIX)) {
+                                    remember(draft, voices) { draft.mimoToneName(voices) } ?: "个人音色不可用，请重新选择"
+                                } else catalog.firstOrNull { it.id == draft.voice }?.name ?: draft.voice.ifBlank { "选择音色" }
+                                SettingsRow("音色", summary = toneName,
                                     tag = "voice-voice-open", showChevron = true, onClick = if (busy || draft.model.isBlank() || (catalog.isEmpty() && draft.engine != "FISH")) null
                                         else ({ dialog = if (draft.engine == "FISH") "VOICE_MANUAL" else "VOICE" }))
                             } }
@@ -542,7 +556,7 @@ internal fun VoiceSettingsPanel(
             }, onDismiss = { dialog = null })
             "VOICE" -> VoiceToneDialog("音色", draft.voice, buildList {
                 SpeechEngine.entries.firstOrNull { it.name == draft.engine }?.let { engine ->
-                    addAll(SpeechVoices.catalog(engine, draft.model).map { it.id to it.name })
+                    addAll(SpeechVoices.catalog(engine, draft.pickerModel).map { it.id to it.name })
                 }
                 if (draft.engine == "MIMO") voices.filter { it.providerId == draft.referenceOwner() }.forEach { add(it.id to it.name) }
                 if (draft.engine == "DOUBAO") {

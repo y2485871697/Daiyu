@@ -59,7 +59,7 @@ internal fun VoiceModelDialog(initial: VoiceConfiguration, source: SettingsModel
     }
     val displayed = choices.orEmpty()
     fun isSelected(choice: SettingsSpeechModelChoice): Boolean = initial.provider == choice.connection.provider.slotId &&
-        if (initial.modelIdentity.isBlank() || choice.identity.isBlank()) initial.model == choice.model
+        if (initial.modelIdentity.isBlank() || choice.identity.isBlank()) initial.pickerModel == choice.model
         else initial.modelIdentity == choice.identity
     val selected = displayed.singleOrNull(::isSelected)
     val providers = remember(displayed) {
@@ -88,7 +88,7 @@ internal fun VoiceModelDialog(initial: VoiceConfiguration, source: SettingsModel
                         val engine = app.daiyu.android.voice.providers.SpeechModelCapabilities.engine(settings.endpoint, settings.model)
                         require(fixedEngine == null || engine.name == fixedEngine)
                         initial.copy(engine = engine.name, provider = choice.connection.provider.slotId,
-                            endpoint = settings.endpoint, model = settings.model, key = settings.apiKey,
+                            endpoint = settings.endpoint, model = settings.model, mimoBaseModel = "", key = settings.apiKey,
                             customHeaders = settings.customHeaders, voice = initial.voice.takeIf {
                                 isSelected(choice) && initial.engine == engine.name && initial.endpoint == settings.endpoint &&
                                     initial.key == settings.apiKey && initial.customHeaders == settings.customHeaders

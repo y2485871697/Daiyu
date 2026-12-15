@@ -32,6 +32,7 @@ internal data class VoiceConfiguration(
     val customHeaders: app.daiyu.android.model.ProviderHeaders = app.daiyu.android.model.ProviderHeaders.EMPTY,
     val duplexProvider: String = "",
     val modelIdentity: String = "", val modelLabel: String = "",
+    val mimoBaseModel: String = "",
 ) {
     override fun toString() = "VoiceConfiguration(redacted)"
     fun referenceOwner(): String = java.security.MessageDigest.getInstance("SHA-256")
@@ -47,6 +48,7 @@ internal data class VoiceConfiguration(
         put("duplexVoice", duplexVoice); put("instructions", instructions)
         put("customHeaders", JSONObject(customHeaders.encode())); put("duplexProvider", duplexProvider)
         put("modelIdentity", modelIdentity); put("modelLabel", modelLabel)
+        if (mimoBaseModel.isNotEmpty()) put("mimoBaseModel", mimoBaseModel)
     }.toString()
     companion object {
         fun decode(text: String): VoiceConfiguration {
@@ -56,7 +58,7 @@ internal data class VoiceConfiguration(
                 j.getString("dictation"), j.getString("asrKey"), j.getString("asrResource").ifBlank { DoubaoAsrProtocol.resources.first() },
                 j.getString("duplexKey"), j.getString("duplexVoice"), j.getString("instructions"),
                 app.daiyu.android.model.ProviderHeaders.parse(j.optJSONObject("customHeaders")?.toString().orEmpty()),
-                j.optString("duplexProvider"), j.optString("modelIdentity"), j.optString("modelLabel"))
+                j.optString("duplexProvider"), j.optString("modelIdentity"), j.optString("modelLabel"), j.optString("mimoBaseModel"))
         }
     }
 }

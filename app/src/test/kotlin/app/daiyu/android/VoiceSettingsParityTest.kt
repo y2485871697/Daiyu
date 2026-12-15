@@ -10,6 +10,7 @@ import app.daiyu.android.ui.screens.settings.SettingsModelChoice
 import app.daiyu.android.ui.screens.settings.SettingsSpeechModelChoice
 import app.daiyu.android.ui.screens.settings.SettingsVoiceProviderChoice
 import app.daiyu.android.voice.providers.*
+import app.daiyu.android.voice.personal.MimoPersonalVoices
 import app.daiyu.android.voice.account.PersonalVoices
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -77,6 +78,44 @@ class VoiceSettingsParityTest {
         assertEquals("已激活，无法再次制作", voiceStatus(voice.copy(status = 4, error = "query failed")))
         assertEquals("状态查询失败，请重试", voiceStatus(voice.copy(status = -1, error = "query failed")))
         assertTrue(voiceStatus(voice.copy(uncertain = true)).contains("提交结果未知"))
+    }
+
+    private fun sample(owner: VoiceConfiguration) = MimoPersonalVoices.Voice(
+        "mimo-local-12345678-0000-4000-8000-000000000001", "我的录音", owner.referenceOwner(), "audio/mpeg", 4200L)
+
+    @Test fun selectingPersonalToneUsesCloneAndRestoresOriginalCatalogModelAfterReload() {
+        for (base in listOf(cloud(), cloud().copy(modelIdentity = ""), cloud().copy(model = "mimo-custom-tts"))) {
+            val tone = sample(base)
+            val voices = listOf(tone)
+            val clone = base.copy(voice = tone.id).resolveSpeechTone(voices)!!
+            assertEquals("mimo-v2.5-tts-voiceclone", clone.model)
+            assertEquals(tone.name, clone.mimoToneName(voices))
+            assertEquals(base.historyModel, clone.historyModel)
+            val saved = VoiceConfiguration.decode(base.withSpeech(clone).encode())
+            assertEquals(clone, saved)
+            assertEquals(base.model, saved.pickerModel)
+            assertEquals(clone, saved.resolveSpeechTone(voices))
+            assertEquals(base, saved.copy(voice = "mimo_default").resolveSpeechTone(voices))
+        }
+    }
+
+    @Test fun missingOrForeignMimoToneCannotBeResolvedOrExposeItsName() {
+        val tone = sample(cloud())
+        val selected = cloud().copy(voice = tone.id)
+        assertNull(selected.resolveSpeechTone(emptyList()))
+        val other = selected.copy(provider = "provider-B")
+        assertNull(other.mimoToneName(listOf(tone)))
+        assertNull(other.resolveSpeechTone(listOf(tone)))
+        val system = selected.copy(engine = "SYSTEM", voice = "")
+        assertSame(system, system.resolveSpeechTone(emptyList()))
+    }
+
+    @Test fun legacyMimoCloneCanSwitchBackToDefaultWithoutBaseMetadata() {
+        val base = cloud().copy(modelIdentity = "")
+        val legacy = base.copy(model = MimoPersonalVoices.MODEL, voice = sample(base).id)
+        val restored = VoiceConfiguration.decode(legacy.encode())
+        assertEquals(base.model, restored.pickerModel)
+        assertEquals(base, restored.copy(voice = base.voice).resolveSpeechTone(emptyList()))
     }
 
     @Test fun speechSelectionPreservesRecognitionRealtimeAndRevision() {

@@ -18,6 +18,11 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
     override fun cleanupFixture() {
         try { super.cleanupFixture() } finally { directory?.deleteRecursively(); directory = null }
     }
+    // A provider write owns its configuration lease, not the global data-operation lock.
+    private fun assertConfigurationWritePending() {
+        assertFalse(fixture.controller.providerConfigurationAvailable())
+        assertFalse(fixture.controller.dataBusy)
+    }
     private fun withHeldCatalog(work: (release: () -> Unit) -> Unit) {
         val entered = CountDownLatch(1); val released = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
@@ -51,19 +56,19 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
-            controlMain { save(); assertTrue(fixture.controller.dataBusy) }
+            controlMain { save(); assertConfigurationWritePending() }
             realPauseResume(activity, atPause = {
-                assertTrue(fixture.controller.dataBusy)
+                assertConfigurationWritePending()
                 release()
             })
-            awaitControl("revoked save drained") { !fixture.controller.dataBusy }
+            awaitControl("revoked save drained") { fixture.controller.providerConfigurationAvailable() }
         }
         assertEquals(saved, fixture.settings.load())
         awaitModelEditor()
         reveal("settings-secret-visibility:API Key").performClick()
         modelField("API Key").assertEditableText("resumed-explicit-model")
         providerSave().assertIsEnabled().performClick()
-        awaitControl("explicit save completed") { !fixture.controller.dataBusy }
+        awaitControl("explicit save completed") { fixture.controller.providerConfigurationAvailable() }
         assertEquals(saved.copy(apiKey = "resumed-explicit-model"), fixture.settings.load())
         awaitModelEditor()
         backToChat(activity)
@@ -76,20 +81,20 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
-            controlMain { save(); assertTrue(fixture.controller.dataBusy) }
-            realPauseResume(activity, atPause = { assertTrue(fixture.controller.dataBusy) })
+            controlMain { save(); assertConfigurationWritePending() }
+            realPauseResume(activity, atPause = { assertConfigurationWritePending() })
             realPauseResume(activity, atPause = {
-                assertTrue(fixture.controller.dataBusy)
+                assertConfigurationWritePending()
                 release()
             })
-            awaitControl("twice-revoked save drained") { !fixture.controller.dataBusy }
+            awaitControl("twice-revoked save drained") { fixture.controller.providerConfigurationAvailable() }
         }
         assertEquals(saved, fixture.settings.load())
         awaitModelEditor()
         reveal("settings-secret-visibility:API Key").performClick()
         modelField("API Key").assertEditableText("twice-paused-model")
         providerSave().assertIsEnabled().performClick()
-        awaitControl("explicit save after two pauses") { !fixture.controller.dataBusy }
+        awaitControl("explicit save after two pauses") { fixture.controller.providerConfigurationAvailable() }
         assertEquals(saved.copy(apiKey = "twice-paused-model"), fixture.settings.load())
         awaitModelEditor()
         backToChat(activity)
@@ -118,12 +123,12 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
-            controlMain { save(); assertTrue(fixture.controller.dataBusy) }
+            controlMain { save(); assertConfigurationWritePending() }
             controlMain { activity.onBackPressedDispatcher.onBackPressed() }
             awaitUniqueTag("provider-management")
             node("page:主模型服务商").assertDoesNotExist()
-            controlMain { assertTrue(fixture.controller.dataBusy); release() }
-            awaitControl("departed save drained") { !fixture.controller.dataBusy }
+            controlMain { assertConfigurationWritePending(); release() }
+            awaitControl("departed save drained") { fixture.controller.providerConfigurationAvailable() }
         }
         awaitUniqueTag("provider-management")
         backToChat(activity)
@@ -139,7 +144,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         fixture.settings.save(changed)
         editModel("API Key", "stale-editor-model")
         providerSave().assertIsEnabled().performClick()
-        awaitControl("stale save rejected") { !fixture.controller.dataBusy }
+        awaitControl("stale save rejected") { fixture.controller.providerConfigurationAvailable() }
         assertEquals(changed, fixture.settings.load())
         awaitUniqueTag("provider-management")
         node("page:主模型服务商").assertDoesNotExist()

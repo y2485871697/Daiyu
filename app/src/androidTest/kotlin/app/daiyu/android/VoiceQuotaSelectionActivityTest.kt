@@ -646,13 +646,16 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("settings-radio:查看状态").assertIsEnabled()
         node("settings-radio:重试名称同步").assertDoesNotExist()
         node("settings-radio:修改名称").assertIsEnabled().performClick()
-        awaitUniqueTag("settings-field:修改名称")
-        awaitNodeWindowFocus(node("settings-field:修改名称"))
+        awaitUniqueTag("settings-field:声音名称")
+        awaitNodeWindowFocus(node("settings-field:声音名称"))
         assertNoSideEffects()
-        node("settings-field:修改名称").performTextReplacement("少女")
-        ui.onNodeWithText("保存").performClick()
+        node("settings-field:声音名称").performTextReplacement("少女")
+        awaitImeFrame(node("settings-field:声音名称"), visible = true)
+        dismissIme()
+        awaitImeFrame(node("settings-field:声音名称"), visible = false)
+        ui.onNodeWithText("保存名称").scrollToVisible().assertIsEnabled().performClick()
         ui.waitUntil(5_000) { resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" } }
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty() }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("settings-field:声音名称").fetchSemanticsNodes().isEmpty() }
         awaitNodeTouchReady(node("page:豆包语音"))
         reveal("voice-menu:S_available", "豆包语音")
         ui.onNode(hasText("少女") and isSelectable()).assertIsDisplayed()
@@ -685,7 +688,9 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         val menu = node("voice-menu:S_available").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
             .assertContentDescriptionEquals("音色菜单").fetchSemanticsNode().boundsInRoot
         assertTrue(menu.left >= play.right - 1f)
-        ui.onAllNodesWithText("试听", substring = false).assertCountEquals(0)
+        // The shared preview button has visible text; the individual recording uses just its icon.
+        node("voice-preview").assertTextContains("试听")
+        ui.onAllNodes(hasText("试听") and !hasTestTag("voice-preview")).assertCountEquals(0)
         ui.onAllNodesWithText("更多", substring = false).assertCountEquals(0)
         ui.onNode(hasText("S_available") and isSelectable()).assertTextContains("训练成功", substring = true).assertIsDisplayed()
         assertNoSideEffects()

@@ -191,6 +191,26 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun openMimoAddSheet() {
+        node("voice-sample-import").assertDoesNotExist()
+        node("voice-sample-save").assertDoesNotExist()
+        node("voice-mimo-add").assertIsDisplayed().assertTextContains("添加声音").assertIsEnabled().performClick()
+        awaitUniqueTag("chat-selection-sheet")
+        awaitDialogTouchReady(node("chat-selection-sheet"))
+        val sheet = hasAnyAncestor(hasTestTag("chat-selection-sheet"))
+        node("voice-sample-import").assert(sheet).scrollToVisible().assertIsDisplayed()
+            .assertTextContains("选择参考录音").assertIsEnabled()
+        node("voice-sample-save").assert(sheet).scrollToVisible().assertIsDisplayed()
+            .assertTextContains("保存参考声音").assertIsNotEnabled()
+    }
+    private fun backFromMimoAddSheet() {
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-selection-sheet").fetchSemanticsNodes().isEmpty() }
+        awaitNodeTouchReady(node("voice-mimo-add"))
+        node("voice-sample-import").assertDoesNotExist()
+        node("voice-sample-save").assertDoesNotExist()
+        node("voice-mimo-preview-card").assertIsDisplayed()
+    }
     fun testRecognitionAndMimoReturnToTheirOwnHomes() {
         systemProfiles(); enter()
         reveal("voice-recognition-method", "语音设置").performClick()
@@ -198,45 +218,50 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         backToVoiceHome("语音识别")
         section("我的声音")
         node("voice-mimo-open").performClick()
-        node("voice-sample-import").assertExists()
-        reveal("voice-sample-save", "语音设置").assertIsNotEnabled()
+        openMimoAddSheet()
+        backFromMimoAddSheet()
         backToVoiceHome("我的声音")
         reveal("voice-account-open", "语音设置").assertExists()
         assertEquals(0, fixture.opens.get())
     }
     fun testMimoPreviewEditorHasVisibleContainerAndKeepsMultilineDraftOnReturn() {
         systemProfiles(); enter()
-        val outer = node("voice-recognition-input-card").fetchSemanticsNode().boundsInRoot
         val reading = fixture.controller.voiceRuntime.configuration.value
         val conversation = fixture.controller.voiceRuntime.conversationConfiguration.value
         val accounts = fixture.controller.voiceRuntime.accountConfigurations.value
         section("我的声音"); node("voice-mimo-open").performClick()
         val card = reveal("voice-mimo-preview-card", "语音设置").fetchSemanticsNode().boundsInRoot
+        val outer = node("page:语音设置").fetchSemanticsNode().boundsInRoot
         assertEquals(outer.left, card.left, 1f)
         assertEquals(outer.right, card.right, 1f)
-        val container = node("settings-field:试听文字-container").assertIsDisplayed()
-            .assert(hasAnyAncestor(hasTestTag("voice-mimo-preview-card"))).fetchSemanticsNode().boundsInRoot
-        assertTrue(container.left > card.left && container.right < card.right)
-        val cardPixels = node("voice-mimo-preview-card").captureToImage().toPixelMap()
-        val inputPixels = node("settings-field:试听文字-container").captureToImage().toPixelMap()
-        val marginY = ((container.top - card.top) / 2).toInt().coerceIn(0, cardPixels.height - 1)
-        val cardFill = cardPixels[cardPixels.width / 2, marginY]
-        val inputFill = inputPixels[inputPixels.width / 2, inputPixels.height * 3 / 4]
-        assertTrue("Input fill remains distinguishable from its card",
-            kotlin.math.abs(cardFill.red - inputFill.red) + kotlin.math.abs(cardFill.green - inputFill.green) +
-                kotlin.math.abs(cardFill.blue - inputFill.blue) > .02f)
-        val editor = node("settings-field:试听文字").assertIsDisplayed()
-            .assert(hasAnyAncestor(hasTestTag("settings-field:试听文字-container")))
+        val inCard = hasAnyAncestor(hasTestTag("voice-mimo-preview-card"))
+        ui.onNode(hasText("试听文本") and inCard).assertIsDisplayed()
+        val editor = node("settings-field:试听文字").assertIsDisplayed().assert(inCard)
             .assertTextContains("你好，这是我的声音。")
+        val field = editor.fetchSemanticsNode().boundsInRoot
+        assertTrue(field.left > card.left && field.right < card.right)
+        assertEquals(field.left - card.left, card.right - field.right, 1f)
+        // StudioCard embeds the editor directly in the solid panel below its illustrated header.
+        val cardPixels = node("voice-mimo-preview-card").captureToImage().toPixelMap()
+        val inputPixels = editor.captureToImage().toPixelMap()
+        val headerY = ((field.top - card.top) / 2).toInt()
+        val header = cardPixels[cardPixels.width / 2, headerY]
+        val fill = inputPixels[inputPixels.width / 2, inputPixels.height * 3 / 4]
+        fun contrast(c: Color) = abs(c.red - fill.red) + abs(c.green - fill.green) + abs(c.blue - fill.blue)
+        assertTrue("Editor panel is distinct from the studio header", contrast(header) > .02f)
+        assertTrue("Preview text is visible against the panel", (0 until inputPixels.height).any { y ->
+            (0 until inputPixels.width).any { x -> contrast(inputPixels[x, y]) > .3f }
+        })
         val text = "第一行试听\n第二行试听"
         awaitNodeWindowFocus(editor)
         editor.performTouchInput { click() }
         editor.performTextReplacement(text)
         awaitImeFrame(editor, visible = true)
         dismissIme(); awaitImeFrame(editor, visible = false)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-        awaitUniqueTag("voice-mimo-open")
-        node("voice-mimo-open").performClick()
+        editor.assertTextEquals(text)
+        // The draft belongs to this studio visit, including trips to the add sheet.
+        openMimoAddSheet()
+        backFromMimoAddSheet()
         val draft = reveal("settings-field:试听文字", "语音设置").assertTextEquals(text)
         awaitNodeWindowFocus(draft)
         draft.performTouchInput { click() }
@@ -245,8 +270,14 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         awaitImeFrame(reopened, visible = true)
         dismissIme(); awaitImeFrame(reopened, visible = false)
         reopened.performTextReplacement("")
-        node("settings-field:试听文字-container").assertIsDisplayed()
-        node("settings-field:试听文字").assertTextEquals("")
+        node("voice-mimo-preview-card").assertIsDisplayed()
+        ui.onNodeWithTag("settings-field:试听文字", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("")
+        ui.onNodeWithText("输入一段想听的话…", useUnmergedTree = true).assert(inCard).assertIsDisplayed()
+        node("voice-preview").assertIsNotEnabled()
+        dismissIme(); awaitImeFrame(reopened, visible = false)
+        backToVoiceHome("我的声音")
+        node("voice-mimo-open").performClick()
+        reveal("settings-field:试听文字", "语音设置").assertTextEquals("你好，这是我的声音。")
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
         assertEquals(conversation, fixture.controller.voiceRuntime.conversationConfiguration.value)
         assertEquals(accounts, fixture.controller.voiceRuntime.accountConfigurations.value)
@@ -946,8 +977,11 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         awaitNodeWindowFocus(node("voice-account-save").assertIsEnabled())
         node("settings-secret-visibility:AK").scrollToVisible().performClick()
         node("settings-field:AK").assertTextContains("synthetic-ak-draft")
-        ui.onNode(hasContentDescription("返回") and hasAnyAncestor(hasTestTag("voice-account"))).performClick()
+        node("voice-account-save").assertIsEnabled()
+        val toolbarBack = ui.onNode(hasContentDescription("返回") and hasAnyAncestor(hasTestTag("voice-account")))
+        toolbarBack.assertIsDisplayed().assertIsEnabled().performClick()
         awaitUniqueTag("dialog-confirm")
+        ui.onNodeWithText("放弃未保存的修改？").assertIsDisplayed()
         node("dialog-confirm").assertTextContains("放弃").performClick()
         awaitUniqueTag("page:同步音色名额")
         awaitNodeWindowFocus(configure.assertIsEnabled())
@@ -956,7 +990,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-account-save").assertIsNotEnabled()
         node("settings-field:AK").assertTextContains("")
         node("settings-field:SK").assertTextContains("")
-        ui.onNode(hasContentDescription("返回") and hasAnyAncestor(hasTestTag("voice-account"))).performClick()
+        toolbarBack.assertIsDisplayed().assertIsEnabled().performClick()
         awaitUniqueTag("page:同步音色名额")
         awaitNodeWindowFocus(configure)
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)

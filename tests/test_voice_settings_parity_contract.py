@@ -96,7 +96,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('AccountSecret("API Key", "填写 API Key", apiKey, enabled && keyEditable', form)
         self.assertIn('SettingsTextField(if (label == "API Key") "声音复刻 API Key" else label', form)
         self.assertIn('password = true, enabled = enabled, compact = true, embedded = true', form)
-        self.assertIn('AccountToolbar(title, small, busy, canSave, ::back, ::save)', form)
+        self.assertIn('AccountToolbar(title, small, busy, canSave, { back() }, { save() })', form)
         self.assertIn('uri.openUri("https://console.volcengine.com/speech/app")', form)
         self.assertIn('uri.openUri("https://console.volcengine.com/iam/keymanage/")', form)
         for required in ('DoubaoAccountForm(accountKeyDraft, access', 'onEdit = { accountKeyDraft = it;',

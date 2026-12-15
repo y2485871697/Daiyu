@@ -24,16 +24,26 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
     def test_catalog_units_and_tone_geometry_wait_for_native_window_readiness(self):
         catalog = (ANDROID / 'LocalCatalogModelsActivityTest.kt').read_text()
         units = catalog.split('fun testContextUnitsPersistExactMillionTokensAndReopenInM()', 1)[1].split('    fun ', 1)[0]
-        self.assertEqual(2, units.count('awaitDialogTouchReady(node("catalog-model-context-unit"))'))
+        picker = catalog.split('private fun selectContextUnit(', 1)[1].split('\n    fun ', 1)[0]
+        cursor = 0
+        for step in ('val unit = node("catalog-model-context-unit")', 'awaitDialogTouchReady(unit)',
+                     'assertTextEquals(from).performClick()', 'awaitUniqueTag("chat-selection-sheet")',
+                     'awaitDialogTouchReady(node("chat-selection-sheet"))',
+                     'hasText(label) and hasAnyAncestor(hasTestTag("chat-selection-sheet"))',
+                     'option(from).assertIsSelected()', 'option(to).assertIsNotSelected()',
+                     'scrollToVisible().assertIsDisplayed().performClick()',
+                     'node("chat-selection-sheet").assertDoesNotExist()', 'awaitNodeWindowFocus(unit)',
+                     'unit.assertTextEquals(to)'):
+            cursor = picker.index(step, cursor) + len(step)
         saved = units.index('awaitControl("million-token window saved")')
         self.assertLess(units.index('ui.mainClock.advanceTimeByFrame()'), saved)
         self.assertLess(units.index('ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty()'), saved)
         self.assertIn('node("settings-field:上下文窗口").assertEditableText("1.5")', units)
         self.assertIn('node("dialog-confirm").assertIsEnabled().performClick()', units)
 
-        for token in ('assertTextEquals("K").performClick().assertTextEquals("M")',
-                      'assertTextEquals("M").performClick().assertTextEquals("K")',
-                      'contextWindowOverride == 1500000', 'assertEditableText("1500")',
+        self.assertLess(units.index('selectContextUnit("K", "M")'), saved)
+        self.assertLess(saved, units.index('selectContextUnit("M", "K")'))
+        for token in ('contextWindowOverride == 1500000', 'assertEditableText("1500")',
                       'assertEquals(settings, fixture.settings.load())', 'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, units)
         tone = (ANDROID / 'PickerEmptyStateActivityTest.kt').read_text().split(
@@ -302,9 +312,9 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
     def test_voice_local_rename_waits_for_dialog_exit_and_native_page_before_reveal(self):
         source = (ANDROID / 'VoiceQuotaSelectionActivityTest.kt').read_text()
         test = source.split('fun testLegacyPendingNameCanBeRenamedLocallyWithoutCredentialsOrRequests()', 1)[1].split('    fun ', 1)[0]
-        ordered = ('ui.onNodeWithText("保存").performClick()',
+        ordered = ('ui.onNodeWithText("保存名称").scrollToVisible().assertIsEnabled().performClick()',
                    'resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" }',
-                   'ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty()',
+                   'ui.onAllNodesWithTag("settings-field:声音名称").fetchSemanticsNodes().isEmpty()',
                    'awaitNodeTouchReady(node("page:豆包语音"))',
                    'reveal("voice-menu:S_available", "豆包语音")',
                    'ui.onNode(hasText("少女") and isSelectable()).assertIsDisplayed()')

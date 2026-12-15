@@ -178,8 +178,14 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         val extra = before.models.single { it.id == "extra-local" }
         val registry = fixture.controller.providers.snapshot()
         val binding = fixture.database.modelBinding(null)
-        ui.onNodeWithText("模型数量 · ${before.models.size}").assertExists()
-        reveal("local-model:extra-local").performClick()
+        // Provider detail exposes the total through selection, not a list section title.
+        node("local-model-manage").assertIsEnabled().performClick()
+        awaitUniqueTag("local-model-select-all")
+        node("local-model-select-all").assertIsEnabled().performClick()
+        node("local-model-count-title").assertTextEquals("已选择 ${before.models.size} 项")
+        node("local-model-cancel-selection").performClick()
+        awaitUniqueTag("local-model-manage")
+        reveal("local-model:extra-local").assertIsEnabled().performClick()
         awaitUniqueTag("catalog-model-editor")
         assertEquals(binding, fixture.database.modelBinding(null))
         assertEquals(saved, fixture.settings.load())
@@ -232,6 +238,14 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertDraft("model management stays unsent")
     }
 
+    private fun awaitCatalogAfterSave() {
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() &&
+                ui.onAllNodes(hasTestTag("local-model-manage") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+    }
+
     private fun editorSwitchTag(tag: String): String = if (ui.onAllNodesWithTag("$tag:toggle")
         .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()) "$tag:toggle" else tag
 
@@ -254,8 +268,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         val current = fixture.settings.load().model
         node("local-model-search").performTextReplacement("extra-local")
         dismissIme()
-        reveal("local-model:extra-local")
-        ui.onNodeWithText("上下文未知").assertExists()
+        reveal("local-model:extra-local").assert(hasText("Extra local model")).assert(hasText("extra-local"))
+        ui.onNodeWithText("上下文未知").assertDoesNotExist()
         ui.onNodeWithText("支持视觉").assertDoesNotExist()
         ui.onNodeWithText("搜索工具").assertDoesNotExist()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
@@ -283,9 +297,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
                 .settings.let { it.contextWindowOverride == 8000 && it.visionOverride == false &&
                     it.requestOptions.openAiWebSearchEnabled }
         }
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
-        reveal("local-model:extra-local")
-        ui.onNodeWithText("8K").assertExists()
+        awaitCatalogAfterSave()
+        reveal("local-model:extra-local").assert(hasText("8K"))
         ui.onNodeWithText("支持视觉").assertDoesNotExist()
         ui.onNodeWithText("搜索工具").assertDoesNotExist()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
@@ -302,7 +315,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             fixture.settings.localModelCatalogSnapshot()!!.models.single { it.id == "extra-local" }
                 .settings.requestOptions.let { it.openAiWebSearchEnabled && !it.preferNativeSearch }
         }
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
+        awaitCatalogAfterSave()
         reveal("local-model:extra-local")
         ui.onNodeWithText("搜索工具").assertDoesNotExist()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
@@ -318,7 +331,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         node("local-model-search").performTextReplacement(current)
         dismissIme()
-        reveal("local-model:$current")
+        reveal("local-model:$current").assert(hasText("当前"))
         ui.onNodeWithText("当前").assertExists()
         for (old in listOf("推理", "视觉", "搜索"))
             ui.onNodeWithText(old).assertDoesNotExist()
@@ -326,13 +339,27 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun selectContextUnit(from: String, to: String) {
+        val unit = node("catalog-model-context-unit")
+        awaitDialogTouchReady(unit)
+        unit.assertContentDescriptionEquals("切换上下文窗口单位").assertTextEquals(from).performClick()
+        awaitUniqueTag("chat-selection-sheet")
+        awaitDialogTouchReady(node("chat-selection-sheet"))
+        ui.onNodeWithText("上下文单位").assertIsDisplayed()
+        fun option(label: String) = ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("chat-selection-sheet")))
+        option(from).assertIsSelected()
+        option(to).assertIsNotSelected().scrollToVisible().assertIsDisplayed().performClick()
+        node("chat-selection-sheet").assertDoesNotExist()
+        awaitNodeWindowFocus(unit)
+        unit.assertTextEquals(to)
+    }
+
     fun testContextUnitsPersistExactMillionTokensAndReopenInM() {
         openLocalModels()
         val settings = fixture.settings.load()
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
-        awaitDialogTouchReady(node("catalog-model-context-unit"))
-        node("catalog-model-context-unit").assertTextEquals("K").performClick().assertTextEquals("M")
+        selectContextUnit("K", "M")
         node("settings-field:上下文窗口").performTextReplacement("1.5")
         node("settings-field:上下文窗口").assertEditableText("1.5")
         node("dialog-confirm").assertIsEnabled().performClick()
@@ -346,9 +373,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         }
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
-        awaitDialogTouchReady(node("catalog-model-context-unit"))
         node("settings-field:上下文窗口").assertEditableText("1.5")
-        node("catalog-model-context-unit").assertTextEquals("M").performClick().assertTextEquals("K")
+        selectContextUnit("M", "K")
         node("settings-field:上下文窗口").assertEditableText("1500")
         node("dialog-confirm").assertIsEnabled().performClick()
         ui.waitUntil(5_000) {
@@ -361,16 +387,33 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun discardEditorChanges() {
+        node("dialog-cancel").assertContentDescriptionEquals("取消").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("放弃本次编辑？").fetchSemanticsNodes().size == 1 }
+        node("catalog-model-dialog").assertDoesNotExist()
+        val discard = node("dialog-confirm").assertTextEquals("放弃")
+        awaitNodeTouchReady(discard)
+        discard.performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty() }
+        node("catalog-model-editor").assertDoesNotExist()
+    }
+
     fun testCustomModelDialogMatchesFieldsAndSavesOnlyAnExplicitValidModel() {
         openLocalModels()
         val saved = fixture.settings.load()
         val before = fixture.settings.localModelCatalogSnapshot()!!
         reveal("local-model-add").performClick()
-        ui.onNodeWithText("添加模型").assertExists()
-        node("settings-field:展示名称").assertEditableText("自定义模型")
+        awaitUniqueTag("catalog-model-editor")
+        awaitDialogEnter(node("catalog-model-editor"))
+        ui.onNodeWithText("添加模型").assertIsDisplayed()
+        node("settings-field:展示名称").assertEditableText("")
+        ui.onNodeWithText("使用模型 ID", useUnmergedTree = true).assertIsDisplayed()
+        node("dialog-confirm").assertIsNotEnabled()
+        node("settings-field:Model ID").performTextReplacement("invalid id")
         node("dialog-confirm").assertIsNotEnabled()
         node("settings-field:Model ID").performTextReplacement("custom-model")
         node("settings-field:上下文窗口").performTextReplacement("8.192")
+        dismissIme()
         node("settings-switch:支持推理").assertDoesNotExist()
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:支持视觉"))
         node("settings-switch:支持视觉").assertIsOn()
@@ -383,7 +426,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             fixture.settings.localModelCatalogSnapshot()!!.models.any { it.id == "custom-model" }
         }
         val record = fixture.settings.localModelCatalogSnapshot()!!.models.single { it.id == "custom-model" }
-        assertEquals("自定义模型", record.displayName)
+        assertEquals("custom-model", record.displayName)
         assertEquals(8192, record.settings.contextWindowOverride)
         assertEquals(true, record.settings.reasoningOverride)
         assertEquals(true, record.settings.visionOverride)
@@ -391,11 +434,26 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertTrue(record.settings.requestOptions.preferNativeSearch)
         assertEquals(saved, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
-        reveal("local-model-add").performClick()
+        awaitCatalogAfterSave()
+        reveal("local-model-add").assertIsEnabled().performClick()
         node("settings-field:Model ID").performTextReplacement("cancelled-model")
-        node("dialog-cancel").performClick()
+        node("dialog-confirm").assertIsEnabled()
+        discardEditorChanges()
         assertFalse(fixture.settings.localModelCatalogSnapshot()!!.models.any { it.id == "cancelled-model" })
     }
+
+    private fun editorDeleteAction(id: String) = node("local-model-delete:$id")
+        .assert(hasAnyAncestor(hasTestTag("catalog-model-actions")))
+        .assertContentDescriptionEquals("删除模型").assertIsDisplayed().assertIsEnabled()
+
+    private fun requestExtraDeletion() {
+        editorDeleteAction("extra-local").performClick()
+        awaitUniqueTag("delete-confirm-dialog")
+        awaitNodeWindowFocus(node("delete-confirm-dialog"))
+        node("delete-confirm-title").assertTextEquals("删除这个本地模型？")
+        node("catalog-model-editor").assertDoesNotExist()
+    }
+
     fun testProductionEntryRenamesAndDeletesOnlyTheNonCurrentCatalogRecord() {
         setDraft("local model edits remain unsent")
         val saved = fixture.settings.load(); val before = fixture.database.exportBackup()
@@ -403,17 +461,17 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         val current = checkNotNull(fixture.settings.localModelCatalogSnapshot()).models.single { it.id == saved.model }
         val extra = checkNotNull(fixture.settings.localModelCatalogSnapshot()).models.single { it.id == "extra-local" }
         reveal("local-model-rename:${saved.model}").performClick()
-        node("catalog-model-editor").scrollToDescendant(hasTestTag("local-model-delete:${saved.model}"))
-        node("local-model-delete:${saved.model}").assertIsEnabled()
+        awaitUniqueTag("catalog-model-editor")
+        awaitDialogEnter(node("catalog-model-editor"))
+        editorDeleteAction(saved.model)
+        node("dialog-confirm").assertIsNotEnabled()
         node("dialog-cancel").performClick()
         reveal("local-model-rename:extra-local").performClick()
         node("settings-field:展示名称").performTextReplacement("Renamed local model")
         node("dialog-confirm").performClick()
+        awaitCatalogAfterSave()
         awaitControl("local rename completed") { !fixture.controller.dataBusy }
-        reveal("local-model-add")
-        ui.waitUntil(5_000) {
-            ui.onAllNodes(hasTestTag("local-model-add") and isEnabled()).fetchSemanticsNodes().size == 1
-        }
+        reveal("local-model-add").assertIsEnabled()
         val renamedRow = reveal("local-model:extra-local")
         val expectedRenamed = extra.copy(displayName = "Renamed local model",
             settings = extra.settings.copy(reasoningOverride = true, visionOverride = true))
@@ -432,9 +490,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
         awaitDialogEnter(node("catalog-model-editor"))
-        node("catalog-model-editor").scrollToDescendant(hasTestTag("local-model-delete:extra-local"))
         awaitNodeTouchReady(node("local-model-delete:extra-local"))
-        node("local-model-delete:extra-local").performClick()
+        requestExtraDeletion()
         awaitUniqueTag("dialog-confirm")
         awaitNodeTouchReady(node("dialog-confirm"))
         node("dialog-confirm").performClick()
@@ -457,71 +514,85 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         openLocalModels()
         val before = fixture.settings.localModelCatalogSnapshot(); val saved = fixture.settings.load()
         reveal("local-model-rename:extra-local").performClick()
-        for (value in listOf(" ", "x".repeat(201))) {
+        awaitUniqueTag("catalog-model-editor")
+        node("dialog-confirm").assertIsNotEnabled()
+        // Whitespace falls back to the model ID. Internal control characters remain invalid.
+        node("settings-field:展示名称").performTextReplacement(" ")
+        node("dialog-confirm").assertIsEnabled()
+        assertEquals(before, fixture.settings.localModelCatalogSnapshot())
+        for (value in listOf("bad\u007Fname", "x".repeat(201))) {
             node("settings-field:展示名称").performTextReplacement(value)
             node("dialog-confirm").assertIsNotEnabled()
             node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-field:展示名称"))
-            node("settings-field:展示名称").assertExists()
+            node("settings-field:展示名称").assertEditableText(value)
             assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         }
-        node("dialog-cancel").performClick()
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
+        discardEditorChanges()
         reveal("local-model-rename:extra-local").performClick()
+        awaitUniqueTag("catalog-model-editor")
         awaitDialogEnter(node("catalog-model-editor"))
-        node("catalog-model-editor").scrollToDescendant(hasTestTag("local-model-delete:extra-local"))
         awaitNodeTouchReady(node("local-model-delete:extra-local"))
-        node("local-model-delete:extra-local").performClick()
+        requestExtraDeletion()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("删除这个本地模型？").fetchSemanticsNodes().size == 1 }
         awaitUniqueTag("dialog-cancel")
         awaitNodeTouchReady(node("dialog-cancel"))
         node("dialog-cancel").performClick()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("删除这个本地模型？").fetchSemanticsNodes().isEmpty() }
+        awaitUniqueTag("catalog-model-editor")
+        node("settings-field:展示名称").assertEditableText("Extra local model")
+        node("dialog-confirm").assertIsNotEnabled()
+        node("dialog-cancel").performClick()
+        node("catalog-model-editor").assertDoesNotExist()
         assertEquals(before, fixture.settings.localModelCatalogSnapshot()); assertEquals(saved, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
     }
     fun testCancelledEditorCallbacksCannotModifyOrDismissFreshEditor() {
         openLocalModels()
         reveal("local-model-rename:extra-local").performClick()
-        node("settings-field:展示名称").performTextReplacement("stale editor name")
-        val oldSave = checkNotNull(node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val before = fixture.settings.localModelCatalogSnapshot()
+        // Capture direct dismissal before editing; a dirty editor only requests discard.
         val oldCancel = checkNotNull(node("dialog-cancel").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        node("dialog-cancel").performClick()
+        node("settings-field:展示名称").performTextReplacement("stale editor name")
+        node("dialog-confirm").assertIsEnabled()
+        val oldSave = checkNotNull(node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        discardEditorChanges()
         reveal("local-model-rename:extra-local").performClick()
         node("settings-field:展示名称").assertEditableText("Extra local model")
-        val before = fixture.settings.localModelCatalogSnapshot()
+        node("dialog-confirm").assertIsNotEnabled()
+        node("settings-field:展示名称").performTextReplacement("fresh editor name")
+        node("dialog-confirm").assertIsEnabled()
         mainThread { assertTrue(oldSave()) }
         node("catalog-model-editor").assertExists()
         node("dialog-confirm").assertIsEnabled()
-        node("settings-field:展示名称").assertEditableText("Extra local model")
+        node("settings-field:展示名称").assertEditableText("fresh editor name")
         assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         mainThread { assertTrue(oldCancel()) }
         node("catalog-model-editor").assertExists()
         node("dialog-confirm").assertIsEnabled()
-        node("dialog-cancel").performClick()
+        node("settings-field:展示名称").assertEditableText("fresh editor name")
+        discardEditorChanges()
+        assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         assertEquals(0, fixture.opens.get()); assertNull(fixture.controller.active)
     }
     fun testOldConfirmationAfterPauseCannotModifyOrDismissFreshConfirmation() {
-        fun openDeleteConfirmation() {
-            reveal("local-model-rename:extra-local").performClick()
-            awaitUniqueTag("catalog-model-editor")
-            val editor = node("catalog-model-editor")
-            awaitDialogEnter(editor)
-            val deleteTag = "local-model-delete:extra-local"
-            editor.scrollToDescendant(hasTestTag(deleteTag))
-            val delete = node(deleteTag)
-            awaitNodeTouchReady(delete)
-            delete.performClick()
-            awaitUniqueTag("delete-confirm-dialog")
-        }
         openLocalModels()
-        openDeleteConfirmation()
+        reveal("local-model-rename:extra-local").performClick()
+        awaitUniqueTag("catalog-model-editor")
+        awaitDialogTouchReady(node("local-model-delete:extra-local"))
+        requestExtraDeletion()
         val stale = retainedClickCallback(node("dialog-confirm"))
         val staleCancel = retainedClickCallback(node("dialog-cancel"))
         realPauseResume(activity)
         awaitUniqueTag("page:主模型服务商")
         node("delete-confirm-dialog").assertDoesNotExist()
-        openLocalModelTab()
-        openDeleteConfirmation()
+        // Pause revokes the confirmation, but the editing session is retained.
+        awaitUniqueTag("catalog-model-editor")
+        node("settings-field:展示名称").assertEditableText("Extra local model")
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("local-model-delete:extra-local") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        awaitDialogTouchReady(node("local-model-delete:extra-local"))
+        requestExtraDeletion()
         val before = checkNotNull(fixture.settings.localModelCatalogSnapshot())
         for (callback in listOf(stale, staleCancel)) {
             mainThread { callback() }
@@ -556,7 +627,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             node("settings-field:上下文窗口").assertEditableText("32.768")
             assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         }
-        node("dialog-cancel").performClick()
+        discardEditorChanges()
         assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         assertEquals(0, fixture.opens.get())
     }

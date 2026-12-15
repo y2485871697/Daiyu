@@ -159,7 +159,9 @@ internal fun DoubaoAccountForm(
             val small = maxWidth < 370.dp
             val gutter = if (small) 13.dp else 17.dp
             Column(Modifier.widthIn(max = 512.dp + gutter * 2).fillMaxSize()) {
-                AccountToolbar(title, small, busy, canSave, ::back, ::save)
+                // Local function references compare equal across drafts; the remembered click
+                // handlers need fresh captures when dirty or apiKey changes.
+                AccountToolbar(title, small, busy, canSave, { back() }, { save() })
                 Column(Modifier.fillMaxSize().testTag("page:$title").verticalScroll(rememberScrollState())
                     .padding(horizontal = gutter).padding(bottom = 26.dp)) {
                     AccountModes(compact, small, enabled) {

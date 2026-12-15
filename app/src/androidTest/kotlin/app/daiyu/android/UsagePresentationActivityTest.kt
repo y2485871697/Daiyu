@@ -570,8 +570,12 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         usagePage().scrollToDescendant(hasText(filterTitle))
         ui.onNode(hasText(filterTitle) and hasClickAction()).performClick()
         val preset = activity.getString(R.string.stats_model_filter_preset_today)
-        usagePage().scrollToDescendant(hasText(preset) and hasClickAction())
-        ui.onNode(hasText(preset) and hasClickAction()).performClick()
+        // Keep the expanding filter composed until its options are placed; a lazy scan can recycle it.
+        val todayOption = ui.onNode(hasText(preset) and isSelectable())
+        ui.waitUntil(5_000) { ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1 }
+        awaitVisualIdle()
+        todayOption.scrollToVisible().assertIsDisplayed().performClick()
+        todayOption.assertIsSelected()
         usagePage().scrollToDescendant(hasText("140"))
         ui.onAllNodesWithText("140").onFirst().assertIsDisplayed()
         ui.onAllNodesWithText("400").assertCountEquals(0)
@@ -606,8 +610,12 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         usagePage().scrollToDescendant(hasText(filterTitle))
         ui.onNode(hasText(filterTitle) and hasClickAction()).performClick()
         val preset = activity.getString(R.string.stats_model_filter_preset_today)
-        usagePage().scrollToDescendant(hasText(preset) and hasClickAction())
-        ui.onNode(hasText(preset) and hasClickAction()).performClick()
+        // Keep the expanding filter composed until its options are placed; a lazy scan can recycle it.
+        val todayOption = ui.onNode(hasText(preset) and isSelectable())
+        ui.waitUntil(5_000) { ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1 }
+        awaitVisualIdle()
+        todayOption.scrollToVisible().assertIsDisplayed().performClick()
+        todayOption.assertIsSelected()
         usagePage().scrollToDescendant(hasTestTag("usage-model-total"))
         ui.onNode(hasText("140") and hasAnyAncestor(hasTestTag("usage-model-total")),
             useUnmergedTree = true).assertIsDisplayed()

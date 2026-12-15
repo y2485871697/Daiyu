@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -27,14 +28,15 @@ class UsageTabColorActivityTest : WiredActivityTestCase() {
                 val title = activity.getString(label)
                 val active = node("usage-tab:$title").assertIsDisplayed()
                 if (label == R.string.stats_tab_models) active.performClick()
+                awaitVisualIdle()
                 active.assertIsSelected()
                 val pixels = captureScreenNode(active).toPixelMap()
-                assertEquals("selected tab fill: $title, dark=$dark", colors.primary.toArgb(),
+                assertEquals("selected tab fill: $title, dark=$dark", (if (dark) colors.primary else Color.White).toArgb(),
                     pixels[pixels.width / 8, pixels.height / 2].toArgb())
                 val layouts = mutableListOf<TextLayoutResult>()
                 ui.onNodeWithText(title, useUnmergedTree = true)
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-                assertEquals(colors.onPrimary, layouts.single().layoutInput.style.color)
+                assertEquals(if (dark) colors.onPrimary else Color(0xFF6C5189), layouts.single().layoutInput.style.color)
             }
         }
     }

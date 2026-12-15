@@ -19,8 +19,8 @@ SPEC.loader.exec_module(recorder)
 class SettingsPagesScopeTest(unittest.TestCase):
     def test_exact_page_selection_includes_all_screen_contracts(self):
         classes = recorder.SETTINGS_PAGES_CLASSES
-        self.assertEqual(26, len(set(classes)))
-        for name in ("UsagePresentationActivityTest", "ProviderBalanceFrontendTest", "ProviderSavePositionActivityTest",
+        self.assertEqual(27, len(set(classes)))
+        for name in ("UsagePresentationActivityTest", "UsageTabColorActivityTest", "ProviderBalanceFrontendTest", "ProviderSavePositionActivityTest",
                      "LocalCatalogModelsActivityTest", "VoiceSaveButtonTest", "SidebarShortcutNavigationTest"):
             self.assertIn("app.daiyu.android." + name, classes)
         def command(mode, names):

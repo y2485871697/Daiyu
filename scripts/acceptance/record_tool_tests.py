@@ -1084,6 +1084,7 @@ SETTINGS_PAGES_CLASSES = (
     "app.daiyu.android.ResponsesSearchSettingsActivityTest",
     "app.daiyu.android.SidebarShortcutNavigationTest",
     "app.daiyu.android.UsagePresentationActivityTest",
+    "app.daiyu.android.UsageTabColorActivityTest",
     "app.daiyu.android.VoiceQuotaSelectionActivityTest",
     "app.daiyu.android.VoiceSaveButtonTest",
     "app.daiyu.android.VoiceSettingsPaletteActivityTest",

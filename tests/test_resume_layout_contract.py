@@ -42,7 +42,7 @@ class ResumeLayoutContractTest(unittest.TestCase):
         self.assertIn('DoubaoAccountForm(accountKey, accessDraft,', account)
         self.assertIn('enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current()', account)
         form = (SRC / "DoubaoAccountForm.kt").read_text()
-        self.assertIn('AccountToolbar(title, small, busy, canSave, ::back, ::save)', form)
+        self.assertIn('AccountToolbar(title, small, busy, canSave, { back() }, { save() })', form)
         toolbar = form.split('private fun AccountToolbar(', 1)[1].split('\n}', 1)[0]
         self.assertIn('Box(Modifier.size(46.dp).testTag("voice-account-save")', toolbar)
         self.assertIn('clickable(enabled = canSave && !busy, role = Role.Button, onClick = onSave)', toolbar)

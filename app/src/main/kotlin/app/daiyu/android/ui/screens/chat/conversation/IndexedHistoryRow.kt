@@ -87,7 +87,9 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides history.markdown(index),
-                            LocalReplySegments provides replySegments) {
+                            LocalReplySegments provides replySegments,
+                            LocalArchiveTurnCount provides (if (replySegments != null && history.markdown(index) != null &&
+                                parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
                                 preparing = turn.matchesKey(speechPreparingKey.orEmpty()))

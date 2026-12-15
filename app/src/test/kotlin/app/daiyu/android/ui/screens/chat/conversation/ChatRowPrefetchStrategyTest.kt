@@ -44,6 +44,21 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(size, sizes.lookup(tool, constraints))
     }
 
+    @Test fun sectionSizesNeverCrossTurnsPositionsOrChrome() {
+        val reply = ChatTurnUi.Assistant("reply")
+        val key = ReplySegment.Section(ReplySegment.Prose(reply), 0, true, false)
+        val sizes = SegmentSizes()
+        val width = Constraints(maxWidth = 720)
+        val value = IntSize(720, 144)
+        sizes.record(key, width, value)
+        assertEquals(value, sizes.lookup(key.copy(reply = ReplySegment.Prose(reply)), width))
+        assertEquals(null, sizes.lookup(key.copy(reply = ReplySegment.Prose(reply.copy())), width))
+        assertEquals(null, sizes.lookup(key.copy(index = 1), width))
+        assertEquals(null, sizes.lookup(key.copy(identity = false), width))
+        assertEquals(null, sizes.lookup(key.copy(actions = true), width))
+        assertEquals(null, sizes.lookup(key, Constraints(maxWidth = 721)))
+    }
+
     @Test fun horizontalTableRowsRequireTheSameTableIndexAndOuterWidth() {
         val table = Any()
         val row = ReplySegment.TableRow(ReplySegment.Prose(table), 2, 960)

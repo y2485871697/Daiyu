@@ -3279,36 +3279,51 @@ internal fun AssistantTurn(
             val last = index == sections.lastIndex
             val sectionKey = workflowSectionKey(turn.listKey, index)
             val sectionImageOffset = imageOffset
-            imageOffset += (section.leading + section.steps + section.body + section.pending).count { it is MessageContentUi.Image }
+            imageOffset += section.leading.count { it is MessageContentUi.Image } + section.steps.count { it is MessageContentUi.Image } +
+                section.body.count { it is MessageContentUi.Image } + section.pending.count { it is MessageContentUi.Image }
             // The foreground cannot wait for a clipped glyph to mount a card already
             // reached offscreen: resume alignment itself waits for all cards to mount.
             // This grants layout only. Draw, reveal and action receipts stay independent.
             if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey) {
-                Box(Modifier.onGloballyPositioned { coordinates ->
-                    if (coordinates.isAttached) laidOutSections[index] = coordinates.size
-                }) {
-                val sectionTurn = remember(turn, sectionKey, last) {
-                    if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last },
-                        cleanupUnconfirmed = last && turn.cleanupUnconfirmed)
-                }
-                fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
-                    if (value) receipts[index] = section else receipts.remove(index)
-                }
-                AssistantTurnSection(sectionTurn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
-                    onVisibleAdvance,
-                    onRevealSettled = {
-                        update(settled, it)
-                        if (it && !last && index > passedThrough) passedThrough = index
-                    },
-                    onContentDisplayed = { update(displayed, it) },
-                    showIdentity = showIdentity && index == 0,
-                    showActions = showActions && last, actionTurn = actionTurn,
-                    onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
-                    actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
-                    sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
-                    settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
-                        turn.status == RunStatus.FAILED && !turn.isStreaming),
-                    backgroundBodyComplete = index + 1 < backgroundSections)
+                val archiveTurns = LocalArchiveTurnCount.current
+                val eligible = archiveTurns > 0 && (sections.size > 1 || archiveTurns > 1) &&
+                    historicalSections && playbackControl == null && turn.status == RunStatus.COMPLETED &&
+                    !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed &&
+                    section.work?.running == false && section.pending.isEmpty() &&
+                    section.leading.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
+                    section.body.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
+                    section.steps.none { it.isInlineMedia() }
+                val segment = if (eligible) remember(turn, index, showIdentity, showActions) {
+                    ReplySegment.Section(ReplySegment.Prose(turn), index, showIdentity && index == 0, showActions && last)
+                } else null
+                ArchiveSectionSlot(segment, force = speaking || preparing || sectionKey in actions.workflowClosingKeys ||
+                    turn.listKey in actions.workflowClosingKeys) { modifier ->
+                    Box(modifier.onGloballyPositioned { coordinates ->
+                        if (coordinates.isAttached) laidOutSections[index] = coordinates.size
+                    }) {
+                        val sectionTurn = remember(turn, sectionKey, last) {
+                            if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last },
+                                cleanupUnconfirmed = last && turn.cleanupUnconfirmed)
+                        }
+                        fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
+                            if (value) receipts[index] = section else receipts.remove(index)
+                        }
+                        AssistantTurnSection(sectionTurn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
+                            onVisibleAdvance,
+                            onRevealSettled = {
+                                update(settled, it)
+                                if (it && !last && index > passedThrough) passedThrough = index
+                            },
+                            onContentDisplayed = { update(displayed, it) },
+                            showIdentity = showIdentity && index == 0,
+                            showActions = showActions && last, actionTurn = actionTurn,
+                            onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
+                            actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
+                            sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
+                            settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
+                                turn.status == RunStatus.FAILED && !turn.isStreaming),
+                            backgroundBodyComplete = index + 1 < backgroundSections)
+                    }
                 }
             }
         }

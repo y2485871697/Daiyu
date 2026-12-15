@@ -86,6 +86,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     var expandedOverride by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf<Boolean?>(null) }
     var overrideFinished by rememberSaveable(ownerKey) { mutableStateOf(finishing) }
     var overrideStopped by rememberSaveable(ownerKey) { mutableStateOf(stopped) }
+    val sectionInteraction = LocalSectionInteraction.current
     val currentOverride = expandedOverride.takeIf { overrideFinished == finishing && overrideStopped == stopped }
     var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf(false) }
     // The queue's receipt can disappear a frame before this same workflow is sealed.
@@ -230,6 +231,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
             val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f
             Row(Modifier.fillMaxWidth().testTag("work-process-header").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
                 if (requireClose && finished) return@conversationClickable
+                sectionInteraction?.value = true
                 disclosure.toggle(opening = !expanded)
                 overrideFinished = finishing; overrideStopped = stopped; expandedOverride = !expanded
             }

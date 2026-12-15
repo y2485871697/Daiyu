@@ -104,6 +104,125 @@ class MarkdownAdmissionCompositionTest {
         assertSame(motions, scope.motions("archive", steps, running = false))
     }
 
+    @Test fun bundledArchiveRemountSkipsOffscreenWorkflowSectionsAtEitherEnd() {
+        // The slow frame contained five turns in one lazy item, not one 392-step workflow.
+        val counts = listOf(26, 67, 80, 47, 12, 1, 65, 24, 19, 51)
+        var next = 0
+        val turns = listOf(1, 3, 2, 3, 1).mapIndexed { ordinal, sections ->
+            val items = buildList<MessageContentUi> {
+                repeat(sections) {
+                    val group = next++
+                    repeat(counts[group]) { step ->
+                        add(MessageContentUi.Tool(WorkStepUi("s$group-$step", "tool", "done", WorkStepState.OK)))
+                    }
+                    add(MessageContentUi.Text("body$group", "Paragraph $group. ".repeat(12)))
+                }
+            }
+            ChatTurnUi.Assistant("turn$ordinal", content = items)
+        }
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var viewport: LayoutCoordinates? = null
+        val session = ReplySegments { viewport }
+        fun mount(segments: ReplySegments?, bottom: Boolean, width: Int = 720): Pair<Int, List<Int>> {
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val mounted = mutableListOf<Int>()
+            val observer = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+                if (row.optString("event") == "workflow_presentation_binding" && row.optString("phase") == "mount")
+                    mounted += row.getInt("steps")
+            }
+            var height = 0
+            try {
+                view.setContent {
+                    MiuixTheme {
+                        Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                            IndexedHistoryRow(history, 0, ChatScreenActions(), null, {}, null, null, null,
+                                null, {}, segments) { }
+                        }) { children, constraints ->
+                            val row = children.single().measure(Constraints(maxWidth = constraints.maxWidth))
+                            height = row.height
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                row.place(0, if (bottom) constraints.maxHeight - row.height else 0)
+                            }
+                        }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, width, 320)
+                return height to mounted.toList()
+            } finally { observer.close(); view.disposeComposition(); viewport = null }
+        }
+        try {
+            val cold = mount(session, false)
+            assertEquals(counts.sorted(), cold.second.sorted())
+            for (bottom in listOf(true, false)) {
+                val warm = mount(session, bottom)
+                assertEquals(cold.first, warm.first)
+                assertTrue("expected only nearby workflows: $warm", warm.second.size in 1..5)
+                assertTrue((if (bottom) counts.last() else counts.first()) in warm.second)
+                assertFalse((if (bottom) counts.first() else counts.last()) in warm.second)
+            }
+            assertEquals(counts.sorted(), mount(session, false, 600).second.sorted())
+            val accessible = mount(null, false)
+            assertEquals(cold.first, accessible.first)
+            assertEquals(counts.sorted(), accessible.second.sorted())
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun interactedArchiveSectionRestoresOffscreenWithoutChangingCollapsedSize() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var viewport: LayoutCoordinates? = null
+        val session = ReplySegments { viewport }
+        val reply = ChatTurnUi.Assistant("test")
+        val key = ReplySegment.Section(ReplySegment.Prose(reply), 0, true, false)
+        var saved: Map<String, List<Any?>>? = null
+        fun mount(touch: Boolean, expanded: Boolean, visible: Boolean): Pair<Int, Boolean> {
+            val registry = androidx.compose.runtime.saveable.SaveableStateRegistry(saved) { true }
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            var height = 0
+            var built = false
+            try {
+                view.setContent {
+                    CompositionLocalProvider(LocalReplySegments provides session,
+                        androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides registry) {
+                        Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                            ArchiveSectionSlot(key, force = false) { modifier ->
+                                val interaction = checkNotNull(LocalSectionInteraction.current)
+                                SideEffect {
+                                    built = true
+                                    if (touch) interaction.value = true
+                                }
+                                Layout(modifier = modifier, content = {}) { _, _ -> layout(320, if (expanded) 800 else 80) {} }
+                            }
+                        }) { children, constraints ->
+                            val row = children.single().measure(Constraints(maxWidth = 320))
+                            height = row.height
+                            layout(constraints.maxWidth, constraints.maxHeight) { row.place(0, if (visible) 0 else 3000) }
+                        }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, 320, 320)
+                saved = registry.performSave()
+                return height to built
+            } finally { view.disposeComposition(); viewport = null }
+        }
+        try {
+            assertEquals(80 to true, mount(touch = true, expanded = false, visible = true))
+            assertEquals(800 to true, mount(touch = false, expanded = true, visible = false))
+            saved = null
+            assertEquals(80 to false, mount(touch = false, expanded = false, visible = false))
+        } finally { controller.pause().stop().destroy() }
+    }
+
     @Test fun indexedTableRemountMeasuresFewerCellsWithoutChangingHeight() {
         val text = "a | b\n--- | ---\n" + (1..40).joinToString("\n") { "row $it | value $it" }
         val body = MessageContentUi.Text("body", text)

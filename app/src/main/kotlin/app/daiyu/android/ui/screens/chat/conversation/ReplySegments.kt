@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
@@ -34,6 +36,8 @@ internal sealed interface ReplySegment {
     // A horizontally scrolling table measures its rows with unbounded width. The outer
     // table width, not just the row constraints, determines the cell widths and wrapping.
     data class TableRow(val table: Prose, val index: Int, val outerWidth: Int) : ReplySegment
+    // The prepared archive owns the immutable reply. Sizes never keep it alive.
+    data class Section(val reply: Prose, val index: Int, val identity: Boolean, val actions: Boolean) : ReplySegment
     class Prose(block: Any) : ReplySegment {
         private val ref = WeakReference(block)
         private val hash = System.identityHashCode(block)
@@ -60,6 +64,10 @@ internal class ReplySegments(val viewport: () -> LayoutCoordinates?) {
     val sizes = SegmentSizes()
 }
 internal val LocalReplySegments = staticCompositionLocalOf<ReplySegments?> { null }
+// Zero for live, reconnect, unprepared or accessibility rows. Only bundled archives
+// or replies with multiple workflow sections benefit from an extra boundary.
+internal val LocalArchiveTurnCount = staticCompositionLocalOf { 0 }
+internal val LocalSectionInteraction = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 internal val LocalSegmentedTimeline = staticCompositionLocalOf { false }
 
 @Composable
@@ -99,7 +107,7 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, co
     SubcomposeLayout(Modifier) { constraints ->
         fun build() = subcompose(Unit, content).single().measure(constraints).also { child ->
             mount.built = true
-            if (segment != null && !isLookingAhead) session.sizes.record(segment, constraints, IntSize(child.width, child.height))
+            if (segment != null && !isLookingAhead && !(force && segment is ReplySegment.Section)) session.sizes.record(segment, constraints, IntSize(child.width, child.height))
         }
         val known = if (segment == null || force || mount.resized || mount.built || isLookingAhead) null
             else session.sizes.lookup(segment, constraints)
@@ -142,5 +150,46 @@ internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modi
                 true
             }
             if (ended == null) all.value = true
+        }
+    }
+
+// Keep the saveable guard outside the deferred subtree. A manually opened section
+// must recover its own height, never publish the expanded size as a collapsed one.
+@Composable
+internal fun ArchiveSectionSlot(segment: ReplySegment.Section?, force: Boolean, content: @Composable (Modifier) -> Unit) {
+    if (segment == null) {
+        content(Modifier)
+        return
+    }
+    val touched = rememberSaveable { mutableStateOf(false) }
+    ReplySegmentSlot(segment, force = force || touched.value) {
+        CompositionLocalProvider(LocalSectionInteraction provides touched) {
+            content(Modifier.keepSectionAfterInteraction(touched))
+        }
+    }
+}
+
+// Observe without consuming. A vertical drag must not progressively disable
+// segmentation on every section the user happens to start a fling on.
+private fun Modifier.keepSectionAfterInteraction(touched: MutableState<Boolean>): Modifier =
+    pointerInput(touched) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (touched.value) return@awaitEachGesture
+            val slop = viewConfiguration.touchSlop
+            val drag = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                var moved = false
+                while (true) {
+                    val finger = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                    val distance = finger.position - down.position
+                    if (distance.getDistance() > slop) {
+                        moved = kotlin.math.abs(distance.y) > kotlin.math.abs(distance.x)
+                        break
+                    }
+                    if (!finger.pressed) break
+                }
+                moved
+            }
+            if (drag != true) touched.value = true
         }
     }

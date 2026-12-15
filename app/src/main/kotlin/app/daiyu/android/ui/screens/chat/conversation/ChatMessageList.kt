@@ -3479,7 +3479,6 @@ private fun AssistantTurnContent(
 // Keep the section and its action owner distinct. The restart check must not walk either
 // reply's tool history. A replacement of either snapshot invalidates the whole pair.
 @androidx.compose.runtime.Stable
-@androidx.compose.runtime.Stable
 internal class SectionReplies(val section: ChatTurnUi.Assistant, val owner: ChatTurnUi.Assistant) {
     override fun equals(other: Any?) = other is SectionReplies && section === other.section && owner === other.owner
     override fun hashCode() = 31 * System.identityHashCode(section) + System.identityHashCode(owner)

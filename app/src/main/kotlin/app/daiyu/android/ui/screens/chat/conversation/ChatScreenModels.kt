@@ -7,6 +7,7 @@ data class LocalSendFailure(val id: String, val details: String)
 
 /** A publication is an immutable snapshot. Never walk tool payloads to compare cache keys.
  * A new list must expose its own rows, even if their content compares equal to the old rows. */
+@androidx.compose.runtime.Stable
 internal class TurnSnapshotKey(val turns: List<ChatTurnUi>) {
     override fun equals(other: Any?) = other is TurnSnapshotKey && turns === other.turns
     override fun hashCode() = System.identityHashCode(turns)

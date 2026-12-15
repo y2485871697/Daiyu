@@ -578,7 +578,9 @@ internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadin
 
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
-@OptIn(ExperimentalFoundationApi::class)
+// Compose can compare a List parameter before the first line of a restartable body.
+// Only forward arguments here. Keep reads and the restart scope in the snapshot consumer.
+@androidx.compose.runtime.NonRestartableComposable
 @Composable
 internal fun ChatMessageList(
     turns: List<ChatTurnUi>,
@@ -615,10 +617,57 @@ internal fun ChatMessageList(
     headerTopInset: Dp = 0.dp,
     messageBackdrop: ChatMessageBackdrop? = null,
 ) {
+    ChatMessageListContent(
+        TurnSnapshotKey(turns), actions, modifier, scrollRequest, turnExtras, imageLoader, dedicatedTool,
+        toolContent, composerBottomInset, timeline, compressionActivity, speechMessageId, compressionActivities,
+        speechPreparingMessageId, onViewportReady, onPresentationReady, onHistoryHitDraw, historyReady,
+        indexedHistory, indexedPrefixSize, retainUnconfirmedRows, onTurnComposed, userMessageEntrance,
+        hasTurnExtras, replyPlayback, submissionPreview, revisionExit, regeneration, reopenedRunningReply,
+        localSendFailure, onViewportCheckpoint, headerTopInset, messageBackdrop,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatMessageListContent(
+    publication: TurnSnapshotKey,
+    actions: ChatScreenActions,
+    modifier: Modifier,
+    scrollRequest: ChatScrollRequest?,
+    turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit,
+    imageLoader: MessageImageLoader?,
+    dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+    toolContent: @Composable (WorkStepUi) -> Unit,
+    composerBottomInset: Dp,
+    timeline: List<app.daiyu.android.timeline.ChatTimelineEntry>,
+    compressionActivity: app.daiyu.android.timeline.CompressionActivity?,
+    speechMessageId: String?,
+    compressionActivities: List<app.daiyu.android.timeline.CompressionActivity>,
+    speechPreparingMessageId: String?,
+    onViewportReady: (Boolean) -> Unit,
+    onPresentationReady: (Boolean) -> Unit,
+    onHistoryHitDraw: (Long) -> Unit,
+    historyReady: Boolean,
+    indexedHistory: IndexedChatHistory?,
+    indexedPrefixSize: Int,
+    retainUnconfirmedRows: Boolean,
+    onTurnComposed: ((String) -> Unit)?,
+    userMessageEntrance: UserMessageEntranceMotion?,
+    hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean,
+    replyPlayback: ReplyPlayback?,
+    submissionPreview: ChatSubmissionPreview?,
+    revisionExit: MessageRevisionExit?,
+    regeneration: MessageRevisionExit?,
+    reopenedRunningReply: ChatTurnUi.Assistant?,
+    localSendFailure: LocalSendFailure?,
+    onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)?,
+    headerTopInset: Dp,
+    messageBackdrop: ChatMessageBackdrop?,
+) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
-    val incomingTurns = turns
-    var retainedTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
+    val incomingTurns = publication.turns
+    var retainedTurns by remember { mutableStateOf(incomingTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
     val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
     val turns = if (retainingRows) retainedTurns else incomingTurns
     val turnSnapshot = TurnSnapshotKey(turns)

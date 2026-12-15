@@ -100,9 +100,8 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
         assertTrue(clearance.value === changed)
     }
 
-    fun testReturnProjectionUsesNewestEqualRowsWithoutReadingToolPayloads() {
-        val comparisons = java.util.concurrent.atomic.AtomicInteger()
-        fun snapshot(row: ChatTurnUi): List<ChatTurnUi> = object : AbstractList<ChatTurnUi>() {
+    private fun countedRows(row: ChatTurnUi, comparisons: java.util.concurrent.atomic.AtomicInteger): List<ChatTurnUi> =
+        object : AbstractList<ChatTurnUi>() {
             override val size = 1
             override fun get(index: Int) = if (index == 0) row else throw IndexOutOfBoundsException()
             override fun equals(other: Any?): Boolean {
@@ -111,6 +110,44 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
             }
             override fun hashCode(): Int { comparisons.incrementAndGet(); return super.hashCode() }
         }
+
+    fun testReturnListEntrySkipsHistoryEqualityAndShowsSameKeyUpdate() {
+        val comparisons = java.util.concurrent.atomic.AtomicInteger()
+        fun snapshot(row: ChatTurnUi) = countedRows(row, comparisons)
+        val first = ChatTurnUi.Assistant("same-id", finalText = "before")
+        var rows by mutableStateOf(snapshot(first), androidx.compose.runtime.referentialEqualityPolicy())
+        var active by mutableStateOf(true)
+        val actions = ChatScreenActions()
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    app.daiyu.android.ui.navigation.LocalPageContentActive provides active,
+                ) {
+                    val projected = rememberProjectedTurns(ChatScreenState("chat", turns = rows))
+                    ChatMessageList(projected, actions, scrollRequest = ChatScrollRequest(1), turnExtras = { row ->
+                        androidx.compose.foundation.text.BasicText("delivered:${row.finalText}",
+                            Modifier.testTag("delivered:${row.finalText}"))
+                    })
+                }
+            }
+        } }
+        ui.waitForIdle()
+        ui.onNodeWithTag("delivered:before", useUnmergedTree = true).assertExists()
+        comparisons.set(0)
+        mainThread { active = false }
+        ui.waitForIdle()
+        mainThread { rows = snapshot(first.copy()); active = true }
+        ui.waitForIdle()
+        mainThread { rows = snapshot(first.copy(finalText = "after")) }
+        ui.waitForIdle()
+        ui.onNodeWithTag("delivered:after", useUnmergedTree = true).assertExists()
+        ui.onNodeWithTag("delivered:before", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(0, comparisons.get())
+    }
+
+    fun testReturnProjectionUsesNewestEqualRowsWithoutReadingToolPayloads() {
+        val comparisons = java.util.concurrent.atomic.AtomicInteger()
+        fun snapshot(row: ChatTurnUi) = countedRows(row, comparisons)
         val first = ChatTurnUi.Assistant("same-id", finalText = "initial")
         val initial = snapshot(first)
         var rows by mutableStateOf(initial, androidx.compose.runtime.referentialEqualityPolicy())

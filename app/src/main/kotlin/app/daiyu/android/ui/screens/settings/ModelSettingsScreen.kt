@@ -1,6 +1,15 @@
 package app.daiyu.android.ui.screens.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import app.daiyu.android.ui.layout.FloatingPageActionsLayout
+import app.daiyu.android.ui.layout.WidePageContent
+import app.daiyu.android.ui.layout.horizontalCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -168,9 +177,15 @@ internal fun ModelSettingsScreen(
     val showSaveSuccess = providerName != null && saveSucceeded && !LocalProviderConfigurationSavePending.current &&
         fieldsSaveError == null && errorText.isNullOrBlank()
     var advanced by remember(draft) { mutableStateOf<String?>(null) }
-    Column(modifier.imePadding().fillMaxSize()) {
+    val actionInsets = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+    FloatingPageActionsLayout(modifier.imePadding().fillMaxSize().background(settingsPageBackground()),
+        content = { bottomSpacerMinHeight ->
+        // With the keyboard up, keep the focused field's bring-into-view viewport above Save.
+        val editingWithIme = providerName != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val reserved = if (editingWithIme) bottomSpacerMinHeight else 0.dp
         SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
-            modifier = Modifier.weight(1f), listState = listState, actions = {
+            modifier = Modifier.fillMaxSize().padding(bottom = reserved), listState = listState,
+            bottomSpacerMinHeight = bottomSpacerMinHeight - reserved, actions = {
                 if (onDelete != null) ProviderMoreActions(enabled, deleteEnabled,
                     edit = { listState.requestScrollToItem(0) },
                     delete = {
@@ -229,7 +244,7 @@ internal fun ModelSettingsScreen(
                         if (providerName != null) {
                             ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
                                 enabled = enabled && !connection.running, onClick = connection.start,
-                                modifier = Modifier.testTag("model-connection-test").padding(horizontal = 12.dp, vertical = 8.dp))
+                                modifier = actionInsets.testTag("model-connection-test"))
                         } else {
                             TextButton(text = if (connection.running) "正在测试连接" else "测试连接",
                                 enabled = enabled && !connection.running, onClick = connection.start,
@@ -347,23 +362,33 @@ internal fun ModelSettingsScreen(
                 )
             }
         }
-        if (providerName != null) Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            if (showSaveSuccess) {
-                Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("model-save-status").fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 8.dp))
+    }) {
+        if (providerName != null) WidePageContent(fillHeight = false) { sidePadding ->
+            // Mirror the list's safe area, wide-screen gutters and SettingsCard's outer inset.
+            Column(Modifier.fillMaxWidth().horizontalCutoutPadding().navigationBarsPadding()
+                .padding(horizontal = sidePadding).padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                val fieldError = fieldsSaveError
+                if (showSaveSuccess || fieldError != null || !errorText.isNullOrBlank()) {
+                    Column(Modifier.padding(horizontal = 12.dp)
+                        .background(settingsPageBackground(), RoundedCornerShape(14.dp))) {
+                        if (showSaveSuccess) {
+                            Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("model-save-status").padding(horizontal = 16.dp, vertical = 8.dp))
+                        }
+                        if (fieldError != null) ProviderFormError(fieldError)
+                        else if (!errorText.isNullOrBlank()) ProviderFormError(errorText)
+                    }
+                }
+                val saveModifier = actionInsets.testTag("model-save").semantics { this[RetainedModelSaveAction] = submit }
+                ProviderActionButton(
+                    text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置",
+                    onClick = submit,
+                    enabled = enabled && (!oauthOnly || draft.oauth != null),
+                    modifier = saveModifier,
+                )
             }
-            val fieldError = fieldsSaveError
-            if (fieldError != null) ProviderFormError(fieldError)
-            else if (!errorText.isNullOrBlank()) ProviderFormError(errorText)
-            val saveModifier = Modifier.testTag("model-save").semantics { this[RetainedModelSaveAction] = submit }
-            ProviderActionButton(
-                text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置",
-                onClick = submit,
-                enabled = enabled && (!oauthOnly || draft.oauth != null),
-                modifier = saveModifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
         }
     }
     advanced?.let { title ->

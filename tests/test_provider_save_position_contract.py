@@ -67,7 +67,11 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         screen = source("ModelSettingsScreen.kt")
         actions = screen.split('item(key = "model_save")', 1)[1]
         save = actions.split('if (providerName != null)', 1)[1].split('} else {', 1)[0]
-        self.assertIn('modifier = saveModifier.padding(horizontal = 16.dp, vertical = 8.dp)', save)
+        self.assertIn('WidePageContent(fillHeight = false)', save)
+        self.assertIn('.horizontalCutoutPadding().navigationBarsPadding()', save)
+        self.assertIn('.padding(horizontal = sidePadding).padding(horizontal = 16.dp)', save)
+        self.assertIn('actionInsets.testTag("model-save")', save)
+        self.assertIn('modifier = saveModifier,', save)
         self.assertIn('onClick = submit', save)
         delete = source("ProviderControls.kt").split("fun ProviderMoreActions", 1)[1]
         self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 12.dp, vertical = 4.dp)', delete)

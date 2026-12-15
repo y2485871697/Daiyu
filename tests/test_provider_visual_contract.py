@@ -83,7 +83,7 @@ class ProviderVisualContractTest(unittest.TestCase):
         self.assertNotIn('ProviderActionButton(', normal)
         self.assertIn('TextButton(', normal)
         self.assertIn('fillMaxWidth().padding(12.dp)', normal)
-        self.assertIn('padding(horizontal = 12.dp, vertical = 8.dp)', provider)
+        self.assertIn('actionInsets.testTag("model-connection-test")', provider)
         for branch in (provider, normal):
             self.assertIn('if (connection.running) "正在测试连接" else "测试连接"', branch)
             self.assertIn('enabled = enabled && !connection.running, onClick = connection.start', branch)
@@ -93,12 +93,13 @@ class ProviderVisualContractTest(unittest.TestCase):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
         footer = source.split('item(key = "model_save")', 1)[1].split('if (onDelete != null)', 1)[0]
         self.assertIn('semantics { this[RetainedModelSaveAction] = submit }', footer)
-        normal, provider = footer.split('if (providerName != null) Column(', 1)
+        normal, provider = footer.split('if (providerName != null) WidePageContent(', 1)
         self.assertIn('ProviderActionButton(', provider)
         self.assertIn('text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置"', provider)
         self.assertIn('onClick = submit', provider)
         self.assertIn('enabled = enabled', provider)
-        self.assertIn('padding(horizontal = 16.dp, vertical = 8.dp)', provider)
+        self.assertIn('val actionInsets = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)', source)
+        self.assertIn('actionInsets.testTag("model-save")', provider)
         for fragment in ('TextButton(', 'text = "保存"', 'onClick = submit',
                          'colors = ButtonDefaults.textButtonColorsPrimary()',
                          'enabled = enabled',

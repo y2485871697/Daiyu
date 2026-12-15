@@ -44,7 +44,7 @@ class ProviderSaveValidationContractTest(unittest.TestCase):
         footer = source.split('item(key = "model_save")', 1)[1].split('advanced?.let { title ->', 1)[0]
         self.assertIn('val fieldError = fieldsSaveError', footer)
         self.assertIn('if (fieldError != null) ProviderFormError(fieldError)', footer)
-        self.assertIn('if (providerName != null) Column(Modifier.fillMaxWidth().navigationBarsPadding())', footer)
+        self.assertIn('if (providerName != null) WidePageContent(fillHeight = false)', footer)
         self.assertIn('else if (!errorText.isNullOrBlank())', footer)
         self.assertLess(footer.index('ProviderFormError(fieldError'), footer.rindex('val saveModifier'))
         self.assertIn('this[RetainedModelSaveAction] = submit', footer)

@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -21,7 +22,8 @@ class UsageTabColorActivityTest : WiredActivityTestCase() {
             mainThread { activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT),
                     applyInterfaceScale = false) {
-                    UsageStatsScreen(onBack = {}, load = { UsageStatsSnapshot() })
+                    // Each palette starts on the overview, independent of the previous selected tab.
+                    key(dark) { UsageStatsScreen(onBack = {}, load = { UsageStatsSnapshot() }) }
                 }
             } }
             for (label in listOf(R.string.stats_tab_overview, R.string.stats_tab_models)) {

@@ -48,6 +48,12 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
             for effect in ('ask(', 'importPurchased(', 'importExisting(', '.save(', 'refreshProjects(', '.create(', '.load('):
                 self.assertNotIn(effect, text)
 
+    def test_creation_picker_only_reports_missing_slots_or_failures(self):
+        self.assertNotIn('请选择音色名额。', self.panel)
+        self.assertIn('showCompletion = false', self.row)
+        self.assertIn('if (fetched.isEmpty()) report("云端暂无可用音色名额。")', self.row)
+        self.assertIn('音色名额查询失败', self.row)
+
     def test_selection_rechecks_owner_state_and_only_updates_the_creation_draft(self):
         for required in ('selectedId = if (postpaid) "" else slotId', 'enabled = enabled && voice.canTrain',
                          'voice != null && enabled && !busy && current() && page == "CREATE" && step == 0 &&',
@@ -79,7 +85,8 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         read = block(sync, 'Box(Modifier.testTag("voice-sync-read-card"))')
         save = block((SRC / 'DoubaoAccountForm.kt').read_text(), 'suspend fun VoiceAccountResources.saveDoubaoAccess(')
         self.assertIn('else "读取我的名额"', read)
-        self.assertIn('ask(', read)
+        self.assertNotIn('ask(', read)
+        self.assertLess(read.index('execute('), read.index('resources.voices.importPurchased('))
         self.assertEqual(1, read.count('resources.voices.importPurchased('))
         self.assertNotIn('.save(', read)
         self.assertLess(save.index('projects.list(a, s)'), save.index('preferences.save('))

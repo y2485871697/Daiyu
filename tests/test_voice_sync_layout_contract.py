@@ -105,7 +105,9 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
     def test_query_and_console_keep_existing_functionality(self):
         read = body(self.sync, 'Box(Modifier.testTag("voice-sync-read-card"))')
         self.assertIn('if (!enabled || !hasAccess || project.isBlank()) null', read)
-        self.assertIn('ask("查询项目 $p 的槽位', read)
+        self.assertNotIn('ask(', read)
+        self.assertIn('execute("名额读取失败', read)
+        self.assertIn('showCompletion = false', read)
         self.assertIn('resources.voices.importPurchased(speech!!, a, s, p)', read)
         console = body(self.sync, 'StudioPanel(Modifier.testTag("voice-sync-console-card"))')
         self.assertIn('StudioItem("打开火山访问密钥管理"', console)
@@ -113,9 +115,20 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
         for unexpected in ('resources.voices.create(', 'resources.voices.accept(', '.synthesize(', 'LaunchedEffect'):
             self.assertNotIn(unexpected, self.sync)
 
-    def test_static_descriptions_are_removed_but_results_errors_and_confirmation_remain(self):
+    def test_shared_hint_centers_the_icon_without_vertical_offset(self):
+        hint = body((SRC / 'StudioForms.kt').read_text(), 'fun StudioHint(')
+        self.assertIn('verticalAlignment = Alignment.CenterVertically', hint)
+        self.assertIn('Icon(DaiyuIcons.Info, null, Modifier.size(', hint)
+
+    def test_redundant_footers_are_removed_but_hints_and_errors_remain(self):
         self.assertNotIn('SettingsNote(', self.sync)
-        self.assertIn('report(if (count == 0)', self.sync)
+        self.assertIn('if (count == 0) report("本项目未找到名额', self.sync)
+        self.assertNotIn('已同步 $count 个名额', self.sync)
+        self.assertIn('StudioHint("点击名额查看详情。导入已有声音不会消耗制作次数。")', self.sync)
+        for marker in ('fun chooseProject()', 'fun selectProject('):
+            project = body(self.panel, marker)
+            self.assertIn('showCompletion = false', project)
+            self.assertNotIn('report(', project)
         self.assertIn('feedback.report(feedback.visit, "账户信息已加密保存在本机")', self.panel)
         self.assertIn('if (notice.isNotBlank()) item { SettingsNote(notice) }', self.panel)
         self.assertIn('previewState.error?.let', self.panel)

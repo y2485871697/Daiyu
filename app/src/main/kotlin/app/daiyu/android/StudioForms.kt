@@ -57,8 +57,9 @@ internal fun StudioLink(label: String, onClick: () -> Unit) {
 @Composable
 internal fun StudioHint(text: String, modifier: Modifier = Modifier) {
     val c = assistantPreviewPalette()
-    Row(modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp), horizontalArrangement = Arrangement.Center) {
-        Icon(DaiyuIcons.Info, null, Modifier.padding(top = 2.dp).size(15.dp), tint = c.toolbar)
+    Row(modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(DaiyuIcons.Info, null, Modifier.size(15.dp), tint = c.toolbar)
         Text(text, color = c.toolbar, fontSize = 12.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 6.dp))
     }
 }

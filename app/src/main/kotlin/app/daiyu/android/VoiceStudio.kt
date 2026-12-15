@@ -136,8 +136,7 @@ internal fun StudioCard(draft: StudioDraft, mimo: Boolean, name: String?, detail
                 color = muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
             Row(Modifier.fillMaxWidth().padding(top = if (mimo) 12.dp else 9.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 10.dp else 15.dp)) {
-                val billable = !mimo && editable && name != null
-                StudioButton(if (active) "停止" else if (billable) "付费试听" else "试听", Modifier.widthIn(min = if (billable) 106.dp else 90.dp).testTag("voice-preview"),
+                StudioButton(if (active) "停止" else "试听", Modifier.widthIn(min = 90.dp).testTag("voice-preview"),
                     active || enabled && (!editable || draft.text.isNotBlank()), icon = if (active) DaiyuIcons.Pause else ChatPreviewIcons.Play,
                     compact = true, onClick = if (active) onStop else onPlay)
                 StudioBars(7, if (started) c.accent else c.accent.copy(alpha = .46f), Modifier.weight(1f).height(36.dp), 26, if (started) draft.waveform else null)

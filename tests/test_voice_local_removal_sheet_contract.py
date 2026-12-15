@@ -19,7 +19,7 @@ class VoiceLocalRemovalSheetContractTest(unittest.TestCase):
         self.assertIn('if (pending.label == null) VoiceLocalRemovalSheet(', self.panel)
         self.assertIn('else DaiyuConfirmDialog("确认本次操作", pending.label, "确认", false,', self.panel)
         self.assertIn('ask("我有权使用此声音，并同意正式合成可能产生音色费用", voiceConsent = true)', self.panel)
-        self.assertIn('ask("查询项目 $p 的槽位；已制作槽位将用当前语音 Key 校验，不制作、不合成",', self.panel)
+        self.assertNotIn('ask("查询项目', self.panel)
         self.assertEqual(1, self.panel.count('ask(null)'))
 
     def test_voice_consent_alone_uses_the_centered_card_with_full_disclosure(self):

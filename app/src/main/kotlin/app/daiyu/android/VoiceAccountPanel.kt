@@ -337,7 +337,7 @@ internal fun VoiceAccountPanel(
     fun chooseProject() {
         if (!enabled || !current() || busy || page != "SYNC" || ak.isBlank() || sk.isBlank()) return
         val a = ak; val s = sk
-        execute("项目获取失败或没有可访问的项目，请核对 AK／SK 与项目权限后重试。") { report ->
+        execute("项目获取失败或没有可访问的项目，请核对 AK／SK 与项目权限后重试。", showCompletion = false) {
             val origin = feedback.visit
             projects = emptyList(); projectPicker = false
             val fetched = resources.projects.list(a, s)
@@ -345,7 +345,6 @@ internal fun VoiceAccountPanel(
             check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
             check(fetched.any { it.allowed })
             projects = fetched; projectPicker = true
-            report("请选择与语音 API Key 相同的项目。")
         }
     }
     fun selectProject(selected: VoiceProjectCatalog.Project) {
@@ -354,7 +353,7 @@ internal fun VoiceAccountPanel(
         projectPicker = false; confirmation = null; feedback = feedback.clear()
         if (project == selected.name) return
         val a = ak; val s = sk
-        execute("项目保存未确认，请检查本机存储后重新选择。") { report ->
+        execute("项目保存未确认，请检查本机存储后重新选择。", showCompletion = false) {
             val origin = feedback.visit
             withContext(Dispatchers.IO) {
                 currentCoroutineContext().ensureActive()
@@ -368,7 +367,6 @@ internal fun VoiceAccountPanel(
             check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
             quota = null
             project = selected.name
-            report("项目已更新，请确认与语音 API Key 匹配后读取名额。")
         }
     }
     fun beginFlow(target: String) {
@@ -484,15 +482,14 @@ internal fun VoiceAccountPanel(
                     if (!hasAccess) StudioButton("前往配置账户", Modifier.fillMaxWidth(), accessLoaded && !busy && current()) { navigate("ACCOUNT") }
                     else StudioAction(if (busy) "正在读取…" else "读取我的名额", onClick = if (!enabled || !hasAccess || project.isBlank()) null else ({
                         val a = ak; val s = sk; val p = project
-                        ask("查询项目 $p 的槽位；已制作槽位将用当前语音 Key 校验，不制作、不合成",
-                            "名额读取失败，请手动重试；若持续失败，请检查网络或本机存储。") { report ->
+                        execute("名额读取失败，请手动重试；若持续失败，请检查网络或本机存储。", showCompletion = false) { report ->
                             check(current() && page == "SYNC" && ak == a && sk == s && project == p)
                             val origin = feedback.visit
                             quota = null
                             val count = resources.voices.importPurchased(speech!!, a, s, p) { result ->
                                 if (current() && page == "SYNC" && feedback.visit == origin && ak == a && sk == s && project == p) quota = result
                             }
-                            report(if (count == 0) "本项目未找到名额；请核对项目与语音 API Key。" else "已同步 $count 个名额；未使用和已复刻的音色均可在制作声音时选择。")
+                            if (count == 0) report("本项目未找到名额；请核对项目与语音 API Key。")
                         }
                     }))
                 } }
@@ -579,7 +576,7 @@ internal fun VoiceAccountPanel(
                                 if (ak.isNotBlank() && sk.isNotBlank() && project.isNotBlank()) {
                                     creationCandidates = emptyList(); slotPicker = true
                                     val a = ak; val s = sk; val p = project
-                                    execute("音色名额查询失败，请重新打开后重试。") { report ->
+                                    execute("音色名额查询失败，请重新打开后重试。", showCompletion = false) { report ->
                                         val origin = feedback.visit
                                         val fetched = resources.voices.listTrainingSlots(speech!!, a, s, p)
                                         currentCoroutineContext().ensureActive()
@@ -587,7 +584,7 @@ internal fun VoiceAccountPanel(
                                             feedback.visit == origin && !postpaid && manualSlotId.isBlank() &&
                                             ak == a && sk == s && project == p)
                                         creationCandidates = fetched
-                                        report(if (fetched.isEmpty()) "云端暂无可用音色名额。" else "请选择音色名额。")
+                                        if (fetched.isEmpty()) report("云端暂无可用音色名额。")
                                     }
                                 } else {
                                     creationCandidates = null

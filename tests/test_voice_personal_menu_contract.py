@@ -124,7 +124,8 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
     def test_preview_card_uses_the_player_clock_and_no_microphone(self):
         studio = (SRC / 'VoiceStudio.kt').read_text()
         self.assertEqual(2, studio.count('if (active) DaiyuIcons.Pause else ChatPreviewIcons.Play'))
-        self.assertIn('else if (billable) "付费试听" else "试听"', studio)
+        self.assertIn('StudioButton(if (active) "停止" else "试听"', studio)
+        self.assertNotIn('付费试听', studio)
         self.assertIn('if (started) draft.waveform else null', studio)
         meter = (SRC / 'PreviewAudioMeter.kt').read_text()
         for token in ('player.currentPosition', 'Dispatchers.Default', 'extractor.release()', 'codec.release()', 'output.end(this'):

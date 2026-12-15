@@ -1,6 +1,9 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import app.daiyu.android.ui.screens.chat.conversation.mediaPanelPosition
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.ResponsesModel
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
@@ -17,6 +20,20 @@ import org.junit.Test
 class ChatMediaParametersTest {
     private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-1", "fixture", false)
     private val video = """{"source":"https://example.invalid/docs/video","options":[{"ratio":"16:9","resolution":"4K","duration":8},{"ratio":"9:16","resolution":"720p","duration":4}]}"""
+
+    @Test fun dragBoundsFollowKeyboardAndIconWithoutLosingThePlacement() {
+        val full = IntSize(360, 520)
+        val mini = IntSize(46,46)
+        val bar = IntSize(338,60)
+        val point = Offset(270f,-440f)
+        assertEquals(point, mediaPanelPosition(point, full, mini))
+        assertEquals(Offset(22f,-440f),mediaPanelPosition(point, full, bar))
+        assertEquals(Offset(22f,-100f),mediaPanelPosition(point, IntSize(360,160),bar))
+        assertEquals(Offset.Zero,mediaPanelPosition(Offset(-9f,30f),full,mini))
+        assertEquals(Offset(314f,-474f),mediaPanelPosition(Offset(500f,-900f),full,mini))
+        assertEquals(Offset.Zero,mediaPanelPosition(point,IntSize(36,30),mini))
+        assertEquals(point, mediaPanelPosition(point,full,mini))
+    }
 
     @Test fun targetUsesFinalModelAndSeparatesRouteVersionAndMode() {
         val image = checkNotNull(MediaTarget.from("one",settings,false))

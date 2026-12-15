@@ -4,6 +4,15 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.shadow
+import kotlin.math.roundToInt
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +62,9 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var loading by mutableStateOf(true)
     var querying by mutableStateOf(false)
     var expanded by mutableStateOf(false)
+    var minimized by mutableStateOf(false)
+    // Position is measured from the bottom-left of the usable message viewport.
+    var displacement by mutableStateOf(Offset.Zero)
     var picker by mutableStateOf(false)
     var source by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -62,7 +74,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var resolution by mutableStateOf<String?>(null)
     var duration by mutableStateOf<Int?>(null)
     private var job: Job? = null
-    val ready get() = confirmed != null && !expanded && !querying
+    val ready get() = confirmed != null && (!expanded || minimized) && !querying
     val choice get() = caps?.options?.singleOrNull { it.ratio == ratio && it.resolution == resolution && it.duration == duration }
     val title get() = if (target.video) "视频" else "图片"
 
@@ -152,8 +164,61 @@ internal fun rememberMediaParameters(controller: ChatController, model: ChatGptS
     }
 }
 
+/** Drag in screen coordinates. Shrinking the viewport clamps placement, not the remembered location. */
+internal fun mediaPanelPosition(shift: Offset, area: IntSize, panel: IntSize): Offset = Offset(
+    shift.x.coerceIn(0f, (area.width - panel.width).coerceAtLeast(0).toFloat()),
+    shift.y.coerceIn((panel.height - area.height).coerceAtMost(0).toFloat(), 0f))
+
 @Composable
-internal fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifier: Modifier = Modifier) {
+internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = androidx.compose.ui.AbsoluteAlignment.BottomLeft) {
+        val area = IntSize(constraints.maxWidth, constraints.maxHeight)
+        var measured by remember(s) { mutableStateOf(IntSize.Zero) }
+        val placement = Modifier.onSizeChanged { measured = it }.absoluteOffset {
+            val position = mediaPanelPosition(s.displacement, area, measured)
+            IntOffset(position.x.roundToInt(), position.y.roundToInt())
+        }
+        // Only start dragging beyond touch slop. The consumed movement cancels the child's click.
+        val drag = if (!enabled) Modifier else Modifier.pointerInput(s, area, s.minimized) {
+            detectDragGestures { change, amount ->
+                change.consume()
+                val start = mediaPanelPosition(s.displacement, area, measured)
+                s.displacement = mediaPanelPosition(start + amount, area, measured)
+            }
+        }
+        if (s.minimized) {
+            MediaFloatIcon(s, enabled, placement.then(drag).shadow(4.dp, RoundedCornerShape(16.dp)))
+        } else {
+            val maxWidth = if (s.expanded) 396.dp else 338.dp
+            MediaParameterFloat(s, enabled, placement.widthIn(max = maxWidth)
+                .heightIn(max = if (s.expanded) 340.dp else 118.dp)
+                .shadow(4.dp, RoundedCornerShape(21.dp)), drag)
+        }
+    }
+}
+
+@Composable
+private fun MediaFloatIcon(s: MediaParameterState, enabled: Boolean, modifier: Modifier = Modifier) {
+    val action = resolveAppearanceActions(usagePalette().dark)
+    val mini = s.minimized
+    val description = if (mini) "恢复生成参数浮窗" else "收起为图标"
+    val shape = RoundedCornerShape(if (mini) 16.dp else 13.dp)
+    Box(modifier.size(if (mini) 46.dp else 36.dp).clip(shape).background(action.primary)
+        .testTag(if (mini) "media-parameter-mini" else "media-parameter-collapse")
+        .clickable(enabled, role = Role.Button, onClickLabel = description) { s.minimized = !mini },
+        contentAlignment = Alignment.Center) {
+        if (s.querying) CircularProgressIndicator(Modifier.size(19.dp), color = action.onPrimary, strokeWidth = 2.dp)
+        else Icon(when {
+            s.confirmed != null -> DaiyuIcons.Check
+            s.caps != null -> DaiyuIcons.Settings
+            else -> ChatPreviewIcons.Search
+        }, description, Modifier.size(if (mini) 24.dp else 20.dp), tint = action.onPrimary)
+    }
+}
+
+@Composable
+private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifier: Modifier, drag: Modifier) {
     val colors = usagePalette()
     val action = resolveAppearanceActions(colors.dark)
     val focus = LocalFocusManager.current
@@ -162,7 +227,7 @@ internal fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modif
     val showing = caps != null && s.expanded
     BackHandler(enabled && showing && !s.source && !s.picker) { s.expanded = false }
     if (showing) LaunchedEffect(s) { focus.clearFocus() }
-    Column(modifier.fillMaxWidth().padding(horizontal = 2.dp).padding(bottom = 8.dp)
+    Column(modifier.fillMaxWidth()
         .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
         .border(1.dp, colors.line, shape).testTag("media-parameter-float")) {
         if (!showing || caps == null) {
@@ -184,19 +249,13 @@ internal fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modif
                 s.agent == null -> "请先选择查询模型"
                 else -> "首次查询 · 可能计费"
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled && !busy && !s.loading) {
+            Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                MediaFloatIcon(s, enabled)
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled && !busy && !s.loading) {
                     if (caps == null) s.lookup() else s.expanded = true
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(36.dp).background(action.primary, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
-                        if (busy) CircularProgressIndicator(Modifier.size(19.dp), color = action.onPrimary, strokeWidth = 2.dp)
-                        else Icon(if (selected != null) DaiyuIcons.Check else ChatPreviewIcons.Search, null,
-                            Modifier.size(20.dp), tint = action.onPrimary)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(label, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(subtitle, color = colors.toolbar, fontSize = 11.sp, lineHeight = 16.sp, maxLines = if (s.error == null) 1 else 3, overflow = TextOverflow.Ellipsis)
-                    }
+                }.padding(start = 10.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
+                    Text(label, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, color = colors.toolbar, fontSize = 11.sp, lineHeight = 16.sp, maxLines = if (s.error == null) 1 else 3, overflow = TextOverflow.Ellipsis)
                 }
                 if (busy || caps != null) {
                     Text(if (busy) "取消" else "来源", color = colors.selectionContent, fontSize = 13.sp,
@@ -214,8 +273,9 @@ internal fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modif
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 9.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("生成参数", fontWeight = FontWeight.SemiBold, color = colors.text, fontSize = 16.sp)
+            Row(Modifier.fillMaxWidth().then(drag).padding(start = 10.dp, end = 7.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                MediaFloatIcon(s, enabled)
+                Text("生成参数", Modifier.padding(start = 9.dp), fontWeight = FontWeight.SemiBold, color = colors.text, fontSize = 16.sp)
                 Text("已记住 ›", Modifier.padding(start = 9.dp).clip(RoundedCornerShape(12.dp)).background(colors.bubble)
                     .clickable(enabled) { s.source = true }.padding(horizontal = 9.dp, vertical = 5.dp), color = colors.selectionContent, fontSize = 11.sp)
                 Spacer(Modifier.weight(1f))

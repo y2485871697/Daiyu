@@ -364,8 +364,6 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         onOpenWorkspace()
     }
     Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = ChatComposerBottomPadding)) {
-        if (outputPanel != null) MediaParameterFloat(outputPanel, pageActive && inputOwned && state.enabled,
-            Modifier.weight(1f, fill = false).heightIn(max = if (outputPanel.expanded) 340.dp else 116.dp))
         ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)) {
         ComposerWorkspaceAccessibilityStrip(openWorkspace)
         // Keep the original top inset and the explicit accessibility entry.

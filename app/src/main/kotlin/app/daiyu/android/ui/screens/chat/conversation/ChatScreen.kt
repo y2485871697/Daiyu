@@ -537,6 +537,14 @@ internal fun DaiyuChatScreen(
         }
     }
     val headerGeometry = remember { ChatHeaderGeometry() }
+    val floatingPanel = mediaParameters?.takeIf { actions.editingMessageKey == null &&
+        composer.preparingSendKey == null && composer.regenerationPreparingKey == null &&
+        composer.pendingSendPaused == null && composer.mediaSubmissionKey == null &&
+        (composer.phase == ComposerPhase.IDLE || composer.presentationOnly) }
+    val floatingContent: (@Composable () -> Unit)? = if (floatingPanel == null) null else {
+        { MediaParameterOverlay(floatingPanel, presentationActive && !drawerBlocksInputForTrace && composer.enabled &&
+            app.daiyu.android.ui.navigation.LocalPageInputOwned.current) }
+    }
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()
@@ -595,8 +603,8 @@ internal fun DaiyuChatScreen(
                     reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
                     onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset, messageBackdrop = messageBackdrop)
             }
-        }, composer = { backdrop ->
-            ChatComposer(composer, composerActions, mediaParameters = mediaParameters, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
+        }, floatingContent = floatingContent, composer = { backdrop ->
+            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
                     composerBounds = it.boundsInRoot()
                     callCoordinates.composer = it

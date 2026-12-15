@@ -178,6 +178,7 @@ internal fun ChatConversationLayers(
     modifier: Modifier = Modifier,
     header: (@Composable (LayerBackdrop?) -> Unit)?,
     messages: @Composable (topInset: Dp, bottomInset: Dp, source: ChatMessageBackdrop) -> Unit,
+    floatingContent: (@Composable () -> Unit)? = null,
     composer: @Composable (LayerBackdrop?) -> Unit,
 ) {
     val backdrop = rememberTopBarBackdrop()
@@ -202,8 +203,15 @@ internal fun ChatConversationLayers(
         val bottomInset = editor.height.toDp()
         val content = subcompose("messages", messageContent.forInsets(topInset, bottomInset))
             .single().measure(Constraints.fixed(width, height))
+        // The optional floating layer never participates in either the chat or editor insets.
+        val floatTop = bar?.height ?: 0
+        val floatHeight = (height - editor.height - floatTop).coerceAtLeast(0)
+        val floating = floatingContent?.let { panel ->
+            subcompose("media-parameters", panel).single().measure(Constraints.fixed(width, floatHeight))
+        }
         layout(width, height) {
             content.placeRelative(0, 0)
+            floating?.placeRelative(0, floatTop)
             bar?.placeRelative(0, 0)
             editor.placeRelative(0, height - editor.height)
         }

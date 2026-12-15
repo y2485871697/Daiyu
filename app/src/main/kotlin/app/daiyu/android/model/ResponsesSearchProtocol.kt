@@ -12,11 +12,16 @@ internal object ResponsesSearchProtocol {
     private const val MAX_TITLE = 2048
     private val citationFields = setOf("type", "start_index", "end_index", "url", "title")
 
+    // The discriminator has already been read. Never log arbitrary keys or infer absent values.
+    fun missingCallField(item: JSONObject): LookupSearchTrace.CallField? =
+        LookupSearchTrace.CallField.entries.singleOrNull { !item.has(it.name.lowercase()) }
+
     fun validateItem(item: JSONObject, lookup: LookupSearchTrace? = null) {
         when (item.opt("type")) {
             "web_search_call" -> {
                 val deepseek = item.has("kind")
                 lookup?.check = Check.CALL_FIELDS
+                if (lookup != null) missingCallField(item)?.let { lookup.missingCallField = it }
                 fields(item, setOf("type", "id", "status", "action"),
                     if (deepseek) setOf("kind", "page", "signature", "error") else emptySet(), lookup)
                 if (deepseek) {

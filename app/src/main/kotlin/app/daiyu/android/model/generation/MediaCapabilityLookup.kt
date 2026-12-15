@@ -91,6 +91,8 @@ internal object MediaCapabilityLookup {
             if (failure is MediaLookupFailure) throw failure
             val rejected = evidence?.check
             val hint = when {
+                failure is ModelRequestException && evidence?.terminal == LookupSearchTrace.Terminal.UNCONFIRMED ->
+                    "搜索记录缺字段，最终回执未能核对，请更换查询模型"
                 failure is ModelRequestException && failure.failure == ModelFailure.PROTOCOL && rejected != null ->
                     "查询回复中的${rejected.label}格式不符"
                 failure is ModelRequestException -> "查询模型：${failure.userMessage}"

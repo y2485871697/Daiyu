@@ -141,6 +141,7 @@ internal object ResponsesStream {
         var startedNanos = 0L
         var deliveryFailure: Exception? = null
         val trace = (reader as? ProviderRequestTrace.Reader)?.trace
+        val lookupDone = if (lookupSources) LookupDoneItems(trace?.lookupTrace) else null
         fun checkProtocol(valid: Boolean, issue: ModelStreamIssue = ModelStreamIssue.VALIDATION) {
             if (!valid) {
                 trace?.streamIssue = issue
@@ -477,7 +478,8 @@ internal object ResponsesStream {
                             sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))
                     }
                     checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
-                    if (item.optString("type") == "web_search_call") {
+                    if (item.optString("type") == "web_search_call" &&
+                        lookupDone?.deferPartial(item, outputIndex(event)) != true) {
                         try { ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace) } catch (_: IllegalArgumentException) {
                             throw ModelRequestException(ModelFailure.PROTOCOL)
                         }
@@ -492,7 +494,11 @@ internal object ResponsesStream {
                     val doneKey = item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
                         .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
                     if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) imageOutput.remember(item)
-                    else doneItems.putIfAbsent(doneKey, outputIndex(event) to item.toString())
+                    else {
+                        val entry = outputIndex(event) to item.toString()
+                        val previous = doneItems.putIfAbsent(doneKey, entry)
+                        lookupDone?.track(entry, previous)
+                    }
                     if(item.getString("type")=="function_call") {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
@@ -512,6 +518,7 @@ internal object ResponsesStream {
                     // Unindexed streams keep arrival order. Mixed or duplicated slots are not rebuilt.
                     val slots = doneItems.values.map { it.first }
                     val rebuilt = when {
+                        lookupDone != null -> lookupDone.recover(reported, doneItems.values, calls.isEmpty())
                         reported.length() != 0 || calls.isEmpty() -> null
                         slots.all { it == null } -> doneItems.values.map { it.second }
                         slots.none { it == null } && slots.distinct().size == slots.size ->
@@ -537,6 +544,8 @@ internal object ResponsesStream {
                             } else ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
+                    // A partial item is never evidence. Only the independently validated terminal can confirm it.
+                    lookupDone?.confirm(reported, searchIds, ::sameJson)
                     val confirmed=linkedMapOf<String,ToolInvocation>()
                     for(i in 0 until out.length()) {
                         val item=out.getJSONObject(i)

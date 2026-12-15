@@ -20,6 +20,11 @@ internal class LookupSearchTrace {
             else -> "搜索记录"
         }
     }
+    enum class CallField { ID, STATUS, ACTION }
+    enum class Terminal { REPORTED, RECOVERED, NO_ITEMS, NO_MESSAGE, NO_SEARCH, AMBIGUOUS, UNCONFIRMED }
+    var missingCallField: CallField? = null
+    var terminal: Terminal? = null
+    var doneCount = 0
     var check: Check? = null
     var missingFields = 0
     var extraFields = 0
@@ -43,6 +48,9 @@ internal class LookupSearchTrace {
 
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
+            out.put("done_items", doneCount)
+            terminal?.let { out.put("terminal", it.name) }
+            missingCallField?.let { out.put("missing_call_field", it.name) }
             if (missingFields > 0) out.put("missing_fields", missingFields)
             if (extraFields > 0) out.put("extra_fields", extraFields)
             searchTool?.let { out.put("wire_search_tool", it) }

@@ -61,12 +61,70 @@ class ResponsesWebSearchTest {
         return message(annotation).apply { getJSONArray("content").getJSONObject(0).put("text", answer.toString()) }
     }
 
-    private fun lookupResult(vararg items: JSONObject, model: String = "fixture-video", hasImage: Boolean = false): String = runBlocking {
+    private fun lookupResult(vararg items: JSONObject, model: String = "fixture-video", hasImage: Boolean = false): String =
+        lookupStream(wire(*items), model, hasImage)
+
+    private fun lookupStream(body: String, model: String = "fixture-video", hasImage: Boolean = false): String = runBlocking {
         val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
-        val connection = Connection(wire(*items))
+        val connection = Connection(body)
         val session = ResponsesModel(isolated) { connection }.open(listOf(user()), emptyList<ToolDefinition>())
         MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), "api.example.org", model,
             true, isolated, hasImage) {}
+    }
+
+    private fun doneFrame(item: JSONObject, slot: Int? = null) = "data: " + JSONObject()
+        .put("type", "response.output_item.done").put("item", item).apply {
+            if (slot != null) put("output_index", slot)
+        } + "\n\n"
+
+    @Test fun lookupEmptyTerminalRestoresOnlyCompleteSameStreamEvidence() {
+        val data = doneFrame(search(), 0) + doneFrame(grokMessage(), 1) + wire()
+        assertEquals(guide, JSONObject(lookupStream(data, grok)).getString("source"))
+        val unindexed = doneFrame(search()) + doneFrame(lookupMessage()) + wire()
+        assertEquals(lookupSource, JSONObject(lookupStream(unindexed)).getString("source"))
+        assertTrue(ResponsesStream.readBuffered(data.reader().buffered(), { false }, {}).isEmpty())
+        val other = lookupMessage(source = lookupSource + "-different")
+        // A nonempty terminal is authoritative, not supplemented or replaced by done events.
+        val wrong = doneFrame(search()) + doneFrame(lookupMessage()) + wire(search(), other)
+        val error = runCatching { lookupStream(wrong) }.exceptionOrNull()
+        assertTrue(error is MediaLookupFailure && error.message.orEmpty().contains("不一致"))
+    }
+
+    @Test fun lookupEmptyTerminalRejectsPartialAmbiguousAndUntrustedEvidence() {
+        val start = doneFrame(search(), 0)
+        val message = doneFrame(lookupMessage(), 1)
+        val bad = listOf(start, message, start + doneFrame(lookupMessage()), start + doneFrame(lookupMessage(), 0),
+            start + doneFrame(lookupMessage(), 2), start + doneFrame(lookupMessage().put("status", "incomplete"), 1),
+            start + message + doneFrame(lookupMessage().put("id", "second"), 2),
+            start + message + doneFrame(lookupMessage(source = lookupSource + "-conflict"), 1),
+            start + doneFrame(lookupMessage(source = lookupSource + "-different"), 1),
+            start + doneFrame(lookupMessage("https://other.org/video", "https://other.org/video"), 1),
+            doneFrame(search("failed"), 0) + message)
+        for ((i, body) in bad.withIndex()) assertTrue("case $i", runCatching { lookupStream(body + wire()) }.isFailure)
+        assertTrue(runCatching { lookupStream(start + message) }.isFailure)
+    }
+
+    @Test fun lookupIncompleteSearchDoneNeedsExactValidatedTerminalConfirmation() {
+        val added = "data: " + JSONObject().put("type", "response.output_item.added").put("output_index", 0)
+            .put("item", search("in_progress")) + "\n\n"
+        for (field in listOf("action", "id", "status")) {
+            val partial = search().apply { remove(field) }
+            val trace = LookupSearchTrace()
+            reject { ResponsesSearchProtocol.validateItem(partial, trace) }
+            assertEquals(field.uppercase(), trace.json().getString("missing_call_field"))
+            val prefix = added + doneFrame(partial, 0)
+            val data = prefix + wire(search(), lookupMessage())
+            assertEquals(lookupSource, JSONObject(lookupStream(data)).getString("source"))
+            assertTrue(runCatching { ResponsesStream.readBuffered(data.reader().buffered(), { false }, {}) }.isFailure)
+            for (tail in listOf(wire(), wire(partial, lookupMessage()), wire(search().put("id", "different"), lookupMessage()),
+                wire(search("failed"), lookupMessage()), wire(lookupMessage(), search()))) {
+                assertTrue(field, runCatching { lookupStream(prefix + tail) }.isFailure)
+            }
+        }
+        val noId = doneFrame(search().apply { remove("id") }, 0) + wire(search(), lookupMessage())
+        assertTrue(runCatching { lookupStream(noId) }.isFailure)
+        val changed = search().apply { remove("status"); getJSONObject("action").put("query", "different") }
+        assertTrue(runCatching { lookupStream(doneFrame(changed) + wire(search(), lookupMessage())) }.isFailure)
     }
 
     @Test fun lookupOnlyProjectsUrlEvidenceWithoutDisplayOffsetsOrExtensions() {

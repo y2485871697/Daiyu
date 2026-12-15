@@ -10,6 +10,7 @@ class RemoteCatalogSyncContract(unittest.TestCase):
             source = (APP / path).read_text()
             self.assertIn('isRemoteModel = { it.settings.source == app.daiyu.android.model.catalog.CatalogModelSource.REMOTE }', source)
             self.assertIn('catalogConnectionSaved =', source)
+            self.assertIn('canPruneCatalog = controller::providerMaintenanceAvailable', source)
             self.assertIn('== saved', source)
 
     def test_ui_awaits_existing_batch_delete_and_refreshes_after_fetch(self):
@@ -18,7 +19,7 @@ class RemoteCatalogSyncContract(unittest.TestCase):
         self.assertIn('session.begin(providerIdentity, catalogConnectionSaved)', source)
         self.assertIn('suspendCancellableCoroutine', source)
         fetch = source.split('fetchCatalog(value, request::isCancelled)', 1)[1].split('if (!accepted)', 1)[0]
-        self.assertIn('session.fetched(request, models)', fetch)
+        self.assertIn('session.fetched(request, models, allowCleanup = { pruneAtStart && canPruneCatalog() })', fetch)
         self.assertIn('delete(tickets, { isCancelled() || !continuation.isActive })', fetch)
         self.assertIn('localRevision++', fetch)
         self.assertNotIn('persistence.delete', source)

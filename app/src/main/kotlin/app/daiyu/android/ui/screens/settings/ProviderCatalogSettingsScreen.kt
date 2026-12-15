@@ -81,6 +81,8 @@ internal fun <T> ProviderCatalogSettingsScreen(
     configurationSavePending: Boolean = false,
     configurationSaveSucceeded: Boolean = false,
     configurationEnabled: Boolean = enabled,
+    providerDeleteEnabled: Boolean = enabled,
+    canPruneCatalog: () -> Boolean = { true },
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
     var state by remember(persistence) { mutableStateOf(CatalogImportSession.State()) }
@@ -130,12 +132,14 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     // Install the token now, before any queued draft edit/disposal can invalidate it.
                     // begin suspends for the disk/OS-lock read; edits/disposal fence its result.
+                    // A fetch begun during a run stays append-only even if the run ends first.
+                    val pruneAtStart = canPruneCatalog()
                     val request = session.begin(providerIdentity, catalogConnectionSaved)
                     if (request != null) {
                         val accepted = try {
                             fetchCatalog(value, request::isCancelled) { models ->
                                 scope.launch {
-                                    session.fetched(request, models) { tickets, isCancelled ->
+                                    session.fetched(request, models, allowCleanup = { pruneAtStart && canPruneCatalog() }) { tickets, isCancelled ->
                                         val delete = currentDelete
                                         if (!ownerCurrent() || !enabled || isCancelled()) CatalogLocalEditResult.CANCELLED
                                         else if (delete == null) CatalogLocalEditResult.FAILED
@@ -203,7 +207,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
             catalogForDraft = draft,
             catalogEnabled = enabled && !state.saving,
             enabled = configurationEnabled && !state.saving,
-            deleteEnabled = enabled && !state.saving,
+            deleteEnabled = providerDeleteEnabled && !state.saving,
             savePending = configurationSavePending,
             saveSucceeded = configurationSaveSucceeded,
             // Deliberately no legacy clickable remote result list: that list changes the active draft.

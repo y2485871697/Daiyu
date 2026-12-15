@@ -160,7 +160,7 @@ internal fun ModelSettingsScreen(
         modifier = modifier.imePadding(), listState = listState) {
         if (providerName != null) item(key = "provider_enabled") {
             ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
-                draft.providerEnabled, enabled) { changeDraft(draft.copy(providerEnabled = it)) }
+                draft.providerEnabled, enabled && (onDelete == null || deleteEnabled)) { changeDraft(draft.copy(providerEnabled = it)) }
         }
         headerContent()
         item(key = "model_connection") {

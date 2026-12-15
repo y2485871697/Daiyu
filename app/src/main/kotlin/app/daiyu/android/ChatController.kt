@@ -2730,7 +2730,7 @@ class ChatController internal constructor(private val application:Application,
     internal var modelCatalog=ModelCatalogService(settings)
     internal fun fetchModelCatalog(draft:ModelSettings,cancelled:()->Boolean,
         complete:(List<RemoteModel>?)->Unit) = synchronized(this) {
-        if(closed || !ready || active!=null || dataBusy) return@synchronized false
+        if (!providerConfigurationAvailable() || cancelled()) return@synchronized false
         val service=modelCatalog
         executor.execute {
             fun revoked() = synchronized(this) {closed} || cancelled()
@@ -6315,6 +6315,9 @@ class ChatController internal constructor(private val application:Application,
             "提供商列表已更新"
         })
     }
+    // Only destructive registry operations and automatic catalog pruning require idle runs.
+    @Synchronized internal fun providerMaintenanceAvailable(): Boolean = generationDeletionBlockedReason(null) == null
+
     @Synchronized internal fun providerConfigurationAvailable(): Boolean =
         !closed && ready && !recoveryFailed && !dataBusy && providerConfigurationWrite == null &&
             !conversationConfigurations.occupied && catalogDeletionReaders == 0
@@ -6385,7 +6388,8 @@ class ChatController internal constructor(private val application:Application,
         completed: (Boolean) -> Unit,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        providerConfigurationTask(failureNotice = "提供商或余额保存未完整确认；请重新打开详情核对", completed = completed, work = {
+        val failureNotice = "提供商或余额保存未完整确认；请重新打开详情核对"
+        val save: () -> String? = {
             val balance = if (replaceBalanceConfiguration) kotlinx.coroutines.runBlocking { providerBalances.get(editor.slotId) } else null
             if (balance != null) check(balance.store.configurationForEditing() == expectedBalanceConfiguration) {
                 "余额配置已变化，请重新打开详情"
@@ -6404,7 +6408,11 @@ class ChatController internal constructor(private val application:Application,
             }
             try { providers.catalogSnapshot(providers.editor(editor.slotId)); null }
             catch (_: Exception) { "提供商设置已保存；模型目录尚不可用，请重新打开详情" }
-        })
+        }
+        // Only an explicit enable/disable changes availability. Reserve idle admission through
+        // completion, just like the directory switch, even for stale UI callbacks.
+        if (providerEnabled != null) dataTask(failureNotice = failureNotice, completed = completed, work = save)
+        else providerConfigurationTask(failureNotice, completed, save)
     }
     private fun switchChatReasoningModel(previousProvider: String?, previousModel: String?,
         nextProvider: String, nextModel: String, owner: String? = preferences.getString("selected", null), changeModel: () -> Unit) {
@@ -6638,7 +6646,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() == Looper.getMainLooper())
         if (cancelled()) { completed(app.daiyu.android.model.catalog.CatalogLocalEditResult.CANCELLED); return }
         var result = app.daiyu.android.model.catalog.CatalogLocalEditResult.FAILED
-        dataTask(failureNotice = "本地模型修改未保存", completed = { success ->
+        providerConfigurationTask(failureNotice = "本地模型修改未保存", completed = { success ->
             completed(if (success) result else app.daiyu.android.model.catalog.CatalogLocalEditResult.FAILED)
         }, work = {
             result = change()

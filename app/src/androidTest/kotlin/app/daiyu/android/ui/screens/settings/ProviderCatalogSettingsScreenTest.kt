@@ -28,6 +28,7 @@ class ProviderCatalogSettingsScreenTest : WiredActivityTestCase() {
     @Volatile private var fetched: ((List<RemoteModel>?) -> Unit)? = null
     @Volatile private var cancelled: (() -> Boolean)? = null
     private var saves = 0
+    @Volatile private var allowCleanup = true
     private var connectionSaved by mutableStateOf(true)
     private val reads = AtomicInteger()
     private val completedReads = AtomicInteger()
@@ -64,7 +65,7 @@ class ProviderCatalogSettingsScreenTest : WiredActivityTestCase() {
                         draft = draft, onDraftChange = { draft = it }, onSave = { saves++ }, onBack = {},
                         providerIdentity = identity, persistence = checkedPersistence,
                         createModel = { SavedCatalogModel(it.id, it.displayName, "defaults") },
-                        twoTabs = twoTabs,
+                        twoTabs = twoTabs, canPruneCatalog = { allowCleanup },
                         isRemoteModel = { it.settings.startsWith("remote:") },
                         catalogConnectionSaved = connectionSaved,
                         localModelActions = LocalCatalogModelActions<String>(
@@ -118,6 +119,31 @@ class ProviderCatalogSettingsScreenTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { catalog.current()!!.models.size == 2 }
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-model-selection").fetchSemanticsNodes().isEmpty() }
         assertEquals(listOf(old, SavedCatalogModel("add", "add", "defaults")), catalog.current()!!.models)
+        ui.runOnIdle { assertEquals("existing", draft.model); assertEquals(0, saves) }
+    }
+
+    fun testRunEndsBeforeResponseDoesNotRetroactivelyEnableCleanup() = verifyAppendOnly(false)
+    fun testRunStartsDuringFetchBlocksCleanup() = verifyAppendOnly(true)
+
+    private fun verifyAppendOnly(idleAtStart: Boolean) {
+        allowCleanup = idleAtStart
+        show()
+        val before = catalog.current()!!
+        val missing = SavedCatalogModel("missing", "Missing", "remote:custom")
+        assertEquals(app.daiyu.android.model.catalog.CatalogCommitResult.COMMITTED,
+            catalog.compareAndAppend(before.providerIdentity, before.revision, listOf(missing)) { false })
+        startFetch()
+        allowCleanup = !idleAtStart
+        mainThread { checkNotNull(fetched).invoke(listOf(RemoteModel("existing"), RemoteModel("add"))) }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-model-selection").fetchSemanticsNodes().isNotEmpty() }
+        awaitDialogEnter(node("dialog-confirm"))
+        dismissIme()
+        assertEquals(listOf(old, missing), catalog.current()!!.models)
+        node("provider-model-option:existing").assertDoesNotExist()
+        node("provider-model-option:add").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { assertTrue(it()) }
+        node("dialog-confirm").assertIsEnabled().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { assertTrue(it()) }
+        ui.waitUntil(5_000) { catalog.current()!!.models.size == 3 }
+        assertEquals(listOf(old, missing, SavedCatalogModel("add", "add", "defaults")), catalog.current()!!.models)
         ui.runOnIdle { assertEquals("existing", draft.model); assertEquals(0, saves) }
     }
 

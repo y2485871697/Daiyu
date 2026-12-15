@@ -3436,6 +3436,7 @@ class MainActivity : ComponentActivity() {
                             ),
                             createModel = { CatalogModelParameters.newModel(it) },
                             fetchCatalog = ::requestSettingsCatalog,
+                            canPruneCatalog = controller::providerMaintenanceAvailable,
                             isRemoteModel = { it.settings.source == app.daiyu.android.model.catalog.CatalogModelSource.REMOTE },
                             catalogConnectionSaved = editingSettings?.settings?.let { saved ->
                                 runCatching { value.toSettings(saved) == saved }.getOrDefault(false)

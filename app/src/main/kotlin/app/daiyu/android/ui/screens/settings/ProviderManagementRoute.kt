@@ -437,7 +437,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         val p = permit
         val configurationEnabled = version.let { current(p) && controller.providerConfigurationAvailable() &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true) }
-        val enabled = configurationEnabled && controller.active == null && !controller.hasLiveChildTasks()
+        val enabled = configurationEnabled && controller.providerMaintenanceAvailable()
         val modelDeletionEnabled = current(p) && controller.ready && !controller.dataBusy &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true)
         val modelScrollOwner = detail?.pageUi ?: pausedDraft?.pageUi
@@ -560,8 +560,12 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val draft = d.draft
             val saved = d.editing.settings
             val detailTitle = pageTitleOverride ?: d.name
-            val save: (ModelSettingsDraftUi) -> Unit = { submitted ->
+            val save: (ModelSettingsDraftUi) -> Unit = saveDraft@{ submitted ->
                 if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === submitted) {
+                    if (submitted.providerEnabled != d.providerEnabled && !controller.providerMaintenanceAvailable()) {
+                        d.error = "当前有任务在运行，请在任务结束后更改提供商启用状态。"
+                        return@saveDraft
+                    }
                     d.pageUi.configurationSaved.value = false
                     d.pageUi.configurationSaveCommitted = false
                     val value = runCatching {
@@ -590,7 +594,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                                 submitted.protocol != saved.protocol, submitted.requestOptionsReplacementAuthorized, d.saveOwner,
                                 headersReplacementAuthorized = submitted.headersReplacementAuthorized,
                                 providerName = submitted.providerName.orEmpty().trim(),
-                                providerEnabled = submitted.providerEnabled,
+                                providerEnabled = submitted.providerEnabled.takeIf { it != d.providerEnabled },
                                 replaceBalanceConfiguration = submitted.providerBalanceConfiguration(d.editor.slotId) != d.balanceConfiguration,
                                 balanceConfiguration = submitted.providerBalanceConfiguration(d.editor.slotId), expectedBalanceConfiguration = d.balanceConfiguration) { success ->
                                 if (busy === ticket) busy = null
@@ -671,11 +675,11 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }, nativeSearchSupported = { model -> app.daiyu.android.model.ModelNativeSearchSupport.supports(saved.protocol, model, saved.endpoint) },
                 form = { app.daiyu.android.model.catalog.CatalogModelEdit.from(it) },
                 update = { selection, value, requestCancelled, complete ->
-                    if (live() && enabled && !requestCancelled()) controller.updateProviderCatalogModel(d.editor, selection, value,
+                    if (live() && configurationEnabled && !requestCancelled()) controller.updateProviderCatalogModel(d.editor, selection, value,
                         { cancelled() || requestCancelled() }) { if (live() && !requestCancelled()) complete(it) }
                     else complete(CatalogLocalEditResult.CANCELLED)
                 }, add = { snapshot, value, requestCancelled, complete ->
-                    if (live() && enabled && !requestCancelled()) controller.addProviderCatalogModel(d.editor,
+                    if (live() && configurationEnabled && !requestCancelled()) controller.addProviderCatalogModel(d.editor,
                         snapshot.providerIdentity, snapshot.revision, value, { cancelled() || requestCancelled() }) {
                         if (live() && !requestCancelled()) complete(it)
                     } else complete(CatalogLocalEditResult.CANCELLED)
@@ -722,7 +726,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 isRemoteModel = { it.settings.source == app.daiyu.android.model.catalog.CatalogModelSource.REMOTE },
                 catalogConnectionSaved = runCatching { draft.providerSettings(saved) == saved }.getOrDefault(false),
                 fetchCatalog = { value, requestCancelled, deliver ->
-                    if (!live() || !enabled || value.providerRequestDraft().let { !it.headerFieldsValid || !it.bodyFieldsValid } || requestCancelled() || d.draft !== value) false
+                    if (!live() || !configurationEnabled || value.providerRequestDraft().let { !it.headerFieldsValid || !it.bodyFieldsValid } || requestCancelled() || d.draft !== value) false
                     else connectionSettings(value)?.let { settings ->
                         controller.fetchModelCatalog(settings,
                             { cancelled() || requestCancelled() || d.draft !== value }) {
@@ -732,7 +736,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }, modifier = connectionModifier, pageTitle = detailTitle, providerName = d.name,
                 // A normal list visit uses the configuration/model split for every provider.
                 twoTabs = true, ownerCurrent = live,
-                enabled = enabled, configurationEnabled = configurationEnabled, modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
+                enabled = configurationEnabled, providerDeleteEnabled = enabled, canPruneCatalog = controller::providerMaintenanceAvailable,
+                modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
                 credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
                 headersUnavailable = d.editing.headersUnavailable,
                 testConnection = connection, localModelActions = actions, testBalance = balanceTest,

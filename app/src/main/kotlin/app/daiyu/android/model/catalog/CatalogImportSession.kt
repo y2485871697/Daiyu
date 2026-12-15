@@ -58,6 +58,7 @@ internal class CatalogImportSession<T>(
     suspend fun fetched(
         request: Request,
         models: List<RemoteModel>?,
+        allowCleanup: () -> Boolean = { true },
         removeObsolete: suspend (List<CatalogModelSelection<T>>, () -> Boolean) -> CatalogLocalEditResult =
             { _, _ -> CatalogLocalEditResult.FAILED },
     ) {
@@ -73,7 +74,9 @@ internal class CatalogImportSession<T>(
             stale(request); return
         }
         val remoteIds = remote.map { remoteModelKey(it.id) }.toSet()
-        val obsolete = snapshot.models.filter { isRemoteModel(it) && remoteModelKey(it.id) !in remoteIds }
+        // Recheck after the last suspending read, immediately before admitting deletion.
+        val obsolete = if (allowCleanup()) snapshot.models.filter { isRemoteModel(it) && remoteModelKey(it.id) !in remoteIds }
+            else emptyList()
         if (obsolete.isNotEmpty()) {
             val before = snapshot
             val tickets = obsolete.map { CatalogModelSelection(before.providerIdentity, before.revision, it) }

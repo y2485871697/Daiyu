@@ -49,7 +49,8 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
                     fixture.controller.updateProviderCatalogModel(editor, ticket, value, { false }) {
                         result.set(it); completed.countDown()
                     }
-                    assertTrue(fixture.controller.dataBusy)
+                    assertFalse(fixture.controller.dataBusy)
+                    assertFalse(fixture.controller.providerConfigurationAvailable())
                 }
                 assertTrue(completed.await(10, TimeUnit.SECONDS))
                 controlMain { assertFalse(fixture.controller.dataBusy) }
@@ -96,6 +97,27 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             val updated = fixture.settings.load().copy(apiKey = "synthetic-rotated-key")
             val editor = controller.providers.activeEditor()
             val editing = controller.providers.editing(editor)
+            val catalog = controller.providers.catalogSnapshot(editor)
+            val model = app.daiyu.android.model.catalog.CatalogModelEdit("new-during-run", "New during run")
+            val appended = AtomicReference<app.daiyu.android.model.catalog.CatalogLocalEditResult>()
+            controlMain {
+                assertTrue(controller.providerConfigurationAvailable())
+                assertFalse(controller.providerMaintenanceAvailable())
+                val disabled = runCatching {
+                    controller.saveProviderSettings(editor, updated, editing, false, false,
+                        ModelSettingsSaveOwner(), providerEnabled = false) { fail("unexpected disable") }
+                }
+                assertTrue(disabled.exceptionOrNull() is IllegalStateException)
+                controller.addProviderCatalogModel(editor, catalog.providerIdentity, catalog.revision, model,
+                    { false }) { appended.set(it) }
+                assertFalse(controller.dataBusy)
+                assertFalse(controller.providerConfigurationAvailable())
+            }
+            awaitControl("catalog add finished") { appended.get() != null }
+            assertEquals(app.daiyu.android.model.catalog.CatalogLocalEditResult.APPLIED, appended.get())
+            assertNotNull(controller.providers.catalogSnapshot(editor).selectionFor(model.id))
+            assertEquals(original.model, controller.freezeConversationProvider(conversation.id).settings.model)
+            assertEquals(running, controller.activeFor(conversation.id)?.runId)
             val saved = AtomicReference<Boolean>()
             controlMain {
                 assertTrue(controller.providerConfigurationAvailable())

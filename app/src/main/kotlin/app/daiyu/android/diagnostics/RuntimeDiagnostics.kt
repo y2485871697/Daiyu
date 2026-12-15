@@ -340,6 +340,10 @@ internal object RuntimeDiagnostics {
                         val missing = dropped.getAndSet(0)
                         if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                         append(row)
+                        // A busy chat can rotate all three trace segments before a missing animation is reported.
+                        // append already enforces 16 KiB including newline; eight rows fit the retained file cap.
+                        if (popupOpened == null && (incident.kind == BackPerformanceRecorder.Kind.CUSTOM_SWIPE ||
+                            incident.kind == BackPerformanceRecorder.Kind.PREDICTIVE)) appendRetainedRow(BACK_GESTURES, row)
                     }
                 } catch (_: Throwable) { dropped.incrementAndGet() }
             }
@@ -1291,6 +1295,7 @@ internal object RuntimeDiagnostics {
     private const val WORKFLOW_TOOL_STATUS = "workflow-tool-status.jsonl"
     private const val WORKFLOW_TOOL_STATUS_LIMIT = 32
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
+    private const val BACK_GESTURES = "back-gestures.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_TIMINGS = "conversation-delete-timings.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
@@ -1309,7 +1314,7 @@ internal object RuntimeDiagnostics {
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
+        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

@@ -6,6 +6,36 @@ import java.nio.file.Files
 import java.util.concurrent.locks.ReentrantLock
 
 class BackPerformanceRuntimeTest {
+    @Test fun gestureTailSurvivesTraceRotationWithoutDuplicatingRowsAndClearsWithDiagnostics() {
+        val root = Files.createTempDirectory("gesture-tail").toFile()
+        RuntimeDiagnostics.install(root)
+        val field = RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
+        val dir = field.get(RuntimeDiagnostics) as java.io.File
+        try {
+            RuntimeDiagnostics.clear()
+            val recorder = BackPerformanceRecorder(epoch = RuntimeDiagnostics::backEpoch, emit = RuntimeDiagnostics::backIncident)
+            val owner = Any()
+            repeat(10) { index ->
+                val kind = if (index % 2 == 0) BackPerformanceRecorder.Kind.CUSTOM_SWIPE else BackPerformanceRecorder.Kind.PREDICTIVE
+                val token = recorder.start(owner, kind)
+                recorder.mark(BackPerformanceRecorder.Event.RETURN_SKIPPED, token, index)
+                recorder.end(BackPerformanceRecorder.End.TAIL)
+            }
+            assertEquals(10, RuntimeDiagnostics.export().length())
+            val tail = dir.resolve("back-gestures.jsonl")
+            assertTrue(tail.length() in 1L..128L * 1024)
+            assertEquals(8, tail.readLines().size)
+            for (i in 0..2) dir.resolve("trace-$i.jsonl").delete()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(8, rows.length())
+            assertEquals((2..9).toList(), (0 until rows.length()).map {
+                rows.getJSONObject(it).getJSONArray("timeline").getJSONObject(0).getInt("count")
+            })
+            RuntimeDiagnostics.clear()
+            assertFalse(tail.exists()); assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.clear(); root.deleteRecursively() }
+    }
+
     @Test fun automaticOnlyChannelDefaultOffToggleClearQueuePrivacyAndSharedBounds() {
         val root = Files.createTempDirectory("back-runtime-test").toFile()
         RuntimeDiagnostics.install(root)

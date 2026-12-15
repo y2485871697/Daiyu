@@ -114,7 +114,8 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             swipeCommit = null
         }
     }
-    private var diagnosticToken: BackPerformanceRecorder.Token? = null
+    var diagnosticToken: BackPerformanceRecorder.Token? = null
+        private set
     fun startDiagnostic(kind: BackPerformanceRecorder.Kind) {
         diagnosticToken = BackPerformance.start(diagnosticOwner, kind)
     }
@@ -533,6 +534,13 @@ internal fun PageBackGestureHost(
                     layers.missingTargetReason(visualBackTargetKey, viewport))
             }) { value, predictive, direction, velocity, previewAllowed, back ->
             if (!previewAllowed) frame.animateReturn = false
+            if (!previewAllowed) {
+                BackPerformance.mark(BackPerformanceRecorder.Event.COMMIT_PREVIEW_BLOCKED, diagnosticToken,
+                    if (gesturePreviewReady) 1 else 2) // blocker vs. failed preview
+            } else if (value > 0f && currentTarget == null) {
+                BackPerformance.mark(BackPerformanceRecorder.Event.COMMIT_TARGET_LOST, diagnosticToken,
+                    layers.missingTargetReason(visualBackTargetKey, viewport))
+            }
             val request = if (value > 0f && currentTarget != null && visualBackTargetKey != null) {
                 layers.prepare(frame, visualBackTargetKey, value, predictive, direction, velocity)
             } else null
@@ -793,6 +801,17 @@ internal fun PageBackGestureHost(
                     }
                     if (departure?.forward == false && departing && !showDeparture) {
                         // Once the destination is drawn live, never reintroduce a late outgoing bitmap.
+                        if (!departure.returnSkipped && departure.motion != null) {
+                            // First live draw suppresses a late overlay. Record the gate, not the pixels.
+                            val reason = when {
+                                !resumed || departureInterrupted -> 1
+                                !state.previewAllowed -> 2
+                                !departure.frame.canDrawPreview -> 3
+                                else -> 4
+                            }
+                            BackPerformance.mark(BackPerformanceRecorder.Event.RETURN_SKIPPED,
+                                departure.motion.diagnosticToken, reason)
+                        }
                         departure.returnSkipped = true
                     }
                     val pendingReturn = layers.pendingReturnImage(frame)
@@ -838,9 +857,11 @@ internal fun PageBackGestureHost(
             if (departure != null && showDeparture && !departure.forward) Box(Modifier.fillMaxSize().graphicsLayer {
                 val value = exit.value
                 translationX = kotlin.math.round(departure.direction * size.width * value)
+                departure.recordIntermediateLayer(value)
             }.then(if (departure.direction > 0f) Modifier.absoluteSquircleClip(topLeft = cornerRadius, topRight = 0.dp, bottomRight = 0.dp, bottomLeft = cornerRadius)
                 else Modifier.absoluteSquircleClip(topLeft = 0.dp, topRight = cornerRadius, bottomRight = cornerRadius, bottomLeft = 0.dp)).drawBehind {
                 drawPreview(departure.frame)
+                if (departure.frame.image != null) departure.recordReturnDraw()
             }.testTag("page-back-departure").pointerInput(departure) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false).consume()

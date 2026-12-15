@@ -66,6 +66,20 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         val motion: PageBackCompletionMotion? = null) {
         var forwardSkipped by mutableStateOf(false)
         var returnSkipped by mutableStateOf(false)
+        // Draw-time flags, not Compose state. Never rebind a late draw to the next swipe.
+        private var recordedDraw = false
+        private var recordedMidLayer = false
+        fun recordReturnDraw() {
+            if (recordedDraw || motion == null) return
+            recordedDraw = true
+            BackPerformance.mark(BackPerformanceRecorder.Event.RETURN_DRAW, motion.diagnosticToken)
+        }
+        fun recordIntermediateLayer(value: Float) {
+            if (recordedMidLayer || motion == null || value <= progress || value >= 1f) return
+            recordedMidLayer = true
+            BackPerformance.mark(BackPerformanceRecorder.Event.RETURN_MID_LAYER, motion.diagnosticToken,
+                (value * 1000).toInt())
+        }
     }
 
     private val frames = LinkedHashMap<Any, Frame>()

@@ -34,7 +34,8 @@ internal class BackPerformanceRecorder(
         ABANDON_SCHEDULED, ABANDON_CHECK, ABANDON_APPLIED, ABANDON_NOT_PENDING,
         ABANDON_ROUTE_CHANGED, ABANDON_CHECK_CANCELLED, OBSERVED_CAPTURE_IN_FLIGHT,
         PREVIEW_AFTER_RESUME, PREVIEW_READY, PREVIEW_TARGET_MISSING, PREVIEW_SOURCE_MISSING,
-        PREVIEW_TARGET_STALE, PREVIEW_SOURCE_STALE, PREVIEW_CONTEXT_CHANGED
+        PREVIEW_TARGET_STALE, PREVIEW_SOURCE_STALE, PREVIEW_CONTEXT_CHANGED,
+        COMMIT_PREVIEW_BLOCKED, COMMIT_TARGET_LOST, RETURN_SKIPPED, RETURN_DRAW, RETURN_MID_LAYER
     }
     enum class CaptureResult { COMPLETE, STORED, DISCARDED, CANCELLED, FAILED, IN_FLIGHT }
     data class Mark(val event: Event, val offset: Long, val count: Int)
@@ -78,12 +79,17 @@ internal class BackPerformanceRecorder(
         var composeObserved = false
         @Volatile var composeLimited = false
         var previewIssue = false
+        var includeFastGesture = false
     }
     private var sequence = 0L
     @Volatile private var active: Window? = null
-    @Synchronized fun start(owner: Any, kind: Kind): Token {
+    @Synchronized fun start(owner: Any, kind: Kind, includeFastGesture: Boolean = false): Token {
         finish(End.SUPERSEDED)
-        return Token(++sequence, epoch()).also { active = Window(owner, it, kind, clock()) }
+        return Token(++sequence, epoch()).also { token ->
+            active = Window(owner, token, kind, clock()).also {
+                it.includeFastGesture = includeFastGesture && (kind == Kind.CUSTOM_SWIPE || kind == Kind.PREDICTIVE)
+            }
+        }
     }
     private fun valid(): Window? {
         val window = active ?: return null
@@ -149,7 +155,9 @@ internal class BackPerformanceRecorder(
     }
     private fun markWindow(window: Window, event: Event, count: Int = 0) {
         if (event == Event.PREVIEW_TARGET_MISSING || event == Event.PREVIEW_SOURCE_MISSING ||
-            event == Event.PREVIEW_TARGET_STALE || event == Event.PREVIEW_SOURCE_STALE) window.previewIssue = true
+            event == Event.PREVIEW_TARGET_STALE || event == Event.PREVIEW_SOURCE_STALE ||
+            event == Event.COMMIT_PREVIEW_BLOCKED || event == Event.COMMIT_TARGET_LOST ||
+            event == Event.RETURN_SKIPPED) window.previewIssue = true
         if (window.timeline.size == MAX_TIMELINE) {
             window.timelineDropped = (window.timelineDropped + 1).coerceAtMost(MAX_COUNT)
             return
@@ -231,6 +239,7 @@ internal class BackPerformanceRecorder(
                 PhaseStats(phase, stats.count, stats.total, stats.max, pending.size, inFlightMax)
         }
         if (!window.previewIssue && window.slow == 0 && window.overlapSlow == 0 &&
+            !(window.includeFastGesture && window.commit) &&
             phases.none { it.max >= SLOW_PHASE_NS || it.inFlightMaxObserved >= SLOW_PHASE_NS } &&
             window.compositions.none { it.self >= SLOW_PHASE_NS }) return
         val pendingCaptures = listOf(Phase.CAPTURE_LAUNCH, Phase.CAPTURE_WALL).flatMap { phase ->
@@ -267,7 +276,7 @@ internal class BackPerformanceRecorder(
 internal object BackPerformance {
     val recorder = BackPerformanceRecorder(epoch = RuntimeDiagnostics::backEpoch, emit = RuntimeDiagnostics::backIncident)
     fun start(owner: Any, kind: BackPerformanceRecorder.Kind): BackPerformanceRecorder.Token? = try {
-        val token = recorder.start(owner, kind)
+        val token = recorder.start(owner, kind, includeFastGesture = RuntimeDiagnostics.enabled)
         (owner as? BackPerformanceRecorder.Owner)?.schedule?.invoke(4000) { safely { recorder.checkpoint() } }
         token
     } catch (_: Throwable) { null }

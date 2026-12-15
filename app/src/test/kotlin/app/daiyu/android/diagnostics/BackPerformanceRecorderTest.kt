@@ -46,6 +46,30 @@ class BackPerformanceRecorderTest {
         healthy.end(); assertTrue(healthy.rows.isEmpty())
     }
 
+    @Test fun fastGestureEvidenceRequiresCommitAndOptInUnlessTheOverlayWasSkipped() {
+        val f = Fixture()
+        for (kind in BackPerformanceRecorder.Kind.entries) {
+            val token = f.recorder.start(f.owner, kind, includeFastGesture = true)
+            f.recorder.commit(f.owner)
+            f.recorder.mark(BackPerformanceRecorder.Event.RETURN_DRAW, token)
+            f.recorder.mark(BackPerformanceRecorder.Event.RETURN_MID_LAYER, token, 612)
+            f.end()
+        }
+        assertEquals(listOf(BackPerformanceRecorder.Kind.CUSTOM_SWIPE, BackPerformanceRecorder.Kind.PREDICTIVE),
+            f.rows.map { it.kind })
+        assertTrue(f.rows.all { it.timeline.last().count == 612 && it.slow == 0 })
+        val old = f.recorder.start(f.owner, BackPerformanceRecorder.Kind.CUSTOM_SWIPE, includeFastGesture = true)
+        f.recorder.reset(f.owner); f.end()
+        f.start(); f.recorder.mark(BackPerformanceRecorder.Event.RETURN_SKIPPED, old, 3); f.end()
+        assertEquals(2, f.rows.size)
+        for (event in listOf(BackPerformanceRecorder.Event.COMMIT_PREVIEW_BLOCKED,
+            BackPerformanceRecorder.Event.COMMIT_TARGET_LOST, BackPerformanceRecorder.Event.RETURN_SKIPPED)) {
+            val token = f.start(); f.recorder.mark(event, token, 3); f.end()
+            assertEquals(event, f.rows.last().timeline.single().event)
+        }
+        assertEquals(5, f.rows.size)
+    }
+
     @Test fun commitAndFinallyResetPreserveTailWithoutClaimingCompletion() {
         val f = Fixture(); f.start(); f.frame(); f.recorder.commit(f.owner)
         f.recorder.reset(f.owner); f.recorder.route(f.owner)

@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.context.CheckpointIssue.Reason
 import app.daiyu.android.domain.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,7 +92,11 @@ internal object SummaryCheckpoint {
     ).flatMapIndexed { index, names -> (names.split('|') + sections[index].lowercase()).map { it to index } }.toMap()
     private val heading = Regex("^(#{1,3})\\s+(.+)$")
 
-    fun validate(candidate: String): String? {
+    fun validate(candidate: String, onFailure: (CheckpointIssue) -> Unit = {}): String? {
+        fun reject(issue: CheckpointIssue): String? {
+            onFailure(issue)
+            return null
+        }
         var text = candidate.trim()
         if (text.startsWith("```") && text.endsWith("\n```") && '\n' in text) {
             text = text.substringAfter('\n').removeSuffix("\n```").trim()
@@ -103,10 +108,15 @@ internal object SummaryCheckpoint {
         var section = -1
         var depth = 0
         var fence: String? = null
+        // Line numbers refer to the unwrapped checkpoint, not the transport envelope.
+        var lineNumber = 0
+        var fenceStart = 0
         for (line in text.lineSequence()) {
+            lineNumber++
             val trimmed = line.trim()
             val delimiter = trimmed.take(3)
             if (delimiter == "```" || delimiter == "~~~") {
+                if (fence == null) fenceStart = lineNumber
                 fence = when (fence) { null -> delimiter; delimiter -> null; else -> fence }
             } else if (fence == null) {
                 val match = heading.matchEntire(trimmed)
@@ -114,21 +124,32 @@ internal object SummaryCheckpoint {
                     val level = match.groupValues[1].length
                     val name = match.groupValues[2].trim().trimStart(':', '：', '#', ' ').removeSurrounding("[", "]").lowercase()
                     val position = aliases[name]
+                    val expected = (section + 2).takeIf { it <= sections.size }
                     if (position != null) {
-                        if (position != section + 1 || (depth != 0 && level != depth)) return null
+                        if (position != section + 1) return reject(CheckpointIssue(
+                            if (position <= section) Reason.DUPLICATE_SECTION else Reason.OUT_OF_ORDER,
+                            section = position + 1, expected = expected, line = lineNumber))
+                        if (depth != 0 && level != depth) return reject(CheckpointIssue(Reason.LEVEL_MISMATCH,
+                            section = position + 1, line = lineNumber, level = level, expectedLevel = depth))
                         section = position
                         depth = level
                         continue
                     }
-                    if (level <= depth || depth == 0) return null
+                    if (level <= depth || depth == 0) return reject(CheckpointIssue(Reason.UNKNOWN_HEADING,
+                        expected = expected, line = lineNumber, level = level))
                 }
             }
             if (section >= 0) bodies[section] += line
         }
-        if (fence != null || section != sections.lastIndex) return null
+        if (fence != null) return reject(CheckpointIssue(Reason.UNCLOSED_FENCE,
+            section = (section + 1).takeIf { it > 0 }, line = fenceStart))
+        if (section < 0) return reject(CheckpointIssue(Reason.NO_HEADINGS, expected = 1))
+        if (section != sections.lastIndex) return reject(CheckpointIssue(Reason.MISSING_SECTION, expected = section + 2))
+        val empty = bodies.indexOfFirst { lines -> lines.none(String::isNotBlank) }
+        if (empty >= 0) return reject(CheckpointIssue(Reason.EMPTY_SECTION, section = empty + 1))
         return sections.indices.joinToString("\n") { index ->
             "## ${sections[index]}\n${bodies[index].joinToString("\n").trim()}"
-        }.takeIf { bodies.all { lines -> lines.any(String::isNotBlank) } }
+        }
     }
 
 }

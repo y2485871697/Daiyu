@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.context.CheckpointIssue.Reason
 import app.daiyu.android.domain.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,30 @@ class SummaryCheckpointTest {
         assertNull(SummaryCheckpoint.validate(text + "\n```\nunclosed"))
         assertEquals(text, SummaryCheckpoint.validate("extra preface\n$text"))
     }
+    @Test fun formatIssuesAreOneBasedAndOnlyReportTheFirstStructuralFailure() {
+        val text = checkpoint()
+        fun issue(candidate: String): CheckpointIssue {
+            val issues = mutableListOf<CheckpointIssue>()
+            assertNull(SummaryCheckpoint.validate(candidate) { issues += it })
+            return issues.single()
+        }
+        assertEquals(CheckpointIssue(Reason.NO_HEADINGS, expected = 1), issue("plain text"))
+        assertEquals(CheckpointIssue(Reason.MISSING_SECTION, expected = 8),
+            issue(text.substringBefore("## Critical Context")))
+        assertEquals(CheckpointIssue(Reason.OUT_OF_ORDER, section = 7, expected = 6, line = 11),
+            issue(text.replace("## Current Work", "## Next Step")))
+        assertEquals(CheckpointIssue(Reason.DUPLICATE_SECTION, section = 6, line = 17),
+            issue("```md\n[对话摘要]\n$text\n## Current Work\n```"))
+        assertEquals(CheckpointIssue(Reason.LEVEL_MISMATCH, section = 2, line = 3, level = 3, expectedLevel = 2),
+            issue(text.replace("## Key Technical Concepts", "### Key Technical Concepts")))
+        assertEquals(CheckpointIssue(Reason.UNCLOSED_FENCE, section = 8, line = 17), issue("$text\n~~~\nprivate"))
+        assertEquals(CheckpointIssue(Reason.UNKNOWN_HEADING, expected = 1, line = 1, level = 2),
+            issue("## private-heading\n$text"))
+        assertEquals(CheckpointIssue(Reason.EMPTY_SECTION, section = 1),
+            issue(text.replace("- factual evidence", "   ")))
+        assertEquals(text, SummaryCheckpoint.validate(text) { fail("unexpected failure $it") })
+    }
+
     @Test fun expandedDuplicateMessageIdentityDoesNotPassThroughArchiveCodec() {
         val message = Message(MessageId("repeated"), ConversationId("c"), RunId("r"), "assistant",
             listOf(MessageBlock.Text("text", "fact")), RunStatus.COMPLETED)

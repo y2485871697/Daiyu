@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.context.CheckpointIssue
 import app.daiyu.android.domain.ModelFailure
 import app.daiyu.android.domain.ModelRequestException
 import org.json.JSONObject
@@ -46,6 +47,20 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
             row.fields()
             RuntimeDiagnostics.retainSummary(epoch, row)
         } catch (_: Exception) { /* A diagnostic must never change the outcome. */ }
+    }
+
+    // Transport may have succeeded even though the checkpoint failed validation.
+    fun formatRejected(part: Part, attempt: Int, issue: CheckpointIssue) {
+        record("SUMMARY_FORMAT", part.phase, part.count, part.layer,
+            (System.nanoTime() - start) / 1_000_000, null, false) {
+            put("result", "INVALID").put("reason", issue.reason.name)
+            put("part", part.index).put("repair", part.repair).put("attempt", attempt)
+            issue.section?.let { put("section", it) }
+            issue.expected?.let { put("expected_section", it) }
+            issue.line?.let { put("line", it) }
+            issue.level?.let { put("level", it) }
+            issue.expectedLevel?.let { put("expected_level", it) }
+        }
     }
 
     class Attempt(private val part: Part, private val number: Int, private val tokens: Long,

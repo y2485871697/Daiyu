@@ -431,6 +431,47 @@ class ProviderSummaryModelTest {
         assertEquals(0, RuntimeDiagnostics.exportSummaries().length())
     }
 
+    @Test fun bothCompressionRoutesReportSeparateSafeCandidateAndRepairFailures() = tracing {
+        for (replay in listOf(true, false)) {
+            RuntimeDiagnostics.clear()
+            var calls = 0
+            val model = BoundSummaryModel(binding, SummaryModelTransport { _, _ ->
+                object : ModelSession {
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                        val reply = if (++calls == 1) "## private-heading\nprivate-body" else
+                            checkpointText().replace("## Current Work\n- fact", "## Current Work\n")
+                        sink(ModelEvent.TextFinal("answer", reply))
+                    }
+                    override fun cancel() = Unit
+                }
+            }, 24000, 20000, { SummaryRequestDeadline(60000) }, requireCheckpointFormat = true)
+            val cancellation = ContextPreparationCancellation()
+            val summarizer: ContextSummarizer = if (replay)
+                HarnessContextSummarizer(model, cancellation, nextModel = { model })
+            else ModelContextSummarizer(model, cancellation, nextModel = { model })
+            val error = assertThrows(IllegalArgumentException::class.java) { summarizer.summarize(input()) }
+            assertEquals(2, calls)
+            val message = compressionFailureMessage(error)
+            assertTrue(message, message.contains("首次生成：第1行标题无法识别"))
+            assertTrue(message, message.contains("自动修复后：第6节「当前工作」内容为空"))
+            RuntimeDiagnostics.awaitWrites()
+            val rows = RuntimeDiagnostics.exportSummaries()
+            val failures = (0 until rows.length()).map { rows.getJSONObject(it) }
+                .filter { it.getString("event") == "SUMMARY_FORMAT" }
+            assertEquals(2, failures.size)
+            assertEquals(listOf(false, true), failures.map { it.getBoolean("repair") })
+            assertEquals(listOf(1, 2), failures.map { it.getInt("attempt") })
+            assertEquals(1, failures.map { it.getLong("batch") }.distinct().size)
+            assertTrue(failures.all { it.getString("phase") == (if (replay) "REPLAY" else "SINGLE") })
+            assertEquals("UNKNOWN_HEADING", failures.first().getString("reason"))
+            assertEquals(1, failures.first().getInt("expected_section"))
+            assertEquals("EMPTY_SECTION", failures.last().getString("reason"))
+            assertEquals(6, failures.last().getInt("section"))
+            for (canary in listOf("private-heading", "private-body", "历史事实", "- fact"))
+                assertFalse((message + rows.toString()).contains(canary))
+        }
+    }
+
     @Test fun timeoutTraceSurvivesOtherEventsAndContainsOnlyMetadata() = tracing {
         val protocol = ProviderProtocol.RESPONSES
         val clock = ManualDeadline()

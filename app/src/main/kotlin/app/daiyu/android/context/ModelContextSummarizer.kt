@@ -167,7 +167,8 @@ class ModelContextSummarizer(
             val candidateDeadline = worker.startRequest()
             val candidate = request(evidence, taskText, candidateDeadline, worker)
             if (!bound.requireCheckpointFormat) return candidate
-            SummaryCheckpoint.validate(candidate)?.let { return it }
+            val diagnostics = CheckpointDiagnostics(worker)
+            SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return it }
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
             worker.part = part?.copy(repair = true)
             val repairDeadline = worker.startRequest()
@@ -176,7 +177,9 @@ class ModelContextSummarizer(
             require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限" }
             repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {
-                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker))) { "摘要八节格式不完整" }
+                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker)) {
+                    diagnostics.rejected(it)
+                }, diagnostics::message)
             }
         }
         fun shardTask(index: Int, count: Int) = "这是历史证据分片 $index/$count，按给定前缀记录，不推断后续结果。"

@@ -89,7 +89,7 @@ class DiagnosticSmokeSourceTests(unittest.TestCase):
             record = copy.deepcopy(self.record)
             record['manifest_sha256'] = {}
             record['sha256'] = {}
-            for name in ('代鱼-0.1.0-aaaaaaaa.apk', 'tests/platform-test.apk'):
+            for name in ('代鱼-0.2.0-aaaaaaaa.apk', 'tests/platform-test.apk'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'fixture-apk:' + name.encode())
@@ -98,7 +98,7 @@ class DiagnosticSmokeSourceTests(unittest.TestCase):
                 (root / name).write_text(text)
                 record['manifest_sha256'][name] = hashlib.sha256(text.encode()).hexdigest()
             source.verify_diagnostic_files(root, record)
-            for name in ('代鱼-0.1.0-aaaaaaaa.apk', 'tests/platform-test.apk'):
+            for name in ('代鱼-0.2.0-aaaaaaaa.apk', 'tests/platform-test.apk'):
                 path = root / name
                 original = path.read_bytes()
                 path.write_bytes(original + b'tampered')

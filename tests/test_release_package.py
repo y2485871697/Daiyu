@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import verify_release_package as package
 
-APP = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android" android:versionName="0.1.0" android:versionCode="1"><application android:name="app.daiyu.android.ChatApplication" android:largeHeap="true"><provider android:authorities="app.daiyu.android.shizuku"/></application></manifest>'''
+APP = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android" android:versionName="0.2.0" android:versionCode="2"><application android:name="app.daiyu.android.ChatApplication" android:largeHeap="true"><provider android:authorities="app.daiyu.android.shizuku"/></application></manifest>'''
 TEST = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android.test"><instrumentation android:name="androidx.test.runner.AndroidJUnitRunner" android:targetPackage="app.daiyu.android"/></manifest>'''
 SIGNATURE = ('Number of signers: 1\nVerified using v2 scheme (APK Signature Scheme v2): true\n'
              'Signer #1 certificate SHA-256 digest: ' + package.EXPECTED_CERT + '\n')
@@ -25,7 +25,7 @@ class ReleasePackageTests(unittest.TestCase):
         package.verify_manifests(APP.replace('<application ', '<application android:debuggable="false" android:testOnly="false" '), TEST)
         for old, new in (
             ('package="app.daiyu.android"', 'package="app.daiyu.android.synthetic"'),
-            ('versionName="0.1.0"', 'versionName="other"'), ('versionCode="1"', 'versionCode="2"'),
+            ('versionName="0.2.0"', 'versionName="0.1.0"'), ('versionCode="2"', 'versionCode="1"'),
             ('<application ', '<application android:debuggable="true" '),
             ('<application ', '<application android:testOnly="true" '),
             ('</application>', '<profileable android:shell="true"/></application>'),
@@ -56,7 +56,7 @@ class ReleasePackageTests(unittest.TestCase):
     def test_pair_actual_manifests_signatures_and_hashes_before_record(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); (root / 'tests').mkdir()
-            app = root / '代鱼-0.1.0-aaaaaaaa.apk'; app.write_bytes(b'app')
+            app = root / '代鱼-0.2.0-aaaaaaaa.apk'; app.write_bytes(b'app')
             test = root / 'tests/platform-test.apk'; test.write_bytes(b'tests')
             env = dict(GITHUB_SHA='a' * 40, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='1')
             calls = []

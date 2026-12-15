@@ -26,7 +26,7 @@ def verify_delivery(apksigner, delivery, env, run=subprocess.run):
     record_path.unlink(missing_ok=True)
     main_apks = list(delivery.glob('*.apk'))
     test_apks = list((delivery / 'tests').glob('*.apk'))
-    expected_name = f"代鱼-0.1.0-{env['GITHUB_SHA'][:8]}.apk"
+    expected_name = f"代鱼-0.2.0-{env['GITHUB_SHA'][:8]}.apk"
     if [p.name for p in main_apks] != [expected_name] or [p.name for p in test_apks] != ['platform-test.apk']:
         raise ValueError('主 APK 或测试 APK 不完整')
     evidence = []
@@ -37,7 +37,7 @@ def verify_delivery(apksigner, delivery, env, run=subprocess.run):
         verify_certificate(result.stdout)
         evidence.append(f'APK: {apk.relative_to(delivery)}\n{result.stdout}')
     (delivery / '签名证据.txt').write_text('\n'.join(evidence), encoding='utf-8')
-    record = dict(source_sha=env['GITHUB_SHA'], version_name='0.1.0', version_code=1,
+    record = dict(source_sha=env['GITHUB_SHA'], version_name='0.2.0', version_code=2,
                   application_id='app.daiyu.android', signing='daiyu-fixed',
                   certificate_sha256=EXPECTED_CERT, certificate_subject='CN=daiyu,OU=daiyu,O=daiyu',
                   variant='debug', debuggable=True,

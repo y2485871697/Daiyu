@@ -223,7 +223,7 @@ def main():
     if args.action == 'source':
         record = json.loads((source / '构建记录.json').read_text())
         changed, origin = verify_origin(env, record, source, source / '构建记录.json')
-        expected = {f"代鱼-0.1.0-{env['SOURCE_SHA'][:8]}.apk", 'tests/platform-test.apk'}
+        expected = {f"代鱼-0.2.0-{env['SOURCE_SHA'][:8]}.apk", 'tests/platform-test.apk'}
         if set(record['sha256']) != expected:
             raise ValueError('Original APK pair is incomplete')
         verify_hashes(source, record['sha256'])
@@ -247,7 +247,7 @@ def main():
         test = Path('app/build/outputs/apk/androidTest/release/app-release-androidTest.apk')
         if apks != [test] or not test.is_file():
             raise ValueError('Application APK was produced or test APK missing')
-        app = source / f"代鱼-0.1.0-{env['SOURCE_SHA'][:8]}.apk"
+        app = source / f"代鱼-0.2.0-{env['SOURCE_SHA'][:8]}.apk"
         if not args.apkanalyzer or not args.apksigner:
             parser.error('bind requires --apkanalyzer and --apksigner')
         manifests = []
@@ -273,7 +273,7 @@ def main():
             result['test_attempt'] != env['GITHUB_RUN_ATTEMPT'] or result['application_rebuilt'] is not False):
         raise ValueError('New test artifact identity mismatch')
     record = json.loads((delivery / '应用原始构建记录.json').read_text())
-    app_name = f"代鱼-0.1.0-{env['SOURCE_SHA'][:8]}.apk"
+    app_name = f"代鱼-0.2.0-{env['SOURCE_SHA'][:8]}.apk"
     changed, origin = verify_origin(env, record, delivery, delivery / '应用原始构建记录.json', local_apks={app_name})
     if result['source'] != dict(app_run=env['SOURCE_RUN_ID'], app_attempt=1, app_sha=env['SOURCE_SHA'],
             check_sha=env['GITHUB_SHA'], changed_validation_files=changed, original_record=record, artifact=origin):

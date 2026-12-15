@@ -169,7 +169,7 @@ def verify_candidate_archive(root, artifact, archive):
 
 def verify_diagnostic_files(root, record):
     from verify_release_package import verify_manifests
-    apk_names = (f'代鱼-0.1.0-{record["source_sha"][:8]}.apk', 'tests/platform-test.apk')
+    apk_names = (f'代鱼-0.2.0-{record["source_sha"][:8]}.apk', 'tests/platform-test.apk')
     if set(record.get('sha256', {})) != set(apk_names):
         raise ValueError('诊断应用与测试包摘要集合不符')
     if {p.relative_to(root).as_posix() for p in root.rglob('*.apk')} != set(apk_names):

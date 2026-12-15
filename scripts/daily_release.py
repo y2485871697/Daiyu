@@ -121,7 +121,7 @@ def verify(directory, plan, env):
             or record.get('variant') != 'release' or record.get('production_delivery') is not True
             or record.get('debuggable') is not False or record.get('profileable') is not False):
         raise ValueError('daily_package_identity_mismatch')
-    expected = {f"代鱼-0.1.0-{env['GITHUB_SHA'][:8]}.apk", 'tests/platform-test.apk'}
+    expected = {f"代鱼-0.2.0-{env['GITHUB_SHA'][:8]}.apk", 'tests/platform-test.apk'}
     if set(record['sha256']) != expected:
         raise ValueError('daily_apk_pair_mismatch')
     for name, value in record['sha256'].items():

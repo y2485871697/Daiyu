@@ -475,7 +475,7 @@ class TestRefreshContract(unittest.TestCase):
             validate_graph([':app:compileReleaseAndroidTestKotlin'])
 
     def test_archive_binds_old_application_without_rejecting_new_instrumentation(self):
-        app = '代鱼-0.1.0-12345678.apk'
+        app = '代鱼-0.2.0-12345678.apk'
         contents = {app: b'application', 'tests/platform-test.apk': b'old test'}
         record = {'sha256': {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}}
         record_bytes = json.dumps(record).encode()

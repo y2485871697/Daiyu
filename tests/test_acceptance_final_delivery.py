@@ -65,7 +65,7 @@ class FinalDeliveryTests(unittest.TestCase):
         self.job = {"id": 101, "run_id": 42, "run_attempt": 1, "head_sha": SHA,
                     "name": "单测、检查与开发包", "status": "completed", "conclusion": "success",
                     "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:01:00Z"}
-        app_name = "代鱼-0.1.0-aaaaaaaa.apk"
+        app_name = "代鱼-0.2.0-aaaaaaaa.apk"
         record = {"source_sha": SHA, "run_id": "42", "attempt": "1", "application_id": "app.daiyu.android",
                   "certificate_sha256": final.verify_signing.EXPECTED_CERT, "signing": "daiyu-fixed",
                   "variant": "debug", "debuggable": True}
@@ -361,7 +361,7 @@ class FinalDeliveryTests(unittest.TestCase):
         self.members.update(app_manifest="app-manifest.xml", test_manifest="test-manifest.xml")
         self.release_record = json.loads((self.root / self.delivery["record"]["path"]).read_bytes())
         self.release_record.update(variant="release", debuggable=False, profileable=False,
-            production_delivery=True, version_name="0.1.0", version_code=1,
+            production_delivery=True, version_name="0.2.0", version_code=2,
             test_application_id="app.daiyu.android.test",
             sha256={self.members["app"]: self.delivery["app"]["sha256"],
                 self.members["test"]: self.delivery["test"]["sha256"]},

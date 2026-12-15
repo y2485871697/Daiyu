@@ -261,7 +261,7 @@ class RepositoryLicenseInventoryTest(unittest.TestCase):
 
     def test_ci_gates_the_uploaded_main_apk_read_only_before_sums_and_upload(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
-        gate = 'python3 scripts/verify_license_bundle.py --apk "delivery/代鱼-0.1.0-${short}.apk"'
+        gate = 'python3 scripts/verify_license_bundle.py --apk "delivery/代鱼-0.2.0-${short}.apk"'
         for job, variant, upload in (
             ("build", "debug", "上传开发包"),
             ("release", "release", "上传生产Release候选包"),

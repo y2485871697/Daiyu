@@ -603,6 +603,54 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "navigation-frames-0.jsonl").exists())
     }
 
+    @Test fun navigationPathsKeepOwnersAndDispatchWithoutDoubleCountingAdjacentFrames() {
+        val stacks = ScrollStackSamples()
+        val rows = mutableListOf<JSONObject>()
+        val batch = PerformanceFrameBatch({ _, row -> rows.add(row) }, navigationSamples = stacks)
+        fun sample(epoch: Long, seq: Long, at: Long, vararg names: String) {
+            val symbols = org.json.JSONArray()
+            names.forEach { symbols.put("private-canary.$it") }
+            stacks.observe(epoch, JSONObject().put("kind", "main_slow_stack").put("seq", seq)
+                .put("start_ns", 90_000_000L).put("at_ns", at).put("symbols", symbols))
+        }
+        sample(1, 7, 105_000_000L, "ToolRichDetailsUi#equals", "ChatTurnUi\$Assistant#equals",
+            "GapComposer#changed", "ReconnectedAssistantTurnKt#ReconnectedAssistantTurnContent")
+        sample(2, 7, 105_000_000L, "WorkProcessCardKt#private")
+        sample(1, 8, 124_000_000L, "HardwareRenderer#nCreateHardwareBitmap", "PageBackPreviewLayers#capture")
+        sample(1, 9, 135_000_000L, "MarkdownTypingState#update")
+        stacks.observe(1, JSONObject().put("kind", "main_slow_message").put("seq", 7)
+            .put("start_ns", 90_000_000L).put("end_ns", 111_000_000L).put("dispatch", "private-canary"))
+        batch.add(1, "chat", frame(80_000_000L, 32_000_000L))
+        batch.add(1, "settings/navigation=forward", frame(100_000_000L, 35_000_000L, budget = 38_000_000L))
+        batch.flush("context")
+        val row = rows.last()
+        val paths = row.getJSONArray("navigation_paths")
+        assertEquals(0, row.getInt("over_budget_frames"))
+        assertEquals(2, paths.length())
+        val first = paths.getJSONArray(0)
+        assertEquals(-10_000_000L, first.getLong(1))
+        assertEquals(5_000_000L, first.getLong(2))
+        assertEquals(21_000_000L, first.getLong(3))
+        assertEquals("tool_eq>reply_eq>changed>reconnect", first.getString(5))
+        assertEquals(-1L, paths.getJSONArray(1).getLong(3))
+        assertEquals("bitmap>preview", paths.getJSONArray(1).getString(5))
+        assertFalse(row.toString().contains("private"))
+    }
+
+    @Test fun navigationPathsBoundSamplesAndIgnoreScrollProbe() {
+        val stacks = ScrollStackSamples()
+        val window = listOf(frame(100, 40_000_000L))
+        val sample = JSONObject().put("kind", "chat_scroll_stack").put("start_ns", 100)
+            .put("end_ns", 200).put("symbols", org.json.JSONArray().put("private-canary"))
+        stacks.observe(1, sample)
+        assertNull(stacks.navigationPaths(1, 100, window))
+        repeat(48) { stacks.observe(1, sample.put("kind", "main_slow_stack").put("seq", it).put("at_ns", 200 + it)) }
+        val paths = checkNotNull(stacks.navigationPaths(1, 100, window))
+        assertEquals(32, paths.length())
+        assertFalse(paths.toString().contains("private"))
+        assertNull(stacks.navigationPaths(2, 100, window))
+    }
+
     @Test fun navigationLeadIsBoundedSeparateAndNeverCarriesRoutesOrOldEpochs() {
         val rows = mutableListOf<JSONObject>()
         val stacks = ScrollStackSamples()

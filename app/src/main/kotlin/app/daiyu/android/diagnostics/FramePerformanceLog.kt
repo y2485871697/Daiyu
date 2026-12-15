@@ -59,7 +59,8 @@ private val navigationMotionPhases = setOf("drag", "predictive", "settle", "forw
 /** Worker only. Keep a bounded index of existing looper samples, not dispatch labels or UI data.
  * A late frame can overlap a previous dispatch; the same sequence may appear in two frames. */
 internal class ScrollStackSamples {
-    private data class Hit(val epoch: Long, val seq: Long, val start: Long, val at: Long, val stage: String)
+    private data class Hit(val epoch: Long, val seq: Long, val start: Long, val at: Long, val stage: String,
+        val path: String, var end: Long = -1L)
     private val recent = ArrayDeque<Hit>()
 
     // A framework operation alone cannot tell us which subtree was active. Use the
@@ -108,10 +109,73 @@ internal class ScrollStackSamples {
         return null
     }
 
+    // Metrics worker only. Classify existing watchdog samples, never keep raw symbols.
+    // Preserve the operation AND its enclosing UI owners even under framework frames.
+    private fun navigationPath(symbols: JSONArray): String = buildString {
+        var previous: String? = null
+        var count = 0
+        for (i in 0 until symbols.length()) {
+            val s = symbols.optString(i)
+            val label = when {
+                ".HardwareRenderer#nCreateHardwareBitmap" in s -> "bitmap"
+                ".HardwareRenderer#nSyncAndDrawFrame" in s -> "render_sync"
+                ".BaseRecordingCanvas#nDrawText" in s -> "text_draw"
+                ".LayoutNode#detach" in s -> "detach"
+                ".LayoutNodeSubcompositionsState#" in s -> "subcompose"
+                ".GapComposer#changed" in s -> "changed"
+                ".SnapshotStateObserver#" in s -> "observe"
+                ".PageBackPreviewLayers" in s -> "preview"
+                ".PageBackGestureState#" in s -> "gesture"
+                ".PageBackGesturesKt" in s -> "navigation"
+                ".PageRetainedContentKt" in s -> "retained"
+                ".ToolRichDetailsUi#equals" in s || ".ToolCategoryDetailsUi#equals" in s -> "tool_eq"
+                ".WorkProcessUi#equals" in s || ".WorkStepUi#equals" in s -> "work_eq"
+                ".ChatTurnUi\$Assistant#equals" in s -> "reply_eq"
+                ".ReplyRevisionPolicy#" in s -> "receipt"
+                ".ReconnectPartsKt#" in s || ".ReconnectProjection#" in s -> "split"
+                ".ReconnectedAssistantTurnKt" in s -> "reconnect"
+                ".WorkflowNodeMotions#suppress" in s -> "suppress"
+                ".WorkflowNodeMotionKt" in s -> "edges"
+                ".AssistantWorkflowContentKt#workflowKey" in s -> "work_key"
+                ".AssistantWorkflowContentKt" in s -> "order"
+                ".WorkProcessCardKt" in s -> "work_card"
+                ".MarkdownRevealKt" in s || ".MarkdownTypingState#" in s -> "cursor"
+                ".MessageMarkdownKt" in s -> "markdown"
+                ".ChatMessageListKt#AssistantTurnSection" in s -> "section"
+                ".ChatMessageListKt#AssistantTurn" in s -> "reply"
+                ".ChatMessageListKt#StreamingTailContainer" in s -> "viewport"
+                ".ChatMessageListKt" in s -> "row_list"
+                ".ChatScreenKt" in s || ".ChatPageHostKt" in s -> "chat"
+                ".ChatComposerKt" in s -> "composer"
+                ".DeliveryCardKt" in s -> "delivery"
+                ".MainActivity#publishChat" in s -> "publish"
+                ".MainActivity#onCreate" in s -> "activity"
+                ".ProviderDirectoryPageKt" in s || ".ProviderManagementRouteKt" in s -> "providers"
+                ".SettingsHomeScreenKt" in s -> "settings"
+                ".ConversationSidePaneScaffoldKt" in s -> "sidebar"
+                else -> continue
+            }
+            if (label == previous) continue
+            if (count > 0) append('>')
+            append(label)
+            previous = label
+            if (++count == 6) break
+        }
+    }
+
     @Synchronized fun observe(epoch: Long, row: JSONObject) {
         // The periodic scroll probe runs even when no dispatch is long enough for the watchdog.
         // Reserve seq=-1 for it: start/at then bound the sample, not a Looper dispatch.
         val probe = when (row.optString("kind")) {
+            "main_slow_message" -> {
+                val seq = row.optLong("seq", -1)
+                val start = row.optLong("start_ns", -1)
+                val end = row.optLong("end_ns", -1)
+                if (seq >= 0 && start >= 0 && end >= start) for (hit in recent) {
+                    if (hit.epoch == epoch && hit.seq == seq && hit.start == start && hit.at <= end) hit.end = end
+                }
+                return
+            }
             "main_slow_stack" -> false
             "chat_scroll_stack" -> true
             else -> return
@@ -154,7 +218,24 @@ internal class ScrollStackSamples {
         }
         if (stage == "other") caller(symbols, 0)?.let { stage = it }
         if (recent.size == 128) recent.removeFirst()
-        recent.addLast(Hit(epoch, if (probe) -1L else row.optLong("seq"), start, at, stage))
+        recent.addLast(Hit(epoch, if (probe) -1L else row.optLong("seq"), start, at, stage,
+            if (probe) "" else navigationPath(symbols)))
+    }
+
+    // One record per observed sample, even if two adjacent slow frames overlap it.
+    // Relative to batch start, not frame start. Unknown completion stays -1.
+    @Synchronized fun navigationPaths(epoch: Long, base: Long, windows: List<PerformanceFrame>): JSONArray? {
+        var rows: JSONArray? = null
+        for (hit in recent) {
+            if (hit.epoch != epoch || hit.seq < 0 || windows.none {
+                    hit.at >= it.vsyncNs && hit.at - it.vsyncNs < it.totalNs
+                }) continue
+            val result = rows ?: JSONArray().also { rows = it }
+            result.put(JSONArray().put(hit.seq).put(hit.start - base).put(hit.at - base)
+                .put(if (hit.end < 0) -1L else hit.end - hit.start).put(hit.stage).put(hit.path))
+            if (result.length() == 32) break
+        }
+        return rows
     }
 
     @Synchronized fun overlaps(epoch: Long, from: Long, until: Long): JSONArray? {
@@ -269,17 +350,26 @@ internal class PerformanceFrameBatch(
             if (navigationSamples != null) {
                 val prior = JSONArray()
                 val hits = JSONArray()
+                val windows = ArrayList<PerformanceFrame>(12)
                 fun sample(f: PerformanceFrame) {
                     if (hits.length() >= 12) return
                     val stack = navigationSamples.overlaps(epoch, f.vsyncNs, f.vsyncNs + f.totalNs) ?: return
                     hits.put(JSONArray().put((f.vsyncNs - startedNs) / 1_000L).put(stack))
                 }
                 for (f in lead) if (startedNs - f.vsyncNs in 1L..120_000_000L) {
+                    windows.add(f)
                     prior.put(rawFrame(f))
                     sample(f)
                 }
                 lead.clear()
-                for (f in judged) if (f.totalNs > f.budgetNs) sample(f)
+                for (f in judged) {
+                    if (f.totalNs > f.budgetNs) sample(f)
+                    // A delayed deadline can hide a long draw without a recorded miss.
+                    if (windows.size < 12 && (f.totalNs > f.budgetNs || f.totalNs >= 30_000_000L)) windows.add(f)
+                }
+                if (windows.isNotEmpty()) navigationSamples.navigationPaths(epoch, startedNs, windows)?.let {
+                    summary.put("navigation_paths", it)
+                }
                 if (prior.length() > 0) summary.put("navigation_lead_frames", prior)
                 if (hits.length() > 0) summary.put("navigation_slow_samples", hits)
             }
@@ -581,6 +671,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("accessibility_activity_note", "Sampled app-side evidence on the frame monotonic clock. Dispatch intervals are not accessibility CPU time. Absence is not proof of no activity.")
                 .put("navigation_vsync_columns", JSONArray(listOf("frame_index", "actual_minus_intended_us", "since_previous_callback_vsync_us")))
                 .put("navigation_lead_note", "Up to six non-motion misses within 120ms before the first motion vsync, same columns as frames. Context only, not attributed to navigation or counted again.")
+                .put("navigation_paths_note", "Up to 32 watchdog samples over 12 lead/missed/30ms motion frames: [seq, dispatch_start_ns, sample_ns, dispatch_duration_ns_or_minus_one, stage, fixed_path]. Offsets from batch start. Overlap only; deduplicate by seq and sample instant. Never sum dispatch durations.")
                 .put("navigation_samples_note", "[frame_offset_us, [[seq, dispatch_start_offset_ns, sample_offset_ns, stage]]]; offsets inside samples relative to that frame. Overlap, not CPU attribution.")
                 .put("navigation_vsync_note", "App Choreographer vsync timestamps, not display presentation. -1 means unavailable or incomparable.")
         }

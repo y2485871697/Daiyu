@@ -862,6 +862,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val extra = if (constraints.hasBoundedWidth)
             (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
         val widths = remember(minimumWidths, extra) { minimumWidths.map { it + extra } }
+        val outerWidth = constraints.maxWidth
         val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
         val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
@@ -875,7 +876,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                         firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
                 }
                 if (identity != null && selection != null) {
-                    ReplySegmentSlot(ReplySegment.TableRow(identity, rowIndex, constraints.maxWidth),
+                    ReplySegmentSlot(ReplySegment.TableRow(identity, rowIndex, outerWidth),
                         force = selection.value, content = render)
                 } else render()
             }

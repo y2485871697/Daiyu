@@ -54,6 +54,25 @@ class MarkdownTableStyleContract(unittest.TestCase):
         for token in ["ceil(widthPx)", "val top = if (drawTop)", "left, top, left + stroke, height", "width - start - stroke"]:
             self.assertIn(token, grid)
 
+    def test_complete_restored_plain_cells_share_column_geometry_without_a_box(self):
+        columns = self.table.split('val columns = remember(widths, style, table.alignment)', 1)[1].split('val outerWidth', 1)[0]
+        self.assertIn('Modifier.width(width).padding(horizontal = 10.dp, vertical = 7.dp)', columns)
+        for weight in ('Bold', 'Normal'):
+            self.assertIn('style.copy(textAlign = align, fontWeight = FontWeight.' + weight + ')', columns)
+        row = self.table.split('private fun MarkdownTableRow(', 1)[1]
+        self.assertIn('val cellStyle = if (rowIndex == 0) spec.header else spec.body', row)
+        self.assertNotIn('style.copy(', row)
+        plain, other = row.split('val plain = if (restored)', 1)[1].split('} else {', 1)
+        self.assertIn('plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]', plain)
+        self.assertIn('ClearanceText(remember(plain.text)', plain)
+        self.assertIn('paintOffset + offsets[column],', plain)
+        self.assertIn('spec.modifier, cellStyle)', plain)
+        self.assertNotIn('Box(', plain)
+        self.assertNotIn('Modifier.fillMaxWidth()', plain)
+        self.assertIn('Box(spec.modifier)', other)
+        self.assertIn('MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,', other)
+        self.assertIn('visibility = budget, paintOffset = paintOffset + offsets[column]', other)
+
     def test_existing_width_reveal_and_grouping_stay_in_place(self):
         for token in ["table.header.size > 32", "indices.chunked(32)", "MarkdownText.tableColumnWidthEms(table.widthHeader ?: table.header)",
                       "style.fontSize.toDp()", "derivedStateOf { visibility.value > offsets[0] }", "rememberMarkdownVisibility(visibility, offsets[column], lengths[column])",

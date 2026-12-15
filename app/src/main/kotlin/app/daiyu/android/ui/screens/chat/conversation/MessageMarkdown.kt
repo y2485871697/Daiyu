@@ -880,6 +880,20 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val extra = if (constraints.hasBoundedWidth)
             (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
         val widths = remember(minimumWidths, extra) { minimumWidths.map { it + extra } }
+        // Same geometry and typography down a column. Share only immutable inputs,
+        // never the selectable text node, draw receipt, or a measured paragraph.
+        val columns = remember(widths, style, table.alignment) {
+            widths.mapIndexed { index, width ->
+                val align = when (table.alignment[index]) {
+                    MarkdownBlock.Alignment.LEFT -> TextAlign.Left
+                    MarkdownBlock.Alignment.CENTER -> TextAlign.Center
+                    MarkdownBlock.Alignment.RIGHT -> TextAlign.Right
+                }
+                MarkdownTableColumn(Modifier.width(width).padding(horizontal = 10.dp, vertical = 7.dp),
+                    style.copy(textAlign = align, fontWeight = FontWeight.Bold),
+                    style.copy(textAlign = align, fontWeight = FontWeight.Normal))
+            }
+        }
         val outerWidth = constraints.maxWidth
         val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
         val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
@@ -911,8 +925,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     layout(child.width, child.height) { child.placeRelative(0, 0) }
                 } else Modifier
                 val render: @Composable () -> Unit = {
-                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
-                        visibility, openLink, style, gridStroke, gridColor, headerBackground,
+                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
+                        visibility, openLink, gridStroke, gridColor, headerBackground,
                         firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset,
                         modifier = record, restored = restored)
                 }
@@ -924,10 +938,12 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     }
 }
 
+private class MarkdownTableColumn(val modifier: Modifier, val header: TextStyle, val body: TextStyle)
+
 @Composable
 private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, offsets: List<Int>, lengths: List<Int>,
-    alignment: List<MarkdownBlock.Alignment>, widths: List<androidx.compose.ui.unit.Dp>, visibility: State<Int>,
-    openLink: (String) -> Unit, style: TextStyle, gridStroke: Int, gridColor: Color, headerBackground: Color,
+    columns: List<MarkdownTableColumn>, widths: List<androidx.compose.ui.unit.Dp>, visibility: State<Int>,
+    openLink: (String) -> Unit, gridStroke: Int, gridColor: Color, headerBackground: Color,
     firstVisibleRow: Boolean, paintOffset: Int, modifier: Modifier, restored: Boolean,
 ) {
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0] } }
@@ -944,21 +960,17 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         }
     }) {
         row.forEachIndexed { column, cell ->
-            val align = when (alignment[column]) {
-                MarkdownBlock.Alignment.LEFT -> TextAlign.Left
-                MarkdownBlock.Alignment.CENTER -> TextAlign.Center
-                MarkdownBlock.Alignment.RIGHT -> TextAlign.Right
-            }
-            Box(Modifier.width(widths[column]).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                val cellStyle = style.copy(textAlign = align,
-                    fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal)
-                val plain = if (restored) cell.singleOrNull() as? MarkdownInline.Text else null
-                // Keep native selection, per-leaf timing and real draw receipts. A plain
-                // restored cell has neither a partial prefix nor any spans to resolve.
-                if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
-                    ClearanceText(remember(plain.text) { AnnotatedString(plain.text) }, paintOffset + offsets[column],
-                        Modifier.fillMaxWidth(), cellStyle)
-                } else {
+            val spec = columns[column]
+            val cellStyle = if (rowIndex == 0) spec.header else spec.body
+            val plain = if (restored) cell.singleOrNull() as? MarkdownInline.Text else null
+            if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
+                // width + padding already give BasicText the exact inner width. No extra
+                // Box or fillMaxWidth node per fully restored plain cell on a cold mount.
+                ClearanceText(remember(plain.text) { AnnotatedString(plain.text) }, paintOffset + offsets[column],
+                    spec.modifier, cellStyle)
+            } else {
+                // Keep the container for partial prefixes, links, empty cells and live ink.
+                Box(spec.modifier) {
                     val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
                     MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
                         visibility = budget, paintOffset = paintOffset + offsets[column])

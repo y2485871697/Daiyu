@@ -23,11 +23,12 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
         cls.form = (SRC / "DoubaoAccountForm.kt").read_text()
         cls.sync = body(cls.panel, 'if (page == "SYNC")')
 
-    def test_sync_uses_small_shared_cards_as_independent_lazy_items(self):
+    def test_project_and_console_cards_surround_the_primary_read_action(self):
         cards = ["project", "read", "console"]
         positions = []
         for card in cards:
-            marker = f'item {{ SettingsCard(Modifier.testTag("voice-sync-{card}-card"))'
+            container = 'Box' if card == 'read' else 'StudioPanel'
+            marker = f'item {{ {container}(Modifier.testTag("voice-sync-{card}-card"))'
             self.assertEqual(1, self.sync.count(marker))
             positions.append(self.sync.index(marker))
         self.assertEqual(sorted(positions), positions)
@@ -36,9 +37,17 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
         self.assertNotIn('.clip(', self.sync)
         self.assertNotIn('TextButton(', self.sync)
 
+    def test_stats_are_gated_by_successful_read_and_current_project(self):
+        self.assertIn('if (slots != null) StudioQuotaStats(slots)', self.sync)
+        self.assertIn('feedback.visit == origin && ak == a && sk == s && project == p) quota = result', self.sync)
+        self.assertIn('quota = null', body(self.panel, 'fun selectProject('))
+        storage = (SRC / 'voice/account/PersonalVoices.kt').read_text()
+        self.assertIn('val byId = state.value.filter { it.account == account.fingerprint }', storage)
+        self.assertIn('onComplete(slots.mapNotNull { byId[it.id] })', storage)
+
     def test_credentials_use_compact_trailing_eyes_and_clear_stale_secret(self):
         self.assertNotIn('SettingsTextField(', self.sync)
-        credentials = body(self.form, 'VoiceSettingsCard(Modifier.testTag("voice-account-credentials-card"))')
+        credentials = body(self.form, 'StudioPanel(Modifier.testTag("voice-account-credentials-card"))')
         for key in ('AK', 'SK'):
             self.assertIn(f'SettingsTextField("{key}",', credentials)
         self.assertEqual(2, credentials.count('password = true, enabled = enabled, compact = true'))
@@ -51,9 +60,9 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
         self.assertNotIn('execute', credentials)
 
     def test_current_project_fetches_before_opening_without_cached_list_gate(self):
-        project = body(self.sync, 'SettingsCard(Modifier.testTag("voice-sync-project-card"))')
-        self.assertEqual(1, project.count('SettingsRow('))
-        self.assertIn('SettingsRow("当前项目", summary = if (hasAccess) project', project)
+        project = body(self.sync, 'StudioPanel(Modifier.testTag("voice-sync-project-card"))')
+        self.assertEqual(1, project.count('StudioItem('))
+        self.assertIn('StudioItem("当前项目", summary = if (hasAccess) project', project)
         self.assertIn('if (enabled && hasAccess) ({ chooseProject() }) else null', project)
         self.assertNotIn('projects.isEmpty()', project)
         self.assertNotIn('ask(', project)
@@ -94,12 +103,12 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
         self.assertIn('execute(pending.failureNotice, block = pending.action)', self.panel)
 
     def test_query_and_console_keep_existing_functionality(self):
-        read = body(self.sync, 'SettingsCard(Modifier.testTag("voice-sync-read-card"))')
+        read = body(self.sync, 'Box(Modifier.testTag("voice-sync-read-card"))')
         self.assertIn('if (!enabled || !hasAccess || project.isBlank()) null', read)
         self.assertIn('ask("查询项目 $p 的槽位', read)
         self.assertIn('resources.voices.importPurchased(speech!!, a, s, p)', read)
-        console = body(self.sync, 'SettingsCard(Modifier.testTag("voice-sync-console-card"))')
-        self.assertIn('SettingsRow("打开火山访问密钥管理"', console)
+        console = body(self.sync, 'StudioPanel(Modifier.testTag("voice-sync-console-card"))')
+        self.assertIn('StudioItem("打开火山访问密钥管理"', console)
         self.assertIn('if (!busy && current()) uriHandler.openUri("https://console.volcengine.com/iam/keymanage/")', console)
         for unexpected in ('resources.voices.create(', 'resources.voices.accept(', '.synthesize(', 'LaunchedEffect'):
             self.assertNotIn(unexpected, self.sync)

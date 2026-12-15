@@ -273,7 +273,7 @@ internal fun VoiceSettingsPanel(
             fun canConfigure() = current() && child == "DOUBAO_ACCOUNT" && !accountReadError &&
                 runtime.loadingState.value == ControllerVoiceRuntime.LoadState.LOADED &&
                 runtime.accountConfigurations.value["DOUBAO"] == null
-            SettingsScaffoldPage("声音复刻账户", { leavePage { child = "DOUBAO_VOICES"; notice = "" } }) {
+            VoicePersonalScaffold("声音复刻账户", { leavePage { child = "DOUBAO_VOICES"; notice = "" } }, !busy) {
                 item {
                     DoubaoAccountForm(accountKeyDraft, access, hasSavedAccess = false,
                         enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure(),
@@ -311,7 +311,49 @@ internal fun VoiceSettingsPanel(
             }
             return@PageBackStack
         }
-        val pageTitle = when (child) { "ASR" -> "识别方式"; "MIMO" -> "MiMo 语音"; else -> "语音" }
+        if (child == "MIMO") {
+            val connection = mimoConnection()
+            MimoStudio(runtime, profile, connection, voices,
+                providerLabel = connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
+                enabled = !busy, isCurrent = ::current, installRevoke = installPreviewRevoke,
+                onChooseProvider = { dialog = "MIMO_MODEL" }, onAdd = { addingMimo = true },
+                onBack = { leaveChild() }, onRemove = { removing = it }, notice = notice, report = { notice = it })
+            if (addingMimo && dialog == null) {
+                val dismiss: () -> Unit = {
+                    if (!busy) { addingMimo = false; invalidatePicker(); sampleName = "" }
+                }
+                ChatSelectionSheet("添加声音", onDismiss = dismiss, showCloseButton = false, dismissEnabled = !busy) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState())) {
+                    StudioProvider(connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商", !busy) { dialog = "MIMO_MODEL" }
+                    StudioInput("声音名称", sampleName, !busy) { if (!busy) { sampleName = it.take(80); selectedSample = null } }
+                    StudioUpload(if (selectedSample == null) "选择参考录音" else "录音已选择 · 重新选择",
+                        "支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import", onClick = if (busy || pickerPending) null else ({
+                        val selected = mimoConnection()
+                            if (current() && sampleName.isNotBlank() && selected != null && picker.begin(selected, sampleName)) {
+                                pickerPending = true
+                                try { importer.launch("audio/*") }
+                                catch (_: Exception) { picker.deliver(null); pickerPending = picker.pending; resultRevision++; notice = "未能打开录音选择器" }
+                            } else notice = if (selected == null) "请先选择 MiMo 提供商。" else "请先填写声音名称。"
+                        }))
+                    StudioButton("保存参考声音", Modifier.fillMaxWidth().testTag("voice-sample-save"),
+                        enabled = !busy && selectedSample != null, onClick = {
+                        val selection = selectedSample
+                        if (current() && !busy && selection != null && selection.configuration == mimoConnection()) {
+                            busy = true
+                            scope.launch {
+                                try { runtime.personal.import(context, selection.value, selection.name, selection.configuration.referenceOwner()); selectedSample = null; sampleName = ""; addingMimo = false; notice = "参考声音已保存在本机" }
+                                catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { notice = "录音未保存，请检查名称及 MP3 / WAV 文件。" }
+                                finally { busy = false }
+                            }
+                        }
+                    })
+                    if (notice.isNotBlank()) SettingsNote(notice)
+                    }
+                }
+            }
+        } else {
+        val pageTitle = when (child) { "ASR" -> "识别方式"; else -> "语音" }
         SettingsScaffold(title = pageTitle, onBack = {
             if (child != null) leaveChild() else leavePage { picker.close(); onBack() }
         }, modifier = Modifier.testTag("voice-settings")) { padding, scrollBehavior, sidePadding ->
@@ -344,53 +386,7 @@ internal fun VoiceSettingsPanel(
                         }
                     }
                 }
-                if (child == "MIMO") {
-                    val connection = mimoConnection()
-                    MimoStudio(runtime, profile, connection, voices,
-                        providerLabel = connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
-                        enabled = !busy, isCurrent = ::current, installRevoke = installPreviewRevoke,
-                        onChooseProvider = { dialog = "MIMO_MODEL" }, onAdd = { addingMimo = true },
-                        onRemove = { removing = it }, notice = notice, report = { notice = it })
-                    if (addingMimo && dialog == null) {
-                        val dismiss: () -> Unit = {
-                            if (!busy) { addingMimo = false; invalidatePicker(); sampleName = "" }
-                        }
-                        ChatSelectionSheet("添加声音", onDismiss = dismiss, showCloseButton = false, dismissEnabled = !busy) {
-                            Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState())) {
-                            SettingsRow("MiMo 提供商", summary = connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
-                                showChevron = true, onClick = if (busy) null else ({ dialog = "MIMO_MODEL" }))
-                            SettingsTextField("声音名称", sampleName, { if (!busy) { sampleName = it.take(80); selectedSample = null } }, enabled = !busy)
-                            SettingsRow(if (selectedSample == null) "选择 MP3 / WAV 录音" else "录音已选择 · 重新选择",
-                                tag = "voice-sample-import", showChevron = true, onClick = if (busy || pickerPending) null else ({
-                                    val selected = mimoConnection()
-                                    if (current() && sampleName.isNotBlank() && selected != null && picker.begin(selected, sampleName)) {
-                                        pickerPending = true
-                                        try { importer.launch("audio/*") }
-                                        catch (_: Exception) { picker.deliver(null); pickerPending = picker.pending; resultRevision++; notice = "未能打开录音选择器" }
-                                    } else notice = if (selected == null) "请先选择 MiMo 提供商。" else "请先填写声音名称。"
-                                }))
-                            TextButton("保存参考声音", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                .fillMaxWidth().testTag("voice-sample-save"),
-                                minHeight = 48.dp, cornerRadius = 24.dp,
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                enabled = !busy && selectedSample != null, onClick = {
-                                val selection = selectedSample
-                                if (current() && !busy && selection != null && selection.configuration == mimoConnection()) {
-                                    busy = true
-                                    scope.launch {
-                                        try { runtime.personal.import(context, selection.value, selection.name, selection.configuration.referenceOwner()); selectedSample = null; sampleName = ""; addingMimo = false; notice = "参考声音已保存在本机" }
-                                        catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { notice = "录音未保存，请检查名称及 MP3 / WAV 文件。" }
-                                        finally { busy = false }
-                                    }
-                                }
-                            })
-                            SettingsNote("支持 MP3 / WAV，参考录音不超过 7.5 MB。")
-                            if (notice.isNotBlank()) SettingsNote(notice)
-                            }
-                        }
-                    }
-                } else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("page:语音设置"),
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("page:语音设置"),
                     contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (child == "ASR") {
                         item { Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -526,6 +522,7 @@ internal fun VoiceSettingsPanel(
                     if (notice.isNotBlank()) item { SettingsNote(notice, error = notice.startsWith("未")) }
                 }
             }
+        }
         }
         key(profile, dialog) { when (dialog) {
             "MODEL" -> VoiceModelDialog(draft, modelSource, { current() && !busy }, onSave = { value ->

@@ -42,9 +42,12 @@ class VoiceToneSelectionContractTest(unittest.TestCase):
             self.assertIn(fragment, TONE)
         self.assertNotIn('var selected', TONE)
         self.assertNotIn('mutableStateOf(selectedId)', TONE)
-        self.assertEqual(1, TONE.count('onSelect(voice.id)'))
+        single, grouped = TONE.split('val selectedGroup =', 1)
+        self.assertNotIn('rememberBottomSheetAction', grouped)
+        self.assertIn('finish { onSelect(voice.id) }', single)
+        self.assertEqual(1, grouped.count('onSelect(voice.id)'))
         for forbidden in ('Balance', 'balance', 'ModelBrandIcon', 'ChatModelPickerState',
-                          'ModelCatalogEntryUi', 'onDismiss()', 'rememberBottomSheetAction', '.save(', '.create(', 'preview.play'):
+                          'ModelCatalogEntryUi', 'onDismiss()', '.save(', '.create(', 'preview.play'):
             self.assertNotIn(forbidden, TONE)
 
     def test_single_selection_uses_raw_id_and_retains_owner_callbacks(self):

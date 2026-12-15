@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -48,7 +49,7 @@ internal fun VoiceAccountSettingsSheet(onSelect: (String) -> Unit, onDismiss: ()
 private fun VoiceActionSheet(title: String, items: List<VoiceActionItem>,
     onSelect: (String) -> Unit, onDismiss: () -> Unit, isEnabled: (String) -> Boolean) {
     val colors = usagePalette()
-    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 20.sp) {
+    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 18.sp) {
         val finishSelection = app.daiyu.android.ui.components.rememberBottomSheetAction()
         Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
             .testTag("voice-action-sheet")) {
@@ -66,7 +67,7 @@ private fun VoiceActionSheet(title: String, items: List<VoiceActionItem>,
                         indication = null, role = Role.Button) { finishSelection { if (isEnabled(item.id)) onSelect(item.id) } }
                     .padding(horizontal = 12.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(item.icon, null, Modifier.size(24.dp).testTag("voice-personal-icon:${item.id}"), tint = tint)
+                    Icon(item.icon, null, Modifier.size(38.dp).testTag("voice-personal-icon:${item.id}").clip(RoundedCornerShape(13.dp)).background(tint.copy(alpha = .12f)).padding(9.dp), tint = tint)
                     Text(item.label, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
                     Icon(DaiyuIcons.ChevronRight, null, Modifier.size(18.dp)
                         .testTag("voice-personal-chevron:${item.id}").alpha(.4f), tint = colors.muted)

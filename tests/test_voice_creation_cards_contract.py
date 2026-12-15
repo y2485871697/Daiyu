@@ -26,13 +26,13 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         cls.steps = [block(cls.panel, first)] + [
             block(cls.panel, f'if (page == "CREATE" && step == {step})') for step in (1, 2)]
 
-    def test_creation_and_sibling_pages_share_the_real_settings_scaffold(self):
+    def test_creation_and_siblings_share_the_studio_gutter(self):
         scaffold = (SRC / "VoicePersonalScaffold.kt").read_text()
-        self.assertIn('SettingsScaffoldPage(title, onBack, compactTitle = true, actions = {', scaffold)
+        self.assertIn('Column(Modifier.padding(horizontal = gutter).widthIn(', scaffold)
         self.assertNotIn('settingsStyle', scaffold)
         self.assertNotIn('settingsStyle', self.panel)
         self.assertNotIn('MiuixScaffoldPage', scaffold)
-        self.assertNotIn('LocalSettingsPageStyle provides', scaffold)
+        self.assertIn('LocalSettingsPageStyle provides true', scaffold)
 
     def test_each_step_uses_independent_shared_cards_without_custom_paint(self):
         cards = [
@@ -42,11 +42,12 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         ]
         for step, ids in zip(self.steps, cards):
             for card in ids:
-                self.assertIn(f'item {{ SettingsCard(Modifier.testTag("voice-create-{card}-card"))', step)
+                container = 'Box' if card.startswith('next-') or card == 'submit' else 'StudioPanel'
+                self.assertIn(f'item {{ {container}(Modifier.testTag("voice-create-{card}-card"))', step)
             for old in ('VoiceSettingsCard', 'TextButton(', '.background(', '.clip('):
                 self.assertNotIn(old, step)
-        self.assertIn('SettingsRow("名称", summary = name)', self.steps[2])
-        self.assertIn('summary = if (postpaid) null else creationSlotId', self.steps[2])
+        self.assertIn('StudioLine("声音名称", name)', self.steps[2])
+        self.assertIn('if (postpaid) "新建后付费音色" else creationSlotId', self.steps[2])
 
     def test_first_step_preserves_edit_selection_fallback_and_navigation(self):
         first = self.steps[0]
@@ -54,7 +55,7 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
             'name = it.take(80); confirmation = null',
             'SettingsExpandableContent(advancedCreation)',
             'SettingsSwitchRow("新建后付费音色", postpaid, enabled = enabled)',
-            'SettingsRow("选择音色名额"',
+            'StudioItem("选择音色名额"',
             'if (resources.voices.state.value.any { it.account == account?.fingerprint &&',
             'else navigate("SYNC")',
             'if (busy) null else ({ manualId = !manualId })',
@@ -70,9 +71,9 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
     def test_creation_sources_are_separate_and_visibility_is_mutually_exclusive(self):
         first = self.steps[0]
         self.assertIn('var manualSlotId by remember(frozenConfiguration.revision)', self.panel)
-        self.assertIn('if (manualSlotId.isBlank()) item { SettingsCard', first)
-        self.assertIn('if (!postpaid && manualSlotId.isBlank()) item { SettingsCard', first)
-        self.assertIn('if (!postpaid && slotId.isBlank()) item { SettingsCard', first)
+        self.assertIn('if (manualSlotId.isBlank()) item { StudioPanel', first)
+        self.assertIn('if (!postpaid && manualSlotId.isBlank()) item { StudioPanel', first)
+        self.assertIn('if (!postpaid && slotId.isBlank()) item { StudioPanel', first)
         self.assertIn('AccountField("名额 ID", manualSlotId, busy)', first)
         self.assertIn('manualSlotId = it; slotId = ""; postpaid = false', first)
         self.assertIn('if (it) { slotId = ""; manualSlotId = ""; manualId = false }', first)
@@ -107,7 +108,7 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
 
     def test_sample_selection_does_not_read_or_upload_audio(self):
         sample = self.steps[1]
-        for required in ('tag = "voice-training-sample"', 'if (!enabled || pickerPending) null',
+        for required in ('"voice-training-sample"', 'if (!enabled || pickerPending) null',
                          'samplePicker.begin(frozenConfiguration.revision)', 'picker.launch("audio/*")',
                          '未能打开录音选择器', 'if (!enabled || sampleUri == null) null',
                          'step = 2; agreed = false'):
@@ -118,7 +119,7 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
     def test_submission_executes_directly_with_consent_and_one_original_request(self):
         final = self.steps[2]
         for required in ('SettingsSwitchRow("我有权使用此录音并同意本次上传制作", agreed, enabled = enabled)',
-                         'tag = "voice-training-submit"', 'if (!enabled || !agreed || sampleUri == null) null',
+                         'testTag("voice-training-submit")', 'if (!enabled || !agreed || sampleUri == null) null',
                          'execute("制作结果未知，请先在原音色菜单查询状态，以免重复提交。")', 'PersonalVoices.readSample(context, uri)',
                          'if (!current() || feedback.visit != origin) throw CancellationException("account_page_changed")',
                          'resources.voices.create(speech!!, sample, n, slot, confirmed = true)',
@@ -136,10 +137,10 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
             self.assertNotIn('SettingsNote(', step)
         self.assertIn('voiceSlotSummary(voice)', self.panel)
         self.assertIn('personalVoiceSlotTitle(it.value, it.index)', self.steps[0])
-        self.assertIn('summary = if (sampleUri == null) null else sampleName', self.steps[1])
+        self.assertIn('if (sampleUri == null) "从设备选择单人录音" else sampleName', self.steps[1])
         self.assertNotIn('选择文件不会上传', self.steps[1])
-        self.assertIn('SettingsRow("名称", summary = name)', self.steps[2])
-        self.assertIn('summary = if (postpaid) null else creationSlotId', self.steps[2])
+        self.assertIn('StudioLine("声音名称", name)', self.steps[2])
+        self.assertIn('if (postpaid) "新建后付费音色" else creationSlotId', self.steps[2])
         self.assertIn('AccountField("名额 ID", manualSlotId, busy)', self.steps[0])
 
     def test_creation_entry_and_return_do_not_reuse_another_pages_notice(self):
@@ -154,11 +155,11 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         self.assertIn('if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item', self.panel)
         self.assertIn('catch (cancelled: CancellationException) { throw cancelled }', self.panel)
 
-    def test_import_stays_on_its_original_card_and_query_only_path(self):
+    def test_import_has_a_separate_card_and_query_only_path(self):
         self.assertIn('if (page == "IMPORT") item', self.panel)
         imported = block(self.panel, 'if (page == "IMPORT") item')
-        for required in ('VoiceSettingsCard {', 'AccountField("备注名称（可空）", name, busy)',
-                         'SettingsRow("选取我的名额"',
+        for required in ('StudioPanel {', 'AccountField("备注名称（可空）", name, busy)',
+                         'StudioItem("选取我的名额"',
                          'AccountField("已有音色 ID", existingId, busy)',
                          'if (!enabled || !DoubaoVoiceIdentity.isPersonal(existingId.trim())) null',
                          'resources.voices.importExisting(speech!!, id, n)'):

@@ -174,7 +174,8 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
                 remaining = slot.remaining.takeIf { it >= 0 } ?: voice.remaining)
         }
     }
-    suspend fun importPurchased(config: SpeechProviderConfig, ak: String, sk: String, project: String): Int {
+    suspend fun importPurchased(config: SpeechProviderConfig, ak: String, sk: String, project: String,
+        onComplete: (List<Voice>) -> Unit = {}): Int {
         val account = VoiceAccountIdentity.from(config)
         val slots = DoubaoVoiceCatalog(transport).list(ak, sk, project)
         for (slot in slots) {
@@ -193,6 +194,10 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
                 }
             } finally { finish(account.fingerprint, slot.id) }
         }
+        currentCoroutineContext().ensureActive()
+        // Only publish the completed project, never the union of local accounts or earlier reads.
+        val byId = state.value.filter { it.account == account.fingerprint }.associateBy { it.id }
+        onComplete(slots.mapNotNull { byId[it.id] })
         return slots.size
     }
     suspend fun refresh(voice: Voice, config: SpeechProviderConfig) {

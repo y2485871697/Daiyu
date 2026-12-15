@@ -25,7 +25,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 internal fun VoiceChoiceDialog(title: String, options: List<Pair<String, String>>, selected: String,
     onSelect: (String) -> Unit, onDismiss: () -> Unit, isEnabled: (String) -> Boolean = { true },
     retainOnSelect: Boolean = false) {
-    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 20.sp) {
+    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 18.sp) {
         val finishSelection = app.daiyu.android.ui.components.rememberBottomSheetAction()
         Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
             .testTag("voice-choice-dialog")) {
@@ -126,7 +126,7 @@ internal fun VoiceProviderDialog(title: String, engine: String, source: Settings
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "提供商列表读取失败，请重新打开。"; choices = emptyList() }
     }
-    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 20.sp) {
+    ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 18.sp) {
         Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState())
             .testTag("voice-provider-dialog")) {
             if (choices == null) SettingsNote("正在读取…")
@@ -155,6 +155,15 @@ internal fun VoiceProviderDialog(title: String, engine: String, source: Settings
 internal fun VoiceTextDialog(title: String, initial: String, password: Boolean = false,
     multiline: Boolean = false, onSave: (String) -> Unit, onDismiss: () -> Unit) {
     var value by remember { mutableStateOf(initial) }
+    if (title == "修改名称" && !password && !multiline) {
+        ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 18.sp) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                StudioInput("声音名称", value, true) { value = it.take(80) }
+                StudioButton("保存名称", Modifier.fillMaxWidth(), value.isNotBlank()) { onSave(value) }
+            }
+        }
+        return
+    }
     WindowDialog(show = true, title = title, onDismissRequest = onDismiss) {
         app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
         Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {

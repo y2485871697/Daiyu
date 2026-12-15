@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, connection: VoiceConfiguration?,
     voices: List<MimoPersonalVoices.Voice>, providerLabel: String, enabled: Boolean, isCurrent: () -> Boolean,
     installRevoke: (() -> Unit) -> (() -> Unit), onChooseProvider: () -> Unit, onAdd: () -> Unit,
-    onRemove: (String) -> Unit, notice: String, report: (String) -> Unit) {
+    onBack: () -> Unit, onRemove: (String) -> Unit, notice: String, report: (String) -> Unit) {
     val studio = remember { StudioDraft() }
     val scope = rememberCoroutineScope()
     var menu by remember(connection?.revision) { mutableStateOf<MimoPersonalVoices.Voice?>(null) }
@@ -39,20 +39,17 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
                 if (frozen == null) { report("提供商或声音已变化，请重新选择。"); return }
                 studio.selectedId = voice.id; report(""); playback.play(frozen)
             }
-            LazyColumn(Modifier.fillMaxSize().testTag("page:语音设置"), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { VoiceSettingsCard {
-                    SettingsRow("MiMo 提供商", summary = providerLabel, showChevron = true, onClick = if (!enabled) null else ({
-                        if (isCurrent() && playback.stop()) onChooseProvider()
-                    }))
+            VoicePersonalScaffold("MiMo 语音", onBack, enabled,
+                onMimoAdd = { if (isCurrent() && playback.stop()) onAdd() }) {
+                item { StudioProvider(providerLabel, enabled) {
+                    if (isCurrent() && playback.stop()) onChooseProvider()
                 } }
                 item { StudioCard(studio, true, selected?.name, selected?.let(::meta) ?: "添加参考录音后即可试听",
                     enabled && selected != null, playback.active, playback.started, { selected?.let(::play) }, { playback.stop() }) }
-                item { StudioButton("添加声音", Modifier.fillMaxWidth().testTag("voice-mimo-add"), enabled,
-                    icon = DaiyuIcons.Add) { if (isCurrent() && playback.stop()) onAdd() } }
                 if (notice.isNotBlank()) item { SettingsNote(notice) }
                 playback.error?.let { msg -> item { SettingsNote(msg, error = true) } }
                 item { StudioLibraryHeader(studio, library.size) }
-                if (rows.isEmpty()) item { SettingsNote(if (library.isEmpty()) "当前提供商还没有声音。" else "没有匹配的声音。") }
+                if (rows.isEmpty()) item { StudioPanel { StudioHint(if (library.isEmpty()) "当前提供商还没有声音。" else "没有匹配的声音。") } }
                 items(rows.size, key = { rows[it].id }) { i ->
                     val v = rows[i]; val picked = selected == v
                     StudioVoiceRow(v.id, v.name, meta(v), picked, picked && playback.active, picked && playback.started,
@@ -60,6 +57,7 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
                         onSelect = { if (!picked && isCurrent() && playback.stop()) studio.selectedId = v.id },
                         onPlay = { play(v) }, onMore = { if (isCurrent() && playback.stop()) menu = v })
                 }
+                item { StudioHint("仅在本页试听，不会更改朗读设置。") }
             }
         }
     }

@@ -12,8 +12,8 @@ class VoiceDirectOperationsContractTest(unittest.TestCase):
 
     def test_query_import_and_submit_use_the_existing_direct_executor(self):
         query = self.panel.split('"QUERY" ->', 1)[1].split('"RENAME" ->', 1)[0]
-        imported = block(self.panel, 'SettingsRow("导入声音",')
-        create = block(self.panel, 'SettingsRow("确认上传并制作",')
+        imported = block(self.panel, 'StudioAction("导入声音",')
+        create = block(self.panel, 'StudioAction("确认上传并制作",')
         for action in (query, imported, create):
             self.assertIn('execute', action)
             self.assertNotIn('ask(', action)
@@ -29,7 +29,7 @@ class VoiceDirectOperationsContractTest(unittest.TestCase):
     def test_import_footer_is_removed_but_name_limit_and_safe_feedback_remain(self):
         self.assertNotIn('仅查询已有声音，不上传录音、不重新制作。备注名称最多 80 字。', self.panel)
         self.assertIn('name = it.take(80)', self.panel)
-        imported = block(self.panel, 'SettingsRow("导入声音",')
+        imported = block(self.panel, 'StudioAction("导入声音",')
         for token in ('resources.voices.importExisting(', '声音已导入；没有重新制作。',
                       'currentCoroutineContext().ensureActive()', 'check(current() && feedback.visit == origin)'):
             self.assertIn(token, imported)

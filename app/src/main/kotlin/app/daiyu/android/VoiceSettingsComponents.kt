@@ -21,9 +21,9 @@ internal fun VoiceSettingsCard(modifier: Modifier = Modifier, content: @Composab
 @Composable
 internal fun VoiceAccountSaveButton(text: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = assistantPreviewPalette()
-    TextButton(text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+    TextButton(text, modifier = Modifier
         .fillMaxWidth().testTag(tag),
-        minHeight = 48.dp, cornerRadius = 24.dp,
+        minHeight = 50.dp, cornerRadius = 16.dp,
         colors = ButtonDefaults.textButtonColorsPrimary(color = colors.primary, textColor = colors.onPrimary),
         enabled = enabled, onClick = onClick)
 }

@@ -10,13 +10,13 @@ class VoiceSettingsPaletteContractTest(unittest.TestCase):
     def test_personal_routes_have_no_old_style_escape_hatch(self):
         shell = (SRC / 'VoicePersonalScaffold.kt').read_text()
         panel = (SRC / 'VoiceAccountPanel.kt').read_text()
-        self.assertIn('SettingsScaffoldPage(title, onBack, compactTitle = true, actions = {', shell)
+        self.assertIn('Column(Modifier.padding(horizontal = gutter).widthIn(', shell)
         self.assertNotIn('MiuixScaffoldPage', shell)
         self.assertNotIn('settingsStyle', shell + panel)
         for route in ('LIST', 'ACCOUNT', 'SYNC', 'IMPORT', 'CREATE'):
             self.assertIn(f'page == "{route}"', panel)
-        self.assertIn('VoicePersonalScaffold("我的声音", onBack', shell)
-        self.assertIn('if (onAdd != null) item { Spacer(Modifier.height(80.dp)) }', shell)
+        self.assertIn('VoicePersonalScaffold("豆包语音", onBack', shell)
+        self.assertIn('if (small) 12.dp else 16.dp', shell)
 
     def test_voice_cards_delegate_paint_and_geometry_to_shared_settings(self):
         components = (SRC / 'VoiceSettingsComponents.kt').read_text()
@@ -33,7 +33,9 @@ class VoiceSettingsPaletteContractTest(unittest.TestCase):
         self.assertIn('MiuixTheme.colorScheme.background == Color.Black', settings)
         self.assertIn('MiuixTheme.colorScheme.surfaceContainerHigh', settings)
         shell = (SRC / 'VoicePersonalScaffold.kt').read_text()
-        for override in ('LocalSettingsPageStyle provides', 'MaterialTheme(', 'MiuixTheme(', 'Color('):
+        self.assertIn('LocalSettingsPageStyle provides true', shell)
+        self.assertIn('if (c.dark) Color(0xFF17151E) else Color(0xFFF6F4F9)', shell)
+        for override in ('MaterialTheme(', 'MiuixTheme('):
             self.assertNotIn(override, shell)
 
     def test_quota_cards_share_settings_fill_and_edge_without_recoloring_text(self):

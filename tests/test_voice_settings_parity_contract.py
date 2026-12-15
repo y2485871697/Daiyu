@@ -95,7 +95,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('SettingsTextField("声音复刻 API Key"', form)
         self.assertIn('password = true, enabled = enabled && keyEditable, compact = true', form)
         self.assertIn('VoiceAccountSaveButton("保存账户", "voice-account-save"', form)
-        self.assertIn('SettingsRow("打开豆包控制台"', form)
+        self.assertIn('StudioItem("打开豆包控制台"', form)
         for required in ('DoubaoAccountForm(accountKeyDraft, access', 'onEdit = { accountKeyDraft = it;',
                          'enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure()',
                          'runtime.saveAccount(value)', 'key = accountKeyDraft.trim()',
@@ -116,7 +116,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('child = "DOUBAO_ACCOUNT"', empty_route)
         self.assertNotIn('ProductionVoiceAccountPage(', empty_route)
         empty = source('VoicePersonalScaffold.kt').split('internal fun VoicePersonalEmptyPage(', 1)[1]
-        for marker in ('"我的声音"', '"还没有声音"', '"先配置账户，再添加自己的声音。"',
+        for marker in ('"豆包语音"', '"还没有声音"', '"先配置账户，再添加自己的声音。"',
                        '"voice-account-configure"', 'VoiceAccountSettingsSheet(',
                        'isEnabled = { it == "ACCOUNT" && isCurrent() }'):
             self.assertIn(marker, empty)
@@ -127,17 +127,14 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('enabled = isEnabled(id)', choice)
         self.assertIn('if (isEnabled(id)) onSelect(id)', choice)
 
-    def test_doubao_add_is_bottom_end_and_home_keeps_settings_menu(self):
+    def test_doubao_has_two_actions_and_home_keeps_settings_menu(self):
         scaffold = source('VoicePersonalScaffold.kt').split('internal fun VoicePersonalEmptyPage(', 1)[0]
-        self.assertIn('SettingsScaffoldPage(title, onBack, compactTitle = true, actions = {', scaffold)
+        self.assertIn('Column(Modifier.padding(horizontal = gutter).widthIn(', scaffold)
         self.assertIn('testTag("voice-account-menu")', scaffold)
-        self.assertIn('DaiyuIcon(DaiyuIcons.Settings, "声音设置")', scaffold)
-        actions, bottom = scaffold.split('if (onAdd != null) IconButton', 1)
-        self.assertNotIn('testTag("voice-account-add")', actions)
-        for marker in ('Alignment.BottomEnd', '.navigationBarsPadding()', 'testTag("voice-account-add")',
-                       'minHeight = 56.dp, minWidth = 56.dp', 'backgroundColor = colors.primary'):
-            self.assertIn(marker, bottom)
+        self.assertIn('Icon(DaiyuIcons.Settings, "声音设置"', scaffold)
         leaf = source('VoiceAccountPanel.kt')
+        self.assertIn('StudioButton("制作声音", Modifier.weight(1f).testTag("voice-account-add")', leaf)
+        self.assertIn('StudioButton("导入声音", Modifier.weight(1f).testTag("voice-account-import")', leaf)
         self.assertIn('VoicePersonalScaffold(title, ::back', leaf)
         self.assertIn('if (addMenu) VoiceAddSheet(', leaf)
         menu = source('VoicePersonalMenus.kt')
@@ -173,9 +170,9 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('OpenableColumns.DISPLAY_NAME', leaf)
         self.assertIn('LaunchedEffect(sampleUri, lifecycleState, frozenConfiguration.revision)', leaf)
         self.assertIn('if (current() && sampleUri == uri) sampleName = label', leaf)
-        self.assertIn('summary = if (sampleUri == null) null else sampleName', leaf)
+        self.assertIn('if (sampleUri == null) "从设备选择单人录音" else sampleName', leaf)
         self.assertIn('SettingsSwitchRow("我有权使用此录音并同意本次上传制作", agreed', leaf)
-        self.assertIn('SettingsRow("确认上传并制作"', leaf)
+        self.assertIn('StudioAction("确认上传并制作"', leaf)
         project = leaf.split('if (projectPicker && page == "SYNC") ChatSelectionSheet(', 1)[1].split('voiceMenu?.let', 1)[0]
         self.assertIn('showCloseButton = false', project)
         self.assertIn('item.name.takeIf { it != item.displayName }', project)
@@ -225,10 +222,9 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
 
     def test_reference_voice_save_uses_theme_pill_without_changing_import_boundary(self):
         panel = source('VoiceSettingsPanel.kt')
-        button = panel.split('TextButton("保存参考声音"', 1)[1].split('SettingsNote("支持 MP3 / WAV', 1)[0]
+        button = panel.split('StudioButton("保存参考声音"', 1)[1].split('if (notice.isNotBlank())', 1)[0]
         for required in ('fillMaxWidth().testTag("voice-sample-save")',
-                         'minHeight = 48.dp, cornerRadius = 24.dp',
-                         'colors = ButtonDefaults.textButtonColorsPrimary()',
+                         'enabled = !busy && selectedSample != null, onClick = {',
                          'enabled = !busy && selectedSample != null',
                          'selection.configuration == mimoConnection()',
                          'runtime.personal.import(context, selection.value, selection.name, selection.configuration.referenceOwner())',
@@ -237,7 +233,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertNotIn('SettingsRow("保存参考声音"', panel)
         self.assertNotIn('runtime.saveAccount', button)
         self.assertNotIn('remote.', button)
-        self.assertIn('SettingsNote("支持 MP3 / WAV，参考录音不超过 7.5 MB。")', panel)
+        self.assertIn('"支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import"', panel)
 
     def test_speech_and_account_tickets_recheck_configuration_before_loading_credentials(self):
         text = source('ui/screens/settings/SettingsModelSource.kt')

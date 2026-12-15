@@ -64,9 +64,33 @@ internal fun VoiceTonePicker(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     message: String? = null,
+    singleList: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     val catalog = remember(options) { options.distinctBy { it.id } }
+    if (singleList) {
+        val colors = usagePalette()
+        var filter by remember { mutableStateOf("") }
+        val visible = catalog.filter { it.name.contains(filter.trim(), true) || it.id.contains(filter.trim(), true) }
+        ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, titleFontSize = 18.sp) {
+            val finish = app.daiyu.android.ui.components.rememberBottomSheetAction()
+            Column(modifier.fillMaxWidth().heightIn(max = 490.dp)) {
+                if (catalog.size > 6) GroupedPickerSearch(filter, { filter = it }, "搜索音色", "搜索音色", Modifier.testTag("voice-tone-search"))
+                if (visible.isEmpty()) Text(message ?: "没有匹配的名额", color = colors.muted, fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().testTag("voice-tone-empty").padding(16.dp))
+                extraContent()
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).selectableGroup().testTag("voice-tone-list")) {
+                    itemsIndexed(visible, key = { _, v -> v.id }) { _, voice ->
+                        app.daiyu.android.ui.components.OptionSelectionItem(voice.name, selectedId == voice.id,
+                            modifier = Modifier.testTag(voice.tag), enabled = voice.enabled, summary = voice.summary) {
+                            finish { onSelect(voice.id) }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val selectedGroup = catalog.firstOrNull { it.id == selectedId }?.category ?: catalog.firstOrNull()?.category
     var query by remember { mutableStateOf("") }
     var expanded by remember(selectedGroup) { mutableStateOf(selectedGroup) }

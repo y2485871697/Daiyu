@@ -32,16 +32,16 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
         self.assertIn('if (notice.isNotBlank()) item { SettingsNote(notice) }', panel)
         self.assertIn('previewState.error?.let { value -> item { SettingsNote(value, error = true) } }', panel)
         self.assertIn('if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item { SettingsNote(', panel)
-        self.assertIn('content()', scaffold)
+        self.assertIn('content = content', scaffold)
 
     def test_sheet_reuses_attachment_shell_and_row_geometry(self):
         menu = (SRC / "VoicePersonalMenus.kt").read_text() if (SRC / "VoicePersonalMenus.kt").exists() else ""
         self.assertIn("ChatSelectionSheet(title", menu)
-        self.assertIn("showCloseButton = false, titleFontSize = 20.sp", menu)
+        self.assertIn("showCloseButton = false, titleFontSize = 18.sp", menu)
         for token in ("heightIn(max = 440.dp)", "verticalScroll(rememberScrollState())",
                       "heightIn(min = 56.dp)", "RoundedCornerShape(12.dp)",
                       "padding(horizontal = 12.dp, vertical = 14.dp)",
-                      "Arrangement.spacedBy(16.dp)", "Modifier.size(24.dp)",
+                      "Arrangement.spacedBy(16.dp)", "Modifier.size(38.dp)",
                       "fontSize = 16.sp, lineHeight = 24.sp", "Modifier.size(18.dp)",
                       "DaiyuIcons.ChevronRight", "Role.Button"):
             self.assertIn(token, menu)
@@ -53,7 +53,7 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
 
     def test_voice_menus_inherit_content_sized_shared_header(self):
         menu = (SRC / "VoicePersonalMenus.kt").read_text()
-        self.assertIn('titleFontSize = 20.sp', menu)
+        self.assertIn('titleFontSize = 18.sp', menu)
         self.assertNotIn('compact =', menu)
         self.assertNotIn('height =', menu)
         shell = (SRC / "ui/screens/chat/conversation/ChatSelectionSheet.kt").read_text()
@@ -88,11 +88,11 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
 
     def test_add_button_uses_same_primary_pair_as_done(self):
         scaffold = (SRC / "VoicePersonalScaffold.kt").read_text()
-        self.assertIn("val colors = assistantPreviewPalette()", scaffold)
-        self.assertIn("backgroundColor = colors.primary", scaffold)
-        self.assertIn('DaiyuIcons.Add, "添加声音", tint = colors.onPrimary', scaffold)
+        self.assertIn("val c = assistantPreviewPalette()", scaffold)
+        self.assertIn(".background(c.primary)", scaffold)
+        self.assertIn('DaiyuIcons.Add, "添加声音", Modifier.size(24.dp), tint = c.onPrimary', scaffold)
         self.assertNotIn("MiuixTheme.colorScheme.primary", scaffold)
-        self.assertIn("minHeight = 56.dp, minWidth = 56.dp, cornerRadius = 18.dp", scaffold)
+        self.assertIn("size(56.dp).clip(RoundedCornerShape(18.dp))", scaffold)
         self.assertIn('testTag("voice-account-add")', scaffold)
 
     def test_record_actions_share_studio_without_changing_read_aloud(self):

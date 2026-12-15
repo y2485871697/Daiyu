@@ -12,13 +12,13 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
     def setUpClass(cls):
         cls.panel = (SRC / 'VoiceAccountPanel.kt').read_text()
         cls.first = block(cls.panel, 'if (page == "CREATE" && step == 0)')
-        cls.row = block(cls.first, 'item { SettingsCard(Modifier.testTag("voice-create-sync-card"))')
+        cls.row = block(cls.first, 'item { StudioPanel(Modifier.testTag("voice-create-sync-card"))')
         cls.imported = block(cls.panel, 'if (page == "IMPORT") item')
         cls.import_sheet = cls.panel.split('if (importSlotPicker && page == "IMPORT") VoiceTonePicker(', 1)[1].split('if (projectPicker && page == "SYNC")', 1)[0]
         cls.sheet = cls.panel.split('if (slotPicker && page == "CREATE" && step == 0) VoiceTonePicker(', 1)[1].split('if (importSlotPicker', 1)[0]
 
     def test_creation_replaces_inline_choices_with_one_shared_sheet_entry(self):
-        self.assertIn('SettingsRow("选择音色名额"', self.row)
+        self.assertIn('StudioItem("选择音色名额"', self.row)
         self.assertNotIn('查找我的音色名额', self.first)
         self.assertNotIn('SettingsRadioRow(', self.first)
         self.assertNotIn('voice-create-slots-card', self.first)
@@ -58,7 +58,7 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         self.assertIn('slotPicker = false', block(self.panel, 'fun navigate(target: String)'))
         self.assertIn('slotPicker = false', block(self.panel, 'fun back()'))
         self.assertIn('slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; operation?.cancel(); preview.stop()', self.panel)
-        self.assertIn('if (target == "SYNC") parentPage = page', self.panel)
+        self.assertIn('if (target == "SYNC") { parentPage = page; quota = null }', self.panel)
         self.assertIn('accountParent = page', block(self.panel, 'fun navigate(target:'))
         self.assertIn('page = accountParent', block(self.panel, 'fun closeAccount()'))
         self.assertIn('page = parentPage', block(self.panel, 'fun back()'))
@@ -76,9 +76,9 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
 
     def test_sync_still_requires_explicit_read_and_save_actions(self):
         sync = block(self.panel, 'if (page == "SYNC")')
-        read = block(sync, 'SettingsCard(Modifier.testTag("voice-sync-read-card"))')
+        read = block(sync, 'Box(Modifier.testTag("voice-sync-read-card"))')
         save = block((SRC / 'DoubaoAccountForm.kt').read_text(), 'suspend fun VoiceAccountResources.saveDoubaoAccess(')
-        self.assertIn('SettingsRow("读取我的名额"', read)
+        self.assertIn('else "读取我的名额"', read)
         self.assertIn('ask(', read)
         self.assertEqual(1, read.count('resources.voices.importPurchased('))
         self.assertNotIn('.save(', read)
@@ -88,7 +88,7 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         self.assertIn('val importSlots = importCandidates.filter { it.canImport }', self.panel)
 
     def test_import_queries_cloud_on_each_explicit_open_and_only_selects_verified_clones(self):
-        entry = self.imported.split('SettingsRow("选取我的名额"', 1)[-1].split('SettingsRow("备用方式', 1)[0]
+        entry = self.imported.split('StudioItem("选取我的名额"', 1)[-1].split('AccountField("已有音色 ID"', 1)[0]
         self.assertIn('importSlots.withIndex()', entry)
         self.assertIn('if (current() && !busy)', entry)
         self.assertIn('importCandidates = emptyList(); importSlotPicker = true', entry)

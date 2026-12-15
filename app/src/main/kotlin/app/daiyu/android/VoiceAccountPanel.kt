@@ -134,6 +134,8 @@ internal fun VoiceAccountPanel(
     var ak by remember(resources, frozenConfiguration.revision) { mutableStateOf("") }
     var sk by remember(resources, frozenConfiguration.revision) { mutableStateOf("") }
     var project by remember(resources, frozenConfiguration.revision) { mutableStateOf("default") }
+    var quota by remember(resources, frozenConfiguration.revision) { mutableStateOf<List<PersonalVoices.Voice>?>(null) }
+    var detailSlot by remember(resources, frozenConfiguration.revision) { mutableStateOf<PersonalVoices.Voice?>(null) }
     var projectPicker by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
     var accessLoaded by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
     var accessUnreadable by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
@@ -277,7 +279,7 @@ internal fun VoiceAccountPanel(
         if (!current() || busy) return
         clearPageFeedback()
         slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; menu = false; addMenu = false
-        if (target == "SYNC") parentPage = page
+        if (target == "SYNC") { parentPage = page; quota = null }
         if (target == "ACCOUNT") {
             accountParent = page
             accountKey = frozenConfiguration.key
@@ -323,6 +325,7 @@ internal fun VoiceAccountPanel(
                 }
             } else {
                 if (saved != null) {
+                    quota = null
                     ak = saved.keyId; sk = saved.secret; project = saved.project
                     accessUnreadable = false; projects = emptyList(); projectPicker = false
                 }
@@ -363,6 +366,7 @@ internal fun VoiceAccountPanel(
             }
             currentCoroutineContext().ensureActive()
             check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
+            quota = null
             project = selected.name
             report("项目已更新，请确认与语音 API Key 匹配后读取名额。")
         }
@@ -405,8 +409,9 @@ internal fun VoiceAccountPanel(
         BackHandler { back() }
         val title = when (page) {
             "SYNC" -> "同步音色名额"; "ACCOUNT" -> "声音复刻账户"
-            "IMPORT" -> "导入声音"; "CREATE" -> "制作声音"; else -> "我的声音"
+            "IMPORT" -> "导入已有声音"; "CREATE" -> "用录音制作声音"; else -> "豆包语音"
         }
+        key(page, if (page == "CREATE") step else 0) {
         VoicePersonalScaffold(title, ::back, enabled = !busy && current(),
             onSettings = if (page == "LIST") ({ if (current()) menu = true }) else null) {
             if (page == "LIST") {
@@ -420,17 +425,17 @@ internal fun VoiceAccountPanel(
                         }, onStop = { preview.stop() }, editable = custom)
                 }
                 item {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 15.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                         StudioButton("制作声音", Modifier.weight(1f).testTag("voice-account-add"), enabled,
                             icon = DaiyuIcons.Voice) { beginFlow("CREATE") }
                         StudioButton("导入声音", Modifier.weight(1f).testTag("voice-account-import"), enabled,
-                            primary = false, icon = DaiyuIcons.File) { beginFlow("IMPORT") }
+                            primary = false, icon = DaiyuIcons.Import) { beginFlow("IMPORT") }
                     }
                 }
                 item { StudioLibraryHeader(studio, visibleVoices.size) }
                 if (studioRows.isEmpty()) item {
-                    Box(Modifier.testTag("voice-account-empty-message")) {
-                        SettingsNote(if (visibleVoices.isEmpty()) "还没有声音。可以用录音制作，或导入已有音色。" else "没有匹配的声音。")
+                    StudioPanel(Modifier.testTag("voice-account-empty-message")) {
+                        StudioHint(if (visibleVoices.isEmpty()) "还没有声音。可以用录音制作，或导入已有音色。" else "没有匹配的声音。")
                     }
                 }
                 items(studioRows.size, key = { studioRows[it].id }) { index ->
@@ -452,7 +457,7 @@ internal fun VoiceAccountPanel(
                             }
                         }))
                 }
-                if (picked?.accepted == true && picked.tts) item { SettingsNote("列表播放原样音。自定义文本试听需另行确认，可能产生费用。") }
+                if (picked?.accepted == true && picked.tts) item { StudioHint("列表播放原样音。自定义试听可能收费，播放前会确认。") }
             }
             if (page == "CREATE") item { StudioSteps(step) }
             if (page == "ACCOUNT") item {
@@ -464,41 +469,63 @@ internal fun VoiceAccountPanel(
                     onSave = ::saveAccount)
             }
             if (page == "SYNC") {
-                item { SettingsCard(Modifier.testTag("voice-sync-project-card")) {
-                    SettingsRow("当前项目", summary = if (hasAccess) project else "未配置", showChevron = hasAccess,
+                val slots = quota
+                item { StudioPanel(Modifier.testTag("voice-sync-project-card")) {
+                    StudioItem("当前项目", summary = if (hasAccess) project else "未配置", icon = DaiyuIcons.Folder,
                         onClick = if (enabled && hasAccess) ({ chooseProject() }) else null)
+                    if (slots != null) StudioQuotaStats(slots)
+                    else StudioHint(when {
+                        !accessLoaded -> "正在读取本机账户资料…"
+                        accessUnreadable -> "本机同步凭据不可读，请重新填写 AK 和 SK 后保存。"
+                        !hasAccess -> "请先在声音复刻账户中配置 API Key、AK 和 SK。"
+                        else -> "读取后将显示此项目的音色名额。"
+                    }, Modifier.padding(horizontal = 12.dp))
                 } }
-                item { SettingsCard(Modifier.testTag("voice-sync-read-card")) {
-                    SettingsRow("读取我的名额", showChevron = hasAccess, onClick = if (!enabled || !hasAccess || project.isBlank()) null else ({
+                item { Box(Modifier.testTag("voice-sync-read-card")) {
+                    if (!hasAccess) StudioButton("前往配置账户", Modifier.fillMaxWidth(), accessLoaded && !busy && current()) { navigate("ACCOUNT") }
+                    else StudioAction(if (busy) "正在读取…" else "读取我的名额", onClick = if (!enabled || !hasAccess || project.isBlank()) null else ({
                         val a = ak; val s = sk; val p = project
                         ask("查询项目 $p 的槽位；已制作槽位将用当前语音 Key 校验，不制作、不合成",
                             "名额读取失败，请手动重试；若持续失败，请检查网络或本机存储。") { report ->
                             check(current() && page == "SYNC" && ak == a && sk == s && project == p)
-                            val count = resources.voices.importPurchased(speech!!, a, s, p)
+                            val origin = feedback.visit
+                            quota = null
+                            val count = resources.voices.importPurchased(speech!!, a, s, p) { result ->
+                                if (current() && page == "SYNC" && feedback.visit == origin && ak == a && sk == s && project == p) quota = result
+                            }
                             report(if (count == 0) "本项目未找到名额；请核对项目与语音 API Key。" else "已同步 $count 个名额；未使用和已复刻的音色均可在制作声音时选择。")
                         }
                     }))
                 } }
-                item { SettingsCard {
-                    SettingsRow("声音复刻账户", summary = when {
-                        !accessLoaded -> "正在读取本机账户资料…"
-                        accessUnreadable -> "本机同步凭据不可读，请重新填写 AK 和 SK 后保存。"
-                        !hasAccess -> "请先配置 AK 和 SK，再读取音色名额。"
-                        else -> "API Key 须与当前项目匹配。"
-                    }, onClick = if (!busy && current()) ({ navigate("ACCOUNT") }) else null)
-                } }
-                item { SettingsCard(Modifier.testTag("voice-sync-console-card")) {
-                    SettingsRow("打开火山访问密钥管理", showChevron = true, onClick = {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(if (slots != null) "已同步 · $project" else "API Key 须与项目匹配", modifier = Modifier.weight(1f).padding(start = 6.dp),
+                            color = app.daiyu.android.ui.screens.assistants.assistantPreviewPalette().toolbar, fontSize = 12.sp)
+                        StudioLink("声音复刻账户") { if (!busy && current()) navigate("ACCOUNT") }
+                    }
+                }
+                item { StudioPanel(Modifier.testTag("voice-sync-console-card")) {
+                    StudioItem("打开火山访问密钥管理", icon = DaiyuIcons.Key, onClick = {
                         if (!busy && current()) uriHandler.openUri("https://console.volcengine.com/iam/keymanage/")
                     })
                 } }
+                if (slots != null && slots.isNotEmpty()) {
+                    item { StudioCaption("音色名额", project) }
+                    items(slots.size) { i ->
+                        val slot = slots[i]
+                        StudioQuotaRow(slot, i, slots.size) { if (!busy && current()) detailSlot = slot }
+                    }
+                    item { StudioHint("点击名额查看详情。导入已有声音不会消耗制作次数。") }
+                }
             }
             if (page == "IMPORT") item {
-                VoiceSettingsCard {
-                    AccountField("备注名称（可空）", name, busy) { name = it.take(80); confirmation = null }
-                    SettingsRow("选取我的名额", summary = importSlots.withIndex().firstOrNull { it.value.id == existingId }
-                        ?.let { personalVoiceSlotTitle(it.value, it.index) + " · " + it.value.id } ?: existingId.takeIf { it.isNotBlank() },
-                        showChevron = true, onClick = if (!enabled) null else ({
+                StudioImportMode(manualId, enabled) { manual ->
+                    manualId = manual; existingId = ""; confirmation = null; feedback = feedback.clear()
+                }
+                if (!manualId) StudioPanel {
+                    StudioItem("选取我的名额", summary = importSlots.withIndex().firstOrNull { it.value.id == existingId }
+                        ?.let { personalVoiceSlotTitle(it.value, it.index) + " · " + it.value.id } ?: existingId.ifBlank { "从复刻账户中选择" },
+                        icon = DaiyuIcons.Id, onClick = if (!enabled) null else ({
                             if (current() && !busy) {
                                 importCandidates = emptyList(); importSlotPicker = true
                                 if (ak.isNotBlank() && sk.isNotBlank() && project.isNotBlank()) {
@@ -515,17 +542,17 @@ internal fun VoiceAccountPanel(
                                 }
                             }
                         }))
-                    SettingsRow("备用方式：从控制台复制 ID", onClick = if (busy) null else ({ manualId = !manualId }), trailing = {
-                        DaiyuIcon(DaiyuIcons.ChevronRight, if (manualId) "收起" else "展开",
-                            modifier = Modifier.settingsDisclosureRotation(manualId),
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 20.dp)
-                    })
-                    SettingsExpandableContent(manualId) {
-                        SettingsNote("在豆包控制台进入声音复刻的“已复刻”列表，复制已复刻成功的音色 ID。API Key 与音色须属于同一项目。")
-                        SettingsRow("打开豆包控制台", onClick = { if (current()) uriHandler.openUri("https://console.volcengine.com/speech/app") })
+                } else {
+                    StudioPanel {
                         AccountField("已有音色 ID", existingId, busy) { existingId = it; confirmation = null }
+                        StudioHint("从豆包控制台复制已复刻成功的音色 ID。API Key 与音色须属于同一项目。")
                     }
-                    SettingsRow("导入声音", showChevron = true, onClick = if (!enabled || !DoubaoVoiceIdentity.isPersonal(existingId.trim())) null else ({
+                    StudioPanel { StudioItem("打开豆包控制台", icon = DaiyuIcons.Globe, onClick = {
+                        if (current()) uriHandler.openUri("https://console.volcengine.com/speech/app")
+                    }) }
+                }
+                StudioPanel { AccountField("备注名称（可空）", name, busy) { name = it.take(80); confirmation = null } }
+                StudioAction("导入声音", onClick = if (!enabled || !DoubaoVoiceIdentity.isPersonal(existingId.trim())) null else ({
                         val id = existingId; val n = name
                         execute {
                             val origin = feedback.visit
@@ -536,33 +563,19 @@ internal fun VoiceAccountPanel(
                             clearPageFeedback(); page = "LIST"
                             feedback = feedback.report(feedback.visit, "声音已导入；没有重新制作。")
                         }
-                    }))
-                }
+                }))
+                StudioHint("导入后会出现在「我的声音」里，不会改变朗读设置。")
             }
             if (page == "CREATE" && step == 0) {
-                item { SettingsSectionTitle("1. 选择名额") }
-                item { SettingsCard(Modifier.testTag("voice-create-name-card")) {
+                item { StudioPanel(Modifier.testTag("voice-create-name-card")) {
                     AccountField("声音名称", name, busy) { name = it.take(80); confirmation = null }
                 } }
-                if (manualSlotId.isBlank()) item { SettingsCard(Modifier.testTag("voice-create-advanced-card")) {
-                    SettingsRow("高级：新建后付费音色", onClick = if (!enabled) null else ({ advancedCreation = !advancedCreation }), trailing = {
-                        DaiyuIcon(DaiyuIcons.ChevronRight, if (advancedCreation) "收起" else "展开",
-                            modifier = Modifier.settingsDisclosureRotation(advancedCreation),
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 20.dp)
-                    })
-                    SettingsExpandableContent(advancedCreation) {
-                        SettingsSwitchRow("新建后付费音色", postpaid, enabled = enabled) {
-                            postpaid = it
-                            if (it) { slotId = ""; manualSlotId = ""; manualId = false }
-                            confirmation = null
-                        }
-                    }
-                } }
-                if (!postpaid && manualSlotId.isBlank()) item { SettingsCard(Modifier.testTag("voice-create-sync-card")) {
-                    SettingsRow("选择音色名额", summary = creationSlots
+                if (!postpaid) item { StudioCaption("音色名额") }
+                if (!postpaid && manualSlotId.isBlank()) item { StudioPanel(Modifier.testTag("voice-create-sync-card")) {
+                    StudioItem("选择音色名额", summary = creationSlots
                         .withIndex().firstOrNull { it.value.id == slotId }
-                        ?.let { personalVoiceSlotTitle(it.value, it.index) + " · " + it.value.id } ?: slotId.takeIf { it.isNotBlank() },
-                        showChevron = true, onClick = if (!enabled) null else ({
+                        ?.let { personalVoiceSlotTitle(it.value, it.index) + " · " + it.value.id } ?: slotId.ifBlank { "从复刻账户中选取" },
+                        icon = DaiyuIcons.Id, onClick = if (!enabled) null else ({
                             if (current() && !busy) {
                                 if (ak.isNotBlank() && sk.isNotBlank() && project.isNotBlank()) {
                                     creationCandidates = emptyList(); slotPicker = true
@@ -586,7 +599,21 @@ internal fun VoiceAccountPanel(
                             }
                         }))
                 } }
-                if (!postpaid && slotId.isBlank()) item { SettingsCard(Modifier.testTag("voice-create-manual-card")) {
+                if (manualSlotId.isBlank()) item { StudioPanel(Modifier.testTag("voice-create-advanced-card")) {
+                    SettingsRow("高级：新建后付费音色", onClick = if (!enabled) null else ({ advancedCreation = !advancedCreation }), trailing = {
+                        DaiyuIcon(DaiyuIcons.ChevronRight, if (advancedCreation) "收起" else "展开",
+                            modifier = Modifier.settingsDisclosureRotation(advancedCreation),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 20.dp)
+                    })
+                    SettingsExpandableContent(advancedCreation) {
+                        SettingsSwitchRow("新建后付费音色", postpaid, enabled = enabled) {
+                            postpaid = it
+                            if (it) { slotId = ""; manualSlotId = ""; manualId = false }
+                            confirmation = null
+                        }
+                    }
+                } }
+                if (!postpaid && slotId.isBlank()) item { StudioPanel(Modifier.testTag("voice-create-manual-card")) {
                     SettingsRow("备用方式：从控制台复制 ID", onClick = if (busy) null else ({ manualId = !manualId }), trailing = {
                         DaiyuIcon(DaiyuIcons.ChevronRight, if (manualId) "收起" else "展开",
                             modifier = Modifier.settingsDisclosureRotation(manualId),
@@ -597,8 +624,13 @@ internal fun VoiceAccountPanel(
                         AccountField("名额 ID", manualSlotId, busy) { manualSlotId = it; slotId = ""; postpaid = false; confirmation = null }
                     }
                 } }
-                item { SettingsCard(Modifier.testTag("voice-create-next-sample-card")) {
-                    SettingsRow("下一步：选择录音", showChevron = true, onClick = if (!enabled || name.isBlank() || (!postpaid && (!creationSlotId.matches(Regex("S_[A-Za-z0-9_-]+")) || voices.firstOrNull { it.id == creationSlotId }?.canTrain == false))) null else ({
+                item { StudioHint(when {
+                    postpaid -> "新建后付费音色可能产生费用。"
+                    creationSlots.any { it.id == creationSlotId && !it.unused } -> "重新制作会覆盖已有声音并消耗制作次数，请核对名额。"
+                    else -> "每次制作消耗所选名额的一次制作机会。"
+                }) }
+                item { Box(Modifier.testTag("voice-create-next-sample-card")) {
+                    StudioAction("下一步：选择录音", onClick = if (!enabled || name.isBlank() || (!postpaid && (!creationSlotId.matches(Regex("S_[A-Za-z0-9_-]+")) || voices.firstOrNull { it.id == creationSlotId }?.canTrain == false))) null else ({
                         if (postpaid) { clearPageFeedback(); step = 1; agreed = false }
                         else {
                             val id = creationSlotId; val a = ak; val s = sk; val p = project
@@ -623,10 +655,10 @@ internal fun VoiceAccountPanel(
                 } }
             }
             if (page == "CREATE" && step == 1) {
-                item { SettingsSectionTitle("2. 选择录音") }
-                item { SettingsCard(Modifier.testTag("voice-create-sample-card")) {
-                    SettingsRow(if (sampleUri == null) "选择录音" else "重新选择录音", tag = "voice-training-sample",
-                        summary = if (sampleUri == null) null else sampleName, showChevron = true, onClick = if (!enabled || pickerPending) null else ({
+                item { StudioPanel(Modifier.testTag("voice-create-sample-card")) {
+                    Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)) { StudioCaption("制作素材") }
+                    StudioUpload(if (sampleUri == null) "选择本地录音" else "重新选择录音",
+                        if (sampleUri == null) "从设备选择单人录音" else sampleName, "voice-training-sample", onClick = if (!enabled || pickerPending) null else ({
                             if (samplePicker.begin(frozenConfiguration.revision)) {
                                 pickerPending = true
                                 try { picker.launch("audio/*") }
@@ -634,21 +666,28 @@ internal fun VoiceAccountPanel(
                             }
                         }))
                 } }
-                item { SettingsCard(Modifier.testTag("voice-create-next-confirm-card")) {
-                    SettingsRow("下一步：确认制作", showChevron = true, onClick = if (!enabled || sampleUri == null) null else ({ clearPageFeedback(); step = 2; agreed = false }))
+                item { StudioPanel {
+                    StudioItem("怎样录制更清晰？", "在安静的房间只录一个人的声音。保持自然语速，避开背景音乐、回声和长时间停顿。", DaiyuIcons.Voice)
                 } }
+                item { Box(Modifier.testTag("voice-create-next-confirm-card")) {
+                    StudioAction("下一步：确认制作", back = ::back, onClick = if (!enabled || sampleUri == null) null else ({ clearPageFeedback(); step = 2; agreed = false }))
+                } }
+                item { StudioHint("选取录音不会立即上传，确认制作后才会提交。") }
             }
             if (page == "CREATE" && step == 2) {
-                item { SettingsSectionTitle("3. 确认制作") }
-                item { SettingsCard(Modifier.testTag("voice-create-summary-card")) {
-                    SettingsRow("名称", summary = name)
-                    SettingsRow(if (postpaid) "新建后付费音色" else "已有名额", summary = if (postpaid) null else creationSlotId)
+                item { StudioPanel(Modifier.testTag("voice-create-summary-card")) {
+                    StudioLine("声音名称", name)
+                    StudioLine("音色名额", if (postpaid) "新建后付费音色" else creationSlotId)
+                    if (!postpaid) creationSlots.find { it.id == creationSlotId }?.remaining?.takeIf { it > 0 }?.let {
+                        StudioLine("剩余制作次数", "$it 次 → ${it - 1} 次")
+                    }
                 } }
-                item { SettingsCard(Modifier.testTag("voice-create-consent-card")) {
+                item { StudioPanel { StudioItem("制作录音", sampleName, DaiyuIcons.Voice, onClick = if (busy) null else ::back) } }
+                item { StudioPanel(Modifier.testTag("voice-create-consent-card")) {
                     SettingsSwitchRow("我有权使用此录音并同意本次上传制作", agreed, enabled = enabled) { agreed = it }
                 } }
-                item { SettingsCard(Modifier.testTag("voice-create-submit-card")) {
-                    SettingsRow("确认上传并制作", tag = "voice-training-submit", showChevron = true, onClick = if (!enabled || !agreed || sampleUri == null) null else ({
+                item { Box(Modifier.testTag("voice-create-submit-card")) {
+                    StudioAction("确认上传并制作", Modifier.testTag("voice-training-submit"), back = ::back, onClick = if (!enabled || !agreed || sampleUri == null) null else ({
                         val uri = sampleUri!!; val n = name; val slot = if (postpaid) null else creationSlotId
                         execute("制作结果未知，请先在原音色菜单查询状态，以免重复提交。") { report ->
                             val origin = feedback.visit
@@ -685,11 +724,27 @@ internal fun VoiceAccountPanel(
             if (notice.isNotBlank()) item { SettingsNote(notice) }
             previewState.error?.let { value -> item { SettingsNote(value, error = true) } }
         }
+        }
+        if (page == "SYNC") detailSlot?.let { slot ->
+            ChatSelectionSheet(if (slot.unused) "空闲名额" else slot.name, onDismiss = { detailSlot = null }, showCloseButton = false) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    StudioLine("音色 ID", slot.id)
+                    StudioLine("状态", voiceStatus(slot))
+                    StudioLine("剩余制作次数", if (slot.remaining >= 0) "${slot.remaining} 次" else "待查询")
+                    if (slot.canTrain) StudioButton("用此名额制作", Modifier.fillMaxWidth(), enabled) {
+                        if (enabled && current() && !busy && slot.account == account?.fingerprint) {
+                            detailSlot = null; beginFlow("CREATE"); slotId = slot.id
+                        }
+                    }
+                }
+            }
+        }
         if (menu) VoiceAccountSettingsSheet(
             onSelect = { navigate(it) }, onDismiss = { menu = false }, isEnabled = { !busy && current() })
         if (addMenu) VoiceAddSheet(
             onSelect = { beginFlow(it) }, onDismiss = { addMenu = false }, isEnabled = { !busy && current() })
         if (slotPicker && page == "CREATE" && step == 0) VoiceTonePicker(
+            singleList = true,
             title = "选择音色名额", selectedId = if (postpaid) "" else slotId,
             options = creationSlots.mapIndexed { index, voice ->
                 VoiceToneOption(voice.id, personalVoiceSlotTitle(voice, index), category = "个人音色",
@@ -712,6 +767,7 @@ internal fun VoiceAccountPanel(
             },
         )
         if (importSlotPicker && page == "IMPORT") VoiceTonePicker(
+            singleList = true,
             title = "选取我的名额", selectedId = existingId,
             options = importSlots.mapIndexed { index, voice ->
                 VoiceToneOption(voice.id, personalVoiceSlotTitle(voice, index), category = "个人音色",
@@ -740,7 +796,7 @@ internal fun VoiceAccountPanel(
             },
         )
         if (projectPicker && page == "SYNC") ChatSelectionSheet("选择项目", onDismiss = { projectPicker = false },
-            showCloseButton = false, titleFontSize = 20.sp) {
+            showCloseButton = false, titleFontSize = 18.sp) {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 projects.forEach { item -> SettingsRadioRow(item.displayName, project == item.name,
                     enabled = item.allowed && !busy, summary = listOfNotNull(
@@ -805,8 +861,8 @@ internal fun VoiceAccountPanel(
 }
 
 @Composable
-private fun AccountField(label: String, value: String, readOnly: Boolean, secret: Boolean = false, onChange: (String) -> Unit) {
-    SettingsTextField(label, value, onChange, password = secret, enabled = !readOnly)
+private fun AccountField(label: String, value: String, readOnly: Boolean, onChange: (String) -> Unit) {
+    StudioInput(label, value, !readOnly, onChange)
 }
 
 internal fun voiceStatus(voice: PersonalVoices.Voice): String = when {

@@ -29,6 +29,42 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
 }) {
     override val requiresWindowDraw = true
 
+    fun testReturnProjectionUsesNewestEqualRowsWithoutReadingToolPayloads() {
+        val comparisons = java.util.concurrent.atomic.AtomicInteger()
+        fun snapshot(row: ChatTurnUi): List<ChatTurnUi> = object : AbstractList<ChatTurnUi>() {
+            override val size = 1
+            override fun get(index: Int) = if (index == 0) row else throw IndexOutOfBoundsException()
+            override fun equals(other: Any?): Boolean {
+                if (other !== this && other is List<*>) comparisons.incrementAndGet()
+                return super.equals(other)
+            }
+            override fun hashCode(): Int { comparisons.incrementAndGet(); return super.hashCode() }
+        }
+        val first = ChatTurnUi.Assistant("same-id", finalText = "initial")
+        val initial = snapshot(first)
+        var rows by mutableStateOf(initial, androidx.compose.runtime.referentialEqualityPolicy())
+        var shown: List<ChatTurnUi>? = null
+        mainThread { activity.setContent {
+            val projection = rememberProjectedTurns(ChatScreenState("chat", turns = rows))
+            SideEffect { shown = projection }
+        } }
+        ui.waitForIdle()
+        assertSame(initial, shown)
+        comparisons.set(0)
+        val equalCopy = snapshot(first.copy())
+        assertEquals(TurnSnapshotKey(initial), TurnSnapshotKey(initial))
+        assertEquals(TurnSnapshotKey(initial).hashCode(), TurnSnapshotKey(initial).hashCode())
+        assertFalse(TurnSnapshotKey(initial) == TurnSnapshotKey(equalCopy))
+        mainThread { rows = equalCopy }
+        ui.waitForIdle()
+        assertSame(equalCopy, shown)
+        val updated = snapshot(first.copy(finalText = "arrived while covered"))
+        mainThread { rows = updated }
+        ui.waitForIdle()
+        assertSame(updated, shown)
+        assertEquals(0, comparisons.get())
+    }
+
     fun testReturnKeepsLatestCommittedHistoryWithoutDeepComparison() {
         val comparisons = java.util.concurrent.atomic.AtomicInteger()
         val first = ChatTurnUi.Assistant("answer", finalText = "already visible")

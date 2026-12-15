@@ -244,6 +244,14 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
     ) }
 }
 
+@Composable
+internal fun rememberProjectedTurns(state: ChatScreenState): List<ChatTurnUi> =
+    remember(TurnSnapshotKey(state.turns), state.submissionPreview, state.acceptedMediaPreviews) {
+        val accepted = state.acceptedMediaPreviews.fold(state.turns, ::submissionTurns)
+        if (accepted === state.turns) submissionTurns(state.turns, state.submissionPreview)
+        else submissionTurns(accepted, state.submissionPreview)
+    }
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DaiyuChatScreen(
@@ -307,11 +315,7 @@ internal fun DaiyuChatScreen(
         rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)
     }
     val revisionExit = revision?.takeUnless { it.finished }
-    val projectedTurns = remember(state.turns, state.submissionPreview, state.acceptedMediaPreviews) {
-        val accepted = state.acceptedMediaPreviews.fold(state.turns, ::submissionTurns)
-        if (accepted === state.turns) submissionTurns(state.turns, state.submissionPreview)
-        else submissionTurns(accepted, state.submissionPreview)
-    }
+    val projectedTurns = rememberProjectedTurns(state)
     val displayedTurns = revisionExit?.original ?: projectedTurns
     val presentationTurns = when {
         revision?.regeneration == true -> projectedTurns
@@ -357,7 +361,7 @@ internal fun DaiyuChatScreen(
     }
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey
-    val submittedSuccessor = rememberUpdatedState(conversationKey to displayedTurns)
+    val submittedSuccessor = rememberUpdatedState(conversationKey to TurnSnapshotKey(displayedTurns))
     val replayScreenId = remember { ChatGeometryTrace.newId() }
     if (ChatGeometryTrace.active) {
         // The same control can survive the candidate becoming the owning page. Mount-only
@@ -386,7 +390,8 @@ internal fun DaiyuChatScreen(
         traceBinding("mount")
         onDispose {
             traceBinding("unmount")
-            val (conversation, rows) = submittedSuccessor.value
+            val (conversation, snapshot) = submittedSuccessor.value
+            val rows = snapshot.turns
             if (conversation == conversationKey && previousKey != null && presentationReply(rows)?.listKey != previousKey &&
                 rows.any { it.listKey == previousKey }) presentation.finish()
         }

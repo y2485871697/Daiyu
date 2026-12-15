@@ -2901,7 +2901,7 @@ class MainActivity : ComponentActivity() {
                                     val mediaLease = imageHost.mediaPreviews
                                     val archive = chatState.indexedHistory
                                     val prefix = chatState.indexedPrefixSize
-                                    val mediaGallery = remember(chatState.turns, mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader,
+                                    val mediaGallery = remember(TurnSnapshotKey(chatState.turns), mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader,
                                         archive, prefix) { derivedStateOf {
                                         val tailMedia = messageMediaSnapshot.takeIf { displayWindow == null }
                                         val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
@@ -3808,7 +3808,7 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(controller) { onDispose { controller.replyAdmission.detach(this@MainActivity) } }
         val state = chatState
         val turns = state.turns
-        val renderedRevealTurns = remember(turns) { indexRevealTurns(turns) }
+        val renderedRevealTurns = remember(TurnSnapshotKey(turns)) { indexRevealTurns(turns) }
         return buildChatActions(onVisibleCompleted, renderedRevealTurns)
     }
 

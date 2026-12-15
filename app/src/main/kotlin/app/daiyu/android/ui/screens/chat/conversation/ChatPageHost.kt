@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
+import app.daiyu.android.diagnostics.BackPerformance
+import app.daiyu.android.diagnostics.synchronousTrace
 import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationObserver
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
@@ -183,7 +185,9 @@ internal fun ChatPageHost(
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
                             if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
-                                layer.record { this@drawWithContent.drawContent() }
+                                traceReturnPage("daiyu.chat.page-record") {
+                                    layer.record { this@drawWithContent.drawContent() }
+                                }
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
@@ -209,10 +213,19 @@ internal fun ChatPageHost(
         require(constraints.hasBoundedWidth && constraints.hasBoundedHeight)
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val pages = measurables.map { it.measure(Constraints.fixed(width, height)) }
+        val pages = traceReturnPage("daiyu.chat.page-measure") {
+            measurables.map { it.measure(Constraints.fixed(width, height)) }
+        }
         layout(width, height) {
             pages.indices.filter { visits[it] !== front }.forEach { pages[it].placeRelative(0, 0) }
             pages.indices.filter { visits[it] === front }.forEach { pages[it].placeRelative(0, 0) }
         }
     }
+}
+
+// Keep these two bounded phase totals after compiler sampling stops, not on normal scrolls.
+private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
+    val token = try { BackPerformance.recorder.compositionToken() } catch (_: Throwable) { null }
+        ?: return block()
+    return synchronousTrace(name, token, block)
 }

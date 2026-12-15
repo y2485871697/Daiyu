@@ -22,6 +22,7 @@ internal class BackPerformanceRecorder(
         COMPOSE_ENTRY("daiyu.chat.retained-compose-entry"),
         LAYERS_TRANSITION("daiyu.back.layers.transition"), LAYERS_FRAME("daiyu.back.layers.frame"),
         LAYERS_FIND("daiyu.back.layers.find"),
+        CHAT_MEASURE("daiyu.chat.page-measure"), CHAT_RECORD("daiyu.chat.page-record"),
         CHAT_REFRESH("daiyu.chat.refresh"), CHAT_PUBLISH("daiyu.chat.publish"),
         MESSAGE_ACTION_REVISION("daiyu.chat.action-revision"), MESSAGE_ACTION_MATCH("daiyu.chat.action-match"),
         CAPTURE_LAUNCH("daiyu.back.capture-launch"), CAPTURE_WALL("daiyu.back.capture-wall")

@@ -621,6 +621,7 @@ internal fun ChatMessageList(
     var retainedTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
     val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
     val turns = if (retainingRows) retainedTurns else incomingTurns
+    val turnSnapshot = TurnSnapshotKey(turns)
     val currentRetainingRows by rememberUpdatedState(retainingRows)
     SideEffect { if (incomingTurns.isNotEmpty() || !retainUnconfirmedRows) retainedTurns = incomingTurns }
     val reconnects = remember(timeline) {
@@ -629,17 +630,17 @@ internal fun ChatMessageList(
     // Most streams never reconnect. Do not walk the entire history and allocate a blank
     // ReconnectParts for every assistant each time only the live suffix changes.
     val noReconnect = remember { ReconnectParts(emptyList(), emptySet()) }
-    val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else remember(turns, reconnects) {
+    val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else remember(turnSnapshot, reconnects) {
         reconnectPartsForTurns(turns, reconnects)
     }
     val placedReconnectIds = remember(reconnectPartsByKey) {
         reconnectPartsByKey.values.flatMapTo(hashSetOf()) { it.placedIds }
     }
-    val fallbackAfter = remember(turns, timeline, placedReconnectIds) {
+    val fallbackAfter = remember(turnSnapshot, timeline, placedReconnectIds) {
         if (timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(turns, timeline, placedReconnectIds)
     }
     val allCompressions = compressionActivities + listOfNotNull(compressionActivity)
-    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turns, allCompressions, timeline) {
+    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turnSnapshot, allCompressions, timeline) {
         compressionNoticesForTurns(turns, allCompressions, timeline)
     }
     val tailCompressions = compressionAfter[null].orEmpty()
@@ -835,9 +836,11 @@ internal fun ChatMessageList(
         (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
     val currentDragging by rememberUpdatedState(dragging)
-    val currentTurns by rememberUpdatedState(turns)
-    val assistantTurns = remember(turns) { turns.filterIsInstance<ChatTurnUi.Assistant>().associateBy { it.listKey } }
-    val currentAssistants by rememberUpdatedState(assistantTurns)
+    val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = turns }
+    val assistantTurns = remember(turnSnapshot) { turns.filterIsInstance<ChatTurnUi.Assistant>().associateBy { it.listKey } }
+    val currentAssistants by remember { mutableStateOf(assistantTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = assistantTurns }
     val sentReplyKey = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
         val request = userMessageEntrance?.request
         val user = turns.getOrNull(turns.lastIndex - 1) as? ChatTurnUi.User
@@ -1048,7 +1051,7 @@ internal fun ChatMessageList(
             })
     }
     val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
-    val turnKeys = remember(turns) { turns.map { it.listKey } }
+    val turnKeys = remember(turnSnapshot) { turns.map { it.listKey } }
     val clearanceLayout = remember(listState) { FollowClearanceLayout() }
     DisposableEffect(clearanceLayout) {
         clearanceLayout.active = true

@@ -6,12 +6,23 @@ SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andro
 
 
 class ReasoningStreamCostContract(unittest.TestCase):
+    def test_return_projection_keys_use_the_actual_published_list(self):
+        chat = SRC / 'ui/screens/chat/conversation'
+        main = (SRC / 'MainActivity.kt').read_text()
+        screen = (chat / 'ChatScreen.kt').read_text()
+        messages = (chat / 'ChatMessageList.kt').read_text()
+        self.assertIn('remember(TurnSnapshotKey(chatState.turns), mediaLease', main)
+        self.assertIn('remember(TurnSnapshotKey(state.turns), state.submissionPreview, state.acceptedMediaPreviews)', screen)
+        self.assertIn('rememberUpdatedState(conversationKey to TurnSnapshotKey(displayedTurns))', screen)
+        self.assertIn('val turnSnapshot = TurnSnapshotKey(turns)', messages)
+        self.assertNotRegex(messages, r'remember(?:UpdatedState)?\(turns[,)]')
+
     def test_completed_snapshot_not_streaming_text_drives_off_thread_receipt_read(self):
         main = (SRC / 'MainActivity.kt').read_text()
         source = (SRC / 'ui/screens/chat/conversation/CompletionRead.kt').read_text()
         owner = main.split('@Composable private fun completionReadAction()', 1)[1].split('private fun completionPageReadable()', 1)[0]
         self.assertIn('if (!readable) emptySet() else shown.mapNotNull', owner)
-        self.assertIn('val renderedRevealTurns = remember(turns)', main)
+        self.assertIn('val renderedRevealTurns = remember(TurnSnapshotKey(turns))', main)
         self.assertIn('message.status == RunStatus.COMPLETED', owner)
         self.assertIn('message.id.value to message.runId.value', owner)
         self.assertIn('CompletionReadOwner(id, generation, revision, completed)', owner)

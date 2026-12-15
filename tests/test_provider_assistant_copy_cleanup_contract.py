@@ -8,13 +8,15 @@ def source(path):
     return (SRC / path).read_text()
 
 class SettingsCopyCleanupContractTest(unittest.TestCase):
-    def test_provider_directory_uses_short_names_without_add_row_descriptions(self):
+    def test_provider_directory_has_one_add_entry_and_explains_auth_inside_sheet(self):
         page = source("ui/screens/settings/ProviderDirectoryPage.kt")
         self.assertIn('ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS -> "OpenAi"', page)
-        self.assertIn('SettingsRow("新增 OpenAi",', page)
-        self.assertNotIn('Custom OpenAI-compatible', page)
-        create = page.split('item("provider-create")', 1)[1].split('if (selectedSlots != null) WidePageContent', 1)[0]
-        self.assertNotIn('summary =', create)
+        cards = source("ui/screens/settings/ProviderBrandCards.kt")
+        self.assertNotIn('item("provider-create")', page)
+        self.assertIn('TemplateEntrance("openai", "OpenAI 及兼容接口"', cards)
+        self.assertIn('"API Key 或 Codex 登录"', cards)
+        create = page.split('if (directory.showTemplates) ProviderLibrary', 1)[1].split('FloatingPageActionsLayout(', 1)[0]
+        self.assertIn('addEnabled && selectedSlots == null', create)
         for callback in ('onAddOpenAi', 'onAddAnthropic', 'onAddSpeech'):
             self.assertIn(callback, create)
         self.assertIn('it.wireName == labels.getString("$feature.protocol", null)', source("ui/screens/settings/SettingsModelSource.kt"))

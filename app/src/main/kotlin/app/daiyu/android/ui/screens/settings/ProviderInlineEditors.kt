@@ -63,7 +63,7 @@ internal fun ModelSettingsDraftUi.inlineFieldsSaveError(): String? = listOfNotNu
 ).joinToString("\n").takeIf { it.isNotBlank() }
 
 @Composable
-internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean, headers: Boolean,
+internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean, headers: Boolean, inSheet: Boolean = false,
     onDraftChange: (ModelSettingsDraftUi) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -86,7 +86,7 @@ internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean,
     var expanded by rememberSaveable(headers, draft.protocol) { mutableStateOf(false) }
     val latestDraft by rememberUpdatedSettingsDraft(draft)
     val latestEnabled by rememberUpdatedState(enabled)
-    val latestExpanded by rememberUpdatedState(expanded)
+    val latestExpanded by rememberUpdatedState(inSheet || expanded)
     val latestChange by rememberUpdatedState(onDraftChange)
     DisposableEffect(lifecycle, visit) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) { expanded = false; epoch++ } }
@@ -121,7 +121,7 @@ internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean,
             else draft.copy(customBody = result ?: draft.customBody, bodyFieldsValid = error == null, bodyFieldRows = value, bodyFieldsError = error))
     }
     val palette = conversationAgentColors()
-    SettingsRow(if (!headers) "自定义请求体" else if (draft.providerName == null) "请求头列表" else "自定义请求头",
+    if (!inSheet) SettingsRow(if (!headers) "自定义请求体" else if (draft.providerName == null) "请求头列表" else "自定义请求头",
         leading = { ProviderOptionIcon(DaiyuIcons.Terminal) },
         tag = if (headers) "model-custom-headers" else "model-body-fields",
         modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
@@ -132,7 +132,7 @@ internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean,
             DaiyuIcon(DaiyuIcons.ChevronRight, null, size = 18.dp, tint = palette.onSoft,
                 modifier = Modifier.settingsDisclosureRotation(expanded))
         })
-    SettingsExpandableContent(expanded) {
+    SettingsExpandableContent(inSheet || expanded) {
         Text(if (headers) "可覆盖 User-Agent；认证与传输请求头由系统管理。" else "值使用 JSON 格式，字符串请加双引号。",
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)

@@ -16,8 +16,11 @@ class ProviderBalanceReceiptContractTest(unittest.TestCase):
 
     def test_balance_editor_tracks_keyboard_after_focus_without_resetting_list(self):
         ui = SRC / "ui/screens/settings"
-        form = (ui / "ModelSettingsScreen.kt").read_text().split('SettingsScaffoldPage(', 1)[1]
-        self.assertIn('modifier = modifier.imePadding(), listState = listState', form.split('headerContent()', 1)[0])
+        form = (ui / "ModelSettingsScreen.kt").read_text()
+        self.assertIn('Column(modifier.imePadding().fillMaxSize())', form)
+        self.assertIn('modifier = Modifier.weight(1f), listState = listState', form)
+        self.assertIn('ChatSelectionSheet(title, { advanced = null }, showCloseButton = false', form)
+        self.assertIn('verticalScroll(rememberScrollState())', form)
         self.assertIn('ProviderBalanceFields(', form)
         for name in ('token', 'path', 'result'):
             self.assertIn(f'compact = true, tag = "provider-balance-{name}"', self.page)

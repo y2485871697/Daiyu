@@ -51,9 +51,9 @@ class ModelNameAlignmentContract(unittest.TestCase):
         self.assertIn('Column(Modifier.weight(1f).then(textModifier)', settings)
         self.assertNotIn('modelNameOpticalAlignment', settings)
         models = source('ui/screens/settings/ModelSettingsScreen.kt')
-        self.assertIn('title = entry.displayName,\n                            textModifier = Modifier.modelNameOpticalAlignment()', models)
+        self.assertIn('title = entry.displayName,\n                                textModifier = Modifier.modelNameOpticalAlignment()', models)
         providers = source('ui/screens/settings/ProviderDirectoryPage.kt')
-        self.assertIn('SettingsRow(registration.name,tag="provider-open-${registration.slotId}",textModifier=Modifier.modelNameOpticalAlignment()', ''.join(providers.split()))
+        self.assertIn('Column(Modifier.weight(1f).padding(start=12.dp,end=5.dp).modelNameOpticalAlignment())', ''.join(providers.split()))
         self.assertEqual(1, providers.count('modelNameOpticalAlignment()'))
 
     def test_all_direct_brand_icon_presentations_use_shared_alignment(self):
@@ -64,6 +64,7 @@ class ModelNameAlignmentContract(unittest.TestCase):
             'ui/screens/chat/conversation/ChatModelPicker.kt',
             'ui/components/SubAgentProfileRow.kt',
             'ui/screens/settings/ModelSettingsScreen.kt',
+            'ui/screens/settings/ProviderBrandCards.kt',
         }, paths)
         for path in paths:
             self.assertIn('modelNameOpticalAlignment()', source(path), path)

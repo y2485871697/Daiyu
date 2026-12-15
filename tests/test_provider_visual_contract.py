@@ -65,14 +65,15 @@ class ProviderVisualContractTest(unittest.TestCase):
         for forbidden in ('pointerInput', 'LocalDensity provides', 'CompositionLocalProvider', 'remember', '.height(', 'maxHeight =', 'requiredHeight', 'clickable(', 'alpha(', '.padding(vertical = 4.dp)'):
             self.assertNotIn(forbidden, helper)
 
-    def test_only_four_provider_actions_use_the_local_helper(self):
+    def test_provider_actions_use_the_local_helper(self):
         calls = []
         for path in SRC.glob('*.kt'):
             count = path.read_text().count('ProviderActionButton(')
             if path.name == 'ProviderSettingsComponents.kt':
                 count -= 1
             calls.extend([path.name] * count)
-        self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderBalanceFields.kt'])
+        self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderControls.kt', 'ProviderBalanceFields.kt',
+                                      'ProviderBrandCards.kt', 'ProviderDirectoryPage.kt', 'ProviderModelsComponents.kt'])
 
     def test_connection_uses_primary_helper_only_on_provider_page(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
@@ -92,12 +93,12 @@ class ProviderVisualContractTest(unittest.TestCase):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
         footer = source.split('item(key = "model_save")', 1)[1].split('if (onDelete != null)', 1)[0]
         self.assertIn('semantics { this[RetainedModelSaveAction] = submit }', footer)
-        provider, normal = footer.split('if (providerName != null)', 1)[1].split('} else {', 1)
+        normal, provider = footer.split('if (providerName != null) Column(', 1)
         self.assertIn('ProviderActionButton(', provider)
-        self.assertIn('text = if (onOAuthLogin != null) "创建" else "保存配置"', provider)
+        self.assertIn('text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置"', provider)
         self.assertIn('onClick = submit', provider)
         self.assertIn('enabled = enabled', provider)
-        self.assertIn('padding(horizontal = 28.dp, vertical = 4.dp)', provider)
+        self.assertIn('padding(horizontal = 16.dp, vertical = 8.dp)', provider)
         for fragment in ('TextButton(', 'text = "保存"', 'onClick = submit',
                          'colors = ButtonDefaults.textButtonColorsPrimary()',
                          'enabled = enabled',
@@ -116,22 +117,19 @@ class ProviderVisualContractTest(unittest.TestCase):
 
     def test_delete_keeps_color_cancel_and_owner_guards(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        delete = source.split('if (onDelete != null) item(key = "provider_delete")', 1)[1]
+        delete = (SRC / 'ProviderControls.kt').read_text().split('internal fun ProviderMoreActions', 1)[1]
+        self.assertIn('if (latestDeleteEnabled && latestDraft === draft)', source)
+        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', source)
         for fragment in ('ProviderActionButton(text = "删除提供商", enabled = deleteEnabled',
-                         'if (latestDeleteEnabled && latestDraft === draft)',
-                         'connection.cancel(); balance.cancel(); onDelete()',
-                         'colors = deletionButtonColors()',
-                         'testTag("provider-delete").padding(horizontal = 28.dp, vertical = 4.dp)'):
+                         'show = false; delete()', 'deletionButtonColors()', 'testTag("provider-delete")'):
             self.assertIn(fragment, delete)
 
-    def test_anthropic_keeps_ai_mark_in_the_same_fixed_slot(self):
-        source = (SRC / 'ProviderDirectoryPage.kt').read_text()
-        anthropic = source.split('SettingsRow("新增 Anthropic"', 1)[1].split('SettingsRow("新增豆包语音"', 1)[0]
-        self.assertIn('Box(Modifier.size(24.dp).testTag("provider-add-anthropic-icon"), contentAlignment = Alignment.Center)', anthropic)
-        self.assertIn('Text("AI")', anthropic)
-        self.assertIn('onClick = if (addEnabled && selectedSlots == null) onAddAnthropic else null', anthropic)
-        for tag in ('provider-add-icon', 'provider-add-speech-icon'):
-            self.assertIn(f'Modifier.testTag("{tag}")', source)
+    def test_anthropic_uses_the_real_mark_in_the_same_fixed_slot(self):
+        source = (SRC / 'ProviderBrandCards.kt').read_text()
+        for key in ('openai', 'claude', 'doubao'):
+            self.assertIn('TemplateEntrance("' + key + '"', source)
+        self.assertIn('Box(Modifier.testTag("$tag-icon")) { ProviderMark(brand, 38.dp) }', source)
+        self.assertIn('"claude" -> onAddAnthropic()', (SRC / 'ProviderDirectoryPage.kt').read_text())
 
     def test_android_regressions_keep_pixel_touch_and_business_assertions(self):
         actions = (ANDROID / 'ProviderSettingsLayoutActivityTest.kt').read_text()

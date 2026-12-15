@@ -8,6 +8,7 @@ internal class ProviderPageUiState {
     val configurationListState = LazyListState()
     val configurationSaved = mutableStateOf(false)
     @Volatile var configurationSaveCommitted = false
+    var manageAfterSave = false
     var modelListState = LazyListState()
         private set
     val modelTab = mutableStateOf(false)

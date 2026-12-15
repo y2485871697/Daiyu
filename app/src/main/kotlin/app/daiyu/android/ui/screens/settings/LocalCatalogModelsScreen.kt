@@ -70,6 +70,8 @@ internal class LocalCatalogModelActions<T>(
     val update: ((CatalogModelSelection<T>, CatalogModelEdit, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
     val add: ((SavedModelCatalogSnapshot<T>, CatalogModelEdit, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
     val deleteSelected: ((List<CatalogModelSelection<T>>, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
+    val providerEnabled: Boolean = true,
+    val choose: ((CatalogModelSelection<T>, () -> Boolean, (Boolean) -> Unit) -> Unit)? = null,
     val nativeSearchSupported: (String) -> Boolean = { false },
 )
 
@@ -83,6 +85,7 @@ internal fun <T> LocalCatalogModelsScreen(
     onBack: () -> Unit,
     pageTitle: String = "本地模型",
     headerContent: LazyListScope.() -> Unit = {},
+    more: @Composable () -> Unit = {},
     managementEndpoint: String? = null,
     fetchingModels: Boolean = false,
     onFetchModels: (() -> Unit)? = null,
@@ -103,6 +106,7 @@ internal fun <T> LocalCatalogModelsScreen(
     val loaded = catalog.loaded
     var request by remember { mutableStateOf<AtomicBoolean?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf<CatalogModelSelection<T>?>(null, referentialEqualityPolicy()) }
     var editing by remember { mutableStateOf<CatalogModelSelection<T>?>(null, referentialEqualityPolicy()) }
     val selectionIndex = remember(snapshot) { snapshot?.selectionIndex().orEmpty() }
     var query by queryState
@@ -118,12 +122,14 @@ internal fun <T> LocalCatalogModelsScreen(
     var deletingSelected by remember { mutableStateOf<List<CatalogModelSelection<T>>?>(null) }
     fun current() = visit.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun cancel() {
+        choosing = null
         selectionLease.revoke()
         request?.set(true); request = null; editing = null; deleting = null; adding = null
         selectedIds = null; deletingSelected = null; savingEditor = false
     }
     fun pause() {
         catalog.invalidate()
+        choosing = null
         selectionLease.revoke()
         request?.set(true); request = null; deleting = null; savingEditor = false
         deletingSelected = null
@@ -256,6 +262,27 @@ internal fun <T> LocalCatalogModelsScreen(
     } }
     BackHandler(previewEnabled = backPreviewEnabled && selectedIds == null) { back() }
     val editorEnabled = enabled && resumed && request == null && !catalog.refreshing && !catalog.failed
+    choosing?.let { selection ->
+        DaiyuConfirmDialog("切换当前模型？", "使用 $pageTitle 的 ${selection.record.displayName} 作为当前会话模型。", "切换", false,
+            onConfirm = {
+                val choose = actions.choose
+                if (choosing === selection && current() && selectedIds == null && request == null) {
+                    choosing = null
+                    if (choose == null || !currentEnabled || !actions.providerEnabled || !matches(selection)) {
+                        notice = "目录或提供商状态已变化，请重新选择模型"
+                    } else {
+                        val token = AtomicBoolean(false)
+                        request = token
+                        choose(selection, { token.get() || !visit.get() }) { success ->
+                            if (current() && request === token && !token.get()) {
+                                request = null
+                                notice = if (success) "已切换至 ${selection.record.displayName}" else "未能切换，请确认会话空闲且配置有效后重试"
+                            }
+                        }
+                    }
+                }
+            }, onDismiss = { if (choosing === selection) choosing = null })
+    }
     val addVisit = adding
     if (addVisit != null) CatalogModelEditorDialog(CatalogModelEdit("", "自定义模型"), isNew = true,
         enabled = editorEnabled, canSave = !editorStale && editingEnabled, errorText = notice, saving = savingEditor,
@@ -298,6 +325,7 @@ internal fun <T> LocalCatalogModelsScreen(
     }
     FloatingPageActionsLayout(Modifier.fillMaxSize().background(settingsPageBackground()), content = { bottomSpacerMinHeight ->
         SettingsScaffoldPage(pageTitle, onBack = back, modifier = Modifier.fillMaxSize(),
+            actions = { if (selection == null) more() },
             bottomSpacerMinHeight = bottomSpacerMinHeight,
             // The short loading list must not clamp the retained model position to its first rows.
             listState = if (snapshot == null) loadingListState else listState,
@@ -323,13 +351,16 @@ internal fun <T> LocalCatalogModelsScreen(
                     onClick = { notice = null; reload() }, modifier = Modifier.testTag("local-model-refresh"))
                 val ready = loaded && !catalog.failed
                 val count = snapshot?.models?.size ?: 0
+                if (count > 0 || query.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) {
+                    ProviderSearch(query, { query = it }, "搜索模型名称或 ID", "local-model-search")
+                }
                 val titleStyle = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 val titleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
                 val accent = conversationAgentColors().onSoft
                 if (selection == null) {
                     Row(Modifier.fillMaxWidth().padding(end = 22.dp), verticalAlignment = Alignment.Bottom) {
                         Column(Modifier.weight(1f)) {
-                            SettingsSectionTitle(if (loaded && !catalog.failed) "模型列表（共 ${snapshot?.models?.size ?: 0} 个）" else "模型列表")
+                            SettingsSectionTitle(if (loaded && !catalog.failed) "本地模型 · $count" else "模型列表")
                         }
                         if (ready && count > 0 && actions.deleteSelected != null) {
                             Text("管理", style = titleStyle, color = if (editorEnabled) accent else titleColor,
@@ -363,7 +394,6 @@ internal fun <T> LocalCatalogModelsScreen(
                                 .padding(vertical = 8.dp))
                     }
                 }
-                SettingsSearch(query, { query = it }, "搜索模型", "local-model-search")
                 if (loaded && !catalog.failed && snapshot?.models.isNullOrEmpty()) ProviderModelEmptyState("还没有模型，请从远端拉取或添加自定义模型")
                 else if (ready && visibleModels.isEmpty()) ProviderModelEmptyState("没有匹配的模型，请更换关键词", filtering = true)
             }
@@ -377,8 +407,20 @@ internal fun <T> LocalCatalogModelsScreen(
                                 toggleableState = if (model.id in selection) ToggleableState.On else ToggleableState.Off
                             }
                         }.combinedClickable(enabled = editorEnabled && actions.deleteSelected != null,
-                            onClick = { if (selection != null) changeSelection(
-                                if (model.id in selection) selection - model.id else selection + model.id) },
+                            onClick = {
+                                if (selection != null) changeSelection(
+                                    if (model.id in selection) selection - model.id else selection + model.id)
+                                else if (selectionCurrent() && currentEnabled && selectedIds == null && request == null &&
+                                    ticket != null && matches(ticket) && choosing == null && editing == null && adding == null) {
+                                    when {
+                                        actions.choose != null && !actions.providerEnabled -> notice = "请先启用提供商并保存配置"
+                                        model.id == actions.currentModelId || actions.choose == null -> {
+                                            notice = null; editorStale = false; editing = ticket.copy()
+                                        }
+                                        else -> choosing = ticket.copy()
+                                    }
+                                }
+                            },
                             onLongClickLabel = "选择模型", onLongClick = {
                                 if (selectionCurrent() && currentEnabled && request == null && selectedIds == null && editing == null && adding == null && deleting == null && deletingSelected == null && ticket != null && matches(ticket)) {
                                     notice = null; selectedIds = setOf(model.id)
@@ -388,30 +430,19 @@ internal fun <T> LocalCatalogModelsScreen(
                         val selected = model.id == actions.currentModelId
                         val palette = conversationAgentColors()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp)
-                                    .testTag("local-model-text:${model.id}")) {
-                                    Text(model.displayName, fontWeight = FontWeight.Medium, fontSize = 16.sp,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(model.id, fontSize = 12.sp, lineHeight = 18.sp,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp, top = 13.dp, bottom = 13.dp)
+                                .testTag("local-model-text:${model.id}")) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(model.displayName, modifier = Modifier.weight(1f, fill = false),
+                                        fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (selected) CurrentBadge()
                                 }
-                                FlowRow(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    val context = form?.contextWindow?.toIntOrNull()
-                                    val labels = listOfNotNull(
-                                        modelContextWindowLabel(context),
-                                        "支持视觉".takeIf { form?.vision == true },
-                                        (if (form?.preferNativeSearch == true && actions.nativeSearchSupported(model.id)) "原生搜索" else "搜索工具").takeIf { form?.searchTools == true })
-                                    labels.forEach { label ->
-                                        Text(label, style = MiuixTheme.textStyles.body2.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                                            color = MiuixTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                                                .background(MiuixTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp))
-                                    }
-                                }
+                                Text(model.id, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
+                            val context = form?.contextWindow?.toIntOrNull()
+                            Text(modelContextWindowLabel(context).removeSuffix(" 上下文"), fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (selection != null) {
                                     val checked = model.id in selection
@@ -422,7 +453,6 @@ internal fun <T> LocalCatalogModelsScreen(
                                         if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
                                     }
                                 } else {
-                                    if (selected) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)
                                     Box(Modifier.size(48.dp).clip(CircleShape).testTag("local-model-rename:${model.id}")
                                         .clickable(enabled = editorEnabled) {
                                             if (current() && currentEnabled && selectedIds == null && request == null && ticket != null && matches(ticket)) {
@@ -437,6 +467,9 @@ internal fun <T> LocalCatalogModelsScreen(
                         }
                     }
                 }
+            }
+            if (selection == null && actions.choose != null && visibleModels.isNotEmpty()) item("model-hint") {
+                SettingsNote("点按名称可切换模型，点右侧按钮编辑能力和上下文窗口。")
             }
         }
     }) {

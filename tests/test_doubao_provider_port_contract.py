@@ -13,9 +13,11 @@ def source(name):
 class DoubaoProviderPortContractTest(unittest.TestCase):
     def test_speech_entry_has_gated_callback_not_a_placeholder(self):
         ui = source('ui/screens/settings/ProviderDirectoryPage.kt')
-        row = ui.split('SettingsRow("新增豆包语音"', 1)[1].split('item("provider-count")', 1)[0]
-        self.assertIn('tag = "provider-add-speech"', row)
-        self.assertIn('onClick = if (addEnabled && selectedSlots == null) onAddSpeech else null', row)
+        cards = source('ui/screens/settings/ProviderBrandCards.kt')
+        row = ui.split('if (directory.showTemplates) ProviderLibrary', 1)[1].split('FloatingPageActionsLayout(', 1)[0]
+        self.assertIn('"provider-add-speech"', cards)
+        self.assertIn('directory.showTemplates && addEnabled && selectedSlots == null', row)
+        self.assertIn('"doubao" -> onAddSpeech()', row)
         host = source('ui/screens/settings/ProviderManagementRoute.kt')
         directory = host.split('ProviderDirectoryPage(', 1)[1].split('if (d != null', 1)[0]
         self.assertIn('addEnabled = configurationEnabled && registry != null', directory)

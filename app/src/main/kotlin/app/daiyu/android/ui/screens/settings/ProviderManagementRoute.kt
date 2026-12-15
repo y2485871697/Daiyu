@@ -44,6 +44,7 @@ private class ProviderDetail(
     val balanceConfiguration: app.daiyu.android.balance.BalanceConfiguration?,
     val registry: ProviderRegistrySnapshot,
 ) {
+    var boundModelId by mutableStateOf<String?>(null)
     val live = AtomicBoolean(true)
     var saveOwner = ModelSettingsSaveOwner()
         private set
@@ -55,6 +56,7 @@ private class ProviderDetail(
     var draft by mutableStateOf(editing.settings.providerDraft().copy(providerName = name, providerEnabled = providerEnabled,
         balanceConfiguration = balanceConfiguration,
         balanceOption = balanceConfiguration?.option ?: app.daiyu.android.balance.BalanceOption(enabled = balanceConfiguration != null)))
+    val baseline = draft
 }
 private class PausedProviderDraft(
     val editor: ProviderEditorSlot, val editing: EditingSettings, val configurationRevision: Long,
@@ -73,6 +75,9 @@ internal class NewProviderDraft(protocol: ProviderProtocol, val speechOnly: Bool
         responsesPath = "/responses") else ModelSettingsDraftUi(providerName = "")).selectProtocol(protocol)
         .copy(sessionGateway = newProviderSessionGateway(protocol, speechOnly)))
     var balanceTestJob: kotlinx.coroutines.Job? = null
+    var baseline = draft
+        private set
+    fun prefill(value: ModelSettingsDraftUi) { draft = value; baseline = value }
     val registration = ProviderRegistrationOwnership { draft.oauth?.let(discardOAuth) }
     fun attachOAuth(auth: app.daiyu.android.model.oauth.CodexAuth) {
         check(oauthOnly && registration.registeredSlot == null)
@@ -82,7 +87,8 @@ internal class NewProviderDraft(protocol: ProviderProtocol, val speechOnly: Bool
     }
     fun revoke() { balanceTestJob?.cancel(); balanceTestJob = null; registration.revoke() }
 }
-private class ProviderConfirm(val title: String, val message: String, val destructive: Boolean, val deletionAppearance: Boolean = false, val action: () -> Unit)
+private class ProviderConfirm(val title: String, val message: String, val destructive: Boolean, val deletionAppearance: Boolean = false,
+    val label: String = if (deletionAppearance) "删除" else "确认", val needsMaintenance: Boolean = true, val action: () -> Unit)
 private fun ModelSettings.providerDraft() = ModelSettingsDraftUi(oauth = oauth, protocol = protocol, endpoint = endpoint,
     responsesPath = responsesPath, apiKey = apiKey, model = model, batteryEnabled = batteryEnabled,
     deviceStatusEnabled = deviceStatusEnabled, customBody = requestOptions.customBody,
@@ -120,6 +126,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
     var currentProviderSlotId by remember { mutableStateOf<String?>(null) }
     var summaries by remember { mutableStateOf<Map<String, ProviderCardSummary>>(emptyMap()) }
     var query by remember { mutableStateOf("") }
+    val directory = remember { ProviderDirectoryState() }
     val directoryListState = rememberLazyListState()
     var authentication by remember { mutableStateOf(false) }
     var selectedSlots by remember { mutableStateOf<Set<String>?>(null) }
@@ -244,6 +251,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }
                 val catalog = repo.withEditor(editor) { it.localModelCatalogSnapshot() }
                 val identity = catalog?.providerIdentity
+                val bound = runCatching { controller.conversationModelEditing(conversationId) }.getOrNull()
+                    ?.takeIf { it.first == editor }?.second?.settings?.model
                 val balance = controller.providerBalances.get(slot).store.configurationForEditing()
                 val sameSavedProvider = restore != null &&
                     restore.editor == editor && restore.editing == editing &&
@@ -258,6 +267,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 repo.withEditor(editor) { }
                 ProviderDetail(editor, registration.name, registration.enabled, editing, configurationRevision,
                     repo.catalogPersistence(editor), identity, balance, snapshot).also { loaded ->
+                    loaded.boundModelId = bound
                     if (savedPageUi != null) loaded.pageUi = savedPageUi
                     else if (clearedDeletedModel || sameSavedProvider) loaded.pageUi = checkNotNull(restore).pageUi
                 }
@@ -268,6 +278,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 val sameConfiguration = restore != null && restore.editor == loaded.editor && restore.editing == loaded.editing &&
                     restore.configurationRevision == loaded.configurationRevision && restore.balanceConfiguration == loaded.balanceConfiguration
                 val ready = if (sameConfiguration && retained != null) retained.also { it.resume() } else loaded
+                ready.boundModelId = loaded.boundModelId
                 if (sameConfiguration) {
                     ready.draft = checkNotNull(restore).draft.copy(protocolChangeAuthorized = false, requestOptionsReplacementAuthorized = false, headersReplacementAuthorized = false)
                     ready.pageUi = checkNotNull(restore).pageUi
@@ -277,6 +288,16 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 pausedDraft = null
                 registry = ready.registry
                 if (savedPageUi != null) {
+                    val registered = creating != null
+                    if (registered) {
+                        query = ""; directory.filter = 0
+                        directoryListState.requestScrollToItem(0)
+                    }
+                    if (savedPageUi.configurationSaveCommitted && (registered || savedPageUi.manageAfterSave)) {
+                        savedPageUi.modelTab.value = true
+                        savedPageUi.modelListState.requestScrollToItem(0)
+                    }
+                    savedPageUi.manageAfterSave = false
                     detail?.revoke()
                     creating?.revoke(); creating = null
                 }
@@ -403,12 +424,22 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             else if (initialSlot == null) refresh() else open(initialSlot)
         }
     }
-    fun back() {
+    val dirty = creating?.let { it.draft != it.baseline && it.registration.registeredSlot == null }
+        ?: detail?.let { it.draft != it.baseline } ?: false
+    fun back(discard: Boolean = false) {
         if (selectedSlots != null) { clearTransientPrompts(); return }
+        if (!discard && dirty && !loading && busy == null && savedReadbackUi == null) {
+            val owner = creating?.pageUi ?: detail?.pageUi
+            confirmation = ProviderConfirm("放弃未保存的配置？", "连接配置的改动尚未保存。", true,
+                label = "放弃", needsMaintenance = false) {
+                if (owner != null && owner === (creating?.pageUi ?: detail?.pageUi)) back(discard = true)
+            }
+            return
+        }
         oauthAttempt = null; oauthRegistryRevision = null; oauthReturned = false; oauthDraft = null
         discardOAuth(oauthResult); oauthResult = null
         if (creating != null) { closeDetail(); refresh(); return }
-        if (authentication && !loading) { serial++; authentication = false; clearPrompts(); refresh(); return }
+        if (authentication && !loading) { serial++; authentication = false; clearPrompts(); directory.showTemplates = true; refresh(); return }
         detail?.revoke()
         pausedDraft = null; pendingOpen = false
         if (detail != null || loading) {
@@ -429,11 +460,11 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         creating != null -> "create-provider"
         (detail != null || openingSlot != null) && initialSlot != ProviderRegistry.PRIMARY ->
             "provider:${detail?.editor?.slotId ?: openingSlot}"
-        authentication -> "provider-authentication"
+        directory.gallery -> "provider-gallery"
         else -> null
-    }, if (creating != null && authentication) "provider-authentication" else null) {
+    }) {
         // Loading and detail share one visual route; loading must not discard its entry animation.
-        BackHandler(previewEnabled = selectedSlots == null) { back() }
+        BackHandler(previewEnabled = selectedSlots == null && !dirty && !authentication) { back() }
         val p = permit
         val configurationEnabled = version.let { current(p) && controller.providerConfigurationAvailable() &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true) }
@@ -459,13 +490,21 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             var modelTab by newProvider.pageUi.modelTab
             app.daiyu.android.diagnostics.ObserveFrameContext("provider-tab", if (modelTab) "models" else "connection")
             val tabs: LazyListScope.() -> Unit = {
+                if (modelTab) item("provider_enabled") {
+                    ProviderDetailIdentity(draft.providerName.orEmpty(), draft.endpoint, draft.protocol, newProvider.speechOnly,
+                        newProvider.oauthOnly, draft.providerEnabled, configurationEnabled) { checked ->
+                        if (current(p) && creating === newProvider && configurationEnabled && newProvider.draft === draft) {
+                            newProvider.draft = draft.copy(providerEnabled = checked); modelTab = false
+                        }
+                    }
+                }
                 if (!newProvider.oauthOnly) item("provider-tabs") { ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) {
                     if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
                 } }
             }
             if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs,
                 "请先在配置页保存提供商配置，再添加或拉取模型。",
-                listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
+                onConfigure = { modelTab = false }, listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
             else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
                 newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null
                 newProvider.pageUi.configurationSaved.value = false; newProvider.draft = it
@@ -530,8 +569,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }), oauthLoginRunning = oauthAttempt != null,
                 listState = newProvider.pageUi.configurationListState, speechOnly = newProvider.speechOnly,
                 testBalance = { value, requestCancelled, deliver ->
-                    val configuration = value.providerBalanceConfiguration()
-                    if (!current(p) || !configurationEnabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== value ||
+                    val configuration = runCatching { value.providerBalanceConfiguration() }.getOrNull()
+                    if (!current(p) || !configurationEnabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== draft || draft.copy(balanceOption = value.balanceOption) != value ||
                         requestCancelled() || configuration == null || !configuration.queryEnabled ||
                         runCatching { configuration.validateProviderBinding() }.isFailure) false
                     else {
@@ -540,7 +579,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                             val result = try { controller.providerBalances.queryDraft(configuration) }
                             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (_: Exception) { app.daiyu.android.balance.BalanceResult.Failed(app.daiyu.android.balance.BalanceFailure.NETWORK) }
-                            if (current(p) && creating === newProvider && newProvider.draft === value && !requestCancelled()) deliver(result)
+                            if (current(p) && creating === newProvider && newProvider.draft === draft && !requestCancelled()) deliver(result)
                         }
                         true
                     }
@@ -560,7 +599,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val draft = d.draft
             val saved = d.editing.settings
             val detailTitle = pageTitleOverride ?: d.name
-            val save: (ModelSettingsDraftUi) -> Unit = saveDraft@{ submitted ->
+            val commit: (ModelSettingsDraftUi, Boolean) -> Unit = saveDraft@{ submitted, manage ->
                 if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === submitted) {
                     if (submitted.providerEnabled != d.providerEnabled && !controller.providerMaintenanceAvailable()) {
                         d.error = "当前有任务在运行，请在任务结束后更改提供商启用状态。"
@@ -588,6 +627,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         d.error = "未保存，请检查输入和必要确认。"
                     } else {
                         d.error = null
+                        d.pageUi.manageAfterSave = manage
                         val ticket = Any(); busy = ticket
                         try {
                             controller.saveProviderSettings(d.editor, value.getOrThrow(), d.editing,
@@ -615,13 +655,25 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     }
                 }
             }
+            fun requestSave(value: ModelSettingsDraftUi, manage: Boolean) {
+                if (!live() || d.draft !== value || busy != null || !configurationEnabled) return
+                val disabling = d.providerEnabled && !value.providerEnabled && d.boundModelId != null
+                if (disabling || manage) {
+                    confirmation = ProviderConfirm(if (disabling) "停用当前提供商？" else "先保存连接配置？",
+                        if (disabling) "保存后将停用此提供商，需要重新选择当前模型。" else "保存后再管理此提供商的模型。",
+                        false, label = if (disabling) "停用" else "保存并继续", needsMaintenance = false) {
+                        commit(value, manage)
+                    }
+                } else commit(value, false)
+            }
+            val save: (ModelSettingsDraftUi) -> Unit = { requestSave(it, false) }
             val change: (ModelSettingsDraftUi) -> Unit = { if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === draft) {
                 d.balanceTestJob?.cancel(); d.balanceTestJob = null; d.error = null
                 d.pageUi.configurationSaved.value = false; d.draft = it
             } }
             val balanceTest: ProviderBalanceTester = { value, requestCancelled, deliver ->
-                val configuration = value.providerBalanceConfiguration(d.editor.slotId)?.takeIf { runCatching { it.validateProviderBinding(); it.queryEnabled }.getOrDefault(false) }
-                if (!live() || !configurationEnabled || busy != null || controller.dataBusy || d.draft !== value || requestCancelled() || configuration == null) false
+                val configuration = runCatching { value.providerBalanceConfiguration(d.editor.slotId) }.getOrNull()?.takeIf { runCatching { it.validateProviderBinding(); it.queryEnabled }.getOrDefault(false) }
+                if (!live() || !configurationEnabled || busy != null || controller.dataBusy || d.draft !== draft || draft.copy(balanceOption = value.balanceOption) != value || requestCancelled() || configuration == null) false
                 else {
                     d.balanceTestJob?.cancel()
                     d.balanceTestJob = scope.launch {
@@ -637,7 +689,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         val stillCurrent = withContext(Dispatchers.IO) { runCatching {
                             repo.withEditor(d.editor) { store -> store.modelCatalog.readConfiguration { it == d.configurationRevision } }
                         }.getOrDefault(false) }
-                        if (live() && !requestCancelled() && d.draft === value) {
+                        if (live() && !requestCancelled() && d.draft === draft) {
                             if (stillCurrent) deliver(result)
                             else { closeDetail(); notice = "提供商配置已变化，请重新打开详情。"; refresh() }
                         }
@@ -659,7 +711,24 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val connectionModifier = if (engineeringUi) Modifier.semantics {
                 this[RetainedProviderConnectionTest] = draft to connection
             } else Modifier
-            val actions = LocalCatalogModelActions<CatalogModelParameters>(saved.model,
+            val actions = LocalCatalogModelActions<CatalogModelParameters>(d.boundModelId.orEmpty(),
+                providerEnabled = d.providerEnabled,
+                choose = { selection, requestCancelled, complete ->
+                    if (!live() || !d.providerEnabled || controller.taskConfigurationBusy(conversationId) ||
+                        controller.dataBusy || requestCancelled() || d.draft !== draft || dirty) {
+                        complete(false)
+                    } else try {
+                        controller.selectActiveProviderCatalogModel(null, null, d.editor, saved, selection,
+                            cancelled = { cancelled() || requestCancelled() }, conversation = conversationId,
+                            completed = { success ->
+                                if (success) controller.revokeImageProvider()
+                                if (live() && !requestCancelled()) {
+                                    if (success) d.boundModelId = selection.record.id
+                                    complete(success)
+                                }
+                            })
+                    } catch (_: Exception) { complete(false) }
+                },
                 rename = { selection, name, requestCancelled, complete ->
                     if (live() && !requestCancelled()) controller.renameProviderCatalogModel(d.editor, selection, name,
                         { cancelled() || requestCancelled() }) { if (live() && !requestCancelled()) complete(it) }
@@ -703,14 +772,16 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 val tabs: LazyListScope.() -> Unit = {
                     item(key = "provider-tabs") {
                         ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) { selected ->
-                            if (live() && configurationEnabled && busy == null && !controller.dataBusy && !configurationSavePending) modelTab = selected
+                            if (live() && configurationEnabled && busy == null && !controller.dataBusy && !configurationSavePending) {
+                                if (dirty && selected) requestSave(draft, true) else modelTab = selected
+                            }
                         }
                     }
                 }
                 if (modelTab) {
                     ProviderEmptyModelsPage(detailTitle, { back() }, tabs,
                         "请先在配置页保存 Base URL 和 API Key，再添加或拉取模型。",
-                        listState = d.pageUi.modelListState, queryState = d.pageUi.modelQuery)
+                        onConfigure = { modelTab = false }, listState = d.pageUi.modelListState, queryState = d.pageUi.modelQuery)
                 } else configurationContent(ProviderConfigurationForm(draft, change, save, {}, { back() },
                     modifier = connectionModifier, headerContent = tabs, showCatalog = false,
                     pageTitle = detailTitle, providerName = d.name, enabled = configurationEnabled, deleteEnabled = enabled, savePending = configurationSavePending,
@@ -736,6 +807,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }, modifier = connectionModifier, pageTitle = detailTitle, providerName = d.name,
                 // A normal list visit uses the configuration/model split for every provider.
                 twoTabs = true, ownerCurrent = live,
+                beforeModels = if (dirty) ({ requestSave(draft, true) }) else null,
                 enabled = configurationEnabled, providerDeleteEnabled = enabled, canPruneCatalog = controller::providerMaintenanceAvailable,
                 modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
                 credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
@@ -747,28 +819,45 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 speechOnly = app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(d.editing.settings.endpoint))
         } else if (loading) {
             SettingsScaffoldPage("模型提供商", { back() }) { item { SettingsNote("正在读取提供商详情") } }
-        } else if (authentication) {
-            ProviderAuthenticationPage(configurationEnabled && oauthAttempt == null, null, onBack = { back() }, onApiKey = {
-                if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)
-            }, onOAuth = {
-                if (current(p) && configurationEnabled && oauthAttempt == null) {
-                    notice = null
-                    creating = NewProviderDraft(ProviderProtocol.RESPONSES, oauthOnly = true)
-                }
-            })
         } else {
+            if (authentication) {
+                ProviderAuthenticationPage(configurationEnabled && oauthAttempt == null, null, onBack = { back() }, onApiKey = {
+                    if (current(p) && configurationEnabled && authentication) {
+                        authentication = false
+                        val template = providerTemplates.first { it.id == "openai" }
+                        creating = NewProviderDraft(ProviderProtocol.RESPONSES).apply {
+                            prefill(draft.copy(providerName = template.name, endpoint = template.endpoint))
+                        }
+                    }
+                }, onOAuth = {
+                    if (current(p) && configurationEnabled && authentication && oauthAttempt == null) {
+                        notice = null
+                        creating = NewProviderDraft(ProviderProtocol.RESPONSES, oauthOnly = true)
+                        authentication = false
+                    }
+                })
+            }
             val displayedRegistry = registry
             val selection = selectedSlots
-            ProviderDirectoryPage(registry, summaries, query, { query = it }, enabled && registry != null,
-                notice, onBack = { back() },
+            ProviderDirectoryPage(registry, summaries, query, { query = it }, enabled && registry != null && !authentication,
+                notice, onBack = { back() }, directory = directory,
                 onAddOpenAi = { if (current(p) && configurationEnabled) authentication = true },
-                onAddAnthropic = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.MESSAGES) },
+                onAddAnthropic = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.MESSAGES).apply {
+                    val template = providerTemplates.first { it.id == "claude" }
+                    prefill(draft.copy(providerName = template.name, endpoint = template.endpoint))
+                } },
                 onAddSpeech = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.CHAT_COMPLETIONS, speechOnly = true) },
                 onTemplate = { template ->
                     if (current(p) && configurationEnabled && registry === displayedRegistry && selectedSlots == null &&
                         creating == null && detail == null && !authentication && displayedRegistry != null) {
                         creating = NewProviderDraft(template.protocol).apply {
-                            draft = draft.copy(providerName = template.name, endpoint = template.endpoint)
+                            val value = draft.copy(providerName = template.name, endpoint = template.endpoint)
+                            val preset = when (template.id) {
+                                "newapi" -> app.daiyu.android.balance.BalanceOption.PRESET_NEW_API
+                                "sub2api" -> app.daiyu.android.balance.BalanceOption.PRESET_SUB2API
+                                else -> null
+                            }
+                            prefill(if (preset == null) value else value.copy(balanceOption = value.balanceOption.copy(preset = preset).resolved()))
                         }
                     }
                 },
@@ -786,8 +875,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                                 }
                             }
                         }
-                        if (provider.enabled) confirmation = ProviderConfirm("停用这个提供商？",
-                            "停用“${provider.name}”后，使用它的会话需重新选择模型。已保存的配置和模型将保留。", false, action = change)
+                        if (provider.enabled && currentProviderSlotId == provider.slotId) confirmation = ProviderConfirm("停用当前提供商？",
+                            "停用“${provider.name}”后，使用它的会话需重新选择模型。已保存的配置和模型将保留。", false, label = "停用", action = change)
                         else change()
                     }
                 },
@@ -819,8 +908,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 onConfirm = dismissError, onDismiss = dismissError)
         }
         val confirm = confirmation
-        if (confirm != null) DaiyuConfirmDialog(confirm.title, confirm.message, if (confirm.deletionAppearance) "删除" else "确认", confirm.destructive, deletionAppearance = confirm.deletionAppearance,
-            onConfirm = { if (confirmation === confirm && current(p) && enabled) { confirmation = null; confirm.action() } },
+        if (confirm != null) DaiyuConfirmDialog(confirm.title, confirm.message, confirm.label, confirm.destructive, deletionAppearance = confirm.deletionAppearance,
+            onConfirm = { if (confirmation === confirm && current(p) && (!confirm.needsMaintenance || enabled)) { confirmation = null; confirm.action() } },
             onDismiss = { if (confirmation === confirm) confirmation = null })
     }
 } }

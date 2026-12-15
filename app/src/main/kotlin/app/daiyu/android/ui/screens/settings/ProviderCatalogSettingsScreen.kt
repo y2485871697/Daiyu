@@ -83,6 +83,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     configurationEnabled: Boolean = enabled,
     providerDeleteEnabled: Boolean = enabled,
     canPruneCatalog: () -> Boolean = { true },
+    beforeModels: (() -> Unit)? = null,
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
     var state by remember(persistence) { mutableStateOf(CatalogImportSession.State()) }
@@ -159,9 +160,22 @@ internal fun <T> ProviderCatalogSettingsScreen(
             }
         }
     val tabs: LazyListScope.() -> Unit = {
+        if (twoTabs && modelTab && providerName != null) item(key = "provider_enabled") {
+            ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, draft.oauth != null,
+                draft.providerEnabled, providerDeleteEnabled && !state.saving && selectedModelIds.value == null) {
+                if (ownerCurrent() && !configurationSavePending && !state.saving) {
+                    session.invalidate(); selectedModelIds.value = null; modelTab = false
+                    onDraftChange(draft.copy(providerEnabled = it))
+                }
+            }
+        }
         if (twoTabs) item(key = "provider-tabs") {
-            ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving) { selected ->
-                if (ownerCurrent() && !configurationSavePending) { session.invalidate(); selectedModelIds.value = null; modelTab = selected }
+            ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving,
+                localCatalog.snapshot?.models?.size) { selected ->
+                if (ownerCurrent() && !configurationSavePending && selected != modelTab) {
+                    if (selected && beforeModels != null) beforeModels()
+                    else { session.invalidate(); selectedModelIds.value = null; modelTab = selected }
+                }
             }
         }
     }
@@ -175,6 +189,15 @@ internal fun <T> ProviderCatalogSettingsScreen(
         if (twoTabs && modelTab && localModelActions != null) {
             LocalCatalogModelsScreen(providerIdentity, persistence, localModelActions, modelDeletionEnabled && !state.saving, editingEnabled = enabled,
                 onBack = onBack, pageTitle = pageTitle, managementEndpoint = draft.endpoint,
+                more = {
+                    if (onDelete != null) ProviderMoreActions(configurationEnabled && !state.saving,
+                        providerDeleteEnabled && !state.saving, edit = {
+                            if (ownerCurrent() && !state.saving) {
+                                session.invalidate(); selectedModelIds.value = null
+                                modelTab = false; configurationListState.requestScrollToItem(0)
+                            }
+                        }, delete = { if (ownerCurrent() && !state.saving) { session.invalidate(); onDelete() } })
+                },
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     tabs()

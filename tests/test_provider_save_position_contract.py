@@ -40,8 +40,8 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         screen = source("ModelSettingsScreen.kt")
         self.assertIn("saveSucceeded && !LocalProviderConfigurationSavePending.current", screen)
         self.assertIn("fieldsSaveError == null && errorText.isNullOrBlank()", screen)
-        self.assertLess(screen.index('item(key = "model_save")'), screen.index('item(key = "provider_saved")'))
-        self.assertLess(screen.index('item(key = "provider_saved")'), screen.index('item(key = "provider_delete")'))
+        self.assertLess(screen.index('item(key = "model_save")'), screen.index('if (showSaveSuccess)'))
+        self.assertLess(screen.index('if (showSaveSuccess)'), screen.index('ProviderActionButton(', screen.index('if (showSaveSuccess)')))
         self.assertIn('Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233)', screen)
         self.assertIn("textAlign = TextAlign.Center", screen)
         self.assertIn('testTag("model-save-status")', screen)
@@ -58,7 +58,7 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         opening = route.split("fun open(", 1)[1].split("fun mutate(", 1)[0]
         self.assertIn("(savedPageUi ?: restore?.pageUi)?.configurationSaved?.value = false", opening)
 
-    def test_provider_actions_match_the_balance_button_horizontal_inset(self):
+    def test_provider_footer_and_sheet_actions_keep_their_container_insets(self):
         self.assertIn("LocalSettingsPageStyle provides true", source("SettingsScaffold.kt"))
         card = source("SettingsUiComponents.kt").split("internal fun SettingsCard(", 1)[1].split("internal fun SettingsRow(", 1)[0]
         self.assertIn("Modifier.padding(horizontal = 16.dp, vertical = 4.dp)", card)
@@ -67,12 +67,13 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         screen = source("ModelSettingsScreen.kt")
         actions = screen.split('item(key = "model_save")', 1)[1]
         save = actions.split('if (providerName != null)', 1)[1].split('} else {', 1)[0]
-        self.assertIn('modifier = saveModifier.padding(horizontal = 28.dp, vertical = 4.dp)', save)
+        self.assertIn('modifier = saveModifier.padding(horizontal = 16.dp, vertical = 8.dp)', save)
         self.assertIn('onClick = submit', save)
-        delete = actions.split('item(key = "provider_delete")', 1)[1]
-        self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 4.dp)', delete)
+        delete = source("ProviderControls.kt").split("fun ProviderMoreActions", 1)[1]
+        self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 12.dp, vertical = 4.dp)', delete)
         self.assertIn('colors = deletionButtonColors()', delete)
-        self.assertIn('onDelete()', delete)
+        self.assertIn('show = false; delete()', delete)
+        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', screen)
 
     def test_first_and_later_save_retain_only_the_page_ui_for_authoritative_reload(self):
         route = source("ProviderManagementRoute.kt")
@@ -114,7 +115,7 @@ class ProviderSavePositionContractTest(unittest.TestCase):
 
     def test_back_from_creation_clears_pending_save_readback_before_refresh(self):
         route = source("ProviderManagementRoute.kt")
-        back = route.split("fun back()", 1)[1].split("PageBackStack(", 1)[0]
+        back = route.split("fun back(discard: Boolean = false)", 1)[1].split("PageBackStack(", 1)[0]
         self.assertIn("if (creating != null) { closeDetail(); refresh(); return }", back)
         close = route.split("fun closeDetail()", 1)[1].split("fun refresh()", 1)[0]
         for cleared in ("serial++", "loading = false", "openingSlot = null", "savedReadbackUi = null", "clearPrompts()"):

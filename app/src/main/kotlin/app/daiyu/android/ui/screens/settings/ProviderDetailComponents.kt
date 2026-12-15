@@ -44,10 +44,7 @@ internal fun ProviderDetailIdentity(
     val auth = if (oauth) "OAuth" else "API Key"
     val displayName = name.ifBlank { "未命名提供商" }
     SettingsCard {
-        Row(Modifier.fillMaxWidth().testTag("settings-switch:启用")
-            .semantics { contentDescription = "启用提供商：$displayName" }
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val brand = remember(displayName, endpoint) { providerBrand(displayName, endpoint) }
             ProviderMark(brand, 50.dp)
@@ -56,7 +53,8 @@ internal fun ProviderDetailIdentity(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("$type · $auth", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
             }
-            SettingsSwitch(checked, onCheckedChange = null, enabled = enabled)
+            SettingsSwitch(checked, onCheckedChange, enabled = enabled, colors = providerSwitchColors(),
+                modifier = Modifier.testTag("settings-switch:启用").semantics { contentDescription = "启用提供商：$displayName" })
         }
     }
 }

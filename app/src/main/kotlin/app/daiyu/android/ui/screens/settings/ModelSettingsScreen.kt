@@ -1,6 +1,13 @@
 package app.daiyu.android.ui.screens.settings
 
-import app.daiyu.android.ui.components.deletionButtonColors
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.MoneyBag02
+import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
@@ -160,166 +167,176 @@ internal fun ModelSettingsScreen(
     } == true
     val showSaveSuccess = providerName != null && saveSucceeded && !LocalProviderConfigurationSavePending.current &&
         fieldsSaveError == null && errorText.isNullOrBlank()
-    // Resize the actual list viewport, not just the space after its last item.
-    SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
-        modifier = modifier.imePadding(), listState = listState) {
-        if (providerName != null) item(key = "provider_enabled") {
-            ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
-                draft.providerEnabled, enabled && (onDelete == null || deleteEnabled)) { changeDraft(draft.copy(providerEnabled = it)) }
-        }
-        headerContent()
-        item(key = "model_connection") {
-            if (providerName == null) SettingsSectionTitle("连接配置")
-            SettingsCard {
-                if (providerName != null) {
-                    ProviderFieldLabel("提供商名称")
-                    SettingsTextField("名称", draft.providerName ?: providerName,
-                        { changeDraft(draft.copy(providerName = it)) }, hint = "例如：工作账号",
-                        enabled = enabled, compact = true, tag = "provider-name")
-                }
-                ProviderFieldLabel("Base URL")
-                SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) },
-                    hint = "https://example.com", enabled = enabled && !speechOnly && !oauthOnly, compact = true)
-                if (!oauthOnly) ProviderFieldLabel("API Key")
-                if (onOAuthLogin != null) {
-                    TextButton(text = if (oauthLoginRunning) "正在登录" else if (draft.oauth == null) "使用 OpenAI 登录" else "重新登录 OpenAI",
-                        enabled = enabled && !oauthLoginRunning,
-                        onClick = { if (latestEnabled && latestDraft === draft && !oauthLoginRunning) { connection.cancel(); balance.cancel(); onOAuthLogin() } },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.testTag("provider-oauth-login").fillMaxWidth().heightIn(min = 48.dp)
-                            .padding(horizontal = 12.dp, vertical = 8.dp))
-                    if (draft.oauth != null) SettingsNote("已登录 OpenAI Codex")
-                } else if (!oauthOnly) SettingsTextField("API Key", draft.apiKey, { key ->
-                    changeDraft(draft.copy(apiKey = key))
-                }, hint = "输入 API Key", password = true, enabled = enabled, compact = true)
-                if (!speechOnly) ProviderProtocolFields(draft, enabled && !oauthOnly, changeDraft)
-                if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && !speechOnly && !oauthOnly) {
-                    ProviderFieldLabel("Gemini 模型 ID")
-                    SettingsTextField("Gemini 模型 ID", draft.model, { changeDraft(draft.copy(model = it)) },
-                        hint = "填写服务支持的模型 ID", enabled = enabled, compact = true)
-                }
-                if (credentialUnavailable) SettingsNote("密钥失效，请重输", error = true)
-                if (draft.savedProtocol == ProviderProtocol.UNKNOWN) SettingsNote("协议无效，请重选", error = true)
-                if (providerName == null && draft.protocol == ProviderProtocol.RESPONSES) {
-                    ProviderChoiceRow("Responses 路径", draft.responsesPath.ifBlank { "/v1/responses" },
-                        "responses-path-select", enabled, listOf("/v1/responses", "/responses"),
-                        listOf("prompt-choice:0", "prompt-choice:1"),
-                        listOf("/v1/responses", "/responses").indexOf(draft.responsesPath.ifBlank { "/v1/responses" })) { index ->
-                        changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                if (testConnection != null) {
+    var advanced by remember(draft) { mutableStateOf<String?>(null) }
+    Column(modifier.imePadding().fillMaxSize()) {
+        SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
+            modifier = Modifier.weight(1f), listState = listState, actions = {
+                if (onDelete != null) ProviderMoreActions(enabled, deleteEnabled,
+                    edit = { listState.requestScrollToItem(0) },
+                    delete = {
+                        if (latestDeleteEnabled && latestDraft === draft) {
+                            connection.cancel(); balance.cancel(); onDelete()
+                        }
+                    })
+            }) {
+            if (providerName != null) item(key = "provider_enabled") {
+                ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
+                    draft.providerEnabled, enabled && (onDelete == null || deleteEnabled)) { changeDraft(draft.copy(providerEnabled = it)) }
+            }
+            headerContent()
+            item(key = "model_connection") {
+                if (providerName == null) SettingsSectionTitle("连接配置")
+                SettingsCard {
                     if (providerName != null) {
-                        ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
-                            enabled = enabled && !connection.running, onClick = connection.start,
-                            modifier = Modifier.testTag("model-connection-test").padding(horizontal = 12.dp, vertical = 8.dp))
-                    } else {
-                        TextButton(text = if (connection.running) "正在测试连接" else "测试连接",
-                            enabled = enabled && !connection.running, onClick = connection.start,
-                            modifier = Modifier.testTag("model-connection-test").fillMaxWidth().padding(12.dp))
+                        ProviderFieldLabel("提供商名称")
+                        SettingsTextField("名称", draft.providerName ?: providerName,
+                            { changeDraft(draft.copy(providerName = it)) }, hint = "例如：工作账号",
+                            enabled = enabled, compact = true, tag = "provider-name")
                     }
-                    connection.status?.let { message ->
-                        Text(text = message, style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag("model-connection-status").fillMaxWidth()
-                                .padding(horizontal = 28.dp, vertical = 12.dp))
+                    ProviderFieldLabel("Base URL")
+                    SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) },
+                        hint = "https://example.com", enabled = enabled && !speechOnly && !oauthOnly, compact = true)
+                    if (!oauthOnly) ProviderFieldLabel("API Key")
+                    if (onOAuthLogin != null) {
+                        TextButton(text = if (oauthLoginRunning) "正在登录" else if (draft.oauth == null) "使用 OpenAI 登录" else "重新登录 OpenAI",
+                            enabled = enabled && !oauthLoginRunning,
+                            onClick = { if (latestEnabled && latestDraft === draft && !oauthLoginRunning) { connection.cancel(); balance.cancel(); onOAuthLogin() } },
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.testTag("provider-oauth-login").fillMaxWidth().heightIn(min = 48.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp))
+                        if (draft.oauth != null) SettingsNote("已登录 OpenAI Codex")
+                    } else if (!oauthOnly) SettingsTextField("API Key", draft.apiKey, { key ->
+                        changeDraft(draft.copy(apiKey = key))
+                    }, hint = "输入 API Key", password = true, enabled = enabled, compact = true)
+                    if (!speechOnly && !oauthOnly) ProviderProtocolFields(draft, enabled, changeDraft)
+                    if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && !speechOnly && !oauthOnly) {
+                        ProviderFieldLabel("Gemini 模型 ID")
+                        SettingsTextField("Gemini 模型 ID", draft.model, { changeDraft(draft.copy(model = it)) },
+                            hint = "填写服务支持的模型 ID", enabled = enabled, compact = true)
                     }
-                }
-                if (requestOptionsUnavailable) {
-                    SettingsNote("原请求策略不可用；替换需要明确确认", error = true)
-                    SettingsSwitchRow("授权替换策略", draft.requestOptionsReplacementAuthorized, enabled = enabled) {
-                        changeDraft(draft.copy(requestOptionsReplacementAuthorized = it))
+                    if (credentialUnavailable) SettingsNote("密钥失效，请重输", error = true)
+                    if (draft.savedProtocol == ProviderProtocol.UNKNOWN) SettingsNote("协议无效，请重选", error = true)
+                    if (providerName == null && draft.protocol == ProviderProtocol.RESPONSES) {
+                        ProviderChoiceRow("Responses 路径", draft.responsesPath.ifBlank { "/v1/responses" },
+                            "responses-path-select", enabled, listOf("/v1/responses", "/responses"),
+                            listOf("prompt-choice:0", "prompt-choice:1"),
+                            listOf("/v1/responses", "/responses").indexOf(draft.responsesPath.ifBlank { "/v1/responses" })) { index ->
+                            changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))
+                        }
                     }
-                }
-                if (headersUnavailable) {
-                    SettingsNote("原请求头不可用；请重新输入或明确清除", error = true)
-                    SettingsSwitchRow("授权替换或清除请求头", draft.headersReplacementAuthorized, enabled = enabled) {
-                        changeDraft(draft.copy(headersReplacementAuthorized = it))
+                    Spacer(Modifier.height(8.dp))
+                    if (testConnection != null) {
+                        if (providerName != null) {
+                            ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
+                                enabled = enabled && !connection.running, onClick = connection.start,
+                                modifier = Modifier.testTag("model-connection-test").padding(horizontal = 12.dp, vertical = 8.dp))
+                        } else {
+                            TextButton(text = if (connection.running) "正在测试连接" else "测试连接",
+                                enabled = enabled && !connection.running, onClick = connection.start,
+                                modifier = Modifier.testTag("model-connection-test").fillMaxWidth().padding(12.dp))
+                        }
+                        connection.status?.let { message ->
+                            Text(text = message, style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("model-connection-status").fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 12.dp))
+                        }
                     }
-                }
-            }
-        }
-        if (providerName == null) item(key = "model_current") {
-            SettingsSectionTitle("当前模型")
-            SettingsCard {
-                SettingsTextField("模型名", draft.model, { changeDraft(draft.copy(model = it)) }, enabled = enabled, compact = true)
-            }
-        }
-        val groupBalance = providerName != null && onOAuthLogin == null && draft.protocol != ProviderProtocol.MESSAGES
-        if (!speechOnly) item(key = "provider_headers") {
-            if (providerName == null) SettingsSectionTitle("自定义请求头") else SettingsSectionTitle("高级配置")
-            ProviderGroupItem(first = true, last = !groupBalance) {
-                ProviderHeadersEditor(draft, enabled, changeDraft)
-            }
-        }
-        if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention") {
-            SettingsSectionTitle("自定义请求体")
-            SettingsCard { DaiyuPromptCacheFields(draft, enabled, changeDraft) }
-        }
-        if (providerName != null) {
-            if (!speechOnly && onOAuthLogin == null) item(key = "provider_balance") {
-                ProviderGroupItem(first = !groupBalance, last = true) {
-                    ProviderBalanceFields(draft, enabled, changeDraft, testBalance, balance)
-                }
-            }
-        }
-        if (showCatalog && onManageLocalModels != null) item(key = "local_models") {
-            SettingsCard { SettingsRow("本地模型", onClick = { if (enabled) { connection.cancel(); balance.cancel(); onManageLocalModels() } },
-                tag = "model-local-manage") }
-        }
-        if (showCatalog) {
-        item(key = "model_catalog") {
-            SettingsSectionTitle("远端模型目录")
-            SettingsCard {
-                TextButton(
-                    text = if (isFetchingCatalog) "获取中" else "获取模型",
-                    onClick = { connection.cancel(); balance.cancel(); onFetchCatalog(draft) },
-                    enabled = enabled && catalogEnabled && !isFetchingCatalog,
-                    modifier = Modifier.testTag("model-catalog-fetch").fillMaxWidth().padding(12.dp),
-                )
-            }
-            if (catalogIsCurrent && !catalogStatusText.isNullOrBlank()) SettingsNote(catalogStatusText)
-        }
-        if (catalogIsCurrent) {
-            // One lazy item per result: large supplier catalogs do not inflate one giant card.
-            catalog.forEachIndexed { index, entry ->
-                item(key = "model_catalog_${index}_${entry.id}") {
-                    SettingsCard {
-                        SettingsRow(
-                            title = entry.displayName,
-                            textModifier = Modifier.modelNameOpticalAlignment(),
-                            summary = entry.id.takeIf { it != entry.displayName },
-                            onClick = { changeDraft(draft.copy(model = entry.id)) },
-                            leading = {
-                                ModelBrandIcon(entry.id, Modifier.size(24.dp), displayName = entry.displayName,
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            },
-                        )
+                    if (requestOptionsUnavailable) {
+                        SettingsNote("原请求策略不可用；替换需要明确确认", error = true)
+                        SettingsSwitchRow("授权替换策略", draft.requestOptionsReplacementAuthorized, enabled = enabled) {
+                            changeDraft(draft.copy(requestOptionsReplacementAuthorized = it))
+                        }
+                    }
+                    if (headersUnavailable) {
+                        SettingsNote("原请求头不可用；请重新输入或明确清除", error = true)
+                        SettingsSwitchRow("授权替换或清除请求头", draft.headersReplacementAuthorized, enabled = enabled) {
+                            changeDraft(draft.copy(headersReplacementAuthorized = it))
+                        }
                     }
                 }
             }
-        }
-        }
-        item(key = "model_save") {
-            if (providerName != null) Spacer(Modifier.height(16.dp))
-            val fieldError = fieldsSaveError
-            if (fieldError != null) {
-                if (providerName == null) SettingsNote(fieldError, error = true) else ProviderFormError(fieldError)
-            } else if (!errorText.isNullOrBlank()) {
-                if (providerName == null) SettingsNote(errorText, error = true) else ProviderFormError(errorText)
+            if (providerName == null) item(key = "model_current") {
+                SettingsSectionTitle("当前模型")
+                SettingsCard {
+                    SettingsTextField("模型名", draft.model, { changeDraft(draft.copy(model = it)) }, enabled = enabled, compact = true)
+                }
             }
-            val saveModifier = Modifier.testTag("model-save")
-                .semantics { this[RetainedModelSaveAction] = submit }
+            val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly
+            if (!speechOnly) item(key = "provider_headers") {
+                if (providerName == null) SettingsSectionTitle("自定义请求头") else SettingsSectionTitle("高级配置")
+                ProviderGroupItem(first = true, last = !groupBalance) {
+                    if (providerName == null) ProviderHeadersEditor(draft, enabled, changeDraft)
+                    else SettingsRow("自定义请求头", if (enabled) ({ advanced = "自定义请求头" }) else null,
+                        leading = { ProviderOptionIcon(DaiyuIcons.Terminal) }, tag = "model-custom-headers",
+                        trailing = { ProviderValue(if (draft.customHeaders.isBlank()) "未设置" else "已设置") })
+                }
+            }
+            if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention") {
+                if (providerName == null) {
+                    SettingsSectionTitle("自定义请求体")
+                    SettingsCard { DaiyuPromptCacheFields(draft, enabled, changeDraft) }
+                } else ProviderGroupItem(first = false, last = !groupBalance) {
+                    DaiyuPromptCacheFields(draft, enabled, changeDraft)
+                }
+            }
             if (providerName != null) {
-                ProviderActionButton(
-                    text = if (onOAuthLogin != null) "创建" else "保存配置",
-                    onClick = submit,
-                    enabled = enabled && (!oauthOnly || draft.oauth != null),
-                    modifier = saveModifier.padding(horizontal = 28.dp, vertical = 4.dp),
-                )
-            } else {
+                if (!speechOnly && onOAuthLogin == null) item(key = "provider_balance") {
+                    ProviderGroupItem(first = !groupBalance, last = true) {
+                        SettingsRow("余额查询", if (enabled) ({ advanced = "余额查询" }) else null,
+                            leading = { ProviderOptionIcon(MoneyBag02) }, tag = "provider-balance-open",
+                            trailing = { ProviderValue(if (!draft.balanceOption.enabled) "已关闭" else when (draft.balanceOption.preset) {
+                                app.daiyu.android.balance.BalanceOption.PRESET_NEW_API -> "NewAPI"
+                                app.daiyu.android.balance.BalanceOption.PRESET_SUB2API -> "Sub2API"
+                                app.daiyu.android.balance.BalanceOption.PRESET_DEEPSEEK -> "DeepSeek"
+                                else -> "自定义"
+                            }) })
+                    }
+                }
+            }
+            if (showCatalog && onManageLocalModels != null) item(key = "local_models") {
+                SettingsCard { SettingsRow("本地模型", onClick = { if (enabled) { connection.cancel(); balance.cancel(); onManageLocalModels() } },
+                    tag = "model-local-manage") }
+            }
+            if (showCatalog) {
+            item(key = "model_catalog") {
+                SettingsSectionTitle("远端模型目录")
+                SettingsCard {
+                    TextButton(
+                        text = if (isFetchingCatalog) "获取中" else "获取模型",
+                        onClick = { connection.cancel(); balance.cancel(); onFetchCatalog(draft) },
+                        enabled = enabled && catalogEnabled && !isFetchingCatalog,
+                        modifier = Modifier.testTag("model-catalog-fetch").fillMaxWidth().padding(12.dp),
+                    )
+                }
+                if (catalogIsCurrent && !catalogStatusText.isNullOrBlank()) SettingsNote(catalogStatusText)
+            }
+            if (catalogIsCurrent) {
+                // One lazy item per result: large supplier catalogs do not inflate one giant card.
+                catalog.forEachIndexed { index, entry ->
+                    item(key = "model_catalog_${index}_${entry.id}") {
+                        SettingsCard {
+                            SettingsRow(
+                                title = entry.displayName,
+                                textModifier = Modifier.modelNameOpticalAlignment(),
+                                summary = entry.id.takeIf { it != entry.displayName },
+                                onClick = { changeDraft(draft.copy(model = entry.id)) },
+                                leading = {
+                                    ModelBrandIcon(entry.id, Modifier.size(24.dp), displayName = entry.displayName,
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            }
+            if (providerName == null) item(key = "model_save") {
+                val error = fieldsSaveError ?: errorText
+                if (!error.isNullOrBlank()) SettingsNote(error, error = true)
+                val saveModifier = Modifier.testTag("model-save")
+                    .semantics { this[RetainedModelSaveAction] = submit }
                 TextButton(
                     text = "保存",
                     onClick = submit,
@@ -330,19 +347,50 @@ internal fun ModelSettingsScreen(
                 )
             }
         }
-        if (showSaveSuccess) item(key = "provider_saved") {
-            Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("model-save-status").fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 8.dp))
+        if (providerName != null) Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            if (showSaveSuccess) {
+                Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("model-save-status").fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 8.dp))
+            }
+            val fieldError = fieldsSaveError
+            if (fieldError != null) ProviderFormError(fieldError)
+            else if (!errorText.isNullOrBlank()) ProviderFormError(errorText)
+            val saveModifier = Modifier.testTag("model-save").semantics { this[RetainedModelSaveAction] = submit }
+            ProviderActionButton(
+                text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置",
+                onClick = submit,
+                enabled = enabled && (!oauthOnly || draft.oauth != null),
+                modifier = saveModifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
-        if (onDelete != null) item(key = "provider_delete") {
-            ProviderActionButton(text = "删除提供商", enabled = deleteEnabled, onClick = {
-                if (latestDeleteEnabled && latestDraft === draft) {
-                    connection.cancel(); balance.cancel(); onDelete()
-                }
-            }, colors = deletionButtonColors(),
-                modifier = Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 4.dp))
+    }
+    advanced?.let { title ->
+        var temporary by remember(title, draft) { mutableStateOf(draft) }
+        val headers = title == "自定义请求头"
+        val issue = when {
+            headers && !temporary.headerFieldsValid -> temporary.headerFieldsError ?: "请检查请求头"
+            !headers && temporary.balanceOption.enabled && runCatching {
+                checkNotNull(temporary.providerBalanceConfiguration()).validateProviderBinding()
+            }.isFailure -> "请检查余额查询设置和连接地址"
+            else -> null
+        }
+        ChatSelectionSheet(title, { advanced = null }, showCloseButton = false, footer = {
+            TextButton("取消", onClick = { advanced = null }, modifier = Modifier.weight(1f))
+            TextButton("应用", enabled = enabled && issue == null, colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    if (latestEnabled && latestDraft === draft && advanced == title) {
+                        advanced = null
+                        changeDraft(temporary)
+                    }
+                }, modifier = Modifier.weight(1f).testTag("provider-advanced-apply"))
+        }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (headers) ProviderInlineFields(temporary, enabled, headers = true, inSheet = true) { temporary = it }
+                else ProviderBalanceFields(temporary, enabled, { temporary = it }, testBalance)
+                issue?.let { SettingsNote(it, error = true) }
+            }
         }
     }
 }

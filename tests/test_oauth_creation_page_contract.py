@@ -8,9 +8,9 @@ UI = MAIN / "ui/screens/settings"
 class OAuthCreationPageContractTest(unittest.TestCase):
     def test_oauth_choice_creates_a_draft_and_does_not_launch_login(self):
         route = (UI / "ProviderManagementRoute.kt").read_text()
-        authentication = route.split("} else if (authentication) {", 1)[1].split("} else {", 1)[0]
+        authentication = route.split("if (authentication) {", 1)[1].split("} else {", 1)[0]
         choice = authentication.split("}, onOAuth = {", 1)[1].split("})", 1)[0]
-        self.assertRegex(choice, r"if \(current\(p\) && configurationEnabled && oauthAttempt == null\) \{\s*"
+        self.assertRegex(choice, r"if \(current\(p\) && configurationEnabled && authentication && oauthAttempt == null\) \{\s*"
                                  r"notice = null\s*"
                                  r"creating = NewProviderDraft\(ProviderProtocol.RESPONSES, oauthOnly = true\)")
         self.assertNotIn("oauthLauncher.launch", choice)
@@ -19,7 +19,7 @@ class OAuthCreationPageContractTest(unittest.TestCase):
     def test_inline_login_and_create_require_real_auth_without_a_placeholder(self):
         screen = (UI / "ModelSettingsScreen.kt").read_text()
         for fragment in ('testTag("provider-oauth-login")', '"使用 OpenAI 登录"',
-                         'text = if (onOAuthLogin != null) "创建" else "保存配置"',
+                         'text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置"',
                          'enabled && (!oauthOnly || draft.oauth != null)',
                          'else if (!oauthOnly) SettingsTextField("API Key"'):
             self.assertIn(fragment, screen)

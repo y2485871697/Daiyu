@@ -39,7 +39,7 @@ class BackgroundPageRetentionContractTest(unittest.TestCase):
         self.assertIn('if (current(p) && configurationEnabled && creating === newProvider && newProvider.draft === submitted', route)
         for entry in ('onAddOpenAi', 'onAddAnthropic', 'onAddSpeech'):
             self.assertIn(entry + ' = { if (current(p) && configurationEnabled)', route)
-        self.assertIn('if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)', route)
+        self.assertIn('if (current(p) && configurationEnabled && authentication) {', route)
 
     def test_new_provider_tabs_and_positions_share_visit_memory(self):
         route = source('ProviderManagementRoute.kt')

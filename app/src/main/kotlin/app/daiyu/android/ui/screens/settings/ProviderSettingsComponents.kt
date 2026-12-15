@@ -51,7 +51,7 @@ internal fun providerTabColors(selected: Boolean): TextButtonColors {
 }
 
 @Composable
-internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
+internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, count: Int? = null, onSelect: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf("配置", "模型").forEachIndexed { index, title ->
@@ -64,7 +64,8 @@ internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect:
                 .selectable(selected = selected, enabled = enabled, role = Role.Tab,
                     onClick = { onSelect(index == 1) }).padding(horizontal = 12.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center) {
-                Text(title, style = MiuixTheme.textStyles.body1.copy(fontSize = 15.sp),
+                Text(if (index == 0) "连接配置" else "模型管理" + (count?.let { "  $it" } ?: ""),
+                    style = MiuixTheme.textStyles.body1.copy(fontSize = 14.sp),
                     color = if (enabled) buttonColors.textColor else buttonColors.disabledTextColor)
             }
         }

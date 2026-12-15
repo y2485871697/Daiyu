@@ -73,24 +73,21 @@ internal fun ProviderModelEmptyState(message: String, filtering: Boolean = false
 
 @Composable
 internal fun ProviderEmptyModelsPage(title: String, onBack: () -> Unit,
-    tabs: LazyListScope.() -> Unit, notice: String,
+    tabs: LazyListScope.() -> Unit, notice: String, onConfigure: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     queryState: MutableState<String> = remember { mutableStateOf("") },
 ) {
     var query by queryState
     SettingsScaffoldPage(title, onBack, listState = listState) {
         tabs()
-        item("model-management") { ProviderModelManagementCard() }
-        item("model-search") {
-            SettingsSectionTitle("模型列表（共 0 个）")
-            SettingsSearch(query, { query = it }, "搜索模型", "local-model-search")
-        }
         item("model-empty") {
             SettingsCard {
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 20.dp)) {
                     ProviderOptionIcon(DaiyuIcons.Provider)
                 }
+                SettingsNote("先完成连接配置")
                 SettingsNote(notice)
+                ProviderActionButton("返回配置", onConfigure, Modifier.padding(16.dp))
             }
         }
     }

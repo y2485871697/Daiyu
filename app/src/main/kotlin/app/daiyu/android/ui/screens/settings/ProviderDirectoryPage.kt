@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import app.daiyu.android.ui.layout.FloatingPageActionsLayout
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextOverflow
+import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -67,7 +70,12 @@ internal data class ProviderCardSummary(val endpoint: String, val protocol: Prov
     ).joinToString("\n")
 }
 
-private enum class ProviderLibraryMode { ADD, PREVIEW }
+internal class ProviderDirectoryState {
+    var filter by mutableIntStateOf(0)
+    var order by mutableIntStateOf(0)
+    var showTemplates by mutableStateOf(false)
+    var gallery by mutableStateOf(false)
+}
 
 internal val RetainedListSelectionAction = SemanticsPropertyKey<() -> Unit>("RetainedListSelectionAction")
 
@@ -91,10 +99,10 @@ internal fun ProviderDirectoryPage(
     onTemplate: (ProviderTemplate) -> Unit = {},
     onToggle: (RegisteredProvider) -> Unit = {},
     onManage: () -> Unit = {},
+    directory: ProviderDirectoryState = remember { ProviderDirectoryState() },
 ) {
-    var library by remember { mutableStateOf<ProviderLibraryMode?>(null) }
-    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
-    var order by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val filter = directory.filter
+    val order = directory.order
     var sorting by remember { mutableStateOf(false) }
     val providers = registry?.providers.orEmpty()
     val activeCount = providers.count { it.enabled }
@@ -115,19 +123,22 @@ internal fun ProviderDirectoryPage(
         }
     }
     if (sorting) OptionSelectionSheet("排序方式", onDismiss = { sorting = false }) {
-        listOf("默认顺序", "按名称排序", "模型数量从多到少", "最近添加优先").forEachIndexed { index, name ->
-            OptionSelectionItem(name, index == order) { order = index; sorting = false }
+        listOf("默认顺序", "按名称排序", "按模型数量从多到少", "最近添加优先").forEachIndexed { index, name ->
+            OptionSelectionItem(name, index == order) { directory.order = index; sorting = false }
         }
     }
-    library?.let { mode ->
-        ProviderLibrary(mode == ProviderLibraryMode.PREVIEW, onDismiss = { library = null }) { item ->
-            if (library == ProviderLibraryMode.ADD && addEnabled && selectedSlots == null) {
-                library = null
-                when (item.id) {
-                    "openai" -> onAddOpenAi()
-                    "doubao" -> onAddSpeech()
-                    else -> onTemplate(item)
-                }
+    if (directory.gallery) {
+        ProviderLibrary(true, { directory.gallery = false }) {}
+        return
+    }
+    if (directory.showTemplates) ProviderLibrary(false, { directory.showTemplates = false }) { item ->
+        if (directory.showTemplates && addEnabled && selectedSlots == null) {
+            directory.showTemplates = false
+            when (item.id) {
+                "openai" -> onAddOpenAi()
+                "doubao" -> onAddSpeech()
+                "claude" -> onAddAnthropic()
+                else -> onTemplate(item)
             }
         }
     }
@@ -135,10 +146,10 @@ internal fun ProviderDirectoryPage(
         SettingsScaffoldPage("模型提供商", onBack, Modifier.fillMaxSize(), listState = listState,
             bottomSpacerMinHeight = bottomSpacerMinHeight, actions = {
                 if (selectedSlots == null) {
-                    IconButton(onClick = { library = ProviderLibraryMode.PREVIEW }, modifier = Modifier.testTag("provider-gallery")) {
+                    IconButton(onClick = { directory.gallery = true }, modifier = Modifier.testTag("provider-gallery")) {
                         DaiyuIcon(DaiyuIcons.Image, "预览品牌卡片", size = 21.dp)
                     }
-                    IconButton(onClick = { library = ProviderLibraryMode.ADD }, enabled = addEnabled,
+                    IconButton(onClick = { directory.showTemplates = true }, enabled = addEnabled,
                         modifier = Modifier.testTag("provider-library-add")) {
                         Box(Modifier.size(34.dp).background(MiuixTheme.colorScheme.primary, CircleShape),
                             contentAlignment = Alignment.Center) {
@@ -149,34 +160,37 @@ internal fun ProviderDirectoryPage(
             }) {
             if (selectedSlots == null) item("provider-hero") {
                 val card = current?.let { summaries[it.slotId] }
-                val brand = remember(current, card?.endpoint) {
-                    current?.let { providerBrand(it.name, card?.endpoint.orEmpty()) }
+                val brand = remember(current, card) {
+                    current?.let { card?.brandFor(it.name) }
                 }
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     ProviderHero(brand, current?.name.orEmpty(), card?.current)
                 }
             }
             item("provider-search") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
-                    Box(Modifier.weight(1f)) { SettingsSearch(query, onQuery, "搜索提供商或模型", "provider-search") }
-                    IconButton(onClick = { sorting = true }, modifier = Modifier.testTag("provider-sort")) {
-                        DaiyuIcon(DaiyuIcons.More, "排序方式")
-                    }
+                Box(Modifier.padding(top = 9.dp, bottom = 3.dp)) {
+                    ProviderSearch(query, onQuery, "搜索提供商或模型", "provider-search", sort = { sorting = true }, sorted = order != 0)
                 }
             }
+            if (!enabled && navigationEnabled && registry != null && selectedSlots == null && addEnabled) item("provider-locked") {
+                SettingsNote("任务运行中，暂时不能更改启用状态或批量删除。仍可进入详情管理模型。")
+            }
             notice?.let { item("provider-notice") { SettingsNote(it, error = true) } }
-            item("provider-filter") {
+            if (selectedSlots == null) item("provider-filter") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
-                        ProviderChips(listOf("全部 ${providers.size}", "已启用 $activeCount", "已停用 ${providers.size - activeCount}"), filter) { filter = it }
+                        ProviderChips(listOf("全部 ${providers.size}", "已启用 $activeCount", "已停用 ${providers.size - activeCount}"), filter) { directory.filter = it }
                     }
-                    if (selectedSlots == null) Text("管理", color = MiuixTheme.colorScheme.primary, fontSize = 13.sp,
+                    Text("管理", color = MiuixTheme.colorScheme.primary, fontSize = 13.sp,
                         modifier = Modifier.testTag("provider-manage").clickable(enabled = enabled && providers.isNotEmpty(),
                             role = Role.Button, onClick = onManage).padding(horizontal = 8.dp, vertical = 12.dp))
                 }
             }
             if (rows.isEmpty() && registry != null) item("provider-no-results") {
-                SettingsNote(if (providers.isEmpty()) "点击右上角添加提供商" else "没有匹配的提供商")
+                SettingsNote(if (providers.isEmpty()) "还没有提供商" else "没有匹配的提供商")
+                if (selectedSlots == null) ProviderActionButton(if (providers.isEmpty()) "添加提供商" else "查看全部", {
+                    if (providers.isEmpty()) directory.showTemplates = true else { onQuery(""); directory.filter = 0 }
+                }, Modifier.padding(horizontal = 16.dp), enabled = providers.isNotEmpty() || addEnabled)
             }
             if (selectedSlots != null) item("provider-count") {
                 val grouped = LocalSettingsPageStyle.current
@@ -207,43 +221,11 @@ internal fun ProviderDirectoryPage(
                     }
                 }
             }
-            rows.forEach { registration -> item(registration.slotId) {
+            rows.forEachIndexed { index, registration -> item(registration.slotId) {
                 val info = summaries[registration.slotId]
-                val brand = remember(registration.name, info?.endpoint) { providerBrand(registration.name, info?.endpoint.orEmpty()) }
-                SettingsCard {
-                    SettingsRow(registration.name, tag = "provider-open-${registration.slotId}",
-                        textModifier = Modifier.modelNameOpticalAlignment(),
-                        summary = info?.let { card ->
-                            val format = when {
-                                app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(card.endpoint) -> "豆包语音"
-                                card.protocol == ProviderProtocol.RESPONSES -> "Responses API"
-                                card.protocol == ProviderProtocol.CHAT_COMPLETIONS -> "Chat Completions"
-                                card.protocol == ProviderProtocol.MESSAGES -> "Messages API"
-                                card.protocol == ProviderProtocol.GEMINI -> "Gemini API"
-                                else -> "未知协议"
-                            }
-                            listOfNotNull(format, card.modelCount?.let { "$it 个模型" }).joinToString(" · ")
-                        },
-                        leading = { ProviderMark(brand) },
-                        trailing = {
-                            if (selectedSlots != null) {
-                                val checked = registration.slotId in selectedSlots
-                                val colors = MiuixTheme.colorScheme
-                                Box(Modifier.size(24.dp).clip(CircleShape)
-                                    .background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)
-                                    .testTag("provider-selection-${registration.slotId}"), contentAlignment = Alignment.Center) {
-                                    if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
-                                }
-                            } else {
-                                if (currentProviderSlotId == registration.slotId) DaiyuIcon(DaiyuIcons.Check, "当前提供商",
-                                    Modifier.testTag("provider-current-${registration.slotId}"), tint = DaiyuPalette.selectionAccent, size = 17.dp)
-                                SettingsSwitch(registration.enabled, { onToggle(registration) },
-                                    modifier = Modifier.testTag("provider-toggle-${registration.slotId}")
-                                        .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled)
-                                DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 16.dp)
-                            }
-                        },
-                        modifier = Modifier.semantics {
+                val brand = remember(registration.name, info) { info?.brandFor(registration.name) }
+                ProviderGroupItem(first = index == 0, last = index == rows.lastIndex) {
+                    Row(Modifier.fillMaxWidth().testTag("provider-open-${registration.slotId}").semantics {
                             if (selectedSlots != null) {
                                 role = Role.Checkbox
                                 toggleableState = if (registration.slotId in selectedSlots) ToggleableState.On else ToggleableState.Off
@@ -254,27 +236,46 @@ internal fun ProviderDirectoryPage(
                                 else onSelectionChange(if (registration.slotId in selectedSlots) selectedSlots - registration.slotId
                                     else selectedSlots + registration.slotId)
                             }, onLongClickLabel = "选择提供商",
-                            onLongClick = { if (enabled && selectedSlots == null) onSelect(registration) }))
+                            onLongClick = { if (enabled && selectedSlots == null) onSelect(registration) }).heightIn(min = 70.dp).padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        ProviderMark(brand, 44.dp)
+                        Column(Modifier.weight(1f).padding(start = 12.dp, end = 5.dp).modelNameOpticalAlignment()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(registration.name, modifier = Modifier.weight(1f, fill = false), fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (currentProviderSlotId == registration.slotId) CurrentBadge(Modifier.testTag("provider-current-${registration.slotId}"))
+                            }
+                            info?.let { card ->
+                                val format = when {
+                                    app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(card.endpoint) -> "豆包语音"
+                                    card.protocol == ProviderProtocol.RESPONSES -> "Responses API"
+                                    card.protocol == ProviderProtocol.CHAT_COMPLETIONS -> "Chat Completions"
+                                    card.protocol == ProviderProtocol.MESSAGES -> "Messages API"
+                                    card.protocol == ProviderProtocol.GEMINI -> "Gemini API"
+                                    else -> "未知协议"
+                                }
+                                Text(listOfNotNull(format, card.modelCount?.let { "$it 个模型" }).joinToString(" · "),
+                                    fontSize = 13.sp, lineHeight = 19.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (selectedSlots != null) {
+                            val checked = registration.slotId in selectedSlots
+                            val colors = MiuixTheme.colorScheme
+                            Box(Modifier.size(24.dp).clip(CircleShape)
+                                .background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)
+                                .testTag("provider-selection-${registration.slotId}"), contentAlignment = Alignment.Center) {
+                                if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
+                            }
+                        } else {
+                            SettingsSwitch(registration.enabled, { onToggle(registration) },
+                                modifier = Modifier.testTag("provider-toggle-${registration.slotId}")
+                                    .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled, colors = providerSwitchColors())
+                            DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 16.dp)
+                        }
+                    }
                 }
             } }
-            item("provider-create") {
-                SettingsSectionTitle("快速接入")
-                SettingsCard {
-                    SettingsRow("新增 OpenAi",
-                        tag = "provider-add", leading = { DaiyuIcon(DaiyuIcons.Model, null, Modifier.testTag("provider-add-icon")) },
-                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddOpenAi else null)
-                    SettingsRow("新增 Anthropic",
-                        tag = "provider-add-anthropic", leading = {
-                            Box(Modifier.size(24.dp).testTag("provider-add-anthropic-icon"), contentAlignment = Alignment.Center) {
-                                Text("AI")
-                            }
-                        },
-                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddAnthropic else null)
-                    SettingsRow("新增豆包语音",
-                        tag = "provider-add-speech", leading = { DaiyuIcon(DaiyuIcons.Voice, null, Modifier.testTag("provider-add-speech-icon")) },
-                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddSpeech else null)
-                }
-            }
         }
     }) {
         if (selectedSlots != null) WidePageContent(fillHeight = false) { sidePadding ->
@@ -298,18 +299,13 @@ internal fun ProviderDirectoryPage(
 
 @Composable
 internal fun ProviderAuthenticationPage(enabled: Boolean, notice: String?, onBack: () -> Unit, onApiKey: () -> Unit, onOAuth: () -> Unit = {}) {
-    SettingsScaffoldPage("认证方式", onBack) {
-        notice?.let { item("auth-notice") { SettingsNote(it, error = true) } }
-        item {
-            SettingsSectionTitle("选择身份验证方式")
-            SettingsCard {
-                SettingsRow("API Key", summary = "OpenAI 官方接口或兼容的第三方站点",
-                    tag = "provider-auth-api-key", leading = { DaiyuIcon(DaiyuIcons.Key, null) },
-                    showChevron = true, onClick = if (enabled) onApiKey else null)
-                SettingsRow("OAuth", summary = "使用 OpenAI Codex 登录", tag = "provider-auth-oauth",
-                    leading = { DaiyuIcon(DaiyuIcons.Model, null) },
-                    trailing = { DaiyuIcon(DaiyuIcons.ChevronRight, null) }, onClick = if (enabled) onOAuth else null)
-            }
-        }
+    ChatSelectionSheet("选择认证方式", onBack, showCloseButton = false) {
+        notice?.let { SettingsNote(it, error = true) }
+        SettingsRow("API Key", summary = "OpenAI 官方接口或兼容的第三方站点",
+            tag = "provider-auth-api-key", leading = { ProviderOptionIcon(DaiyuIcons.Key) },
+            showChevron = true, onClick = if (enabled) onApiKey else null)
+        SettingsRow("OAuth", summary = "使用 OpenAI Codex 登录", tag = "provider-auth-oauth",
+            leading = { ProviderOptionIcon(DaiyuIcons.Model) }, showChevron = true, onClick = if (enabled) onOAuth else null)
+        TextButton("返回提供商类型", onClick = onBack, modifier = Modifier.fillMaxWidth())
     }
 }

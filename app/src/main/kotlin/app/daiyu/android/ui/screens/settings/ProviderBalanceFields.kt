@@ -48,7 +48,7 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
     val latestDraft by rememberUpdatedSettingsDraft(draft)
     val latestEnabled by rememberUpdatedState(enabled)
     val latestChange by rememberUpdatedState(onChange)
-    val configuration = draft.providerBalanceConfiguration()
+    val configuration = runCatching { draft.providerBalanceConfiguration() }.getOrNull()
     val options = draft.balanceOption
     val test = testUi ?: rememberProviderBalanceTest(draft, enabled, testBalance)
     val presets = listOf(BalanceOption.PRESET_CUSTOM, BalanceOption.PRESET_NEW_API,
@@ -133,7 +133,7 @@ internal fun rememberProviderBalanceTest(draft: ModelSettingsDraftUi, enabled: B
         val invoke = currentTester
         if (visit.get() && invoke != null && currentEnabled && currentOwner == owner && request == null &&
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            val cfg = owner.draft.providerBalanceConfiguration()
+            val cfg = runCatching { owner.draft.providerBalanceConfiguration() }.getOrNull()
             if (cfg == null || !cfg.queryEnabled || runCatching { cfg.validateProviderBinding() }.isFailure) {
                 status = "请先完善提供商连接与余额查询设置"
             } else {

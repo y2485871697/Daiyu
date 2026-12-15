@@ -41,12 +41,12 @@ class ProviderSaveValidationContractTest(unittest.TestCase):
 
     def test_save_stays_clickable_for_validation_and_summary_is_before_button(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        footer = source.split('item(key = "model_save")', 1)[1].split('if (onDelete != null)', 1)[0]
+        footer = source.split('item(key = "model_save")', 1)[1].split('advanced?.let { title ->', 1)[0]
         self.assertIn('val fieldError = fieldsSaveError', footer)
-        self.assertIn('if (fieldError != null) {', footer)
-        self.assertIn('if (providerName == null) SettingsNote(fieldError, error = true) else ProviderFormError(fieldError)', footer)
+        self.assertIn('if (fieldError != null) ProviderFormError(fieldError)', footer)
+        self.assertIn('if (providerName != null) Column(Modifier.fillMaxWidth().navigationBarsPadding())', footer)
         self.assertIn('else if (!errorText.isNullOrBlank())', footer)
-        self.assertLess(footer.index('SettingsNote(fieldError'), footer.index('val saveModifier'))
+        self.assertLess(footer.index('ProviderFormError(fieldError'), footer.rindex('val saveModifier'))
         self.assertIn('this[RetainedModelSaveAction] = submit', footer)
         self.assertEqual(1, footer.count('enabled = enabled,'))
         self.assertIn('enabled = enabled && (!oauthOnly || draft.oauth != null),', footer)

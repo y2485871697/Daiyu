@@ -2730,7 +2730,7 @@ class ChatController internal constructor(private val application:Application,
     internal var modelCatalog=ModelCatalogService(settings)
     internal fun fetchModelCatalog(draft:ModelSettings,cancelled:()->Boolean,
         complete:(List<RemoteModel>?)->Unit) = synchronized(this) {
-        if (!providerConfigurationAvailable() || cancelled()) return@synchronized false
+        if(closed || !ready || active!=null || dataBusy) return@synchronized false
         val service=modelCatalog
         executor.execute {
             fun revoked() = synchronized(this) {closed} || cancelled()
@@ -6315,9 +6315,6 @@ class ChatController internal constructor(private val application:Application,
             "提供商列表已更新"
         })
     }
-    // Only destructive registry operations and automatic catalog pruning require idle runs.
-    @Synchronized internal fun providerMaintenanceAvailable(): Boolean = generationDeletionBlockedReason(null) == null
-
     @Synchronized internal fun providerConfigurationAvailable(): Boolean =
         !closed && ready && !recoveryFailed && !dataBusy && providerConfigurationWrite == null &&
             !conversationConfigurations.occupied && catalogDeletionReaders == 0
@@ -6641,7 +6638,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() == Looper.getMainLooper())
         if (cancelled()) { completed(app.daiyu.android.model.catalog.CatalogLocalEditResult.CANCELLED); return }
         var result = app.daiyu.android.model.catalog.CatalogLocalEditResult.FAILED
-        providerConfigurationTask(failureNotice = "本地模型修改未保存", completed = { success ->
+        dataTask(failureNotice = "本地模型修改未保存", completed = { success ->
             completed(if (success) result else app.daiyu.android.model.catalog.CatalogLocalEditResult.FAILED)
         }, work = {
             result = change()

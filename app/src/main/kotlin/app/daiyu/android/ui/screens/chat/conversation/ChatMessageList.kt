@@ -3775,7 +3775,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     if (trace.active) {
         val currentSteps by rememberUpdatedState(steps)
         val currentRunning by rememberUpdatedState(work.running)
-        DisposableEffect(ownerKey, visualScope, visualAdmission, playback?.control) {
+        DisposableEffect(ownerKey, visualScope, eagerAdmission, deferred, playback?.control) {
             fun traceWorkflow(phase: String, snapshot: List<MessageContentUi>, running: Boolean) {
                 if (trace.active) trace.sample("workflow_presentation_binding",
                     "phase" to phase,

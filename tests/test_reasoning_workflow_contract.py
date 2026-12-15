@@ -313,7 +313,8 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertLess(host.index('val entrances = remember(turn.listKey)'), available)
         self.assertLess(available, host.index('AssistantWorkflow(it, ordered.steps'))
         self.assertIn('entrances.suppress(steps.mapIndexed { index, item -> item.workflowKey(index) })', host)
-        self.assertIn('WorkflowEntry(key, entrances, animate = false,', host)
+        self.assertIn('val detailEntrances = entrances ?: remember(ownerKey) { WorkflowEntrances() }', host)
+        self.assertIn('WorkflowEntry(key, detailEntrances, animate = false,', host)
         body = host.split('private fun AssistantTextContent(', 1)[1].split('internal fun UserMessageText(', 1)[0]
         self.assertIn('(item as? MessageContentUi.Text)?.workflowKey(index)', body)
         self.assertIn('WorkflowEntry(key, bodyEntrances, animate = observedLive && key !in bodyTextEntries,', body)

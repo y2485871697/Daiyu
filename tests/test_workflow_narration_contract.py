@@ -86,7 +86,9 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('rememberMarkdownReveal(sources, projection, streaming = running && !displayPaused,', narration)
         self.assertIn('if (!cursorDetached && !paused && !exiting && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
         self.assertIn('!this@WorkflowVisualAdmission.contains(item.workflowKey(index))', narration)
-        self.assertIn('val entriesSettled = visualAdmission?.settled(steps) != false', chat)
+        self.assertIn('val entriesSettled = eagerAdmission?.settled(steps) != false', chat)
+        self.assertIn('checkNotNull(visualScope).owner(ownerKey, steps, running = false)', chat)
+        self.assertIn('} else eagerAdmission', chat)
         self.assertIn('(initialBaseline ?: sources).toList()', typing)
         tests = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNarrationCompositionTest.kt').read_text()
         for method in ('newPlainWorkflowAdmitsReceivedToolsAndStopsNewAdmissionWhilePaused',

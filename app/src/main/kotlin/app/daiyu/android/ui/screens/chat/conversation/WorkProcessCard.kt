@@ -72,7 +72,7 @@ private class WorkflowSurfaceTrace {
 }
 
 @Composable
-internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, closeForQueuedUser: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
+internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, closeForQueuedUser: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, deferredArchive: WorkflowVisualScope? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
     val displayedWork = remember(work) { work.withResolvedTerminalCards() } ?: return
     val segments = displayedWork.segments
     val reasoning = segments.mapNotNull { it.reasoning }
@@ -138,8 +138,16 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val items = motionItems ?: segments.flatMap { segment ->
         listOfNotNull(segment.reasoning?.let { MessageContentUi.Reasoning(it) }) + segment.steps.map { MessageContentUi.Tool(it) }
     }
-    val motions = nodeMotions ?: remember(ownerKey) { WorkflowNodeMotions(items) }
-    androidx.compose.runtime.SideEffect { if (!expanded || stopped) motions.suppress(items) }
+    // Visibility is the source of truth: a restored open card needs its baseline on
+    // the first frame, and an exiting detail keeps the same owner until disposal.
+    val motions = when {
+        deferredArchive == null -> nodeMotions ?: remember(ownerKey) { WorkflowNodeMotions(items) }
+        fullyClosed && !contentMounted -> null
+        else -> deferredArchive.motions(ownerKey, items, running = false)
+    }
+    if (deferredArchive == null) androidx.compose.runtime.SideEffect {
+        if (!expanded || stopped) motions?.suppress(items)
+    }
     val colors = conversationColors()
     val headerHeight = remember(ownerKey) { androidx.compose.runtime.mutableIntStateOf(0) }
     val surfaceTrace = remember(ownerKey) { WorkflowSurfaceTrace() }

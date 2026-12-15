@@ -3469,7 +3469,10 @@ private fun AssistantTurnSection(
     DisposableEffect(turn.listKey) {
         onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }
     }
-    val actionSlotSources = remember(actionTurn) {
+    // Only the footer owner can retain a measured slot. In multi-section history,
+    // don't repartition the entire reply for each preceding tool group.
+    val skipFooter = settledHistory && !actionSlotOwner && !showActions
+    val actionSlotSources = if (skipFooter) emptyList() else remember(actionTurn) {
         val workflow = actionTurn.workflowContent()
         (workflow.leading + workflow.body + workflow.pending).filterIsInstance<MessageContentUi.Text>()
             .map { MarkdownTypingSource(it.itemId, it.text) }
@@ -3483,7 +3486,7 @@ private fun AssistantTurnSection(
     val stoppedFooter = actionTurn.status == RunStatus.STOPPED ||
         actionTurn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true
     val actionRunning = actionTurn.status == RunStatus.RUNNING
-    val hasTextActions = remember(actionTurn) { actionTurn.hasMessageActionText() }
+    val hasTextActions = !skipFooter && remember(actionTurn) { actionTurn.hasMessageActionText() }
     val responseVisible = remember(turn) { turn.hasVisibleResponse() }
     val actionResponseVisible = if (actionTurn === turn) responseVisible
         else remember(actionTurn) { actionTurn.hasVisibleResponse() }
@@ -3563,13 +3566,25 @@ private fun AssistantTurnSection(
 }
 
 @Composable
+private fun rememberWorkflowEntrances(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent,
+    handoff: ReasoningHandoff): WorkflowEntrances {
+    val entrances = remember(turn.listKey) { WorkflowEntrances(visibleWorkflowKeys(ordered.steps, handoff)) }
+    return entrances
+}
+
+@Composable
 private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
-    val entrances = remember(turn.listKey) { WorkflowEntrances(visibleWorkflowKeys(ordered.steps, handoff)) }
+    // An archive has no playback owner. Its immutable steps are all baseline entries;
+    // don't enumerate them to build hidden admission, motion and disclosure state.
+    val archived = settledHistory && turn.status == RunStatus.COMPLETED && !turn.stopRequested &&
+        !turn.isStreaming && work?.running == false && !observedLive && !requireWorkflowClose &&
+        generationComplete && reasoningReady && scopeForArchivedDetails() != null
+    val entrances = if (archived) null else rememberWorkflowEntrances(turn, ordered, handoff)
     val bodyEntrances = remember(turn.listKey) {
         WorkflowEntrances(if (reasoningReady) ordered.body.mapIndexed { index, item -> item.workflowKey(index) } else emptyList())
     }
@@ -3731,20 +3746,31 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
 }
 
 @Composable
+private fun scopeForArchivedDetails(): WorkflowVisualScope? {
+    if (LocalArchivedToolDetail.current == null || LocalReplyPlayback.current != null) return null
+    return LocalWorkflowVisualScope.current?.takeIf { it.historicalBaseline }
+}
+
+@Composable
 private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>, ownerKey: String,
     imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
     stopped: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff,
-    entrances: WorkflowEntrances, answerPending: Boolean, onAnswerReleased: () -> Unit,
+    entrances: WorkflowEntrances?, answerPending: Boolean, onAnswerReleased: () -> Unit,
     requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
     onWorkflowSettled: (Boolean) -> Unit, dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }
     val visualScope = LocalWorkflowVisualScope.current
-    val visualAdmission = remember(ownerKey, visualScope) { visualScope?.owner(ownerKey, steps, work.running || observedLive) }
-    val nodeMotions = remember(ownerKey, visualScope) { visualScope?.motions(ownerKey, steps, work.running) ?: WorkflowNodeMotions(steps) }
+    val deferred = entrances == null
+    val eagerAdmission = if (deferred) null else remember(ownerKey, visualScope) {
+        visualScope?.owner(ownerKey, steps, work.running || observedLive)
+    }
+    val nodeMotions = if (deferred) null else remember(ownerKey, visualScope) {
+        visualScope?.motions(ownerKey, steps, work.running) ?: WorkflowNodeMotions(steps)
+    }
     val textPhase = textSources to (work.running && !requestComplete)
     val playback = LocalReplyPlayback.current
-    val entriesSettled = visualAdmission?.settled(steps) != false
+    val entriesSettled = eagerAdmission?.settled(steps) != false
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.active) {
         val currentSteps by rememberUpdatedState(steps)
@@ -3755,7 +3781,8 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                     "phase" to phase,
                     "row" to trace.replayOwnerId(ownerKey), "reply" to playback?.control?.diagnosticId,
                     "scope" to visualScope?.diagnosticId, "steps" to snapshot.size,
-                    "admitted" to visualAdmission?.admittedCount(snapshot),
+                    "admitted" to if (deferred) snapshot.size else eagerAdmission?.admittedCount(snapshot),
+                    "deferred_detail" to deferred,
                     "background_closed" to visualScope?.backgroundClosed(ownerKey, snapshot),
                     "running" to running, "observed_live_at_mount" to observedLive)
             }
@@ -3771,23 +3798,29 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
         answerPending = answerPending, workflowTextSettled = workflowTextSettled, requireClose = requireWorkflowClose,
-        closeForQueuedUser = closeForQueuedUser,
+        closeForQueuedUser = closeForQueuedUser, deferredArchive = if (deferred) visualScope else null,
         onDisclosureHandoffReady = { ready ->
             // Publish from the card's committed handoff. A mirrored value read only in
             // SideEffect could change without scheduling a new parent composition.
             onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || ready))
             if (ready) {
-                visualAdmission?.let { playback?.control?.skipLane(it, ReplyLaneSkip.WORKFLOW_HANDOFF) }
+                eagerAdmission?.let { playback?.control?.skipLane(it, ReplyLaneSkip.WORKFLOW_HANDOFF) }
                 onAnswerReleased()
             }
         },
         onExpandedChange = { expanded ->
             disclosureExpanded = expanded
             if (!expanded) {
-                entrances.suppress(steps.mapIndexed { index, item -> item.workflowKey(index) })
+                if (entrances != null) entrances.suppress(steps.mapIndexed { index, item -> item.workflowKey(index) })
                 settledPhase = textPhase
             }
         }, content = { expanded ->
+            // This lambda runs only for the real detail, including a restored expansion.
+            // The scope keeps the same admission across close/reopen and exit reversal.
+            val visualAdmission = if (deferred) remember(ownerKey, visualScope) {
+                checkNotNull(visualScope).owner(ownerKey, steps, running = false)
+            } else eagerAdmission
+            val detailEntrances = entrances ?: remember(ownerKey) { WorkflowEntrances() }
             WorkflowNarrationContent(steps, plainText, textSources,
                 running = work.running && !requestComplete, paused = work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING,
                 expanded = expanded, stopped = stopped, revealResetEpoch = revealResetEpoch,
@@ -3812,7 +3845,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                     }, entryBody = { key, body ->
                         // Live output must not start one AnimatedVisibility transition for every appended step;
                         // this keeps LazyColumn drag work bounded to the changed row.
-                        WorkflowEntry(key, entrances, animate = false,
+                        WorkflowEntry(key, detailEntrances, animate = false,
                             stopped = stopped, content = body)
                     }, textBody = textBody)
                 }

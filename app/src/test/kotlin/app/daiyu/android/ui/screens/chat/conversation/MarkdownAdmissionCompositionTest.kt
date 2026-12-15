@@ -54,6 +54,56 @@ class MarkdownAdmissionCompositionTest {
         override fun onClear() = Unit
     }
 
+    @Test fun collapsedArchiveDoesNotAllocateStepAdmissionsOnEachRemount() {
+        val tools = List(80) { MessageContentUi.Tool(WorkStepUi("s$it", "tool", "done", WorkStepState.OK)) }
+        val reply = ChatTurnUi.Assistant("archived", content = tools)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val loader = ArchivedToolDetailLoader { error("collapsed cards must not load details") }
+        fun measureHeader(archive: Boolean): Int {
+            val scope = WorkflowVisualScope(baseline = true)
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            try {
+                view.setContent {
+                    MiuixTheme {
+                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope,
+                            LocalArchivedToolDetail provides loader.takeIf { archive }) {
+                            AssistantTurn(reply, ChatScreenActions())
+                        }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.AT_MOST))
+                view.layout(0, 0, 720, view.measuredHeight)
+                val admitted = scope.admittedWorkflowSteps(reply.listKey, tools)
+                if (archive) assertNull("a closed archive must not build 80 entries", admitted)
+                else assertEquals(tools.size, admitted)
+                assertTrue(view.measuredHeight > 0)
+                return view.measuredHeight
+            } finally { view.disposeComposition() }
+        }
+        try {
+            val full = measureHeader(false)
+            repeat(2) { assertEquals(full, measureHeader(true)) }
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun deferredHistoryDetailStartsCompleteAndReopensWithoutReplay() {
+        val scope = WorkflowVisualScope(baseline = true)
+        val steps = List(80) { MessageContentUi.Tool(WorkStepUi("s$it", "tool", "done", WorkStepState.OK)) }
+        val owner = scope.owner("archive", steps, running = false)
+        val motions = scope.motions("archive", steps, running = false)
+        assertTrue(owner.settled(steps))
+        steps.forEachIndexed { i, item ->
+            val key = item.workflowKey(i)
+            assertFalse(motions.appear(key))
+            assertTrue(motions.terminalSeen(key))
+        }
+        assertFalse(motions.connect(WorkflowEdge("tool:s0", "tool:s1")))
+        assertSame(owner, scope.owner("archive", steps, running = false))
+        assertSame(motions, scope.motions("archive", steps, running = false))
+    }
+
     @Test fun indexedTableRemountMeasuresFewerCellsWithoutChangingHeight() {
         val text = "a | b\n--- | ---\n" + (1..40).joinToString("\n") { "row $it | value $it" }
         val body = MessageContentUi.Text("body", text)

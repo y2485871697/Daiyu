@@ -40,8 +40,15 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
     companion object {
         private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
         private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?[kK]|[1-9][0-9]{1,4}[pP]")
-        fun read(row: JSONObject, video: Boolean): MediaOption {
+        fun read(row: JSONObject, video: Boolean, followImage: Boolean = false): MediaOption {
             val ratio = row.getString("ratio")
+            if (followImage) {
+                require(video && ratio == GrokVideoReference.FOLLOW_IMAGE && !row.has("size"))
+                val resolution = row.getString("resolution")
+                val duration = row.get("duration") as Int
+                require(GrokVideoReference.validRow(true, ratio, resolution, duration, null))
+                return MediaOption(ratio, resolution, duration)
+            }
             require(ratio.matches(Regex("[1-9][0-9]{0,3}:[1-9][0-9]{0,3}")))
             val (w,h) = ratio.split(':').map(String::toDouble)
             require(w/h in 0.1..10.0)
@@ -68,14 +75,23 @@ internal data class MediaCapabilities(val source: String, val options: List<Medi
         options.forEach { a.put(it.encode()) }
     }).toString()
     companion object {
-        fun parse(raw: String, video: Boolean): MediaCapabilities {
+        fun parse(raw: String, target: MediaTarget) = parse(raw, target.video, target)
+        fun parse(raw: String, video: Boolean) = parse(raw, video, null)
+        private fun parse(raw: String, video: Boolean, target: MediaTarget?): MediaCapabilities {
             require(raw.length <= 32768)
             val obj = JSONObject(raw)
             val source = obj.getString("source")
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
             val rows = obj.getJSONArray("options")
             require(rows.length() in 1..120)
-            val options = List(rows.length()) { MediaOption.read(rows.getJSONObject(it),video) }.distinct()
+            val upstream = target != null && GrokVideoReference.eligible(target.model, video) &&
+                GrokVideoReference.accepts(source, target.hasImage)
+            val options = List(rows.length()) {
+                MediaOption.read(rows.getJSONObject(it), video, upstream && target?.hasImage == true)
+            }.distinct()
+            if (upstream) require(options.all {
+                GrokVideoReference.validRow(requireNotNull(target).hasImage, it.ratio, it.resolution, it.duration, it.size)
+            })
             require(options.distinctBy { it.summary }.size == options.size)
             return MediaCapabilities(source, options)
         }

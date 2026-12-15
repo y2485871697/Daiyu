@@ -4,6 +4,9 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.model.generation.MediaCapabilityLookup
 import app.daiyu.android.model.generation.MediaLookupFailure
+import app.daiyu.android.model.generation.MediaCapabilities
+import app.daiyu.android.model.generation.MediaTarget
+import app.daiyu.android.model.generation.GrokVideoReference
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,12 +61,12 @@ class ResponsesWebSearchTest {
         return message(annotation).apply { getJSONArray("content").getJSONObject(0).put("text", answer.toString()) }
     }
 
-    private fun lookupResult(vararg items: JSONObject): String = runBlocking {
+    private fun lookupResult(vararg items: JSONObject, model: String = "fixture-video", hasImage: Boolean = false): String = runBlocking {
         val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
         val connection = Connection(wire(*items))
         val session = ResponsesModel(isolated) { connection }.open(listOf(user()), emptyList<ToolDefinition>())
-        MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), "api.example.org", "fixture-video",
-            true, isolated) {}
+        MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), "api.example.org", model,
+            true, isolated, hasImage) {}
     }
 
     @Test fun lookupOnlyProjectsUrlEvidenceWithoutDisplayOffsetsOrExtensions() {
@@ -101,6 +104,78 @@ class ResponsesWebSearchTest {
         part.getJSONArray("annotations").getJSONObject(0).put("type", "other")
         assertTrue(refusal(search(), noSource).contains("没有可核对"))
         reject { ResponsesSearchProtocol.projectLookupMessage(lookupMessage("javascript:bad"), null) }
+    }
+
+    private val grok = "grok-imagine-video-1.5"
+    private val guide = "https://docs.grok.com/developers/model-capabilities/video/overview"
+    private fun grokMessage(link: String = guide, ratio: String = "16:9", resolution: String = "720p", duration: Int = 10) =
+        lookupMessage(link, link).apply {
+            val part = getJSONArray("content").getJSONObject(0)
+            val answer = JSONObject(part.getString("text"))
+            answer.getJSONArray("options").getJSONObject(0).put("ratio", ratio).put("resolution", resolution).put("duration", duration)
+            part.put("text", answer.toString())
+        }
+
+    @Test fun lookupGrokRelayUsesOnlyCitedUpstreamRowsAndRetainsReferenceOnRestore() {
+        val target = MediaTarget(grok, "api.example.org", "responses", true, false, "key")
+        val text = lookupResult(search(), grokMessage(), model = grok)
+        val caps = MediaCapabilities.parse(text, target)
+        assertTrue(GrokVideoReference.isRelayReference(target, caps.source))
+        assertFalse(GrokVideoReference.isRelayReference(target.copy(host = "api.x.ai"), caps.source))
+        assertFalse(GrokVideoReference.isRelayReference(target, lookupSource))
+        assertEquals("16:9", caps.options.single().ratio)
+        assertEquals(caps, MediaCapabilities.parse(caps.encode(), target))
+        val relay = lookupResult(search(), grokMessage(lookupSource), model = grok)
+        assertEquals(lookupSource, MediaCapabilities.parse(relay, target).source)
+        val pic = target.copy(hasImage = true, model = "xai/$grok")
+        val url = guide.replace("docs.grok.com", "docs.x.ai").replace("overview", "image-to-video")
+        val image = lookupResult(search(), grokMessage(url, "跟随原图"), model = pic.model, hasImage = true)
+        val saved = MediaCapabilities.parse(image, pic)
+        assertEquals("跟随原图", saved.options.single().ratio)
+        assertEquals(saved, MediaCapabilities.parse(saved.encode(), pic))
+        reject { MediaCapabilities.parse(saved.encode(), target) }
+        assertTrue(MediaCapabilityLookup.instructions(grok, true, true).contains("跟随原图"))
+        assertFalse(MediaCapabilityLookup.instructions("sora-2", true, true).contains("docs.grok.com"))
+    }
+
+    @Test fun lookupGrokRejectsUnrelatedHostsModelsModesRowsAndMissingEvidence() {
+        fun denied(item: JSONObject, model: String = grok, image: Boolean = false) {
+            val result = runCatching { lookupResult(search(), item, model = model, hasImage = image) }
+            assertTrue(result.toString(), result.exceptionOrNull() is MediaLookupFailure)
+        }
+        denied(grokMessage(), "$grok-lite")
+        denied(grokMessage(), "other/$grok")
+        denied(grokMessage(guide.replace("grok.com", "grok.com.example.org")))
+        denied(grokMessage(guide.replace("overview", "editing")))
+        denied(grokMessage(guide.replace("overview", "image-to-video")))
+        denied(grokMessage(), image = true)
+        denied(grokMessage(ratio = "跟随原图"))
+        denied(grokMessage(resolution = "4K"))
+        denied(grokMessage(duration = 16))
+        denied(lookupMessage(lookupSource, guide))
+        assertTrue(runCatching { lookupResult(grokMessage(), model = grok) }.exceptionOrNull() is MediaLookupFailure)
+    }
+
+    @Test fun lookupReceiptCountsAreRecordedBeforeRefusingInvalidOutputs() {
+        fun checkReceipt(vararg counts: Int, expected: String) {
+            val snapshot = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true)).requestSnapshot()
+            val session = object : ModelSession {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    counts.forEach { count -> sink(ModelEvent.ProtocolOutput(List(count) { "{}" })) }
+                }
+                override fun cancel() = Unit
+            }
+            val error = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "api.example.org", grok, true, settings) {}
+            } }.exceptionOrNull()
+            assertTrue(error.toString(), error is MediaLookupFailure && error.message.orEmpty().contains(expected))
+            val trace = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals(counts.size, trace.getInt("receipts"))
+            assertEquals(counts.last(), trace.getInt("protocol_items"))
+        }
+        checkReceipt(0, expected = "空的")
+        checkReceipt(129, expected = "超过")
+        checkReceipt(1, 2, expected = "重复")
     }
 
     @Test fun voiceTextOnlyRetainsSelectedModelsNativeSearchSwitch() {

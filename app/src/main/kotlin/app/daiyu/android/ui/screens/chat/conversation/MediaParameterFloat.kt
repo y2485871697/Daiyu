@@ -85,8 +85,11 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     suspend fun load() {
         try {
             val (cached, previous) = withContext(Dispatchers.IO) {
-                runCatching { prefs.getString(key, null)?.let { MediaCapabilities.parse(it, target.video) } }.getOrNull() to
-                    runCatching { prefs.getString("last:$key", null)?.let { MediaOption.read(JSONObject(it), target.video) } }.getOrNull()
+                val saved = runCatching { prefs.getString(key, null)?.let { MediaCapabilities.parse(it, target) } }.getOrNull()
+                val follow = saved?.options?.firstOrNull()?.ratio == GrokVideoReference.FOLLOW_IMAGE
+                saved to runCatching { prefs.getString("last:$key", null)?.let {
+                    MediaOption.read(JSONObject(it), target.video, follow)
+                } }.getOrNull()
             }
             caps = cached
             prior = previous?.takeIf { it in cached?.options.orEmpty() }
@@ -142,7 +145,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                     check(settings.model == lookup.apiModelId)
                     val raw = MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
                         lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth)
-                    MediaCapabilities.parse(raw, target.video)
+                    MediaCapabilities.parse(raw, target)
                 }
                 ensureActive()
                 val last = prior?.takeIf { it in data.options }
@@ -159,7 +162,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     fun confirm(option: MediaOption) {
         if (querying || option !in caps?.options.orEmpty()) return
         ratio = option.ratio; resolution = option.resolution; duration = option.duration
-        confirmed = MediaSelection(target, option); prior = option; expanded = false
+        confirmed = MediaSelection(target, option); prior = option; expanded = false; error = null
         prefs.edit().putString("last:$key", option.encode().toString()).apply()
     }
 }
@@ -242,6 +245,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     val focus = LocalFocusManager.current
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
+    val reference = caps != null && GrokVideoReference.isRelayReference(s.target, caps.source)
+    val warning = "xAI 原厂参考 · 中转未验证"
     val showing = caps != null && s.expanded && !forceCompact
     BackHandler(enabled && showing && !s.source && s.picker.idle) { s.expanded = false }
     if (showing && enabled) LaunchedEffect(s) { focus.clearFocus() }
@@ -262,6 +267,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             val subtitle = when {
                 busy -> "核对支持的参数组合"
                 s.error != null -> s.error.orEmpty()
+                reference -> warning
                 selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
                 s.agent == null -> "请先选择查询模型"
@@ -304,9 +310,12 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                     Icon(ChatPreviewIcons.Chevron, "收起参数", Modifier.size(20.dp), tint = colors.toolbar)
                 }
             }
+            if (reference) Text(warning, Modifier.padding(start = 14.dp, bottom = 4.dp),
+                color = colors.selectionContent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
                 val rows = caps.options
-                MediaOptions("画面比例", rows.map { it.ratio }.distinct(), s.ratio, true, enabled, { r -> rows.any {
+                MediaOptions("画面比例", rows.map { it.ratio }.distinct(), s.ratio,
+                    rows.first().ratio != GrokVideoReference.FOLLOW_IMAGE, enabled, { r -> rows.any {
                     it.ratio == r && (s.resolution == null || s.resolution == it.resolution) && (s.duration == null || s.duration == it.duration)
                 } }) { s.confirmed = null; s.ratio = it }
                 MediaOptions("分辨率", rows.map { it.resolution }.distinct(), s.resolution, false, enabled, { r -> rows.any {
@@ -338,6 +347,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     if (enabled && s.source && caps != null) ChatSelectionSheet("参数来源", { s.source = false }, showCloseButton = false) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
+            if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             Text(caps.source, fontSize = 13.sp, color = colors.toolbar)
             Text("${caps.options.size} 种文档组合，非生成实测。查询仅发送模型名、域名、协议和生成方式。", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(

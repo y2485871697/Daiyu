@@ -26,6 +26,7 @@ internal class LookupSearchTrace {
     var running = 0
     var completed = 0
     var terminalItems = 0
+    var receipts = 0
     private var searchTool: Boolean? = null
     private var includeSources: Boolean? = null
 
@@ -41,7 +42,7 @@ internal class LookupSearchTrace {
     }
 
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
-        .put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
+        .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
             if (missingFields > 0) out.put("missing_fields", missingFields)
             if (extraFields > 0) out.put("extra_fields", extraFields)
             searchTool?.let { out.put("wire_search_tool", it) }

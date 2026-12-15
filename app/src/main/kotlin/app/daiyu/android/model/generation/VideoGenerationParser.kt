@@ -1,5 +1,6 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.GeneratedVideoLink
 import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,6 +28,8 @@ internal object VideoGenerationParser {
     fun parse(body: String): Parsed {
         val trimmed = body.trim()
         if (trimmed.isEmpty()) return Parsed(emptyList())
+        // A bare tag is not JSON; lenient JSON tokenizers may consume only its first word.
+        player(trimmed)?.let { return Parsed(listOf(it)) }
         val root = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
         if (root == null) {
             return Parsed(extractMarkdownVideos(trimmed), extractPlainText(trimmed))
@@ -134,6 +137,10 @@ internal object VideoGenerationParser {
         }
     }
 
+    private fun player(text: String): VideoRef? = GeneratedVideoLink.parse(text)?.let {
+        VideoRef(url = it.toString(), mimeType = mimeFromSource(it.toString()))
+    }
+
     private fun consumeString(
         raw: String,
         videos: MutableList<VideoRef>,
@@ -143,6 +150,9 @@ internal object VideoGenerationParser {
         val value = raw.trim()
         if (value.isBlank()) return
         val key = keyHint.lowercase()
+        if (key == "content" || key == "text" || key == "output" || key.isEmpty()) {
+            player(value)?.let { videos += it; return }
+        }
         when {
             value.startsWith("data:video/", ignoreCase = true) -> decodeDataUrl(value)?.let(videos::add)
             key.contains("b64") || key.contains("base64") || key == "b64_json" -> {

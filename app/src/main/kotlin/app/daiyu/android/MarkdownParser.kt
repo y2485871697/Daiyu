@@ -345,7 +345,20 @@ internal object MarkdownParser {
                 if (startsBlock(i)) break
                 paragraph += lines[i]; i++
             }
-            val content = inline(cancel.join(paragraph), cancel, level == null && (pendingAt(i) || (pendingTail && !tailLineTerminated && i == lines.lastIndex && setext.matches(lines[i]))))
+            val source = cancel.join(paragraph)
+            val video = if (depth == 0 && level == null) GeneratedVideoLink.parse(source) else null
+            if (video != null) {
+                // One atomic link at the closing tag, even when a history window splits the source.
+                val label = "▶ 打开视频 · ${video.rawAuthority}"
+                val origins = cancel.trace?.let { trace ->
+                    val end = trace.at(source, source.lastIndexOf('>'))
+                    IntArray(label.length) { end }
+                }
+                val link = MarkdownInline.Link(listOf(mappedText(label, cancel, origins)), video.toString())
+                result += MarkdownBlock.Paragraph(listOf(link))
+                continue
+            }
+            val content = inline(source, cancel, level == null && (pendingAt(i) || (pendingTail && !tailLineTerminated && i == lines.lastIndex && setext.matches(lines[i]))))
             result += level?.let { MarkdownBlock.Heading(it, content) } ?: MarkdownBlock.Paragraph(content)
         }
         return result

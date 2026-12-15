@@ -60,7 +60,7 @@ private val navigationMotionPhases = setOf("drag", "predictive", "settle", "forw
  * A late frame can overlap a previous dispatch; the same sequence may appear in two frames. */
 internal class ScrollStackSamples {
     private data class Hit(val epoch: Long, val seq: Long, val start: Long, val at: Long, val stage: String,
-        val path: String, var end: Long = -1L)
+        val path: String, val textPath: String?, var end: Long = -1L)
     private val recent = ArrayDeque<Hit>()
 
     // A framework operation alone cannot tell us which subtree was active. Use the
@@ -163,6 +163,77 @@ internal class ScrollStackSamples {
         }
     }
 
+    // Preserve a few known operations around a Markdown leaf. A synthetic lambda number
+    // is build-dependent: use its named callers, never guess an operation from its ordinal.
+    private fun textPath(symbols: JSONArray): String? {
+        if ((0 until symbols.length()).none { i ->
+                val s = symbols.optString(i)
+                ".MessageMarkdownKt#" in s || ".MarkdownInk" in s || ".MarkdownPaintPublication#" in s ||
+                    ".StreamingTextClearance#" in s
+            }) return null
+        return buildString {
+            var last: String? = null
+            var count = 0
+            for (i in 0 until symbols.length()) {
+                val s = symbols.optString(i)
+                val label = when {
+                    ".StreamingTextClearance#availableHeight" in s -> "height"
+                    ".StreamingTextClearance#whollyAboveViewport" in s -> "above"
+                    ".StreamingTextClearance#prepareLine" in s -> "reserve"
+                    ".MarkdownPaintPublication#setPending" in s -> "pending"
+                    ".MarkdownInk#acknowledgeDraw" in s || ".MarkdownInk#reportDraw" in s -> "receipt"
+                    ".MarkdownInkKt#drawMarkdownInk" in s -> "ink_draw"
+                    ".MarkdownInk" in s -> "ink"
+                    ".MessageMarkdownKt#canPaintPrefixOf" in s -> "prefix"
+                    ".MessageMarkdownKt#ClearanceText\$placed" in s -> "placed"
+                    ".MessageMarkdownKt#ClearanceText\$published" in s -> "published"
+                    ".MessageMarkdownKt#ClearanceText\$" in s -> "leaf_cb"
+                    s.endsWith(".MessageMarkdownKt#ClearanceText") -> "leaf"
+                    ".MessageMarkdownKt#MarkdownTable" in s -> "table"
+                    ".MessageMarkdownKt#MarkdownListItem" in s -> "item"
+                    ".MessageMarkdownKt#MarkdownInline" in s -> "inline"
+                    ".MessageMarkdownKt#MarkdownBlock" in s -> "block"
+                    ".SnapshotStateObserver#" in s -> "observe"
+                    ".DerivedSnapshotState#" in s -> "derived"
+                    ".SnapshotFlowKt" in s -> "flow"
+                    ".GapComposer#" in s -> "compose"
+                    ".MultiParagraph" in s || ".AndroidParagraph" in s -> "paragraph"
+                    ".BaseRecordingCanvas#nDrawText" in s -> "glyph"
+                    "#onGloballyPositioned" in s -> "global"
+                    "#onPlaced" in s -> "place"
+                    "#draw" in s && s.startsWith("androidx.compose.") -> "draw"
+                    else -> continue
+                }
+                if (label == last) continue
+                if (count > 0) append('>')
+                append(label)
+                last = label
+                if (++count == 5) break
+            }
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    // FrameMetrics intervals are half-open. Earlier/later work can overlap a missed
+    // deadline; incomplete or inconsistent stages must never look like a draw hit.
+    private fun phase(offset: Long, total: Long, stages: LongArray): String {
+        if (stages.size < 5) return "unknown"
+        var end = 0L
+        var phase = "after"
+        for (i in 0..4) {
+            val duration = stages[i]
+            if (duration < 0 || duration > total - end) return "unknown"
+            if (offset >= end && offset - end < duration) phase = when (i) {
+                0 -> "before"
+                1 -> "input"
+                2 -> "anim"
+                3 -> "layout"
+                else -> "draw"
+            }
+            end += duration
+        }
+        return phase
+    }
+
     @Synchronized fun observe(epoch: Long, row: JSONObject) {
         // The periodic scroll probe runs even when no dispatch is long enough for the watchdog.
         // Reserve seq=-1 for it: start/at then bound the sample, not a Looper dispatch.
@@ -219,7 +290,7 @@ internal class ScrollStackSamples {
         if (stage == "other") caller(symbols, 0)?.let { stage = it }
         if (recent.size == 128) recent.removeFirst()
         recent.addLast(Hit(epoch, if (probe) -1L else row.optLong("seq"), start, at, stage,
-            if (probe) "" else navigationPath(symbols)))
+            if (probe) "" else navigationPath(symbols), textPath(symbols)))
     }
 
     // One record per observed sample, even if two adjacent slow frames overlap it.
@@ -238,10 +309,14 @@ internal class ScrollStackSamples {
         return rows
     }
 
-    @Synchronized fun overlaps(epoch: Long, from: Long, until: Long): JSONArray? {
+    @Synchronized fun overlaps(epoch: Long, from: Long, until: Long,
+        stages: LongArray? = null, textHits: JSONArray? = null): JSONArray? {
         var rows: JSONArray? = null
         for (hit in recent) if (hit.epoch == epoch && hit.at >= from && hit.at < until) {
             val result = rows ?: JSONArray().also { rows = it }
+            if (hit.textPath != null && stages != null && textHits != null) {
+                textHits.put(JSONArray().put(result.length()).put(phase(hit.at - from, until - from, stages)).put(hit.textPath))
+            }
             result.put(JSONArray().put(hit.seq).put(hit.start - from).put(hit.at - from).put(hit.stage))
             if (result.length() == 12) break
         }
@@ -255,6 +330,7 @@ internal data class PerformanceFrame(
 ) {
     var scrollText: ScrollTextTiming.FrameSample? = null
     var scrollStacks: JSONArray? = null
+    var scrollTextHits: JSONArray? = null
     var memoryEvidence: JSONObject? = null
 
     fun captureScrollWork(epoch: Long, page: String, timing: ScrollTextTiming, stacks: ScrollStackSamples) {
@@ -266,7 +342,11 @@ internal data class PerformanceFrame(
             "/chat-reply=receiving/" in page || "/chat-reply=running/" in page))
         scrollText = timing.sample(vsyncNs, vsyncNs + totalNs, countMeasureInputs = detailed,
             uiStagesNs = if (detailed) stagesNs else null)
-        if (detailed) scrollStacks = stacks.overlaps(epoch, vsyncNs, vsyncNs + totalNs)
+        if (detailed) {
+            val hits = JSONArray()
+            scrollStacks = stacks.overlaps(epoch, vsyncNs, vsyncNs + totalNs, stagesNs, hits)
+            scrollTextHits = hits.takeIf { it.length() > 0 }
+        }
     }
 
     var navigationMarkNs = -1L
@@ -391,8 +471,10 @@ internal class PerformanceFrameBatch(
             val rowPhases = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
+            val textHits = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
                 f.scrollStacks?.let { stacks.put(JSONArray().put(index).put(it)) }
+                f.scrollTextHits?.let { textHits.put(JSONArray().put(index).put(it)) }
                 sample.drawStats?.let { values -> drawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 sample.cardDrawStats?.let { values ->
                     cardDrawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
@@ -419,6 +501,7 @@ internal class PerformanceFrameBatch(
                 }
             } }
             if (stacks.length() > 0) summary.put("scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage", stacks)
+            if (textHits.length() > 0) summary.put("scroll_text_samples", textHits)
             if (drawStats.length() > 0) summary.put(
                 "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost", drawStats)
             // Inclusive draw callbacks, not GPU time. Do not add nested ink/geometry timings.
@@ -655,6 +738,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                     "Oldest windows rotate out; recording itself adds overhead.")
                 .put("windows", windows).put("workflow_motion", workflowMotion)
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
+                .put("scroll_text_samples_note", "[frame_index, [[zero_based_index_in_frame_scroll_stack, phase, fixed_path]]]. Phase at sample time: before input, input, anim, layout, draw, after draw or unknown. Overlap only, not CPU cost. Deduplicate by seq and absolute sample time.")
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)

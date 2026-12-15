@@ -312,6 +312,43 @@ class FramePerformanceLogTest {
         assertFalse(hits.toString().contains("private-canary"))
     }
 
+    @Test fun scrollTextSamplesKeepOriginalIndicesAndClassifyOnlyKnownOperations() {
+        val stacks = ScrollStackSamples()
+        val ms = 1_000_000L
+        fun sample(at: Int, vararg symbols: String) {
+            stacks.observe(4, JSONObject().put("kind", "main_slow_stack").put("seq", at)
+                .put("start_ns", 0).put("at_ns", at * ms).put("symbols", org.json.JSONArray(symbols.toList())))
+        }
+        sample(11, "private-canary.GapComposer#changed")
+        sample(12, "private-canary.StreamingTextClearance#availableHeight", "x.MessageMarkdownKt#ClearanceText\$placed")
+        sample(14, "x.MessageMarkdownKt#ClearanceText", "x.MessageMarkdownKt#MarkdownTableRow")
+        sample(18, "x.MarkdownPaintPublication#setPending", "x.MessageMarkdownKt#ClearanceText\$lambda\$42", "androidx.compose.ui.Node#draw")
+        sample(21, "x.MarkdownInkKt#drawMarkdownInk")
+        val f = frame(10 * ms, duration = 12 * ms, budget = 9 * ms).copy(stagesNs = longArrayOf(3*ms, ms, 2*ms, 2*ms, 3*ms))
+        val route = "chat/chat-scroll=drag/chat-reply=receiving/chat-follow=detached"
+        f.captureScrollWork(4, route, ScrollTextTiming(), stacks)
+        var result: JSONObject? = null
+        PerformanceFrameBatch({ _, row -> result = row }).apply { add(4, route, f); flush("test") }
+        val row = checkNotNull(result)
+        assertEquals("[[0,[[1,\"before\",\"height>placed\"],[2,\"anim\",\"leaf>table\"]," +
+            "[3,\"draw\",\"pending>leaf_cb>draw\"],[4,\"after\",\"ink_draw\"]]]]", row.getJSONArray("scroll_text_samples").toString())
+        assertFalse(row.toString().contains("private-canary"))
+        assertFalse(row.toString().contains("lambda"))
+        assertNull(f.copy().apply { captureScrollWork(5, route, ScrollTextTiming(), stacks) }.scrollTextHits)
+    }
+
+    @Test fun scrollTextProbeRejectsBrokenStagesAndRespectsExistingSampleLimit() {
+        val stacks = ScrollStackSamples()
+        repeat(15) { i -> stacks.observe(2, JSONObject().put("kind", "chat_scroll_stack").put("start_ns", 100)
+            .put("end_ns", 100 + i).put("symbols", org.json.JSONArray().put("x.MarkdownInk#reportDraw"))) }
+        for (stages in listOf(longArrayOf(1), longArrayOf(1, 2, 3, 4, -1), longArrayOf(1, 2, 3, 4, 100))) {
+            val details = org.json.JSONArray()
+            assertEquals(12, stacks.overlaps(2, 100, 200, stages, details)!!.length())
+            assertEquals(12, details.length())
+            assertEquals("[11,\"unknown\",\"receipt\"]", details.getJSONArray(11).toString())
+        }
+    }
+
     @Test fun shortLiveScrollMissSeparatesUiWorkFromOverlappingFramesAndKeepsExistingProbe() {
         val route = "chat/chat-scroll=scroll" + ChatScrollFrameContext(
             ChatScrollFrameContext.Reply.PRESENTATION_PENDING, bounded = false, following = false).routeSuffix

@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalConfiguration
@@ -52,6 +53,10 @@ internal sealed interface ReplySegment {
 internal class SegmentSizes(private val capacity: Int = 512) {
     private data class Key(val segment: ReplySegment, val constraints: Constraints)
     private val measured = LinkedHashMap<Key, IntSize>()
+    // Only a negative hint for the first mount. Multiple widths or identity-hash
+    // collisions share a count; a positive hint still requires the exact key below.
+    private val proseCounts = HashMap<Int, Int>()
+    fun coldProse(segment: ReplySegment?) = segment is ReplySegment.Prose && segment.hashCode() !in proseCounts
     fun lookup(segment: ReplySegment, constraints: Constraints) = measured[Key(segment, constraints)]
     // Once per table mount, not per row. A hit only enables the normal exact lookup;
     // even a partial eviction must never let one row borrow another row's size.
@@ -62,9 +67,22 @@ internal class SegmentSizes(private val capacity: Int = 512) {
     fun record(segment: ReplySegment, constraints: Constraints, size: IntSize) {
         if (size.width <= 0 || size.height <= 0 || capacity <= 0) return
         val key = Key(segment, constraints)
-        if (measured[key] == size) return
+        val previous = measured[key]
+        if (previous == size) return
         measured[key] = size
-        if (measured.size > capacity) measured.remove(measured.keys.first())
+        if (previous == null && segment is ReplySegment.Prose) {
+            val hash = segment.hashCode()
+            proseCounts[hash] = (proseCounts[hash] ?: 0) + 1
+        }
+        if (measured.size > capacity) {
+            val oldest = measured.keys.first()
+            measured.remove(oldest)
+            if (oldest.segment is ReplySegment.Prose) {
+                val hash = oldest.segment.hashCode()
+                val count = proseCounts.getValue(hash)
+                if (count == 1) proseCounts.remove(hash) else proseCounts[hash] = count - 1
+            }
+        }
     }
 }
 
@@ -112,6 +130,20 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, co
     val eligible = remember(session) { segment != null }
     if (session == null || !eligible) {
         content()
+        return
+    }
+    // A fully visible static Markdown paragraph/heading with no known size must be
+    // built anyway. Compose it with the body, not in a separate subcomposition per
+    // paragraph during measurement. Keep the chosen tree through selection/resize.
+    // The enclosing body (including its paint receipt) stays behind its own slot.
+    if (remember(session) { session.sizes.coldProse(segment) }) {
+        Layout(content = content) { children, constraints ->
+            val child = children.single().measure(constraints)
+            if (segment != null && !isLookingAhead) {
+                session.sizes.record(segment, constraints, IntSize(child.width, child.height))
+            }
+            layout(child.width, child.height) { child.placeRelative(0, 0) }
+        }
         return
     }
     val mount = remember(session) { SegmentMount() }

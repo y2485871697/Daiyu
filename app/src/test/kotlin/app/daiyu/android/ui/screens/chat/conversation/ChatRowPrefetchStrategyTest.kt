@@ -47,6 +47,30 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(size, sizes.lookup(tool, constraints))
     }
 
+    @Test fun coldProseTracksDistinctWidthsUntilLastEvictionWithoutRetainingNodes() {
+        val sizes = SegmentSizes(capacity = 2)
+        val block = Any()
+        val prose = ReplySegment.Prose(block)
+        val body = ReplySegment.RestoredBody(prose)
+        val narrow = Constraints(maxWidth = 320)
+        val wide = Constraints(maxWidth = 640)
+        val size = IntSize(320, 80)
+        assertFalse(sizes.coldProse(body))
+        assertFalse(sizes.coldProse(null))
+        sizes.record(prose, narrow, IntSize.Zero)
+        assertTrue(sizes.coldProse(prose))
+        sizes.record(prose, narrow, size)
+        sizes.record(prose, narrow, IntSize(320, 100))
+        assertFalse(sizes.coldProse(ReplySegment.Prose(block)))
+        assertNull(sizes.lookup(prose, wide))
+        sizes.record(prose, wide, size)
+        sizes.record(body, wide, size)
+        assertNull(sizes.lookup(prose, narrow))
+        assertFalse(sizes.coldProse(prose))
+        sizes.record(body, narrow, size)
+        assertTrue(sizes.coldProse(ReplySegment.Prose(block)))
+    }
+
     @Test fun earlierHeaderAndBodyNeverBorrowStepOrParagraphMeasurements() {
         val sizes = SegmentSizes()
         val width = Constraints(maxWidth = 670)

@@ -416,12 +416,18 @@ class MarkdownAdmissionCompositionTest {
         } finally { listener.close(); ScrollTextTiming.active = previous; controller.pause().stop().destroy() }
     }
 
-    @Test fun warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps() {
+    @Test fun warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps() = verifyPlacementJumps(null)
+
+    @Test fun coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount() =
+        verifyPlacementJumps(List(64) { Any() })
+
+    private fun verifyPlacementJumps(blocks: List<Any>?) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         var viewport: LayoutCoordinates? = null
         val segments = ReplySegments { viewport }
         val built = mutableSetOf<Int>()
         var offset = 0
+        var coldMount = true
         fun mount(): ComposeView {
             val view = ComposeView(controller.get())
             controller.get().setContentView(view)
@@ -430,13 +436,19 @@ class MarkdownAdmissionCompositionTest {
                     Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
                         Column {
                             repeat(64) { i ->
-                                ReplySegmentSlot(ReplySegment.Tool("step$i", "ok", false)) {
+                                val segment = if (blocks == null) ReplySegment.Tool("step$i", "ok", false)
+                                    else ReplySegment.Prose(blocks[i])
+                                ReplySegmentSlot(segment) {
                                     SideEffect { built.add(i) }
                                     Layout(content = {}) { _, _ -> layout(320, 200) {} }
                                 }
                             }
                         }
                     }) { children, constraints ->
+                        // Cold paragraphs have already composed with the parent, before measure.
+                        if (blocks != null && coldMount) {
+                            assertEquals(64, built.size)
+                        }
                         val column = children.single().measure(Constraints(maxWidth = 320))
                         check(column.height == 64 * 200)
                         layout(constraints.maxWidth, constraints.maxHeight) { column.place(0, -offset) }
@@ -455,6 +467,7 @@ class MarkdownAdmissionCompositionTest {
             cold.show(600)
             assertEquals(64, built.size)
             cold.disposeComposition()
+            coldMount = false
             built.clear()
             offset = 12_200
             val warm = mount()

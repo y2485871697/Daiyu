@@ -18,6 +18,7 @@ import java.util.UUID
 
 class ConversationDatabase internal constructor(context: Context, private val afterSendRowsWritten: () -> Unit) : SQLiteOpenHelper(context, "conversations.db", null, 36), ConversationStore {
     constructor(context: Context) : this(context, {})
+    internal val checkpointWrites = CheckpointWriteWindow()
     internal val restoredDeliveries = app.daiyu.android.delivery.RestoredDeliveryFiles(context)
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

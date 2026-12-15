@@ -187,6 +187,7 @@ internal class SQLiteRuntimeStore private constructor(
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
                     RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = encoded.size.toLong())
             }
+            database.checkpointWrites.writing {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, encoded.size.toLong()) {
             transactions.run { db ->
                 val decodeReuse = messageDecodeReuse
@@ -248,6 +249,7 @@ internal class SQLiteRuntimeStore private constructor(
             }
             }
             checkpointReuse.committed(checkpoint, processOwner, encoded)
+            }
             // Length stability is not a count of dirty pages or physical writes.
             if (verifiedBytes >= 0 && checkpoint.message.status == RunStatus.RUNNING) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION,

@@ -8,6 +8,10 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class RuntimeCheckpointReuseTest {
     private val request = RequestCheckpoint("main", "attempt", "owner", RequestOperation.NEXT)
@@ -19,6 +23,29 @@ class RuntimeCheckpointReuseTest {
         usage = listOf(RequestUsageCheckpoint(summary, ModelEvent.Usage(20, 5, 0), UsageRequestSource.SUMMARY)),
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
+
+    @Test fun dictationWaitYieldsUntilLastTransactionEvenAfterFailureAndHonorsCancellation() = runBlocking {
+        val writes = CheckpointWriteWindow()
+        var saved = 0
+        withTimeout(3000) {
+            val waiting = writes.writing {
+                val stopped = launch(start = CoroutineStart.UNDISPATCHED) { writes.awaitIdle(); saved += 100 }
+                val next = launch(start = CoroutineStart.UNDISPATCHED) { writes.awaitIdle(); saved++ }
+                assertEquals(0, saved)
+                stopped.cancel()
+                assertTrue(runCatching { writes.writing { error("rollback") } }.isFailure)
+                kotlinx.coroutines.yield()
+                assertEquals(0, saved)
+                next
+            }
+            waiting.join()
+            assertEquals(1, saved)
+            assertTrue(runCatching { writes.writing { error("rollback") } }.isFailure)
+            val idle = launch(start = CoroutineStart.UNDISPATCHED) { writes.awaitIdle(); saved++ }
+            assertTrue(idle.isCompleted)
+            assertEquals(2, saved)
+        }
+    }
 
     @Test fun evidenceHashesKeepExactUtf16UnitsAcrossCallsAndPartialChunks() {
         val hasher = CheckpointDisplayEvidence.EvidenceHasher()

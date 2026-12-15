@@ -28,6 +28,21 @@ class DictationRetainedDraftContractTest(unittest.TestCase):
         for forbidden in ('onSend(', 'submit(', 'sendText('):
             self.assertNotIn(forbidden, partial)
 
+    def test_remote_save_waits_before_mutating_and_rechecks_the_live_attempt(self):
+        host = (SRC / 'ActivityRemoteVoiceHost.kt').read_text()
+        receive = region(host, 'val result = connection.receive()', 'if (result.final) break')
+        before, after = receive.split('awaitDraftWindow()', 1)
+        self.assertIn('check(current())', before)
+        self.assertIn('if (result.text.isNotBlank())', before)
+        self.assertLess(after.index('currentCoroutineContext().ensureActive()'), after.index('check(current())'))
+        for action in ('applyPartialDraft(target,', 'mutablePreview.value =', 'applyDraft(target,'):
+            self.assertLess(after.index('check(current())'), after.index(action))
+        main = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('awaitDraftWindow = { controller.database.checkpointWrites.awaitIdle() }', main)
+        store = (SRC / 'storage/SQLiteRuntimeStore.kt').read_text()
+        commit = region(store, 'private fun commit(input:', 'checkpointReuse.committed(checkpoint,')
+        self.assertLess(commit.index('database.checkpointWrites.writing {'), commit.index('transactions.run { db ->'))
+
     def test_only_recognition_owned_mutations_can_migrate_the_captured_revision(self):
         main = (SRC / 'MainActivity.kt').read_text()
         current = region(main, 'private fun voiceEditorCurrent(', 'private fun captureDictationDraft(')

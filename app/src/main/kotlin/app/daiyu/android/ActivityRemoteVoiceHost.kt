@@ -49,6 +49,7 @@ internal class ActivityRemoteVoiceHost(
     private val isEditorCurrent: (DictationDraftTarget) -> Boolean,
     private val applyDraft: (DictationDraftTarget, String) -> Unit,
     private val applyPartialDraft: (DictationDraftTarget, String) -> Unit,
+    private val awaitDraftWindow: suspend () -> Unit,
     private val requestPermission: () -> Unit,
     private val diagnostics: DiagnosticLogStore? = null,
 ) : AutoCloseable {
@@ -241,6 +242,13 @@ internal class ActivityRemoteVoiceHost(
                                             check(result.text.length <= 100_000) { "asr_text_limit" }
                                             withContext(Dispatchers.Main.immediate) {
                                                 check(current())
+                                                // Keep receive order. Do not advance the cursor, show a preview
+                                                // or mutate the saved draft until the lease is checked again.
+                                                if (result.text.isNotBlank()) {
+                                                    awaitDraftWindow()
+                                                    currentCoroutineContext().ensureActive()
+                                                    check(current())
+                                                }
                                                 if (firstText && result.text.isNotBlank()) {
                                                     firstText = false
                                                     startupTrace?.mark(Code.DICTATION_FIRST_TEXT)

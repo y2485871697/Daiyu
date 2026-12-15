@@ -748,6 +748,7 @@ class MainActivity : ComponentActivity() {
     private val doubaoCallPresentation = DoubaoCallPresentationOwner()
     private val remoteVoice by lazy {
         ActivityRemoteVoiceHost(applicationContext, lifecycleScope, voiceRuntime, ::voiceEditorCurrent,
+            awaitDraftWindow = { controller.database.checkpointWrites.awaitIdle() },
             applyDraft = ::applyRecognizedDraft, applyPartialDraft = ::applyRecognizedPartial,
             requestPermission = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) },
             diagnostics = controller.diagnostics).also { host ->

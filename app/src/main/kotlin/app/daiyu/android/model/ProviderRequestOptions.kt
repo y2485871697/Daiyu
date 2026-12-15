@@ -21,6 +21,9 @@ data class ProviderRequestOptions(
     /** Only for the isolated parameter lookup, never read from a saved model. */
     internal val lookupSources: Boolean = false,
 ) {
+    // Per isolated lookup only. Not serialized, copied into policy, or used for routing.
+    internal val lookupTrace = if (lookupSources) LookupSearchTrace() else null
+
     // Keep the legacy storage key while the UI uses the model-level search-tools master.
     val searchToolsEnabled: Boolean get() = openAiWebSearchEnabled
     internal val nativeSearchRequested: Boolean get() = searchToolsEnabled && preferNativeSearch

@@ -165,6 +165,7 @@ class MessagesModel internal constructor(
             }, immediateReasoning = summaryRequest)
             val deliver: (ModelEvent) -> Unit = eventBuffer::accept
             var ownedConnection: ModelHttpConnection? = null
+            settings.requestOptions.lookupTrace?.wire(request)
             val trace = ProviderRequestTrace().also { it.redactRequest(request) }
             val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)
             trace.promptCache = cacheTrace

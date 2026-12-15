@@ -506,6 +506,7 @@ class ResponsesModel internal constructor(
                 sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
                 checkCancelled()
                 configuringRequest = false
+                trace.lookupTrace = settings.requestOptions.lookupTrace?.also { it.wire(wireRequest) }
                 trace.redactRequest(wireRequest)
                 trace.inheritRedactions(conn.diagnosticRedactions)
                 requestRedactions = trace.diagnosticRedactions

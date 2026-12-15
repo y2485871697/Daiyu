@@ -36,6 +36,7 @@ internal object RuntimeDiagnostics {
         MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_READ, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE, MEDIA_LOOKUP }
     enum class Code {
         MESSAGE_UNCHANGED, MESSAGE_BOUND_COLUMNS, BLOCKS_VERIFIED, PAYLOAD_RECYCLED,
+        LOOKUP_PROTOCOL, LOOKUP_TOOLS_OFF, LOOKUP_NATIVE_OFF, LOOKUP_NO_EVENT, LOOKUP_NO_COMPLETION,
         LOOKUP_CONFIG, LOOKUP_TARGET, LOOKUP_REQUEST, LOOKUP_RECEIPT, LOOKUP_SEARCH, LOOKUP_JSON,
         LOOKUP_SOURCE, LOOKUP_OPTIONS, LOOKUP_TIMEOUT, LOOKUP_CONTINUATION, LOOKUP_LIMIT,
         SCREEN_LAUNCH_REPLY_LOST, SCREEN_LAUNCH_PENDING, SCREEN_LAUNCH_ACCEPTED,
@@ -587,9 +588,10 @@ internal object RuntimeDiagnostics {
             sourceEpoch = sourceEpoch)
 
     // Fixed lookup stage and existing closed transport diagnostics only. No model output or URLs.
-    internal fun mediaLookupFailed(code: Code, epoch: Long, startedNs: Long, failure: Exception) =
+    internal fun mediaLookupFailed(code: Code, epoch: Long, startedNs: Long, failure: Exception,
+        protocol: app.daiyu.android.model.ProviderProtocol, evidence: app.daiyu.android.model.LookupSearchTrace?) =
         emit(Stage.MEDIA_LOOKUP, code, 0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs),
-            -1, -1, failure, sourceEpoch = epoch, critical = true)
+            -1, -1, failure, sourceEpoch = epoch, critical = true, lookupProtocol = protocol, lookup = evidence)
 
     // Only bounded metrics and categorical reasons; no display, call, user or asset identifiers.
     internal enum class CleanupStep { SKIPPED, OK, LEASE_REQUIRED, REJECTED, TIMEOUT, UNREACHABLE, IO, RESPONSE }
@@ -918,13 +920,15 @@ internal object RuntimeDiagnostics {
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null) {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null,
+        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
-                sendCancellation = sendCancellation, tree = tree, virtualCleanup = virtualCleanup)
+                sendCancellation = sendCancellation, tree = tree, virtualCleanup = virtualCleanup,
+                lookupProtocol = lookupProtocol, lookup = lookup)
             val modelFailure = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure
             val retainProtocol = modelFailure == app.daiyu.android.domain.ModelFailure.PROTOCOL
             val retainTls = modelFailure == app.daiyu.android.domain.ModelFailure.TLS
@@ -976,13 +980,16 @@ internal object RuntimeDiagnostics {
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null): String {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null,
+        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (lookupProtocol != null) value.put("lookup_protocol", lookupProtocol.name)
+        if (lookup != null) value.put("lookup_search", lookup.json())
         if (virtualCleanup != null) value.put("virtual_cleanup", virtualCleanup.json())
         if (tree != null) value.put("tree", tree.json())
         if (attachment != null) value.put("attachment", attachment)

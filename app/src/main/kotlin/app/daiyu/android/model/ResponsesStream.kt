@@ -475,7 +475,7 @@ internal object ResponsesStream {
                     }
                     checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                     if (item.optString("type") == "web_search_call") {
-                        try { ResponsesSearchProtocol.validateItem(item) } catch (_: IllegalArgumentException) {
+                        try { ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace) } catch (_: IllegalArgumentException) {
                             throw ModelRequestException(ModelFailure.PROTOCOL)
                         }
                         bindSearch(outputIndex(event), item.getString("id"))
@@ -529,7 +529,7 @@ internal object ResponsesStream {
                                 checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
                             }
                             checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
-                            ResponsesSearchProtocol.validateItem(out.getJSONObject(i))
+                            ResponsesSearchProtocol.validateItem(out.getJSONObject(i), trace?.lookupTrace)
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
                     val confirmed=linkedMapOf<String,ToolInvocation>()

@@ -1,5 +1,6 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.model.LookupSearchTrace.Check
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -11,35 +12,47 @@ internal object ResponsesSearchProtocol {
     private const val MAX_TITLE = 2048
     private val citationFields = setOf("type", "start_index", "end_index", "url", "title")
 
-    fun validateItem(item: JSONObject) {
+    fun validateItem(item: JSONObject, lookup: LookupSearchTrace? = null) {
         when (item.opt("type")) {
             "web_search_call" -> {
                 val deepseek = item.has("kind")
+                lookup?.check = Check.CALL_FIELDS
                 fields(item, setOf("type", "id", "status", "action"),
-                    if (deepseek) setOf("kind", "page", "signature", "error") else emptySet())
+                    if (deepseek) setOf("kind", "page", "signature", "error") else emptySet(), lookup)
                 if (deepseek) {
+                    lookup?.check = Check.KIND
                     require(item.opt("kind") in setOf("search", "deep_search", "image_search", "deep_image_search", "read_link"))
                     if (item.has("page") && !item.isNull("page")) {
+                        lookup?.check = Check.PAGE_FIELDS
                         val page = item.opt("page") as? JSONObject ?: invalid()
-                        fields(page, setOf("url"), setOf("title", "published_at"))
+                        fields(page, setOf("url"), setOf("title", "published_at"), lookup)
+                        lookup?.check = Check.PAGE_URL
                         url(text(page, "url", MAX_URL))
+                        lookup?.check = Check.PAGE_METADATA
                         optionalText(page, "title", MAX_TITLE)
                         optionalText(page, "published_at", 128)
                     }
+                    lookup?.check = Check.SIGNATURE
                     optionalText(item, "signature", 1_048_576)
                     if (item.has("error") && !item.isNull("error")) {
+                        lookup?.check = Check.ERROR
                         require(item.opt("status") in setOf("failed", "incomplete"))
                         val error = item.opt("error") as? JSONObject ?: invalid()
-                        fields(error, setOf("code"))
+                        fields(error, setOf("code"), lookup = lookup)
                         require(text(error, "code", 200).isNotBlank())
                     }
                 }
+                lookup?.check = Check.ID
                 require(text(item, "id", 200).isNotBlank())
+                lookup?.check = Check.STATUS
                 require(item.opt("status") in setOf("completed", "failed", "incomplete")) { "不支持此原生搜索状态" }
+                lookup?.check = Check.ACTION_TYPE
                 val action = item.opt("action") as? JSONObject ?: invalid()
                 when (action.opt("type")) {
                     "search" -> {
-                        fields(action, setOf("type"), setOf("query", "queries", "sources"))
+                        lookup?.check = Check.ACTION_FIELDS
+                        fields(action, setOf("type"), setOf("query", "queries", "sources"), lookup)
+                        lookup?.check = Check.QUERY
                         if (action.has("query") && !action.isNull("query")) text(action, "query", 16384)
                         if (action.has("queries") && !action.isNull("queries")) {
                             val queries = action.opt("queries") as? JSONArray ?: invalid()
@@ -47,28 +60,39 @@ internal object ResponsesSearchProtocol {
                             repeat(queries.length()) { require(queries.opt(it) is String && (queries.opt(it) as String).length <= 16384) }
                         }
                         if (action.has("sources") && !action.isNull("sources")) {
+                            lookup?.check = Check.SOURCES
                             val sources = action.opt("sources") as? JSONArray ?: invalid()
                             require(sources.length() <= 1024)
                             repeat(sources.length()) { index ->
+                                lookup?.check = Check.SOURCE_FIELDS
                                 val source = sources.opt(index) as? JSONObject ?: invalid()
                                 fields(source, setOf("type", "url"), if (deepseek)
-                                    setOf("title", "snippet", "site_name", "site_icon", "published_at") else emptySet())
+                                    setOf("title", "snippet", "site_name", "site_icon", "published_at") else emptySet(), lookup)
+                                lookup?.check = Check.SOURCE_TYPE
                                 require(source.opt("type") == "url")
+                                lookup?.check = Check.SOURCE_URL
                                 url(text(source, "url", MAX_URL))
                                 if (deepseek) {
+                                    lookup?.check = Check.SOURCE_TITLE
                                     optionalText(source, "title", MAX_TITLE)
+                                    lookup?.check = Check.SNIPPET
                                     optionalText(source, "snippet", 16384)
+                                    lookup?.check = Check.SITE_NAME
                                     optionalText(source, "site_name", MAX_TITLE)
+                                    lookup?.check = Check.PUBLISHED_AT
                                     optionalText(source, "published_at", 128)
+                                    lookup?.check = Check.SITE_ICON
                                     optionalText(source, "site_icon", MAX_URL)?.takeIf { it.isNotBlank() }?.let(::url)
                                 }
                             }
                         }
                     }
                     "open_page", "find_in_page" -> {
+                        lookup?.check = Check.PAGE_ACTION
                         val required = if (action.opt("type") == "find_in_page") setOf("type", "pattern", "url") else setOf("type")
-                        fields(action, required, setOf("url"))
+                        fields(action, required, setOf("url"), lookup)
                         if (action.has("pattern")) text(action, "pattern", 16384)
+                        lookup?.check = Check.PAGE_ACTION_URL
                         if (action.opt("type") == "find_in_page" || action.has("url") && !action.isNull("url"))
                             url(text(action, "url", MAX_URL))
                     }
@@ -76,28 +100,41 @@ internal object ResponsesSearchProtocol {
                 }
             }
             "message" -> {
+                lookup?.check = Check.CONTENT
                 val content = item.opt("content") as? JSONArray ?: invalid()
                 repeat(content.length()) { index ->
+                    lookup?.check = Check.CONTENT
                     val part = content.opt(index) as? JSONObject ?: invalid()
-                    if (part.opt("type") == "output_text") validateTextPart(part)
+                    if (part.opt("type") == "output_text") validateTextPart(part, lookup)
                 }
             }
         }
+        lookup?.check = null
     }
 
-    fun validateTextPart(part: JSONObject) {
+    fun validateTextPart(part: JSONObject) = validateTextPart(part, null)
+
+    private fun validateTextPart(part: JSONObject, lookup: LookupSearchTrace?) {
+        lookup?.check = Check.TEXT
         val value = part.opt("text") as? String ?: invalid()
         if (!part.has("annotations")) return
+        lookup?.check = Check.ANNOTATIONS
         val annotations = part.opt("annotations") as? JSONArray ?: invalid()
         require(annotations.length() <= MAX_CITATIONS) { "网页引用过多" }
         repeat(annotations.length()) { index ->
+            lookup?.check = Check.CITATION_FIELDS
             val citation = annotations.opt(index) as? JSONObject ?: invalid()
-            fields(citation, citationFields)
+            fields(citation, citationFields, lookup = lookup)
+            lookup?.check = Check.CITATION_TYPE
             require(citation.opt("type") == "url_citation") { "不支持此引用类型" }
+            lookup?.check = Check.CITATION_RANGE
             val start = offset(citation.opt("start_index")); val end = offset(citation.opt("end_index"))
             // Retain the historic UTF-16 acceptance bound for raw replay; display no longer uses offsets.
             require(start <= end && end <= value.length) { "网页引用位置无效" }
-            url(text(citation, "url", MAX_URL)); text(citation, "title", MAX_TITLE)
+            lookup?.check = Check.CITATION_URL
+            url(text(citation, "url", MAX_URL))
+            lookup?.check = Check.CITATION_TITLE
+            text(citation, "title", MAX_TITLE)
         }
     }
 
@@ -255,8 +292,13 @@ internal object ResponsesSearchProtocol {
     private fun optionalText(value: JSONObject, key: String, limit: Int): String? =
         if (!value.has(key) || value.isNull(key)) null else text(value, key, limit)
 
-    private fun fields(value: JSONObject, required: Set<String>, optional: Set<String> = emptySet()) {
+    private fun fields(value: JSONObject, required: Set<String>, optional: Set<String> = emptySet(),
+        lookup: LookupSearchTrace? = null) {
         val actual = value.keys().asSequence().toSet()
+        if (lookup != null) {
+            lookup.missingFields = required.count { it !in actual }
+            lookup.extraFields = actual.count { it !in required && it !in optional }
+        }
         require(actual.containsAll(required) && actual.all { it in required || it in optional }) { "原生搜索结构无效" }
     }
     private fun invalid(): Nothing = throw IllegalArgumentException("原生搜索结构无效")

@@ -6,6 +6,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
+import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.ModelFactory
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
@@ -50,11 +51,14 @@ internal object MediaCapabilityLookup {
     ): String {
         val epoch = RuntimeDiagnostics.currentEpoch()
         val startedNs = System.nanoTime()
+        var evidence: LookupSearchTrace? = null
         var phase = Code.LOOKUP_CONFIG
         try {
             return withTimeoutOrNull(60_000L) {
                 withContext(Dispatchers.IO) {
                     val snapshot = textSnapshot(settings, effort)
+                    val trace = snapshot.requestOptions.lookupTrace
+                    evidence = trace
                     phase = Code.LOOKUP_TARGET
                     require(publicHost(host) && model.matches(Regex("[\\p{L}0-9][\\p{L}0-9._:/+@-]{0,199}")) &&
                         protocol.matches(Regex("[\\p{L}0-9/][\\p{L}0-9._:/+ -]{0,95}")))
@@ -69,7 +73,7 @@ internal object MediaCapabilityLookup {
                     val port = app.daiyu.android.model.usage.UsageRecorder.wrap(ModelFactory.create(snapshot, instructions),
                         snapshot, inferConversation = false)
                     val session = port.open(listOf(question), emptyList<ToolDefinition>())
-                    val result = readOnce(session)
+                    val result = readOnce(session, trace)
                     ensureActive()
                     phase = Code.LOOKUP_SEARCH
                     val answer = Answer()
@@ -82,9 +86,12 @@ internal object MediaCapabilityLookup {
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
             val code = (failure as? MediaLookupFailure)?.code ?: phase
-            RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure)
+            RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure, settings.protocol, evidence)
             if (failure is MediaLookupFailure) throw failure
+            val rejected = evidence?.check
             val hint = when {
+                failure is ModelRequestException && failure.failure == ModelFailure.PROTOCOL && rejected != null ->
+                    "查询回复中的${rejected.label}格式不符"
                 failure is ModelRequestException -> "查询模型：${failure.userMessage}"
                 code == Code.LOOKUP_CONFIG -> "查询模型配置无效，请检查连接配置"
                 code == Code.LOOKUP_TARGET -> "生成接口地址或模型标识不符合查询要求"
@@ -100,8 +107,13 @@ internal object MediaCapabilityLookup {
 
     internal fun textSnapshot(settings: ModelSettings, effort: ReasoningEffort): ProviderSnapshot {
         val options = settings.requestOptions
-        if (!options.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint))
-            throw MediaLookupFailure("请选择支持且已启用原生搜索的文本模型")
+        if (!options.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint)) {
+            if (settings.protocol !in setOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES, ProviderProtocol.GEMINI))
+                throw MediaLookupFailure("当前协议不支持原生搜索，请更换查询模型", Code.LOOKUP_PROTOCOL)
+            if (!options.searchToolsEnabled)
+                throw MediaLookupFailure("请为查询模型开启搜索工具和原生搜索", Code.LOOKUP_TOOLS_OFF)
+            throw MediaLookupFailure("请为查询模型启用原生搜索", Code.LOOKUP_NATIVE_OFF)
+        }
         if (ImageGenerationModels.dedicated(settings.model) || VideoGenerationModels.matches(settings.model))
             throw MediaLookupFailure("请使用文本模型查询生成能力")
         settings.validate()
@@ -121,7 +133,7 @@ internal object MediaCapabilityLookup {
         return if (effort == ReasoningEffort.DEFAULT) isolated else ReasoningRequestPolicy.freeze(isolated, effort)
     }
 
-    private class Receipt {
+    private class Receipt(val trace: LookupSearchTrace?) {
         var items: List<String> = emptyList()
         val completed = mutableSetOf<String>()
         private var started = false
@@ -143,8 +155,11 @@ internal object MediaCapabilityLookup {
                 }
                 is ModelEvent.ToolReady -> throw MediaLookupFailure("查询不允许调用本地工具")
                 is ModelEvent.NativeSearch -> when (event.phase) {
-                    NativeSearchPhase.RUNNING -> Unit
-                    NativeSearchPhase.COMPLETED -> { completed.add(event.itemId); limit(completed.size <= 64) }
+                    NativeSearchPhase.RUNNING -> { trace?.let { it.running++ } }
+                    NativeSearchPhase.COMPLETED -> {
+                        trace?.let { it.completed++ }
+                        completed.add(event.itemId); limit(completed.size <= 64)
+                    }
                     else -> throw MediaLookupFailure("原生搜索未成功完成", Code.LOOKUP_SEARCH)
                 }
                 is ModelEvent.TextDelta -> { text += event.text.length; limit(text <= MAX_JSON) }
@@ -156,6 +171,7 @@ internal object MediaCapabilityLookup {
                     if (items.isNotEmpty() || event.items.size !in 1..128)
                         throw MediaLookupFailure("查询返回的协议记录数量异常", Code.LOOKUP_RECEIPT)
                     limit(event.items.sumOf { it.length.toLong() } <= MAX_WIRE)
+                    trace?.terminalItems = event.items.size
                     items = event.items
                 }
                 is ModelEvent.Usage -> Unit
@@ -165,7 +181,7 @@ internal object MediaCapabilityLookup {
     }
 
     // next() blocks on IO. Register cancellation before entering it, not just after it returns.
-    private suspend fun readOnce(session: ModelSession): Receipt = suspendCancellableCoroutine { continuation ->
+    private suspend fun readOnce(session: ModelSession, trace: LookupSearchTrace?): Receipt = suspendCancellableCoroutine { continuation ->
         val stopped = AtomicBoolean()
         fun stop() {
             if (!stopped.compareAndSet(false, true)) return
@@ -174,7 +190,7 @@ internal object MediaCapabilityLookup {
         continuation.invokeOnCancellation { stop() }
         try {
             if (!continuation.isActive) return@suspendCancellableCoroutine
-            val receipt = Receipt()
+            val receipt = Receipt(trace)
             session.next(emptyList()) { event ->
                 continuation.context.ensureActive()
                 receipt.accept(event)
@@ -209,8 +225,11 @@ internal object MediaCapabilityLookup {
 
         fun read(protocol: ProviderProtocol, receipt: Receipt) {
             val rows = receipt.items.map { MessagesRequest.jsonObject(it, 24, rejectDuplicateKeys = true) }
-            if (protocol != ProviderProtocol.GEMINI && receipt.completed.isEmpty())
-                throw MediaLookupFailure("未收到原生搜索完成回执，请更换查询模型")
+            if (protocol != ProviderProtocol.GEMINI && receipt.completed.isEmpty()) {
+                if ((receipt.trace?.running ?: 0) > 0)
+                    throw MediaLookupFailure("收到搜索开始事件，但缺少完成回执", Code.LOOKUP_NO_COMPLETION)
+                throw MediaLookupFailure("未收到原生搜索事件，请更换查询模型", Code.LOOKUP_NO_EVENT)
+            }
             when (protocol) {
                 ProviderProtocol.RESPONSES -> rows.forEach { row ->
                     when (row.opt("type")) {

@@ -38,6 +38,7 @@ internal class ProviderRequestTrace(
             field = value
             if (value == ModelTransportPhase.WAITING_HEADERS) retry?.sent(kind)
         }
+    var lookupTrace: LookupSearchTrace? = null
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
     var announcedToolCalls: Int? = null

@@ -164,6 +164,7 @@ class NativeCompletionModel internal constructor(
                 eventBuffer.accept(event)
             }
             var owned: ModelHttpConnection? = null
+            settings.requestOptions.lookupTrace?.wire(request)
             val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
             var configuringRequest = true
             try {

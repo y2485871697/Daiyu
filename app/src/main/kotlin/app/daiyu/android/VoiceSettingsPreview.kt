@@ -27,7 +27,8 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
     enabled: Boolean, isCurrent: () -> Boolean, installRevoke: (() -> Unit) -> (() -> Unit),
     sampleText: String = "你好，这是代鱼的语音试听。", configuration: VoiceConfiguration? = null,
     onInitialize: (() -> Unit)? = null, personalPreview: FrozenVoiceSpeech? = null, embedded: Boolean = false,
-    studio: StudioDraft? = null, content: (@Composable (StudioPlayback) -> Unit)? = null) {
+    studio: StudioDraft? = null, previewTrace: MimoPreviewTrace? = null,
+    content: (@Composable (StudioPlayback) -> Unit)? = null) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -44,7 +45,8 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
             val frozen = checkNotNull(prepared)
             check(current() && allowed && runtime.current(frozen))
             if (frozen.configuration.engine == "SYSTEM") AndroidVoiceHostPlayer(AndroidSpeechPlayer(context))
-            else RemoteVoiceHostPlayer(context, scope, runtime, frozen, previewRate = studio?.rate ?: 1f, previewWaveform = studio?.waveform)
+            else RemoteVoiceHostPlayer(context, scope, runtime, frozen, previewRate = studio?.rate ?: 1f, previewWaveform = studio?.waveform,
+                previewAttempt = previewTrace?.current)
         }
     }
     val state by host.state.collectAsState()
@@ -59,11 +61,13 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
         if (!current() || !allowed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !runtime.current(frozen)) return
         if (preparing) return
         val token = ++request
+        val attempt = previewTrace?.current
         preparing = true
         preparation = scope.launch {
             try {
                 val ready = if (frozen.configuration.voice.startsWith("mimo-local-")) runtime.authorizeReference(frozen) else frozen
                 if (request == token && current() && allowed && runtime.current(ready) && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    attempt?.beforeSpeak(sampleText, studio?.text ?: sampleText)
                     prepared = ready
                     if (!host.speak(host.owner, "settings-preview", sampleText)) error = "试听未启动，请检查语音配置。"
                 }

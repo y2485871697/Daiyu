@@ -29,15 +29,18 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
     val rows = library.filter { studio.matches(it.name) }
     fun meta(v: MimoPersonalVoices.Voice) = "$providerLabel · ${v.durationMs / 1000.0} 秒"
     key(connection?.revision) {
+        val trace = remember { MimoPreviewTrace() }
         VoiceSettingsPreview(runtime, profile, enabled && selected != null && studio.text.isNotBlank(),
-            isCurrent, installRevoke, sampleText = studio.text, studio = studio) { playback ->
-            fun play(voice: MimoPersonalVoices.Voice) {
+            isCurrent, installRevoke, sampleText = studio.text, studio = studio, previewTrace = trace) { playback ->
+            fun play(voice: MimoPersonalVoices.Voice, fromList: Boolean) {
                 if (!enabled || !isCurrent() || connection == null) return
                 if (voice == selected && playback.active) { playback.stop(); return }
                 if (studio.text.isBlank()) { report("请先填写试听文本。"); return }
                 val frozen = runCatching { runtime.preparePersonalPreview(connection, voice.id) }.getOrNull()
                 if (frozen == null) { report("提供商或声音已变化，请重新选择。"); return }
-                studio.selectedId = voice.id; report(""); playback.play(frozen)
+                studio.selectedId = voice.id; report("")
+                trace.clicked(fromList, studio.text)
+                playback.play(frozen)
             }
             VoicePersonalScaffold("MiMo 语音", onBack, enabled,
                 onMimoAdd = { if (isCurrent() && playback.stop()) onAdd() }) {
@@ -45,7 +48,7 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
                     if (isCurrent() && playback.stop()) onChooseProvider()
                 } }
                 item { StudioCard(studio, true, selected?.name, selected?.let(::meta) ?: "添加参考录音后即可试听",
-                    enabled && selected != null, playback.active, playback.started, { selected?.let(::play) }, { playback.stop() }) }
+                    enabled && selected != null, playback.active, playback.started, { selected?.let { play(it, fromList = false) } }, { playback.stop() }) }
                 if (notice.isNotBlank()) item { SettingsNote(notice) }
                 playback.error?.let { msg -> item { SettingsNote(msg, error = true) } }
                 item { StudioLibraryHeader(studio, library.size) }
@@ -55,7 +58,7 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
                     StudioVoiceRow(v.id, v.name, meta(v), picked, picked && playback.active, picked && playback.started,
                         enabled, studio.text.isNotBlank(), i == 0, i == rows.lastIndex,
                         onSelect = { if (!picked && isCurrent() && playback.stop()) studio.selectedId = v.id },
-                        onPlay = { play(v) }, onMore = { if (isCurrent() && playback.stop()) menu = v })
+                        onPlay = { play(v, fromList = true) }, onMore = { if (isCurrent() && playback.stop()) menu = v })
                 }
             }
         }

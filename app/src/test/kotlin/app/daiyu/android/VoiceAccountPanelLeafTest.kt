@@ -1,6 +1,9 @@
 package app.daiyu.android
 
 import android.app.Application
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.voice.providers.SpeechProtocols
 import app.daiyu.android.voice.PreviewWaveform
 import app.daiyu.android.voice.SpeechEnvelope
 import java.nio.ByteBuffer
@@ -32,6 +35,61 @@ class VoiceAccountPanelLeafTest {
 
     @Before fun mainDispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
     @After fun resetMain() { Dispatchers.resetMain() }
+
+    @Test fun mimoPreviewDistinguishesStaleRequestFromRepeatedAudio() {
+        val previous = RuntimeDiagnostics.enabled
+        try {
+            RuntimeDiagnostics.enabled = true
+            val events = mutableListOf<Code>()
+            val trace = MimoPreviewTrace { code, _, _ -> events.add(code) }
+            val provider = SpeechProviderConfig(SpeechEngine.MIMO, "https://example.test/v1", "test", "model", "voice")
+            fun sent(editor: String, sample: String, clip: Int, row: Boolean) {
+                trace.clicked(row, editor)
+                val attempt = checkNotNull(trace.current)
+                attempt.beforeSpeak(sample, editor)
+                attempt.sending(sample, SpeechProtocols.mimoClone(provider, sample, "data:audio/wav;base64,AAAA").body)
+                attempt.decoded(byteArrayOf(clip.toByte()))
+                attempt.started()
+            }
+            sent("第一句", "第一句", 1, false)
+            sent("第二句", "第一句", 1, true)
+            val edited = "第三句，\"换行\n测试\""
+            sent(edited, edited, 1, false)
+            sent("第四句", "第四句", 2, true)
+            assertEquals(listOf(
+                Code.MIMO_CARD, Code.MIMO_HOST_MATCH, Code.MIMO_HTTP_MATCH, Code.MIMO_FIRST_START,
+                Code.MIMO_LIST, Code.MIMO_HOST_STALE, Code.MIMO_HTTP_STALE, Code.MIMO_CHANGED_REPEAT_AUDIO,
+                Code.MIMO_CARD, Code.MIMO_HOST_MATCH, Code.MIMO_HTTP_MATCH, Code.MIMO_CHANGED_REPEAT_AUDIO,
+                Code.MIMO_LIST, Code.MIMO_HOST_MATCH, Code.MIMO_HTTP_MATCH, Code.MIMO_CHANGED_NEW_AUDIO,
+            ), events)
+        } finally { RuntimeDiagnostics.enabled = previous }
+    }
+
+    @Test fun mimoPreviewIgnoresOldCompletionsAndDisabledDiagnostics() {
+        val previous = RuntimeDiagnostics.enabled
+        try {
+            val events = mutableListOf<Code>()
+            val trace = MimoPreviewTrace { code, _, _ -> events.add(code) }
+            RuntimeDiagnostics.enabled = true
+            trace.clicked(false, "a")
+            val first = checkNotNull(trace.current)
+            first.beforeSpeak("a", "b")
+            first.decoded(byteArrayOf(1))
+            trace.clicked(true, "b")
+            first.started()
+            val next = checkNotNull(trace.current)
+            next.sending("b", "{}")
+            next.decoded(byteArrayOf(1))
+            next.started()
+            RuntimeDiagnostics.enabled = false
+            trace.clicked(true, "c")
+            assertNull(trace.current)
+            RuntimeDiagnostics.enabled = true
+            next.started()
+            assertEquals(listOf(Code.MIMO_CARD, Code.MIMO_EDIT_DURING_PREPARE, Code.MIMO_LIST,
+                Code.MIMO_LATE_START, Code.MIMO_MESSAGE_UNVERIFIED, Code.MIMO_FIRST_START), events)
+        } finally { RuntimeDiagnostics.enabled = previous }
+    }
 
     @Test fun previewBarsFollowPcmSilenceAndSpeechAtPlaybackPosition() {
         val envelope = SpeechEnvelope()

@@ -33,6 +33,7 @@ internal class RemoteVoiceHostPlayer(
     private val temporaryVoiceOwner: String? = null,
     private val previewRate: Float = 1f,
     private val previewWaveform: app.daiyu.android.voice.PreviewWaveform? = null,
+    private val previewAttempt: MimoPreviewTrace.Attempt? = null,
 ) : VoiceHostPlayer {
     private val transport = transport ?: VoiceNetworkAdapters.speechHttp(frozen.configuration.speech().engine, diagnostics)
     private val mutable = MutableStateFlow(SpeechPlaybackState())
@@ -108,6 +109,7 @@ internal class RemoteVoiceHostPlayer(
                         check(!closed && speechCurrent())
                         diagnostics?.recordAsync(DiagnosticEvent.SPEECH_HTTP_STARTED)
                         try {
+                            previewAttempt?.sending(text, request.body)
                             transport.execute(request, maxBytes).also {
                                 diagnostics?.recordAsync(DiagnosticEvent.SPEECH_HTTP_COMPLETED)
                             }
@@ -121,6 +123,7 @@ internal class RemoteVoiceHostPlayer(
                     }
                     val account = if (frozen.doubaoResolver != null) frozen.doubaoResolver.invoke() else frozen.doubaoPersonal
                     SpeechSynthesisClient(guarded, reference, onFailure = { failure ->
+                        previewAttempt?.mark(RuntimeDiagnostics.Code.MIMO_SYNTHESIS_FAILED)
                         val code = when (failure.kind) {
                             SpeechSynthesisFailureKind.REQUEST -> RuntimeDiagnostics.Code.SPEECH_REQUEST_INVALID
                             SpeechSynthesisFailureKind.AUTHORIZATION -> RuntimeDiagnostics.Code.SPEECH_AUTHORIZATION_DENIED
@@ -133,7 +136,7 @@ internal class RemoteVoiceHostPlayer(
                         }
                         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SPEECH_SYNTHESIS, code,
                             size = failure.responseBytes.toLong(), count = failure.httpStatus?.toLong() ?: -1)
-                    }).synthesize(config.speech(), text, config.voice, account)
+                    }).synthesize(config.speech(), text, config.voice, account).also { previewAttempt?.decoded(it) }
                 }
                 diagnostics?.recordAsync(DiagnosticEvent.SPEECH_AUDIO_DECODED)
                 ensureActive()
@@ -189,6 +192,7 @@ internal class RemoteVoiceHostPlayer(
                         }
                         if (previewRate != 1f) source.playbackParams = android.media.PlaybackParams().setSpeed(previewRate.coerceIn(.75f, 2f))
                         source.start()
+                        previewAttempt?.started()
                         previewWaveform?.let { wave ->
                             meter = PreviewAudioMeter(wave).also { it.start(scope, checkNotNull(file), source) }
                         }
@@ -333,6 +337,7 @@ internal class RemoteVoiceHostPlayer(
             diagnostics?.recordAsync(DiagnosticEvent.SPEECH_PLAYER_CLOSED)
             val previous = mutable.value
             try { releaseMedia() } finally {
+                previewAttempt?.mark(if (releaseFailure == null) RuntimeDiagnostics.Code.MIMO_PLAYER_CLOSED else RuntimeDiagnostics.Code.MIMO_RELEASE_FAILED)
                 // Publish only after strict release: a collector can synchronously close us again.
                 if (previous.phase == SpeechPhase.QUEUED || previous.phase == SpeechPhase.SPEAKING) {
                     mutable.value = previous.copy(

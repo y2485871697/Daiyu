@@ -513,6 +513,7 @@ internal object RuntimeDiagnostics {
                 imageSendTimings?.acceptanceBlock != null -> Code.REJECTED
                 else -> Code.END
             }
+            if (code == Code.END) SidebarWorkCounters.completed(stage, size)
             emit(stage, code, id, elapsed(), revision, size, failure, thread,
                 critical = failure != null || code == Code.REJECTED, sourceEpoch = epoch, imageSendTimings = imageSendTimings)
             } catch (_: Throwable) { }

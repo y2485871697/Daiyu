@@ -50,7 +50,9 @@ internal class PerformanceRouteTimeline {
 }
 
 internal fun String.isNavigationMotionRoute(): Boolean =
-    contains("/navigation=") && substringAfter("/navigation=").substringBefore('/') in navigationMotionPhases
+    (contains("/navigation=") && substringAfter("/navigation=").substringBefore('/') in navigationMotionPhases) ||
+        (contains("/drawer=") && isSidebarMotion("drawer", substringAfter("/drawer=").substringBefore('/'))) ||
+        (contains("/sidebar-list=") && isSidebarMotion("sidebar-list", substringAfter("/sidebar-list=").substringBefore('/')))
 
 private val navigationMotionPhases = setOf("drag", "predictive", "settle", "forward", "return")
 
@@ -88,6 +90,11 @@ internal class ScrollStackSamples {
                 ".ProviderManagementRouteKt#" in s || ".ProviderDirectoryPageKt#" in s -> return "providers"
                 ".PageRetainedContentKt#" in s -> return "retained_root"
                 ".PageBackGesturesKt#" in s -> return "navigation_host"
+                ".ConversationSidePaneScaffoldKt#ConversationTextRow" in s -> return "sidebar_row"
+                ".ConversationSidePaneScaffoldKt#" in s -> return "sidebar_panel"
+                ".NavigationDrawerKt#" in s -> return "drawer"
+                ".ToolRichDetailsUi#equals" in s || ".ToolCategoryDetailsUi#equals" in s ||
+                    ".WorkStepUi#equals" in s -> return "tool_compare"
                 ".UsageStatsScreenKt#" in s -> return "usage"
                 ".MarkdownTypingState#" in s || ".MarkdownTextBoundaries#" in s -> return "markdown_cursor"
                 ".IndexedHistoryRowKt#" in s -> return "indexed"
@@ -506,6 +513,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
+                .put("sidebar_motion_note", "drawer/sidebar-list: start_ns..at_ns on main; process_delta sampled on worker at sample_start_ns..sample_end_ns. Process-wide GC, allocation and traced completions, not UI wait or attribution. scroll includes non-drag scrolling. See navigation_frames.")
                 .put("draft_delete", exportRows("draft-delete", draftDeleteFileBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))

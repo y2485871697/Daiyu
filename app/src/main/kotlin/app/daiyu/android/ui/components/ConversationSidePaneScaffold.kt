@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.haptics.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -253,10 +254,6 @@ internal fun ConversationSidePaneScaffold(
         )
     }
 
-    app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("drawer") {
-        if (drawerState.isAnimationRunning) "moving"
-        else if (drawerState.currentValue == DrawerValue.Open) "open" else "closed"
-    }
     LaunchedEffect(drawerState) {
         snapshotFlow { drawerState.currentValue to drawerState.isAnimationRunning }
             .collectLatest { (value, running) ->
@@ -294,6 +291,12 @@ internal fun ConversationSidePaneScaffold(
     ChatMenuLayer(modifier.fillMaxSize()) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val paneWidth = minOf(maxWidth * DrawerMetrics.PaneWidthFraction, DrawerMetrics.PaneMaxWidth)
+        val paneWidthPx = with(LocalDensity.current) { paneWidth.roundToPx() }
+        app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("drawer") {
+            app.daiyu.android.diagnostics.drawerMotionPhase(
+                drawerState.currentValue == DrawerValue.Open, drawerState.isAnimationRunning,
+                drawerState.targetValue == DrawerValue.Open, drawerState.currentOffset, paneWidthPx)
+        }
         val drawerShape = AbsoluteRoundedCornerShape(
             topLeft = 0.dp,
             topRight = DrawerMetrics.DrawerCornerRadius,
@@ -363,6 +366,20 @@ internal fun ConversationSidePaneScaffold(
         }
     }
 }
+}
+
+@Composable
+private fun ObserveSidebarListMotion(list: LazyListState) {
+    val host = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(androidx.compose.ui.platform.LocalContext.current)
+    if (host?.observesSidebar() != true) return
+    val dragging = list.interactionSource.collectIsDraggedAsState()
+    app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("sidebar-list") {
+        when {
+            dragging.value -> "drag"
+            list.isScrollInProgress -> "scroll"
+            else -> "idle"
+        }
+    }
 }
 
 @Composable
@@ -510,6 +527,7 @@ private fun ConversationPanePanel(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("drawer-data-progress"))
             if (!scrollHeader) header()
+            ObserveSidebarListMotion(listState)
             LazyColumn(
                 state = listState,
                 modifier = Modifier

@@ -37,6 +37,17 @@ internal class WindowFramePerformance private constructor(
         handler?.postDelayed({ work() }, delay); Unit
     }
     private val log = store.frames
+    private val sidebarRecording = androidx.compose.runtime.mutableStateOf(false)
+    internal fun observesSidebar() = sidebarRecording.value
+    internal fun sidebarBoundary(trace: SidebarMotionTrace, phase: String) {
+        val epoch = log.captureEpoch() ?: return
+        val mark = System.nanoTime()
+        handler?.post {
+            if (log.captureEpoch() != epoch) return@post
+            try { trace.boundary(epoch, phase, mark)?.let { log.append(epoch, it) } }
+            catch (_: RuntimeException) { log.reportCaptureFailure() }
+        }
+    }
     internal fun recordingPageFrames() = log.captureEpoch() != null
     private val diagnostic = app.daiyu.android.BuildConfig.JANK_DIAGNOSTICS
     private val windows = LinkedHashMap<Window, String>()
@@ -268,6 +279,7 @@ internal class WindowFramePerformance private constructor(
     }
 
     private fun reconcile() {
+        sidebarRecording.value = resumed && !closed && store.state.value.enabled && !store.state.value.unavailable
         activity.window.decorView.removeCallbacks(heartbeat)
         if (enabled && resumed && !closed) {
             windows.forEach { (window, kind) -> attach(window, kind) }
@@ -462,15 +474,18 @@ internal fun ObserveDiagnosticInteraction(
     val context = LocalContext.current
     val host = WindowFramePerformance.forContext(context)
     val recordNavigation = kind == "navigation" && host?.recordingPageFrames() == true
-    if (!recordNavigation) {
+    val sidebar = kind == "drawer" || kind == "sidebar-list"
+    val recordSidebar = sidebar && host?.observesSidebar() == true
+    if (!recordNavigation && !recordSidebar) {
         if (!diagnostic && kind != "chat-scroll") return
     }
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: context.findFrameActivity()?.window
     val token = remember(host, window, kind) { Any() }
     val current = androidx.compose.runtime.rememberUpdatedState(readPhase)
     val chatContext = androidx.compose.runtime.rememberUpdatedState(readChatScrollContext)
-    val safeKind = kind.takeIf { it in setOf("menu", "popup", "navigation", "drawer", "chat-scroll") } ?: "interaction"
-    androidx.compose.runtime.LaunchedEffect(host, window, token, recordNavigation) {
+    val safeKind = kind.takeIf { it in setOf("menu", "popup", "navigation", "drawer", "sidebar-list", "chat-scroll") } ?: "interaction"
+    androidx.compose.runtime.LaunchedEffect(host, window, token, recordNavigation, recordSidebar) {
+        val motion = if (recordSidebar) SidebarMotionTrace(safeKind) else null
         val cookie = System.identityHashCode(token)
         var activeSpan: String? = null
         var chatSpan: String? = null
@@ -483,8 +498,17 @@ internal fun ObserveDiagnosticInteraction(
                 phase to details
             }.collect { (phase, details) ->
                 val safePhase = phase.takeIf { it in setOf("idle", "entering", "open", "exiting", "retained",
-                    "drag", "scroll", "inner-scroll", "predictive", "settle", "forward", "return", "closed", "moving") } ?: "idle"
+                    "drag", "scroll", "inner-scroll", "predictive", "settle", "forward", "return", "closed", "moving") ||
+                    isSidebarMotion(safeKind, it) } ?: "idle"
                 val phaseChanged = previousPhase != safePhase
+                if (phaseChanged && motion != null) {
+                    val active = isSidebarMotion(safeKind, safePhase)
+                    if (active || previousPhase?.let { isSidebarMotion(safeKind, it) } == true) {
+                        host?.sidebarBoundary(motion, safePhase)
+                        if (!diagnostic && window != null)
+                            host?.context(window, token, if (active) "$safeKind=$safePhase" else null)
+                    }
+                }
                 previousPhase = safePhase
                 if (phaseChanged && safeKind == "chat-scroll") host?.scroll(when (safePhase) {
                     "drag" -> BackPerformanceRecorder.Scroll.DRAG
@@ -521,7 +545,9 @@ internal fun ObserveDiagnosticInteraction(
             if (safeKind == "chat-scroll") host?.scroll(BackPerformanceRecorder.Scroll.IDLE)
             if (Build.VERSION.SDK_INT >= 29) chatSpan?.let { android.os.Trace.endAsyncSection(it, cookie) }
             activeSpan?.let { JankDiagnostics.endPhase(it, cookie) }
-            if ((diagnostic || recordNavigation || safeKind == "chat-scroll") && window != null) host?.context(window, token, null)
+            if (motion != null && previousPhase?.let { isSidebarMotion(safeKind, it) } == true)
+                host?.sidebarBoundary(motion, "idle")
+            if ((diagnostic || recordNavigation || recordSidebar || safeKind == "chat-scroll") && window != null) host?.context(window, token, null)
         }
     }
 }

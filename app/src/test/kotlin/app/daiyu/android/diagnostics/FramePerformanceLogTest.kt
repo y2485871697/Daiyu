@@ -470,6 +470,69 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "chat-text-selection-0.jsonl").exists())
     }
 
+    @Test fun sidebarMotionSeparatesDragOriginsTargetsAndStationaryAnchors() {
+        fun phase(open: Boolean, offset: Float) = drawerMotionPhase(open, false, !open, offset, 800)
+        assertEquals("closed", phase(false, Float.NaN))
+        assertEquals("closed", phase(false, -800f))
+        assertEquals("open", phase(true, 0f))
+        assertEquals("drag-from-open", phase(true, -290f))
+        assertEquals("drag-from-closed", phase(false, -290f))
+        assertEquals("opening", drawerMotionPhase(true, true, true, -290f, 800))
+        assertEquals("closing", drawerMotionPhase(false, true, false, -290f, 800))
+        assertFalse("chat-sidebar/drawer=open/sidebar-list=idle".isNavigationMotionRoute())
+        assertFalse("chat/drawer=closed/chat-scroll=drag".isNavigationMotionRoute())
+        assertFalse("chat-sidebar/sidebar-list=dragging".isNavigationMotionRoute())
+    }
+
+    @Test fun sidebarMotionUsesRetainedPacingAndFixedStackLabels() = fixture { _, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        val stacks = ScrollStackSamples()
+        val batch = PerformanceFrameBatch({ e, row -> log.append(e, row.put("window", "main")) }, navigationSamples = stacks)
+        val motions = listOf("drawer=drag-from-open", "drawer=closing", "drawer=drag-from-closed",
+            "drawer=opening", "sidebar-list=drag", "sidebar-list=scroll")
+        motions.forEachIndexed { index, label ->
+            val at = (index + 1) * 100_000_000L
+            stacks.observe(epoch, JSONObject().put("kind", "main_slow_stack").put("start_ns", at)
+                .put("at_ns", at + 500).put("symbols", org.json.JSONArray()
+                    .put("private-canary.ConversationSidePaneScaffoldKt#ConversationTextRow")))
+            batch.add(epoch, "chat-sidebar/$label/chat-session=selected", frame(at, 30_000_000L))
+            batch.flush("context")
+            val row = log.export().getJSONArray("navigation_frames").let { it.getJSONObject(it.length() - 1) }
+            assertTrue(row.getString("page").contains("/$label/"))
+            assertEquals(1, row.getJSONArray("navigation_vsync_us_frame_start_delay_gap").length())
+            assertTrue(row.getJSONArray("navigation_slow_samples").toString().contains("sidebar_row"))
+            assertFalse(row.toString().contains("private-canary"))
+        }
+    }
+
+    @Test fun sidebarSampleSplitsOnPhaseAndRejectsUnavailableCountersAndOldEpochs() {
+        var calls = 0L
+        val trace = SidebarMotionTrace("sidebar-list") {
+            calls++
+            buildMap {
+                put("large_reads", calls * 3)
+                put("gc_count", 100L - calls)
+                if (calls == 1L) put("gc_ms", 3L)
+            }
+        }
+        assertNull(trace.boundary(1, "idle", 1))
+        assertEquals(0L, calls)
+        assertNull(trace.boundary(1, "drag", 2))
+        val drag = trace.boundary(1, "scroll", 4)!!
+        assertEquals("drag", drag.getString("phase"))
+        assertEquals(2L, drag.getLong("start_ns"))
+        assertEquals(4L, drag.getLong("at_ns"))
+        val delta = drag.getJSONObject("process_delta")
+        assertEquals(3L, delta.getLong("large_reads"))
+        assertFalse(delta.has("gc_count"))
+        assertFalse(delta.has("gc_ms"))
+        assertEquals("scroll", trace.boundary(1, "idle", 7)!!.getString("phase"))
+        assertNull(trace.boundary(1, "drag", 8))
+        assertNull(trace.boundary(2, "idle", 10))
+        assertEquals(4L, calls)
+    }
+
     @Test fun navigationPacingSurvivesRotationButDoesNotBridgeDifferentMotionOrLostCallbacks() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

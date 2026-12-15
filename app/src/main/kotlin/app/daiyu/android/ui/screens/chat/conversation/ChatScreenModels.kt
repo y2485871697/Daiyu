@@ -65,6 +65,8 @@ data class ChatScrollRequest(
     val historyTrace: Long = -1,
     /** Passive restore of a measured list slot, not a search/highlight request. */
     val viewportOffsetPx: Int? = null,
+    /** Keep the same edge for this sidebar visit, including the asynchronous archive splice. */
+    val bottomAlignRecentWindow: Boolean = false,
 )
 
 /** A missing exact target stays pending; it must never fall back to the owner's first segment. */

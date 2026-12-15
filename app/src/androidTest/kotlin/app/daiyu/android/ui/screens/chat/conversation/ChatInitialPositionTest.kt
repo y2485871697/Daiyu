@@ -165,17 +165,79 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
-    fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
-        val archived = 150
-        val id = app.daiyu.android.domain.ConversationId("async-archive")
+    private fun archiveFor(id: app.daiyu.android.domain.ConversationId, archived: Int): IndexedChatHistory {
         val rows = List(archived) { i ->
             app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "archive-$i", "run-$i", "user",
                 0L, emptyList(), "archive-item-$i")
         }
         val index = app.daiyu.android.storage.ChatHistoryIndex(id, rows)
-        val archive = IndexedChatHistory.prepare(index, archived, {}, load = { row ->
+        return IndexedChatHistory.prepare(index, archived, {}, load = { row ->
             IndexedChatHistory.Content(listOf(ChatTurnUi.User(row.id, row.id)), emptyList(), emptyMap(), emptyList(), 0L)
         }, detail = { _, _ -> null })
+    }
+
+    fun testSidebarCompleteShortConversationStillStartsAtTop() {
+        val frames = CopyOnWriteArrayList<String>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 340.dp)) {
+                        ChatPageHost("short", onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            ChatMessageList(listOf(ChatTurnUi.User("question", "Recent")), ChatScreenActions(),
+                                scrollRequest = ChatScrollRequest(1L, allowPendingProjection = true),
+                                onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.isNotEmpty() }
+        ui.waitForIdle()
+        frames.forEach { assertTrue(it, "rows=u0:0:" in it) }
+    }
+
+    fun testSidebarUnderfilledWindowKeepsBothRowsStillWhenArchiveArrives() {
+        val id = app.daiyu.android.domain.ConversationId("short-window")
+        val archive = archiveFor(id, 4)
+        val turns = listOf(ChatTurnUi.User("question", "Recent"),
+            ChatTurnUi.Assistant("answer", status = RunStatus.COMPLETED))
+        val frames = CopyOnWriteArrayList<String>()
+        var attached by mutableStateOf(false)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 340.dp)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            ChatMessageList(turns, ChatScreenActions(),
+                                scrollRequest = ChatScrollRequest(1L, allowPendingProjection = true,
+                                    bottomAlignRecentWindow = true),
+                                indexedHistory = archive.takeIf { attached }, indexedPrefixSize = if (attached) 4 else 0,
+                                turnExtras = { Box(Modifier.fillMaxWidth().height(48.dp)) }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { "total=2 " in it } }
+        ui.waitForIdle()
+        val first = frames.first { "total=2 " in it }
+        val rows = first.substringAfter("rows=").substringBefore(' ')
+        assertTrue(first, rows.startsWith("u0:") && ",a1:" in rows && !rows.startsWith("u0:0:"))
+        val shifted = rows.replace("u0:", "u4:").replace("a1:", "a5:")
+        mainThread { attached = true }
+        ui.waitUntil(5_000) { frames.any { "total=6 " in it } }
+        ui.waitForIdle()
+        frames.forEach { frame ->
+            assertTrue(frame, "tailOverflow=0 " in frame)
+            val expected = if ("total=2 " in frame) rows else shifted
+            assertTrue("Recent rows moved: $frame", frame.substringAfter("rows=").substringBefore(' ').endsWith(expected))
+        }
+    }
+
+    fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
+        val archived = 150
+        val id = app.daiyu.android.domain.ConversationId("async-archive")
+        val archive = archiveFor(id, archived)
         val turns = List(12) { ChatTurnUi.User("recent-$it", "Recent question $it") } +
             ChatTurnUi.Assistant("recent-answer", status = RunStatus.COMPLETED)
         val frames = CopyOnWriteArrayList<String>()

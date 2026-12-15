@@ -8322,7 +8322,8 @@ class MainActivity : ComponentActivity() {
         childStatusVisit = null; usageVisit = null; revokeWorkspaceVisit(); collaborationOwner = null; collaborationVisible = false
         refresh()
         publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
-            ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true))
+            ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,
+                bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0))
         refreshConfirmedModelLabel()
     }
     private fun compressionSendBlocked(conversationId: ConversationId? = selected?.id): Boolean {

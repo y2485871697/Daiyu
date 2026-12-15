@@ -2963,7 +2963,11 @@ private fun ChatMessageListContent(
             }
         },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
-            verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
+            // A partial recent window is the end of a longer list, not a complete short chat.
+            // Put spare space above it on the first measure, before the archive can fill that space.
+            verticalArrangement = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom)
+                Arrangement.spacedBy(ChatTurnSpacing, Alignment.Bottom)
+            else Arrangement.spacedBy(ChatTurnSpacing)) {
             if (indexedHistory != null && indexedPrefixSize > 0) {
                 items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&

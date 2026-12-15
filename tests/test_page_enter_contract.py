@@ -31,7 +31,8 @@ class PageEnterContractTest(unittest.TestCase):
                       'layers.rootBehindOverlay(retainedRootKey)'):
             self.assertIn(token, overlay)
         self.assertIn('overlayRoot?.animateReturn = frame.animateReturn', self.host)
-        self.assertIn('LocalPageBackPreviewFrame provides (overlayRoot ?: frame.takeIf', self.host)
+        self.assertIn('preview = overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent }', self.host)
+        self.assertIn('LocalPageBackPreviewFrame provides preview', self.host)
         self.assertIn('(frames[key] ?: frame(key)).takeUnless { it.frozen }', self.layers)
         self.assertIn('frame.key == current.sourceKey', self.layers.split('fun trim(', 1)[1])
         transition = self.layers.split('fun transition(', 1)[1].split('fun freezeCurrent(', 1)[0]

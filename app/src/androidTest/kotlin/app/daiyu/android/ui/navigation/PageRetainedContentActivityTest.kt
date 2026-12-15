@@ -63,6 +63,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
     private var mounts = 0
     private var disposals = 0
     private var rootMeasures = 0
+    private var lastInset = -1
     private var measureInput by mutableStateOf(0)
     private var rootBacks = 0
     private var detailBacks = 0
@@ -107,6 +108,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     // A new input requests a real remeasure, not just a recomposition.
                                     val inset = measureInput
                                     rootMeasures++
+                                    lastInset = inset
                                     val width = (constraints.maxWidth - inset).coerceAtLeast(0)
                                     val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                                     layout(child.width, child.height) { child.place(0, 0) }
@@ -194,6 +196,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         assertEquals(original, ui.onNodeWithTag("retained-root").fetchSemanticsNode().id)
         ui.runOnIdle {
             assertTrue(rootMeasures > measured)
+            assertEquals(measureInput, lastInset)
             assertSame(owner, rootOwner)
             assertEquals(1, mounts)
         }
@@ -1191,7 +1194,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             openSettings()
             captureScreenNode(ui.onNodeWithTag("page-back-host"))
             mainThread {
-                if (child == "linux-settings") invokeHost(activity, "openLinuxSettings", false)
+                if (child == "linux-settings") invokeHost(activity, "openLinuxSettings", false, null)
                 else invokeHost(activity, "setRetainedPage", child)
             }
             ui.waitForIdle()

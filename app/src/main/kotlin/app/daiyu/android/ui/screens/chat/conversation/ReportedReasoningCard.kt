@@ -75,7 +75,10 @@ internal fun ReportedReasoningCard(
 ) {
     val summaries = reported.filter { hasReportedReasoningText(it.text) }
     val isThinking = !stopped && !generationComplete && isReportedReasoningActive(reported)
-    if (summaries.isEmpty() && !isThinking) { SideEffect { onHandoffReady(appearance?.settled != false) }; return }
+    // Observe the spring's last frame in composition. A read only inside SideEffect
+    // cannot invalidate this card when the next workflow entry is waiting for it.
+    val appearanceSettled = appearance?.settled != false
+    if (summaries.isEmpty() && !isThinking) { SideEffect { onHandoffReady(appearanceSettled) }; return }
     val hasSummary = summaries.isNotEmpty()
     val arrived = appearance?.arrived != false
     val visualScope = LocalWorkflowVisualScope.current
@@ -192,7 +195,7 @@ internal fun ReportedReasoningCard(
     val handoffReady = stopped || !presenting || !paused && !isThinking && settled && !waitingForReveal &&
         (manualExpansion || visibility.isIdle && !visibility.currentState && !visibility.targetState)
     SideEffect {
-        onHandoffReady(appearance?.settled != false && handoffReady)
+        onHandoffReady(appearanceSettled && handoffReady)
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (trace.active) disclosure.trace("reasoning_disclosure_state",
             "row" to trace.replayOwnerId(replyKey), "scope" to visualScope?.diagnosticId,

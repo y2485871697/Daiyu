@@ -819,17 +819,10 @@ internal fun PageBackGestureHost(
                 }.background(background)) {
                     if (retainedRootContent != null) key(retainedRootIdentityKey, retainedRootScopeKey) {
                         val rootActive = retainedRootActive && resumed
-                        CompositionLocalProvider(
-                            LocalPageBackGesture provides state.takeIf { rootActive },
-                            LocalPageBackStackPath provides stackPath.takeIf { rootActive },
-                            LocalPageBackPreviewFrame provides (overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent }),
-                        ) {
-                            PageRetainedContent(retainedRootVisible, rootActive, inputOwned = retainedRootActive) { active ->
-                                // Entry marker only; Compose tracing owns the composition duration.
-                                synchronousTrace("daiyu.chat.retained-compose-entry") {}
-                                retainedRootContent(active)
-                            }
-                        }
+                        RetainedRootPage(retainedRootVisible, rootActive, retainedRootActive,
+                            state.takeIf { rootActive }, stackPath.takeIf { rootActive },
+                            preview = overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent },
+                            retainedRootContent = retainedRootContent)
                     }
                     key(contentKey) { content() }
                 }
@@ -867,3 +860,27 @@ private fun DrawScope.drawPreview(frame: PageBackPreviewLayers.Frame) {
 }
 
 private object RetainedRootSurface
+
+// Keep destination, transition and layer state out of the retained page's restart scope.
+@Composable
+private fun RetainedRootPage(
+    retainedRootVisible: Boolean,
+    rootActive: Boolean,
+    retainedRootActive: Boolean,
+    gesture: PageBackGestureState?,
+    path: PageBackStackPath?,
+    preview: PageBackPreviewLayers.Frame?,
+    retainedRootContent: @Composable (Boolean) -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalPageBackGesture provides gesture,
+        LocalPageBackStackPath provides path,
+        LocalPageBackPreviewFrame provides preview,
+    ) {
+        PageRetainedContent(retainedRootVisible, rootActive, inputOwned = retainedRootActive) { active ->
+            // Entry marker only; Compose tracing owns the composition duration.
+            synchronousTrace("daiyu.chat.retained-compose-entry") {}
+            retainedRootContent(active)
+        }
+    }
+}

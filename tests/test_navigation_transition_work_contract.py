@@ -12,13 +12,19 @@ SETTINGS = APP / 'screens/settings'
 class NavigationTransitionWorkContract(unittest.TestCase):
     def test_covered_root_retains_lifecycle_and_slots_but_bypasses_measurement(self):
         source = (APP / 'navigation/PageRetainedContent.kt').read_text()
-        layout = source.split('.layout { measurable, constraints ->', 1)[1]
+        self.assertIn('import androidx.compose.ui.layout.Layout', source)
+        self.assertIn('content = { Box(Modifier.fillMaxSize()) { content(active) } }', source)
+        layout = source.split(') { children, constraints ->', 1)[1]
         covered, visible = layout.split('} else {', 1)
         self.assertIn('if (!visible)', covered)
-        self.assertNotIn('measurable.measure', covered)
-        self.assertIn('measurable.measure(constraints)', visible)
+        self.assertNotIn('.measure(', covered)
+        self.assertNotIn('.place(', covered)
+        self.assertIn('children.single().measure(constraints)', visible)
         self.assertNotIn('RetainedContentSlot', source)
-        self.assertIn('content(active)', visible)
+        host = (APP / 'navigation/PageBackGestures.kt').read_text()
+        retained = host.split('private fun RetainedRootPage(', 1)[1].split(') {', 1)[0]
+        for unrelated in ('routeKey', 'contentKey', 'departure', 'exit', 'toolbarBack'):
+            self.assertNotIn(unrelated, retained)
         self.assertIn('minOf(parent, Lifecycle.State.CREATED)', source)
         test = (ANDROID / 'ui/navigation/PageRetainedContentActivityTest.kt').read_text()
         self.assertIn('fun testParentUpdatesReachTheSameVisibleAndRestoredRoot()', test)

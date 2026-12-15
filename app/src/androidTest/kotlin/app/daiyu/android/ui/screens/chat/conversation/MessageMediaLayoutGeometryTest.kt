@@ -300,7 +300,8 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertEquals(captionBefore, caption.unclippedBounds())
         assertEquals(stripBefore, strip.unclippedBounds())
 
-        strip.performScrollToNode(hasTestTag("message-video:21"))
+        // The final lazy item has a known index; do not search unmounted siblings by paging.
+        strip.performScrollToIndex(19)
         final.assertIsDisplayed()
         val z = final.unclippedBounds()
         nearDp(108f, z.width); nearDp(144f, z.height); nearDp(0f, z.top - a.top)

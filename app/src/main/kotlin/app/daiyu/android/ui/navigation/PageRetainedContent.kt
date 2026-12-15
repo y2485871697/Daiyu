@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -33,6 +33,7 @@ private class RetainedPageLifecycle : LifecycleOwner {
     fun update(parent: Lifecycle.State, active: Boolean) {
         if (closed) return
         val target = if (active) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (target == registry.currentState) return
         if (target == Lifecycle.State.INITIALIZED && registry.currentState != Lifecycle.State.INITIALIZED) return
         synchronousTrace("daiyu.retained.lifecycle-set") { registry.currentState = target }
     }
@@ -64,15 +65,19 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
     DisposableEffect(owner) { onDispose { owner.close() } }
     CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalPageContentActive provides active,
         LocalPageInputOwned provides inputOwned) {
-        Box(Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
-            .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
-            .layout { measurable, constraints ->
-                if (!visible) {
-                    layout(constraints.minWidth, constraints.minHeight) {}
-                } else {
-                    val placeable = measurable.measure(constraints)
-                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-                }
-            }) { content(active) }
+        // A layout modifier can skip its own inner coordinator while leaving the
+        // same node placed. Use a separate parent so the whole child is unplaced.
+        Layout(
+            modifier = Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
+                .then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
+            content = { Box(Modifier.fillMaxSize()) { content(active) } },
+        ) { children, constraints ->
+            if (!visible) {
+                layout(constraints.minWidth, constraints.minHeight) {}
+            } else {
+                val placeable = children.single().measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +21,7 @@ import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.navigation.LocalPageInputOwned
 import app.daiyu.android.ui.screens.chat.conversation.*
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -232,6 +234,37 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             imageReady.cancel()
             videoReady.cancel()
         }
+    }
+
+    fun testSettingsReturnDoesNotReportRevokedLoaderAsMissingImage() {
+        val first = MessageImageLoader { _, _, _ -> ImageBitmap(2, 2) }
+        val restored = CompletableDeferred<ImageBitmap>()
+        val next = MessageImageLoader { _, _, _ -> restored.await() }
+        var loader by mutableStateOf<MessageImageLoader?>(first)
+        val content = listOf(MessageContentUi.Image(image))
+        val frame = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+        val error = ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true)
+        fun ready() = ui.onAllNodesWithContentDescription("消息图片 1", useUnmergedTree = true)
+            .fetchSemanticsNodes().size == 1
+        try {
+            show {
+                CompositionLocalProvider(LocalPageInputOwned provides (loader != null)) {
+                    MessageContent(content, loader, markdown = false)
+                }
+            }
+            ui.waitUntil(5_000) { ready() }
+            val bounds = frame.fetchSemanticsNode().boundsInRoot
+            ui.runOnIdle { loader = null }
+            error.assertDoesNotExist()
+            assertFalse(ready())
+            assertEquals(bounds, frame.fetchSemanticsNode().boundsInRoot)
+            ui.runOnIdle { loader = next }
+            error.assertDoesNotExist()
+            assertFalse(ready())
+            restored.complete(ImageBitmap(2, 2))
+            ui.waitUntil(5_000) { ready() }
+            assertEquals(bounds, frame.fetchSemanticsNode().boundsInRoot)
+        } finally { restored.cancel() }
     }
 
     fun testColdHistoryImageKeepsQuietPreviewUntilReady() {

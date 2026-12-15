@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +35,7 @@ import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.media.LocalChatMediaPreviewKeys
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
+import app.daiyu.android.ui.navigation.LocalPageInputOwned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -232,24 +234,32 @@ private suspend inline fun traceInlineMediaLoad(kind: String, initial: MessageIm
     }
 }
 
+// Settings revokes the loader while the retained chat can still provide a back-preview frame.
+// Leave the tile quiet without keeping revoked pixels or starting a failing read.
+@Composable
+private fun missingInlineMedia(ownerMatches: Boolean): State<MessageImageLoadResult> =
+    rememberUpdatedState(if (ownerMatches && !LocalPageInputOwned.current) MessageImageLoadResult.Loading
+        else MessageImageLoadResult.Unavailable)
+
 @Composable
 private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageImageLoader?): State<MessageImageLoadResult> {
-    val initial = if (loader == null || image.expectedOwner != image.reference.owner)
-        MessageImageLoadResult.Unavailable else loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
-            ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
+    val ownerMatches = image.expectedOwner == image.reference.owner
+    if (loader == null || !ownerMatches) return missingInlineMedia(ownerMatches)
+    val initial = loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
+        ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     // Key the producer itself: replacing an image must never briefly reuse the old ready bitmap
     // (and accidentally enable a click for an asset which has not yet passed validation).
     return key(image, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, image, loader) {
             // Lazy lookahead can compose the row before a shared prefetch completes.
-            loader?.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)?.let {
+            loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)?.let {
                 value = MessageImageLoadResult.Ready(it)
             }
             val resolved = traceInlineMediaLoad("image", initial) {
-                loader?.verifiedInlineImage(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
+                loader.verifiedInlineImage(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
                     ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
             }
-            if (loader?.keepPreparedPreviewOnUnavailable != true || resolved is MessageImageLoadResult.Ready ||
+            if (!loader.keepPreparedPreviewOnUnavailable || resolved is MessageImageLoadResult.Ready ||
                 value !is MessageImageLoadResult.Ready) value = resolved
         }
     }
@@ -257,19 +267,20 @@ private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageIma
 
 @Composable
 private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageImageLoader?): State<MessageImageLoadResult> {
-    val initial = if (loader == null || video.expectedOwner != video.reference.owner)
-        MessageImageLoadResult.Unavailable else loader.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
-            ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
+    val ownerMatches = video.expectedOwner == video.reference.owner
+    if (loader == null || !ownerMatches) return missingInlineMedia(ownerMatches)
+    val initial = loader.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
+        ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     return key(video, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, video, loader) {
-            loader?.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)?.let {
+            loader.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)?.let {
                 value = MessageImageLoadResult.Ready(it)
             }
             val resolved = traceInlineMediaLoad("video", initial) {
-                loader?.verifiedInlineVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
+                loader.verifiedInlineVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
                     ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE) }
             }
-            if (loader?.keepPreparedPreviewOnUnavailable != true || resolved is MessageImageLoadResult.Ready ||
+            if (!loader.keepPreparedPreviewOnUnavailable || resolved is MessageImageLoadResult.Ready ||
                 value !is MessageImageLoadResult.Ready) value = resolved
         }
     }

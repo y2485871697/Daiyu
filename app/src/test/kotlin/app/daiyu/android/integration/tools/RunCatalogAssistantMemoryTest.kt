@@ -240,7 +240,7 @@ class RunCatalogAssistantMemoryTest {
         tools.bindOwner(liveOwners.issue(message))
         try {
             assertTrue(tools.definitions.any { it.name == "assistant_memory_write" })
-            assertEquals(manage, tools.definitions.any { it.name == "assistant_memory_delete" && it.effect == ToolEffect.WRITE })
+            assertEquals(manage, tools.definitions.any { it.name == "assistant_memory_delete" && it.sideEffect })
             assertEquals(manage, context.systemPrompt.contains("assistant_memory_delete"))
             test(tools, store, assets)
         } finally { tools.close() }

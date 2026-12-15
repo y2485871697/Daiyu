@@ -516,6 +516,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
     fun testTimelineOnlyRetryKeepsPreparedSidebarMessagesAndReceipts() {
         val (_, second) = prepareConversations()
         seedOlderHistory(second)
+        fixture.database.draft(second.id, "draft-1") // Sending the seeded turn clears the previous draft.
         val reads = java.util.concurrent.atomic.AtomicInteger()
         val receipts = java.util.concurrent.atomic.AtomicInteger()
         val reader = activity.paneConversationReader

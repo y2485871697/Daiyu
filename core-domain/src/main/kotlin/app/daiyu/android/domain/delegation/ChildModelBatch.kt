@@ -173,7 +173,19 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
     private var busy = false
     private var outstanding = 0
     private val profileReservations = mutableMapOf<Any, String>()
-    fun liveProfiles(): Set<String> = synchronized(gate) { profileReservations.values.toSet() }
+    private val providerReservations = mutableMapOf<Any, String>()
+    private val assignments = mutableMapOf<Any, ChildModelAssignment>()
+    fun liveProfiles(): Set<String> = synchronized(gate) {
+        profileReservations.values.toSet() + assignments.values.map { it.profileId } + activeChildren.values.map { it.record.assignedProfileId }
+    }
+    fun liveProviderIds(): Set<String> = synchronized(gate) {
+        providerReservations.values.toSet() + assignments.values.flatMap { it.providerIds() }
+    }
+    private fun releaseReservation(ticket: Any) {
+        profileReservations.remove(ticket)
+        providerReservations.remove(ticket)
+        assignments.remove(ticket)
+    }
     // Registered before exposing a transport to ChatRunner, whose cancel is asynchronous.
     // Worker exit alone does not prove provider cleanup has returned.
     private var cleanupPins = 0
@@ -252,7 +264,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
             if (closed || busy || outstanding != 0 || cleanupPins != 0) return ExecutionReceipt.NotExecuted("child_batch_unavailable")
             if (queued == null && snapshot.any { !models.getValue(it.profileId).acceptsNewTask() })
                 return ExecutionReceipt.NotExecuted("child_model_deleted")
-            reservations.zip(snapshot).forEach { (reservation, task) -> profileReservations[reservation] = task.profileId }
+            reservations.zip(snapshot).forEach { (reservation, task) ->
+                profileReservations[reservation] = task.profileId
+                models.getValue(task.profileId).requestModel?.let { providerReservations[reservation] = it.providerId }
+            }
             busy = true; current = ++generation
             pauseControl = pause
         }
@@ -296,7 +311,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                         val childPause = childPauses[index]
                         val assignment = ChildModelAssignment(record.assignedProfileId, models.getValue(task.profileId))
                         val activeChild = ActiveChild(record, assignment, childPause)
-                        synchronized(gate) { activeChildren[record.owner] = activeChild }
+                        synchronized(gate) {
+                            assignments[reservations[index]] = assignment
+                            activeChildren[record.owner] = activeChild
+                        }
                         childPause.observePause { trace(activeChild, ChildTaskDiagnosticPhase.PAUSED) }
                         trace(activeChild, ChildTaskDiagnosticPhase.ADMITTED)
                         val waitingForPool = AtomicBoolean(false)
@@ -355,7 +373,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                             if (!release) return
                             waitingLeases.values.forEach { it.second.close() }; waitingLeases.clear()
                             lease?.close()
-                            synchronized(gate) { outstanding--; profileReservations.remove(reservations[index]) }
+                            synchronized(gate) { outstanding--; releaseReservation(reservations[index]) }
                             onProfilesChanged()
                             notifyIfIdle()
                         }
@@ -825,7 +843,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
             Thread.currentThread().interrupt(); return uncertain("child_wait_interrupted")
         } catch (_: Exception) { return uncertain("child_batch_unconfirmed") }
         finally {
-            synchronized(gate) { busy = false; reservations.drop(submitted).forEach(profileReservations::remove) }
+            synchronized(gate) { busy = false; reservations.drop(submitted).forEach(::releaseReservation) }
             onProfilesChanged()
             notifyIfIdle()
         }

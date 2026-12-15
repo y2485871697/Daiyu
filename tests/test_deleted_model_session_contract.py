@@ -13,10 +13,22 @@ class DeletedModelSessionContract(unittest.TestCase):
         self.assertNotIn('hasLiveChildTasks()',delete)
         self.assertIn('catalogDeletionReaders++',delete);self.assertIn('catalogDeletionReaders--',delete)
         self.assertIn('check(idleAvailable() && !hasLiveChildTasks())',s)
+    def test_registry_edits_do_not_cancel_live_routes_or_admit_deleted_slots(self):
+        s=(APP/'ChatController.kt').read_text()
+        change=s.split('internal fun mutateProviders(',1)[1].split('internal fun providerMaintenanceAvailable',1)[0]
+        self.assertIn('providerConfigurationTask(', change)
+        self.assertNotIn('invalidateVideoConfiguration()', change)
+        self.assertNotIn('dataTask(', change)
+        self.assertIn('binding in deletedCatalogModels || providers.unavailable(binding.first)', s)
+        self.assertIn('modelDeleted = { unavailable(it.providerId to it.modelId) }', s)
+        self.assertIn('if (slot in retained) continue', s)
+        self.assertIn('retiredProviders.addAll(providers.pendingRetirements())', s)
+        self.assertIn('providers.finishRetirement(slot)', s)
+
     def test_busy_main_label_is_owned_by_exact_frozen_conversation_and_binding(self):
         s=(APP/'ChatController.kt').read_text()
         label=s.split('fun retainedDeletedMainModel(',1)[1].split('private fun reconcileDeletedModelCards',1)[0]
-        for part in ('it.initial.conversationId.value == conversationId','it.modelBinding','deletedCatalogModels','?.provider?.model'):
+        for part in ('it.initial.conversationId.value == conversationId','it.modelBinding','::unavailable','?.provider?.model'):
             self.assertIn(part,label)
         self.assertIn('frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }',s)
         ui=(APP/'MainActivity.kt').read_text()
@@ -33,7 +45,9 @@ class DeletedModelSessionContract(unittest.TestCase):
     def test_accepted_snapshot_and_new_admission_are_separate_in_all_paths(self):
         batch=(DOMAIN/'ChildModelBatch.kt').read_text();retained=(DOMAIN/'RetainedChildTasks.kt').read_text()
         self.assertIn('queued == null && snapshot.any { !models.getValue(it.profileId).acceptsNewTask() }',batch)
-        self.assertIn('profileReservations.remove(reservations[index])',batch)
+        self.assertIn('releaseReservation(reservations[index])',batch)
+        for kind in ('profileReservations','providerReservations','assignments'):
+            self.assertIn(kind+'.remove(ticket)', batch)
         self.assertIn('!workerFinished || !cleanupFinished || !toolsDrained || itemReleased',batch)
         self.assertIn('if (!definition.acceptsNewTask()) return ChildTaskCommandReceipt.Rejected("child_model_deleted")',retained)
         frozen=(APP/'delegation/SavedSubAgentRuntimeBindings.kt').read_text()

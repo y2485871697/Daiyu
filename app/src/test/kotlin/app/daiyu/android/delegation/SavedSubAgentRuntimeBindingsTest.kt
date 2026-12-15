@@ -112,6 +112,43 @@ class SavedSubAgentRuntimeBindingsTest {
     private val saved = ModelSettings("https://example.invalid", child.modelId, "fixture-key", false)
     private val noNetwork = ModelPort { error("no network") }
 
+    @Test fun hotSwitchUsesOneMillionWindowSavedBeforeSwitchEvenIfPreviousProviderWasRetired() {
+        val preferences = ConversationSubAgentPreferences(HotConfigurationPreferences())
+        preferences.update(owner) { config }
+        val b = child.copy(id = "b-record", modelId = "b-model")
+        val other = provider.copy(id = "b-provider", models = listOf(b))
+        val source = listOf(provider, other)
+        var bSettings = saved.copy(model = b.modelId, contextWindowOverride = 200_000)
+        var removed: String? = null
+        val windows = mutableListOf<Long?>()
+        val bindings = SavedSubAgentRuntimeBindings { noNetwork }
+        val resolve: (String, String) -> ModelSettings = { slot, _ ->
+            check(slot != removed)
+            if (slot == other.id) bSettings else saved.copy(contextWindowOverride = 200_000)
+        }
+        fun latest() = preferences.snapshot(owner)
+        val definition = bindings.freeze(owner, latest(), source, resolve, latestConfig = ::latest,
+            latestModel = { id -> bindings.freeze(owner, latest(), source, resolve, createContext = { snapshot, _ ->
+                val settings = app.daiyu.android.context.ProductionCompressionSettings().childSettings(snapshot)
+                windows += app.daiyu.android.context.ProductionCompressionPolicyResolver.resolve(settings).contextTokens
+                null
+            }).getValue(id) }, modelDeleted = { it.providerId == removed },
+            runtimeStart = preferences.openRuntime(owner)).getValue(profile.id).forTask()
+        val initial = Message(MessageId("child-message"), ConversationId("conversation"), RunId("child-run"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        definition.current().contextFor(initial)
+        bSettings = bSettings.copy(contextWindowOverride = 1_000_000)
+        removed = provider.id
+        assertFalse(definition.acceptsNewTask())
+        definition.current().contextFor(initial)
+        preferences.update(owner) { config.copy(profiles = listOf(profile.copy(providerId = other.id, modelId = b.id))) }
+        val selected = definition.currentCandidates().single()
+        assertTrue(definition.select(selected))
+        assertEquals(other.id, definition.current().requestModel?.providerId)
+        definition.current().contextFor(initial)
+        assertEquals(listOf(200_000L, 200_000L, 1_000_000L), windows)
+    }
+
     @Test fun deletionAfterHotModelChangeRetainsTheLastSuccessfulModelNotTheInitialOne() {
         var latest = config; var deletedModel: String? = null
         val changed = child.copy(id = "new-record", modelId = "new-api-model")

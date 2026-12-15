@@ -333,13 +333,18 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     else { reportFailure("操作结果未知，请刷新核对。"); refresh() }
                 }
             }
-        } catch (_: Exception) { if (busy === ticket) busy = null; if (current(p)) reportFailure("请等待当前运行或数据操作结束。") }
+        } catch (_: Exception) { if (busy === ticket) busy = null; if (current(p)) reportFailure("请等待当前配置或数据操作结束。") }
     }
     fun mutate(expected: ProviderRegistrySnapshot, p: ProviderPagePermit,
         completed: ((ProviderRegistrySnapshot) -> Unit)? = null,
         action: (ProviderRepository, Long, () -> Unit) -> ProviderRegistrySnapshot,
     ) = submitRegistryMutation(expected, p, completed) { result ->
         controller.mutateProviders(expected.revision, p.save, action) { result(it) }
+    }
+    fun deletionNotice(slots: Set<String>): String {
+        val count = controller.liveProviderIds().count { it in slots }
+        val running = if (count > 0) "其中 $count 个正在使用，任务不会中断，相关配置将在任务结束后清理。" else ""
+        return "提供商将立即从列表移除。${running}相关会话下次发送前需重新选择模型。"
     }
     fun refreshDirectoryIfIdle() {
         if (busy == null && !loading && detail == null && creating == null && !checkingRegistry) refresh()
@@ -467,7 +472,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         val p = permit
         val configurationEnabled = version.let { current(p) && controller.providerConfigurationAvailable() &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true) }
-        val enabled = configurationEnabled && controller.providerMaintenanceAvailable()
+        val enabled = configurationEnabled
         val modelDeletionEnabled = current(p) && controller.ready && !controller.dataBusy &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true)
         val modelScrollOwner = detail?.pageUi ?: pausedDraft?.pageUi
@@ -599,12 +604,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val draft = d.draft
             val saved = d.editing.settings
             val detailTitle = pageTitleOverride ?: d.name
-            val commit: (ModelSettingsDraftUi, Boolean) -> Unit = saveDraft@{ submitted, manage ->
+            val commit: (ModelSettingsDraftUi, Boolean) -> Unit = { submitted, manage ->
                 if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === submitted) {
-                    if (submitted.providerEnabled != d.providerEnabled && !controller.providerMaintenanceAvailable()) {
-                        d.error = "当前有任务在运行，请在任务结束后更改提供商启用状态。"
-                        return@saveDraft
-                    }
                     d.pageUi.configurationSaved.value = false
                     d.pageUi.configurationSaveCommitted = false
                     val value = runCatching {
@@ -660,7 +661,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 val disabling = d.providerEnabled && !value.providerEnabled && d.boundModelId != null
                 if (disabling || manage) {
                     confirmation = ProviderConfirm(if (disabling) "停用当前提供商？" else "先保存连接配置？",
-                        if (disabling) "保存后将停用此提供商，需要重新选择当前模型。" else "保存后再管理此提供商的模型。",
+                        if (disabling) "正在运行的任务不受影响。下次发送前请重新选择模型。" else "保存后再管理此提供商的模型。",
                         false, label = if (disabling) "停用" else "保存并继续", needsMaintenance = false) {
                         commit(value, manage)
                     }
@@ -739,7 +740,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 })
             val delete: () -> Unit = {
                 if (live() && enabled && busy == null && !controller.dataBusy && registry === d.registry) {
-                    confirmation = ProviderConfirm("删除这个提供商？", "确定删除“${d.name}”？删除当前提供商后需重新选择。", true, deletionAppearance = true) {
+                    confirmation = ProviderConfirm("删除这个提供商？", "“${d.name}”\n" + deletionNotice(setOf(d.editor.slotId)), true, deletionAppearance = true) {
                         if (live() && enabled && busy == null && !controller.dataBusy && registry === d.registry) {
                             closeDetail()
                             mutate(d.registry, p, completed = {
@@ -860,12 +861,13 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                             }
                         }
                         if (provider.enabled && currentProviderSlotId == provider.slotId) confirmation = ProviderConfirm("停用当前提供商？",
-                            "停用“${provider.name}”后，使用它的会话需重新选择模型。已保存的配置和模型将保留。", false, label = "停用", action = change)
+                            "停用“${provider.name}”不会中断任务，也不会删除配置和模型。相关会话下次发送前需重新选择模型。", false, label = "停用", action = change)
                         else change()
                     }
                 },
                 onOpen = { if (current(p) && modelDeletionEnabled) open(it.slotId) },
                 navigationEnabled = modelDeletionEnabled,
+                tasksRunning = controller.taskConfigurationBusy(),
                 addEnabled = configurationEnabled && registry != null,
                 currentProviderSlotId = currentProviderSlotId,
                 onSelect = { if (current(p) && enabled && registry === displayedRegistry && selectedSlots == null) selectedSlots = setOf(it.slotId) },
@@ -876,7 +878,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     val expected = displayedRegistry
                     val selected = selection
                     if (current(p) && enabled && registry === expected && selectedSlots === selected && expected != null && !selected.isNullOrEmpty()) {
-                        confirmation = ProviderConfirm("删除选中的 ${selected.size} 个提供商？", "确定删除选中的 ${selected.size} 个提供商？若包含当前提供商，删除后需重新选择。", true, deletionAppearance = true) {
+                        confirmation = ProviderConfirm("删除选中的 ${selected.size} 个提供商？", deletionNotice(selected), true, deletionAppearance = true) {
                             if (selectedSlots === selected) mutate(expected, p, completed = {
                                 selectedSlots = null; refresh()
                             }) { repo, revision, admit -> repo.deleteSelected(revision, selected, admit) }

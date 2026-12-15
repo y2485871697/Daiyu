@@ -34,8 +34,32 @@ internal class ProviderRegistry(file: File) {
     internal val changesFlow get() = notifications.asStateFlow()
     internal fun notifyChanged() { notifications.update { it + 1 } }
 
+    // Admission checks may run under a scheduler lock. Never do disk IO there.
+    @Volatile private var published: ProviderRegistrySnapshot? = null
+    fun unavailable(slot: String): Boolean = published?.providers?.none { it.slotId == slot && it.enabled } == true
+
+    // Journal only slot IDs before publication. Recovery ignores markers for still-live
+    // slots if atomic replacement failed. A retired slot ID is never reused.
+    private val retirementDirectory = File(this.file.path + ".retired")
+    private fun marker(slot: String) = File(retirementDirectory, slot)
+    fun pendingRetirements(): Set<String> = access { state ->
+        if (!retirementDirectory.exists()) return@access emptySet()
+        checkNotNull(retirementDirectory.list()).filter { validSlotId(it) }.filter { slot ->
+            val removed = state.providers.none { it.slotId == slot }
+            if (!removed) marker(slot).delete()
+            removed
+        }.toSet()
+    }
+    fun finishRetirement(slot: String, clear: () -> Unit) = access { state ->
+        require(validSlotId(slot) && state.providers.none { it.slotId == slot })
+        if (marker(slot).isFile) {
+            clear()
+            check(marker(slot).delete())
+        }
+    }
+
     fun snapshot(): ProviderRegistrySnapshot = access { it }
-    internal fun <T> access(block: (ProviderRegistrySnapshot) -> T): T = exclusive { block(readOrCreate()) }
+    internal fun <T> access(block: (ProviderRegistrySnapshot) -> T): T = exclusive { block(readOrCreate().also { published = it }) }
     internal fun change(expectedRevision: Long,
         update: (ProviderRegistrySnapshot) -> ProviderRegistrySnapshot,
     ): ProviderRegistrySnapshot = exclusive {
@@ -44,7 +68,13 @@ internal class ProviderRegistry(file: File) {
         check(old.revision < Long.MAX_VALUE) { "提供商列表版本已耗尽" }
         val next = freeze(update(old).copy(revision = old.revision + 1))
         validate(next)
+        for (row in old.providers) if (next.providers.none { it.slotId == row.slotId }) {
+            check(retirementDirectory.mkdirs() || retirementDirectory.isDirectory)
+            val pending = marker(row.slotId)
+            check(pending.createNewFile() || pending.isFile)
+        }
         write(next)
+        published = next
         notifyChanged()
         next
     }

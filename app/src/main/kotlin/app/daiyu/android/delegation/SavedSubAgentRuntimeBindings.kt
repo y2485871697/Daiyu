@@ -145,7 +145,8 @@ internal class SavedSubAgentRuntimeBindings(
 
                 fun deletedSelection(): Boolean = synchronized(lock) {
                     val next = latestConfig?.invoke()?.profiles?.singleOrNull { it.id == assigned.id }
-                    modelDeleted(assigned) || (next != null && modelDeleted(next))
+                    // A retired A must not pin the task to A after a deliberate switch to B.
+                    modelDeleted(next ?: assigned)
                 }
                 if (latestConfig == null || latestModel == null) return original
                 return ChildModelDefinition(original.poolKey, original.parallelLimit, display,
@@ -186,7 +187,8 @@ internal class SavedSubAgentRuntimeBindings(
                                 }?.let { profile to it }
                             }
                             check(latestConfig() == next) { "child_model_configuration_changed" }
-                            if (guard != null) resolved.map { it.second } else {
+                            if (resolved.isEmpty() && deletedSelection()) listOf(last)
+                            else if (guard != null) resolved.map { it.second } else {
                                 val matching = resolved.filter { it.second.requestModel?.modelId == last.requestModel?.modelId }
                                 matching.ifEmpty { resolved }.map { it.second }
                             }
@@ -200,7 +202,11 @@ internal class SavedSubAgentRuntimeBindings(
                         val profile = (view?.candidates ?: next.profiles.filter { it.id in offeredIds })
                             .singleOrNull { it.id == candidate.profileId && it.role == binding.profile.role }
                             ?: return@synchronized false
-                        if (!candidate.sameSelection(latestModel(profile.id)) || latestConfig() != next) return@synchronized false
+                        val verified = try { latestModel(profile.id) } catch (failure: Exception) {
+                            if (deletedSelection()) return@synchronized candidate.sameSelection(last)
+                            throw failure
+                        }
+                        if (!candidate.sameSelection(verified) || latestConfig() != next) return@synchronized false
                         if (guard != null && !guard.select(profile.id, checkNotNull(view).revision)) return@synchronized false
                         assigned = profile
                         lifetime = currentLifetime?.invoke(profile.id)

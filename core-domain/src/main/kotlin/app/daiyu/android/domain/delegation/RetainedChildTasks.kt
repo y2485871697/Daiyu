@@ -654,7 +654,15 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
 
     /** Includes queued, paused and physically draining tasks across every parent binding. */
     fun liveProfiles(): Set<Pair<String, String>> = synchronized(gate) {
-        tasks.values.map { it.initial.owner.conversationId to it.initial.profileId }.toSet()
+        tasks.values.flatMap { task ->
+            listOf(task.initial.profileId, task.assignment.profileId, task.record.assignedProfileId).map {
+                task.initial.owner.conversationId to it
+            }
+        }.toSet()
+    }
+
+    fun liveProviderIds(): Set<String> = synchronized(gate) {
+        tasks.values.flatMap { it.assignment.providerIds() }.toSet()
     }
 
     fun snapshots(binding: ChildTaskBinding): List<RetainedChildTask> {

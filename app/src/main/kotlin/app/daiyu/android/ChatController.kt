@@ -2124,13 +2124,40 @@ class ChatController internal constructor(private val application:Application,
     private val toolLedger = ToolLedger(SQLiteToolLedgerStore(database))
     private val childPreferences by lazy { ConversationSubAgentPreferences(application.getSharedPreferences("subagent_configuration", 0)) }
     private val deletedCatalogModels = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+    private val retiredProviders = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun unavailable(binding: Pair<String, String>): Boolean =
+        binding in deletedCatalogModels || providers.unavailable(binding.first)
+
+    // No disk reads or model resolution under the controller/scheduler monitors.
+    internal fun liveProviderIds(): Set<String> {
+        val main = synchronized(this) { mainRuns.values.mapNotNull { it.modelBinding?.first }.toSet() }
+        val supervisor = synchronized(this) { childSupervisor }
+        val batches = synchronized(this) { childModelBatches.keys.toList() }
+        return main + supervisor?.liveProviderIds().orEmpty() + batches.flatMap { it.liveProviderIds() }
+    }
+    private fun drainRetiredProviders() {
+        if (retiredProviders.isEmpty()) return
+        val retained = liveProviderIds()
+        var failed = false
+        for (slot in retiredProviders.toList()) {
+            if (slot in retained) continue
+            try {
+                kotlinx.coroutines.runBlocking { providerBalances.remove(slot) }
+                providers.finishRetirement(slot)
+                retiredProviders.remove(slot)
+            } catch (_: Exception) { failed = true }
+        }
+        if (failed) handler.post { synchronized(this) {
+            if (!closed) { problem = "提供商已删除，部分本地配置清理未完成，下次启动将重试"; notifyChanged() }
+        } }
+    }
     private val modelDeletionWorker = Executors.newSingleThreadExecutor { action ->
         Thread(action, "catalog-model-deletion").apply { isDaemon = true }
     }
     private var catalogDeletionReaders = 0
     @Volatile internal var modelDeletionRevision = 0L; private set
     @Synchronized internal fun retainedDeletedMainModel(conversationId: String?): String? = mainRuns[conversationId?.let(::ConversationId)]
-        ?.takeIf { it.initial.conversationId.value == conversationId && it.modelBinding?.let(deletedCatalogModels::contains) == true }
+        ?.takeIf { it.initial.conversationId.value == conversationId && it.modelBinding?.let(::unavailable) == true }
         ?.provider?.model
 
     private fun reconcileDeletedModelCards(): Int {
@@ -2141,8 +2168,9 @@ class ChatController internal constructor(private val application:Application,
         return childPreferences.removeDeletedModels(deletedCatalogModels.toSet(), live)
     }
     private fun scheduleDeletedModelCleanup() {
-        if (deletedCatalogModels.isEmpty()) return
+        if (deletedCatalogModels.isEmpty() && retiredProviders.isEmpty()) return
         runCatching { modelDeletionWorker.execute {
+            drainRetiredProviders()
             runCatching { reconcileDeletedModelCards() }.onSuccess { removed ->
                 if (removed > 0) handler.post { synchronized(this) { if (!closed) notifyChanged() } }
             }.onFailure {
@@ -2151,6 +2179,8 @@ class ChatController internal constructor(private val application:Application,
         } }
     }
     private fun recoverDeletedModelBindings() {
+        retiredProviders.addAll(providers.pendingRetirements())
+        drainRetiredProviders()
         val slots = providers.snapshot().providers.map { it.slotId }.toSet()
         val available = slots.mapNotNull { slot -> runCatching {
             providers.withEditor(providers.editor(slot)) { store ->
@@ -2203,7 +2233,7 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun childPoolLimit(config: ConversationSubAgentConfig, owner: SubAgentConfigKey.Conversation, pool: String): Int? =
         config.parallelLimitForPool(owner, pool) { profile ->
-            readSavedChildProviderModel(profile.providerId, profile.modelId).model
+            if (providers.unavailable(profile.providerId)) null else readSavedChildProviderModel(profile.providerId, profile.modelId).model
         }
     private fun freezeSavedChildModels(key: SubAgentConfigKey.Conversation, hotUpdates: Boolean = true,
         profileId: String? = null, requireAvailableSelection: Boolean = false,
@@ -2244,7 +2274,7 @@ class ChatController internal constructor(private val application:Application,
                 profileId = id, runModel = runModel).getValue(id) }) else null,
             latestModels = if (hotUpdates) ({ freezeSavedChildModels(key, runModel = runModel) }) else null,
             profileCurrent = { id -> childPreferences.profileLifetime(key, id) == lifetimes[id] },
-            modelDeleted = { (it.providerId to it.modelId) in deletedCatalogModels },
+            modelDeleted = { unavailable(it.providerId to it.modelId) },
             currentLifetime = { childPreferences.profileLifetime(key, it) }, runtimeStart = runtimeStart,
             createContext = { childProvider, initial ->
                 app.daiyu.android.context.ProductionContextPreparation.childRuntime(application, initial, childProvider,
@@ -5844,7 +5874,7 @@ class ChatController internal constructor(private val application:Application,
         conversationMarkersChanged()
         runtimeStore?.releaseRunBindings(lifetime.initial)
         pruneExecutionLeases()
-        if (lifetime.modelBinding?.let(deletedCatalogModels::contains) == true) modelDeletionRevision++
+        if (lifetime.modelBinding?.let(::unavailable) == true) modelDeletionRevision++
         scheduleDeletedModelCleanup()
         clearCleanupProblem(lifetime.tools)
         guiEntry?.takeIf { it.catalog === lifetime.tools && !it.persistenceUnknown && it.session?.releaseConfirmed == true }
@@ -6317,19 +6347,26 @@ class ChatController internal constructor(private val application:Application,
         completed: (ProviderRegistrySnapshot?) -> Unit,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        synchronized(this) { check(generationDeletionBlockedReason(null) == null) { "任务占用中" } }
-        invalidateVideoConfiguration()
         var result: ProviderRegistrySnapshot? = null
-        dataTask(failureNotice = "提供商操作未确认；请刷新核对", completed = { completed(if (it) result else null) }, work = {
+        providerConfigurationTask(failureNotice = "提供商操作未确认；请刷新核对", completed = { completed(if (it) result else null) }, work = {
             val before = providers.snapshot()
             result = change(providers, expectedRevision) { owner.commit { Unit } }
             val remaining = checkNotNull(result).providers.map { it.slotId }.toSet()
-            for (removed in before.providers.filter { it.slotId !in remaining })
-                kotlinx.coroutines.runBlocking { providerBalances.remove(removed.slotId) }
+            val removed = before.providers.map { it.slotId }.toSet() - remaining
+            if (removed.isNotEmpty()) {
+                retiredProviders.addAll(removed)
+                try {
+                    childPreferences.runtimeOwners().forEach { key ->
+                        childPreferences.snapshot(key).profiles.filter { it.providerId in removed }.forEach {
+                            deletedCatalogModels.add(it.providerId to it.modelId)
+                        }
+                    }
+                } finally { scheduleDeletedModelCleanup() }
+            }
             "提供商列表已更新"
         })
     }
-    // Only destructive registry operations and automatic catalog pruning require idle runs.
+    // Automatic catalog pruning still requires idle runs.
     @Synchronized internal fun providerMaintenanceAvailable(): Boolean = generationDeletionBlockedReason(null) == null
 
     @Synchronized internal fun providerConfigurationAvailable(): Boolean =
@@ -6354,6 +6391,7 @@ class ChatController internal constructor(private val application:Application,
                 val publish = synchronized(this) {
                     check(providerConfigurationWrite === operation)
                     providerConfigurationWrite = null
+                    if (result.isSuccess) modelDeletionRevision++
                     if (closed) { closeStorageWhenIdle(); false }
                     else {
                         val notice = result.getOrElse { failureNotice }
@@ -6423,10 +6461,7 @@ class ChatController internal constructor(private val application:Application,
             try { providers.catalogSnapshot(providers.editor(editor.slotId)); null }
             catch (_: Exception) { "提供商设置已保存；模型目录尚不可用，请重新打开详情" }
         }
-        // Only an explicit enable/disable changes availability. Reserve idle admission through
-        // completion, just like the directory switch, even for stale UI callbacks.
-        if (providerEnabled != null) dataTask(failureNotice = failureNotice, completed = completed, work = save)
-        else providerConfigurationTask(failureNotice, completed, save)
+        providerConfigurationTask(failureNotice, completed, save)
     }
     private fun switchChatReasoningModel(previousProvider: String?, previousModel: String?,
         nextProvider: String, nextModel: String, owner: String? = preferences.getString("selected", null), changeModel: () -> Unit) {

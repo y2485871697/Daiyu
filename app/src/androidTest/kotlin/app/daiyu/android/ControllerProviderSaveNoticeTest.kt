@@ -103,11 +103,6 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             controlMain {
                 assertTrue(controller.providerConfigurationAvailable())
                 assertFalse(controller.providerMaintenanceAvailable())
-                val disabled = runCatching {
-                    controller.saveProviderSettings(editor, updated, editing, false, false,
-                        ModelSettingsSaveOwner(), providerEnabled = false) { fail("unexpected disable") }
-                }
-                assertTrue(disabled.exceptionOrNull() is IllegalStateException)
                 controller.addProviderCatalogModel(editor, catalog.providerIdentity, catalog.revision, model,
                     { false }) { appended.set(it) }
                 assertFalse(controller.dataBusy)
@@ -158,11 +153,40 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             }
             awaitControl("replacement model selected") { selected.get() != null }
             assertEquals(true, selected.get())
-            val second = fixture.session(held = false)
+            val second = fixture.session(holdSeconds = 90)
             send("use saved connection", 2)
             assertTrue(second.entered.await(10, TimeUnit.SECONDS))
             assertEquals(updated.apiKey, checkNotNull(snapshots.poll(5, TimeUnit.SECONDS)).apiKey)
+            val current = controller.providers.activeEditor()
+            val currentEditing = controller.providers.editing(current)
+            val disabled = AtomicReference<Boolean>()
+            controlMain {
+                controller.saveProviderSettings(current, updated, currentEditing, false, false,
+                    ModelSettingsSaveOwner(), providerEnabled = false) { disabled.set(it) }
+                assertFalse(controller.dataBusy)
+            }
+            awaitControl("disable while streaming") { disabled.get() != null }
+            assertEquals(true, disabled.get())
+            assertTrue(runCatching { controller.freezeConversationProvider(conversation.id) }.isFailure)
+            val registry = controller.providers.snapshot()
+            val slots = registry.providers.map { it.slotId }.toSet()
+            val deleted = AtomicReference<Boolean>()
+            controlMain {
+                controller.mutateProviders(registry.revision, ModelSettingsSaveOwner(), { repo, revision, admit ->
+                    repo.deleteSelected(revision, slots, admit)
+                }) { deleted.set(it?.providers?.isEmpty() == true) }
+                assertFalse(controller.dataBusy)
+            }
+            awaitControl("batch deletion while streaming") { deleted.get() != null }
+            assertEquals(true, deleted.get())
+            assertEquals(updated.apiKey, fixture.settings.load().apiKey)
+            assertEquals(1L, second.cancelled.count)
+            assertNotNull(controller.activeFor(conversation.id))
+            assertTrue(controller.providers.pendingRetirements().contains(current.slotId))
+            second.release.countDown()
             awaitControl("second response persisted") { controller.activeFor(conversation.id) == null }
+            awaitControl("retired providers drained") { controller.providers.pendingRetirements().isEmpty() }
+            assertTrue(fixture.settings.loadForEditing().settings.apiKey.isEmpty())
         } finally { fixture.close() }
     }
 

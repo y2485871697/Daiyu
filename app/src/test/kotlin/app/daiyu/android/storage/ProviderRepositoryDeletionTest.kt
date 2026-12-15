@@ -22,6 +22,29 @@ class ProviderRepositoryDeletionTest {
         val first = repo.register(repo.snapshot().revision, "First")
         return repo.register(first.revision, "Second")
     }
+    @Test fun pendingCleanupSurvivesRestartAndCannotEraseALiveSlot() {
+        val before = populated()
+        val repo = repository()
+        repo.setEnabled(before.revision, "primary", false)
+        assertTrue(repo.unavailable("primary"))
+        assertTrue(repo.pendingRetirements().isEmpty())
+        val after = repo.setEnabled(repo.snapshot().revision, "primary", true)
+        assertFalse(repo.unavailable("primary"))
+        val deleted = after.providers.take(2).map { it.slotId }.toSet()
+        repo.deleteSelected(after.revision, deleted)
+        assertTrue(repo.unavailable("primary"))
+        val reopened = ProviderRegistry(file)
+        assertEquals(deleted, reopened.pendingRetirements())
+        val live = after.providers.last().slotId
+        File(file.path + ".retired", live).createNewFile()
+        rejects<IllegalArgumentException> { reopened.finishRetirement(live) { fail("live slot") } }
+        rejects<IllegalStateException> { reopened.finishRetirement("primary") { error("busy") } }
+        assertEquals(deleted, reopened.pendingRetirements())
+        var cleared = 0
+        repeat(2) { reopened.finishRetirement("primary") { cleared++ } }
+        assertEquals(1, cleared)
+        assertEquals(deleted - "primary", repository().pendingRetirements())
+    }
     @Test fun deletesSeveralInOneRevisionAndPreservesUnselectedOrder() {
         val before = populated()
         val selected = before.providers.drop(1).map { it.slotId }.toSet()

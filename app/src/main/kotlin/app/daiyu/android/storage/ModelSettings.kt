@@ -108,6 +108,24 @@ class ModelSettingsStore internal constructor(
     internal val modelCatalog by lazy { FileSavedModelCatalogPersistence(
         File(context.filesDir, if (namespace == "model-settings") "model-catalog/primary.bin"
             else "model-catalog/$namespace.bin"), CatalogModelParametersCodec) }
+    /** Only for a permanently retired slot under the registry lock. Shared OAuth accounts
+     * are not owned by this slot; remove their reference, not the account itself. */
+    internal fun clearRetiredProvider() = modelCatalog.readConfiguration {
+        synchronized(lock) {
+            val owner = preferences.getString("key-owner", null)
+            val alias = preferences.getString("key-alias", null)
+            if (owner != null && alias != null && alias.startsWith("$keyAliasPrefix.$owner.")) {
+                val suffix = alias.removePrefix("$keyAliasPrefix.$owner.")
+                if (runCatching { UUID.fromString(suffix).toString() == suffix }.getOrDefault(false)) {
+                    keyStore().deleteEntry(alias)
+                }
+            }
+            check(preferences.edit().clear().commit())
+            failedStores.remove(preferences)
+        }
+        modelCatalog.current()?.let { check(modelCatalog.deleteProvider(it.providerIdentity)) }
+        Unit
+    }
     internal fun modelCatalogSnapshot(): SavedModelCatalogSnapshot<CatalogModelParameters> =
         modelCatalog.readConfiguration {
         checkCatalogConfiguration()

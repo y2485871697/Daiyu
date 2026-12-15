@@ -23,6 +23,9 @@ internal class ProviderRepository(
     constructor(context: Context, primary: ModelSettingsStore = ModelSettingsStore(context)) : this(
         ProviderRegistry(File(context.filesDir, "provider-registry/state-v1.bin")), stores(context, primary))
     fun snapshot() = registry.snapshot()
+    fun unavailable(slot: String) = registry.unavailable(slot)
+    fun pendingRetirements() = registry.pendingRetirements()
+    fun finishRetirement(slot: String) = registry.finishRetirement(slot) { resolveStore(slot).clearRetiredProvider() }
     internal val changesFlow get() = registry.changesFlow
     // Configuration edits must re-emit even when the provider IDs have not changed.
     fun providerIdsFlow() = registry.changesFlow.map { snapshot().providers.map { it.slotId } }
@@ -50,7 +53,7 @@ internal class ProviderRepository(
         old.copy(providers = old.providers.map { if (it.slotId == slotId) it.copy(enabled = enabled) else it },
             activeSlotId = old.activeSlotId.takeUnless { !enabled && it == slotId })
     }
-    /** Logical deletion, not secure erasure. Removed slot IDs cannot be registered again. */
+    /** Unpublish atomically; the controller drains retired stores after the last task exits. */
     fun delete(expectedRevision: Long, slotId: String, admit: () -> Unit = {}) =
         deleteSelected(expectedRevision, setOf(slotId), admit)
 

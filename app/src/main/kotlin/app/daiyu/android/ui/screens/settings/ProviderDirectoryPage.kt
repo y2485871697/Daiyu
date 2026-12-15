@@ -99,6 +99,7 @@ internal fun ProviderDirectoryPage(
     onToggle: (RegisteredProvider) -> Unit = {},
     onManage: () -> Unit = {},
     directory: ProviderDirectoryState = remember { ProviderDirectoryState() },
+    tasksRunning: Boolean = false,
 ) {
     val filter = directory.filter
     val order = directory.order
@@ -164,8 +165,8 @@ internal fun ProviderDirectoryPage(
                     ProviderSearch(query, onQuery, "搜索提供商或模型", "provider-search", sort = { sorting = true }, sorted = order != 0)
                 }
             }
-            if (!enabled && navigationEnabled && registry != null && selectedSlots == null && addEnabled) item("provider-locked") {
-                SettingsNote("任务运行中，暂时不能更改启用状态或批量删除。仍可进入详情管理模型。")
+            if (tasksRunning && registry != null && selectedSlots == null) item("provider-running") {
+                SettingsNote("主任务下次发送时使用新配置。文本子代理切换模型后，下次请求使用新配置。")
             }
             notice?.let { item("provider-notice") { SettingsNote(it, error = true) } }
             if (selectedSlots == null) item("provider-filter") {

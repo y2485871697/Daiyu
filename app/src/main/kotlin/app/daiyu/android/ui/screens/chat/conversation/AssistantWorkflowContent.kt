@@ -200,14 +200,23 @@ internal fun visibleWorkflowKeys(content: List<MessageContentUi>, handoff: Reaso
     return visible
 }
 
+/** Only a projection key, not a receipt. A replacement may change any nested section. */
+internal class WorkflowSnapshotKey(private val source: AssistantWorkflowContent) {
+    override fun equals(other: Any?) = other is WorkflowSnapshotKey && source === other.source
+    override fun hashCode() = System.identityHashCode(source)
+}
+
 /** Retain the unchanged workflow independently of an appended final answer. */
 @Composable
 internal fun rememberAssistantWorkflowContent(turn: ChatTurnUi.Assistant): AssistantWorkflowContent {
-    val ordered = remember(ReplySnapshotKey(turn)) { turn.workflowContent() }
+    val snapshot = ReplySnapshotKey(turn)
+    val ordered = remember(snapshot) { turn.workflowContent() }
     val work = remember(ordered.work) { ordered.work }
     val steps = remember(ordered.steps) { ordered.steps }
     val narration = remember(ordered.plainNarration) { ordered.plainNarration }
-    return remember(work, steps, ordered.body, narration, ordered.pending, ordered.leading, ordered.sections) {
+    // All fields come from this one immutable input. Do not compare the entire
+    // section tree again after retaining the individual workflow inputs above.
+    return remember(snapshot) {
         ordered.copy(work = work, steps = steps, plainNarration = narration)
     }
 }

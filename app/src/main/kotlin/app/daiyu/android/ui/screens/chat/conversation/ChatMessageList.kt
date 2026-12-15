@@ -3369,7 +3369,7 @@ private fun AssistantTurnContent(
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val sections = remember(sourceWorkflow) { sourceWorkflow.presentationSections() }
+    val sections = remember(WorkflowSnapshotKey(sourceWorkflow)) { sourceWorkflow.presentationSections() }
     val ready = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
@@ -3515,13 +3515,13 @@ private fun AssistantTurnSection(
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     if (!sectionComplete && turn.status == RunStatus.RUNNING &&
         app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
-        val terminalTail = remember(sourceWorkflow.steps) { TerminalWorkflowTail.capture(sourceWorkflow.steps) }
+        val terminalTail = remember(WorkflowSnapshotKey(sourceWorkflow)) { TerminalWorkflowTail.capture(sourceWorkflow.steps) }
         DisposableEffect(turn.listKey, terminalTail) {
             terminalTail.record(turn.listKey)
             onDispose { }
         }
     }
-    val ordered = remember(sourceWorkflow, requestComplete) {
+    val ordered = remember(WorkflowSnapshotKey(sourceWorkflow), requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
     }
     val bodySources = remember(ordered.leading, ordered.body) {

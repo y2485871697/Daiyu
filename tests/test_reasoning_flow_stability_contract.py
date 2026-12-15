@@ -55,7 +55,7 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
 
     def test_display_request_completion_does_not_finish_the_workflow(self):
         host = self.read('ChatMessageList.kt')
-        boundary = host.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
+        boundary = host.split('val ordered = remember(WorkflowSnapshotKey(sourceWorkflow), requestComplete)', 1)[1].split('val bodySources', 1)[0]
         self.assertNotIn('running = false', boundary)
         self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', boundary)
         self.assertIn('running = work.running && !requestComplete', host)

@@ -23,7 +23,12 @@ internal class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant
         if (a == null || b == null) return false
         val cached = last
         if (cached != null && cached.left.get() === a && cached.right.get() === b) return cached.equal
-        val equal = a == b
+        // Assistant.equals visits workProcess before the answer and content. Reject
+        // append/status changes first. Matching these hints never grants a receipt.
+        val equal = a.status == b.status && a.isStreaming == b.isStreaming &&
+            a.stopRequested == b.stopRequested && a.finalText.length == b.finalText.length &&
+            a.content.size == b.content.size && a.reportedReasoning.size == b.reportedReasoning.size &&
+            a.workProcess?.segments?.size == b.workProcess?.segments?.size && a == b
         last = Comparison(a, b, equal)
         return equal
     }

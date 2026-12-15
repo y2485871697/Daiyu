@@ -44,7 +44,23 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     fun toolPainted(key: String) { paintedToolCards.add(key) }
     private val backgroundTools = mutableSetOf<String>()
     private val backgroundClosures = mutableStateMapOf<String, List<MessageContentUi>>()
-    fun backgroundClosed(owner: String, steps: List<MessageContentUi>) = backgroundClosures[owner] == steps
+    // Both the workflow and its card check the same immutable pair. Always read
+    // the observable map, even on hits, to subscribe to a replacement closure.
+    private class ClosureCheck(closed: List<MessageContentUi>, shown: List<MessageContentUi>, val matches: Boolean) {
+        val left = java.lang.ref.WeakReference(closed)
+        val right = java.lang.ref.WeakReference(shown)
+    }
+    @Volatile private var lastClosure: ClosureCheck? = null
+    fun backgroundClosed(owner: String, steps: List<MessageContentUi>): Boolean {
+        val closed = backgroundClosures[owner] ?: return false
+        if (closed === steps) return true
+        if (closed.size != steps.size) return false
+        val cached = lastClosure
+        if (cached != null && cached.left.get() === closed && cached.right.get() === steps) return cached.matches
+        val matches = closed == steps
+        lastClosure = ClosureCheck(closed, steps, matches)
+        return matches
+    }
     fun closeInBackground(owner: String, steps: List<MessageContentUi>) { backgroundClosures[owner] = steps }
 
     // Closing a card precedes typing its body. Only a completed boundary may admit

@@ -36,7 +36,8 @@ class WorkflowRenderIsolationContract(unittest.TestCase):
         source = (CHAT / 'AssistantWorkflowContent.kt').read_text()
         for token in ('val work = remember(ordered.work) { ordered.work }',
                       'val steps = remember(ordered.steps) { ordered.steps }',
-                      'val narration = remember(ordered.plainNarration) { ordered.plainNarration }'):
+                      'val narration = remember(ordered.plainNarration) { ordered.plainNarration }',
+                      'val snapshot = ReplySnapshotKey(turn)', 'return remember(snapshot) {'):
             self.assertIn(token, source)
         content = (CHAT / 'MessageContent.kt').read_text()
         self.assertIn('key(source.workflowKey(index)) { rememberWorkflowItem(source) }', content)

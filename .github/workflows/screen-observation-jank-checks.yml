@@ -150,7 +150,7 @@ jobs:
             classes=(app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.diagnostics.RuntimeDiagnosticsTest app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest)
           fi
           if [[ $SCREEN_JANK_CHECK_SCOPE == page-back ]]; then
-            classes=(app.daiyu.android.diagnostics.PopupPerformanceTest app.daiyu.android.diagnostics.RuntimeDiagnosticsTest app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.BackPerformanceRecorderTest app.daiyu.android.diagnostics.BackPerformanceRuntimeTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.ui.screens.chat.conversation.ReconnectPartsTest app.daiyu.android.ui.screens.chat.conversation.ReconnectIndexTest app.daiyu.android.ui.navigation.RootExitConfirmationTest app.daiyu.android.ui.navigation.PageBackMotionTest app.daiyu.android.ChatGptSpeedSelectionTest app.daiyu.android.MessageActionRenderedRevisionTest)
+            classes=(app.daiyu.android.diagnostics.PopupPerformanceTest app.daiyu.android.diagnostics.RuntimeDiagnosticsTest app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.BackPerformanceRecorderTest app.daiyu.android.diagnostics.BackPerformanceRuntimeTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.ui.screens.chat.conversation.ReconnectPartsTest app.daiyu.android.ui.screens.chat.conversation.ReconnectIndexTest app.daiyu.android.ui.navigation.RootExitConfirmationTest app.daiyu.android.ui.navigation.PageBackMotionTest app.daiyu.android.ChatGptSpeedSelectionTest app.daiyu.android.MessageActionRenderedRevisionTest app.daiyu.android.ui.screens.chat.conversation.CompletedVisibleTurnsTest)
           fi
           if [[ $SCREEN_JANK_CHECK_SCOPE == navigation-motion ]]; then
             classes=(app.daiyu.android.ui.navigation.PageBackMotionTest app.daiyu.android.diagnostics.FramePerformanceLogTest
@@ -192,7 +192,7 @@ jobs:
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'page-back':
               expected = {'PopupPerformanceTest', 'RuntimeDiagnosticsTest', 'JankIncidentBufferTest', 'BackPerformanceRecorderTest', 'BackPerformanceRuntimeTest', 'DiagnosticLogStoreTest',
                           'FramePerformanceLogTest', 'ReconnectPartsTest', 'ReconnectIndexTest',
-                          'RootExitConfirmationTest', 'PageBackMotionTest', 'ChatGptSpeedSelectionTest', 'MessageActionRenderedRevisionTest'}
+                          'RootExitConfirmationTest', 'PageBackMotionTest', 'ChatGptSpeedSelectionTest', 'MessageActionRenderedRevisionTest', 'CompletedVisibleTurnsTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'navigation-motion':
               expected = {'PageBackMotionTest', 'FramePerformanceLogTest', 'ChatMenuIsolationCompositionTest', 'MarkdownRevealTest',
                           'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'VideoChatHostTest', 'VideoHostDraftStoreTest'}

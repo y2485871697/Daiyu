@@ -148,6 +148,8 @@ private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: State<SettingsDia
 @Composable
 private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: State<SettingsDiagnosticsUi>,
     release: SettingsReleaseUi, relayExpanded: Boolean, open: (SettingsEntry) -> Unit) {
+    val rowsWork = app.daiyu.android.diagnostics.navigationDetail(
+        app.daiyu.android.diagnostics.NavigationWork.Stage.SETTINGS_ROWS)
     entries.forEach { entry ->
         when {
             entry.id in setOf("relay_st", "relay_moyu") -> Unit
@@ -167,6 +169,7 @@ private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: State<
             else -> SettingsHomeRow(entry, diagnosticsUi, release) { open(entry) }
         }
     }
+    rowsWork?.finish()
 }
 
 @Composable

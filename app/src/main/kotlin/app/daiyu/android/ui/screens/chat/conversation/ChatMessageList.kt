@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.diagnostics.NavigationWork
+import app.daiyu.android.diagnostics.navigationDetail
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.ChatScrollFrameContext
@@ -675,6 +676,7 @@ private fun ChatMessageListContent(
     val inputFlags = if (listWork == null) 0 else listInputs.changes(listWork.capture, publication.turns, actions, turnExtras)
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
+    val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
     val incomingTurns = publication.turns
     var retainedTurns by remember { mutableStateOf(incomingTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
     val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
@@ -3267,7 +3269,7 @@ private fun ChatMessageListContent(
               targets = ::navigationTargets, onNavigate = ::navigateMessages, modifier = Modifier.align(side))
       }
     }
-    listWork?.finish(inputFlags or (if (listPageActive) 0 else 1))
+    listWork?.finish(inputFlags or stableFlags or (if (listPageActive) 0 else 1))
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3407,6 +3409,7 @@ private fun AssistantTurnContent(
     actionSlotOwner: Boolean,
     onTerminalDrawn: (Boolean) -> Unit,
 ) = key(replies.section.listKey) {
+    val replyWork = navigationDetail(NavigationStage.REPLY)
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
@@ -3443,11 +3446,13 @@ private fun AssistantTurnContent(
     }
     // Subscribe during composition. A child may publish its final receipt without ever
     // invalidating this parent otherwise, leaving Pause up until unrelated UI activity.
+    val receiptWork = navigationDetail(NavigationStage.RECEIPTS)
     val receiptSources = sectionReceiptSources(sections) { ready[it] ?: displayed[it] ?: settled[it] ?: drawn[it] }
     val allReady = sections.indices.all { ready[it] == receiptSources[it] }
     val allDisplayed = sections.indices.all { displayed[it] == receiptSources[it] }
     val allSettled = sections.indices.all { settled[it] == receiptSources[it] }
     val allDrawn = sections.indices.all { drawn[it] == receiptSources[it] }
+    receiptWork?.finish()
     val allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }
     SideEffect {
         onContentReady(allReady)
@@ -3515,6 +3520,8 @@ private fun AssistantTurnContent(
             }
         }
     }
+    replyWork?.finish()
+    Unit
 }
 
 // Keep the section and its action owner distinct. The restart check must not walk either
@@ -3550,6 +3557,7 @@ private fun AssistantTurnSection(
     settledHistory: Boolean,
     backgroundBodyComplete: Boolean,
 ) = key(replies.section.listKey) {
+    val sectionWork = navigationDetail(NavigationStage.SECTION)
     val turn = replies.section
     val actionTurn = replies.owner
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
@@ -3775,6 +3783,8 @@ private fun AssistantTurnSection(
                 with(androidx.compose.ui.platform.LocalDensity.current) { actionSlotHeightPx.toDp() }))
         }
     }
+    sectionWork?.finish()
+    Unit
 }
 
 @Composable
@@ -3979,6 +3989,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
     onWorkflowSettled: (Boolean) -> Unit, dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
+    val workflowWork = navigationDetail(NavigationStage.WORKFLOW)
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing != null) System.nanoTime() else 0L
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }
@@ -4074,6 +4085,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
             }
         }, toolContent = toolContent)
     timing?.add(ScrollDrawTiming.Kind.WORKFLOW_COMPOSE, start, System.nanoTime())
+    workflowWork?.finish()
 }
 
 internal fun ChatTurnUi.Assistant.workflowDisclosureToolOutput(): List<Any?> {

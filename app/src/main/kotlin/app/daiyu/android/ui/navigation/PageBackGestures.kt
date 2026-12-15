@@ -480,6 +480,7 @@ internal fun PageBackGestureHost(
     SideEffect {
         if (diagnosticRoute[0] != visualRouteKey) {
             BackPerformance.safely { BackPerformance.recorder.route(diagnosticOwner) }
+            diagnosticFrameHost?.navigationWork?.begin(NavigationStage.APPLIED)?.finish()
             diagnosticRoute[0] = visualRouteKey
         }
     }
@@ -821,6 +822,7 @@ internal fun PageBackGestureHost(
                         }
                         departure.returnSkipped = true
                     }
+                    val surfaceWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.SURFACE)
                     val pendingReturn = layers.pendingReturnImage(frame)
                     val held = when {
                         departure != null && showDeparture && !departure.forward ->
@@ -835,6 +837,7 @@ internal fun PageBackGestureHost(
                         if (frame.holdingForChild) frame.childChangeCaptured = false
                         drawContent()
                     }
+                    surfaceWork?.finish(if (held == null) 0 else 1)
                 }.drawWithContent {
                     if (captureFromContent || frame.frozen) drawContent()
                     else {
@@ -850,9 +853,16 @@ internal fun PageBackGestureHost(
                             preview = overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent },
                             retainedRootContent = retainedRootContent)
                     }
+                    // Sibling disposal markers only: not the whole apply or detach cost.
+                    DisposableEffect(contentKey, diagnosticFrameHost) {
+                        onDispose { diagnosticFrameHost?.navigationWork?.begin(NavigationStage.FORGET_BEFORE)?.finish() }
+                    }
                     val targetWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.TARGET)
                     key(contentKey) { content() }
                     targetWork?.finish()
+                    DisposableEffect(contentKey, diagnosticFrameHost) {
+                        onDispose { diagnosticFrameHost?.navigationWork?.begin(NavigationStage.FORGET_AFTER)?.finish() }
+                    }
                 }
             }
             if (tintLiveReturn) Box(Modifier.fillMaxSize().graphicsLayer {

@@ -751,6 +751,55 @@ class FramePerformanceLogTest {
         assertEquals(2, last.changes(6, a, b, c))
     }
 
+    @Test fun navigationDetailIsRouteBoundAndRejectsStaleCapture() {
+        var now = 0L
+        var epoch = 1L
+        val work = NavigationWork({ epoch }, { now })
+        assertNull(work.begin(NavigationWork.Stage.REPLY))
+        work.begin(NavigationWork.Stage.ROUTE)!!.finish()
+        val reply = work.begin(NavigationWork.Stage.REPLY)!!
+        now = 8_000_000L
+        work.begin(NavigationWork.Stage.RECEIPTS)!!.finish()
+        now += 1_000_000L
+        reply.finish()
+        val row = JSONObject()
+        work.append(row, 1, now, now + 1)
+        val spans = row.getJSONArray("navigation_detail")
+        assertEquals(2, spans.length())
+        assertEquals("REPLY", spans.getJSONArray(0).getString(1))
+        assertEquals(-9_000_000L, spans.getJSONArray(0).getLong(2))
+        assertEquals(9_000_000L, spans.getJSONArray(0).getLong(3))
+        assertEquals("RECEIPTS", spans.getJSONArray(1).getString(1))
+        assertFalse(row.getBoolean("navigation_detail_truncated"))
+        now = 160_000_000L
+        assertNull(work.begin(NavigationWork.Stage.SURFACE))
+        work.begin(NavigationWork.Stage.ROUTE)!!.finish()
+        val old = work.begin(NavigationWork.Stage.SETTINGS_ROWS)!!
+        epoch = 2L
+        old.finish()
+        assertNull(work.begin(NavigationWork.Stage.SECTION))
+        work.append(row, epoch, now, now + 1)
+        assertEquals(0, row.getJSONArray("navigation_detail").length())
+    }
+
+    @Test fun navigationDetailFloodCannotEvictHandoffOrConfuseStableBindings() {
+        val work = NavigationWork({ 1L }, { 20L })
+        work.begin(NavigationWork.Stage.ROUTE)!!.finish()
+        repeat(300) { work.begin(NavigationWork.Stage.WORKFLOW)!!.finish() }
+        val row = JSONObject()
+        work.append(row, 1, 20, 21)
+        assertEquals("ROUTE", row.getJSONArray("navigation_work").getJSONArray(0).getString(1))
+        assertFalse(row.getBoolean("navigation_work_truncated"))
+        assertEquals(96, row.getJSONArray("navigation_detail").length())
+        assertTrue(row.getBoolean("navigation_detail_truncated"))
+        val inputs = NavigationWork.Inputs()
+        val a = listOf(1); val b = listOf(1)
+        assertEquals(2, inputs.changes(1, a, a, a) or inputs.stableChange(a))
+        assertEquals(8, inputs.changes(1, a, b, a) or inputs.stableChange(a))
+        assertEquals(32, inputs.changes(1, a, b, a) or inputs.stableChange(b))
+        assertEquals(2, inputs.changes(2, a, a, b) or inputs.stableChange(a))
+    }
+
     @Test fun navigationWorkDropsExpiredAndCrossEpochWorkAndBoundsOutput() {
         var epoch: Long? = null
         var now = 2L

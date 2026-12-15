@@ -423,6 +423,13 @@ internal class WindowFramePerformance private constructor(
 }
 
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
+internal fun navigationDetail(stage: NavigationWork.Stage): NavigationWork.Ticket? {
+    val view = LocalView.current
+    return remember(view) { WindowFramePerformance.forContext(view.context)?.navigationWork }?.begin(stage)
+}
+
+@Composable
 internal fun ObservePageFrames(routeKey: Any) {
     val host = WindowFramePerformance.forContext(LocalContext.current)
     SideEffect { host?.page(routeKey) }

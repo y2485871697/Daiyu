@@ -20,6 +20,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
 import app.daiyu.android.MarkdownParser
+import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ChatHistoryIndex
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.ReconnectPosition
@@ -48,6 +52,61 @@ class MarkdownAdmissionCompositionTest {
         override fun move(from: Int, to: Int, count: Int) = Unit
         override fun remove(index: Int, count: Int) = Unit
         override fun onClear() = Unit
+    }
+
+    @Test fun indexedTableRemountMeasuresFewerCellsWithoutChangingHeight() {
+        val text = "a | b\n--- | ---\n" + (1..40).joinToString("\n") { "row $it | value $it" }
+        val body = MessageContentUi.Text("body", text)
+        val reply = ChatTurnUi.Assistant("answer", finalText = text, finalContent = listOf(body), content = listOf(body))
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "archive-row")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(listOf(reply), emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var viewport: LayoutCoordinates? = null
+        val session = ReplySegments { viewport }
+        val previous = ScrollTextTiming.active
+        fun measureRow(segments: ReplySegments?, bottom: Boolean): Pair<Int, Int> {
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            var height = 0
+            val timing = ScrollTextTiming()
+            ScrollTextTiming.active = timing
+            try {
+                view.setContent {
+                    MiuixTheme {
+                        Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                            IndexedHistoryRow(history, 0, ChatScreenActions(), null, {}, null, null, null,
+                                null, {}, segments) { }
+                        }) { children, constraints ->
+                            val row = children.single().measure(Constraints(maxWidth = constraints.maxWidth))
+                            height = row.height
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                row.place(0, if (bottom) constraints.maxHeight - row.height else 0)
+                            }
+                        }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, 720, 320)
+                val group = timing.sample(0, Long.MAX_VALUE, countMeasureInputs = true).firstGroup
+                assertEquals(ScrollTextTiming.RowKind.INDEXED, group?.kind)
+                return height to checkNotNull(group).inkFirst
+            } finally { view.disposeComposition(); viewport = null }
+        }
+        try {
+            val cold = measureRow(session, false)
+            assertTrue("expected a tall table: $cold", cold.first > 640 && cold.second >= 80)
+            for (bottom in listOf(true, false)) {
+                val warm = measureRow(session, bottom)
+                assertEquals(cold.first, warm.first)
+                assertTrue("cold=$cold warm=$warm", warm.second in 1 until cold.second)
+            }
+            // The screen reader fallback must still measure the whole subtree.
+            assertEquals(cold, measureRow(null, false))
+        } finally { ScrollTextTiming.active = previous; controller.pause().stop().destroy() }
     }
 
     @Test fun warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps() {

@@ -2885,8 +2885,17 @@ internal fun ChatMessageList(
                 items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
                         it.serial != consumedScrollSerial && liveTarget < 0 }
+                    // Reuse the list's viewport and pin budget across the archive boundary.
+                    // No lookahead, independent archive cache or extra retention timer.
+                    if (historyPin != null || settledPins != null) {
+                        val rowKey = indexedHistory.retainableReplyKey(index)
+                        if (rowKey != null) {
+                            if (historyPin != null) RetainVisitedLongHistory(historyPin, listState, rowKey)
+                            else if (settledPins != null) RetainSettledReply(settledPins, listState, rowKey)
+                        }
+                    }
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
-                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras) {
+                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)

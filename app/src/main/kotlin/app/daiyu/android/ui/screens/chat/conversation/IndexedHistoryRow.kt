@@ -19,7 +19,17 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
+
+// The lazy item key belongs to the archive, not the individual message. Never pin a
+// bundle of turns just because their combined height exceeds the viewport.
+internal fun IndexedChatHistory.retainableReplyKey(index: Int): String? {
+    val reply = content(index)?.turns?.singleOrNull() as? ChatTurnUi.Assistant ?: return null
+    if (reply.status != RunStatus.COMPLETED || reply.isStreaming || reply.stopRequested ||
+        reply.workflowPrefixSealed) return null
+    return this.index.rows[index].key
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -27,7 +37,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit,
-    onTargetPlaced: (Long) -> Unit) {
+    replySegments: ReplySegments?, onTargetPlaced: (Long) -> Unit) {
     val content = checkNotNull(history.content(index))
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(imageLoader, history.media) {
@@ -76,7 +86,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                         CompositionLocalProvider(LocalScrollTextOrigin provides remember {
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
-                            LocalPreparedHistoryMarkdown provides history.markdown(index)) {
+                            LocalPreparedHistoryMarkdown provides history.markdown(index),
+                            LocalReplySegments provides replySegments) {
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
                                 preparing = turn.matchesKey(speechPreparingKey.orEmpty()))

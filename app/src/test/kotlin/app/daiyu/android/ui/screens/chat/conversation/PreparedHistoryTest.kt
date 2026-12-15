@@ -14,6 +14,20 @@ class PreparedHistoryTest {
     private fun content(id: String) = IndexedChatHistory.Content(listOf(ChatTurnUi.User(id, id)), emptyList(),
         mapOf(id to id), emptyList(), 1024)
 
+    @Test fun archivePinsUseLazyKeysAndNeverHoldBundlesOrUnfinishedReplies() {
+        val reply = ChatTurnUi.Assistant("message", listKey = "inner", finalText = "answer")
+        val user = ChatTurnUi.User("user", "question")
+        val cases = listOf(listOf(reply), listOf(user), listOf(reply, user), listOf(reply, reply.copy(id = "next")),
+            listOf(reply.copy(isStreaming = true)), listOf(reply.copy(stopRequested = true)),
+            listOf(reply.copy(workflowPrefixSealed = true)),
+            listOf(reply.copy(status = app.daiyu.android.domain.RunStatus.RUNNING)))
+        val history = IndexedChatHistory.prepare(index, cases.size, {}, load = { row ->
+            content(row.id).copy(turns = cases[row.id.toInt()])
+        }, detail = { _, _ -> error("no detail reads") })
+        assertEquals("row-0", history.retainableReplyKey(0))
+        for (i in 1..cases.size) assertNull(history.retainableReplyKey(i))
+    }
+
     @Test fun fullPrefixExistsBeforePublicationAndNeverReloadsInEitherDirection() {
         val loaded = mutableListOf<String>()
         val archive = IndexedChatHistory.prepare(index, 220, {}, load = { loaded += it.id; content(it.id) },

@@ -32,6 +32,8 @@ import java.lang.ref.WeakReference
 // is reusable only while its original immutable projection still exists in the parser cache.
 internal sealed interface ReplySegment {
     data class Tool(val title: String, val label: String, val terminal: Boolean) : ReplySegment
+    data class WorkflowHeader(val title: String, val progress: String) : ReplySegment
+    data class RestoredBody(val blocks: Prose) : ReplySegment
     data class Thought(val millis: Long?, val summary: Boolean) : ReplySegment
     // A horizontally scrolling table measures its rows with unbounded width. The outer
     // table width, not just the row constraints, determines the cell widths and wrapping.
@@ -67,6 +69,9 @@ internal val LocalReplySegments = staticCompositionLocalOf<ReplySegments?> { nul
 // Zero for live, reconnect, unprepared or accessibility rows. Only bundled archives
 // or replies with multiple workflow sections benefit from an extra boundary.
 internal val LocalArchiveTurnCount = staticCompositionLocalOf { 0 }
+// Unlike indexed history, an earlier row still owes projection, admission and
+// read receipts. Defer only the visual leaves below their respective owners.
+internal val LocalEarlierHistory = staticCompositionLocalOf { false }
 internal val LocalSectionInteraction = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 internal val LocalSegmentedTimeline = staticCompositionLocalOf { false }
 

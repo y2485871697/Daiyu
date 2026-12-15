@@ -104,6 +104,91 @@ class MarkdownAdmissionCompositionTest {
         assertSame(motions, scope.motions("archive", steps, running = false))
     }
 
+    @Test fun earlierCompletedTurnSkipsOnlyDistantHeadersAndTextWhileKeepingRealOwners() {
+        val counts = listOf(25, 29, 24)
+        val texts = counts.indices.map { "Recent paragraph $it. ".repeat(28) }
+        val items = buildList<MessageContentUi> {
+            counts.forEachIndexed { group, count ->
+                repeat(count) { step ->
+                    add(MessageContentUi.Tool(WorkStepUi("s$group-$step", "tool", "done", WorkStepState.OK)))
+                }
+                add(MessageContentUi.Text("body$group", texts[group]))
+            }
+        }
+        val turn = ChatTurnUi.Assistant("recent", content = items)
+        runBlocking { texts.forEach { projectMarkdown(listOf(it)) } }
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var viewport: LayoutCoordinates? = null
+        val session = ReplySegments { viewport }
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val previous = ScrollTextTiming.active
+        val sections = turn.workflowContent().presentationSections()
+        fun mount(earlier: Boolean, offset: Int, width: Int = 520): Triple<Int, Int, Int> {
+            val scope = WorkflowVisualScope(baseline = true)
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val timing = ScrollTextTiming()
+            ScrollTextTiming.active = timing
+            val owners = mutableSetOf<Long>()
+            val headers = mutableSetOf<Long>()
+            val listener = trace.observe { row ->
+                when (row.optString("event")) {
+                    "workflow_presentation_binding" -> if (row.optString("phase") == "mount") owners += row.getLong("row")
+                    "earlier_workflow_header_mount" -> headers += row.getLong("row")
+                    else -> Unit
+                }
+            }
+            var height = 0
+            try {
+                view.setContent {
+                    MiuixTheme {
+                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope,
+                            LocalEarlierHistory provides earlier, LocalReplySegments provides session,
+                            LocalScrollTextOrigin provides ScrollTextTiming.Origin(ScrollTextTiming.RowKind.EARLIER, 0L)) {
+                            Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                                AssistantTurn(turn, ChatScreenActions())
+                            }) { children, constraints ->
+                                val row = children.single().measure(Constraints(maxWidth = constraints.maxWidth))
+                                height = row.height
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    row.place(0, if (offset < 0) constraints.maxHeight - row.height else offset)
+                                }
+                            }
+                        }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, width, 200)
+                assertEquals("real handoff owners must survive", counts.size, owners.size)
+                sections.forEachIndexed { i, section ->
+                    val admitted = scope.admittedWorkflowSteps(workflowSectionKey(turn.listKey, i), section.steps)
+                    if (earlier) assertNull(admitted) else assertEquals(counts[i], admitted)
+                }
+                val inputs = timing.sample(0, Long.MAX_VALUE, countMeasureInputs = true).measureCounts
+                return Triple(height, headers.size, checkNotNull(inputs)[ScrollTextTiming.InputChange.FIRST_LAYOUT.ordinal])
+            } finally { listener.close(); view.disposeComposition(); viewport = null }
+        }
+        try {
+            val full = mount(false, 0)
+            val cold = mount(true, 0)
+            assertEquals(full.first, cold.first)
+            assertEquals(3, cold.second)
+            assertTrue("cold=$cold", cold.third >= 3)
+            assertEquals(Triple(cold.first, 0, 0), mount(true, 4000))
+            val top = mount(true, 0)
+            assertEquals(cold.first, top.first)
+            assertTrue("top=$top", top.second in 1..2 && top.third in 1 until cold.third)
+            val bottom = mount(true, -1)
+            assertEquals(cold.first, bottom.first)
+            assertTrue("bottom=$bottom", bottom.third in 1 until cold.third)
+            val resized = mount(true, 4000, 460)
+            assertEquals(3, resized.second)
+            assertTrue(resized.third >= 3)
+            assertEquals(full, mount(false, 4000))
+        } finally { ScrollTextTiming.active = previous; controller.pause().stop().destroy() }
+    }
+
     @Test fun bundledArchiveRemountSkipsOffscreenWorkflowSectionsAtEitherEnd() {
         // The slow frame contained five turns in one lazy item, not one 392-step workflow.
         val counts = listOf(26, 67, 80, 47, 12, 1, 65, 24, 19, 51)

@@ -44,6 +44,22 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(size, sizes.lookup(tool, constraints))
     }
 
+    @Test fun earlierHeaderAndBodyNeverBorrowStepOrParagraphMeasurements() {
+        val sizes = SegmentSizes()
+        val width = Constraints(maxWidth = 670)
+        val title = ReplySegment.WorkflowHeader("工具", "完成")
+        val blocks = Any()
+        val body = ReplySegment.RestoredBody(ReplySegment.Prose(blocks))
+        sizes.record(title, width, IntSize(670, 140))
+        sizes.record(body, width, IntSize(670, 970))
+        assertEquals(null, sizes.lookup(title.copy(progress = "进行中"), width))
+        assertEquals(null, sizes.lookup(ReplySegment.Tool("工具", "完成", false), width))
+        assertEquals(null, sizes.lookup(ReplySegment.Prose(blocks), width))
+        assertEquals(null, sizes.lookup(body.copy(blocks = ReplySegment.Prose(Any())), width))
+        assertEquals(IntSize(670, 970), sizes.lookup(body.copy(blocks = ReplySegment.Prose(blocks)), width))
+        assertEquals(IntSize(670, 140), sizes.lookup(title, width))
+    }
+
     @Test fun sectionSizesNeverCrossTurnsPositionsOrChrome() {
         val reply = ChatTurnUi.Assistant("reply")
         val key = ReplySegment.Section(ReplySegment.Prose(reply), 0, true, false)

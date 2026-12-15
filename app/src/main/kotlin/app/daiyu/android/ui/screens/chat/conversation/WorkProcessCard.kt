@@ -226,31 +226,42 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                 }
             })
         .testTag("work-process-surface")) {
-        BoxWithConstraints(Modifier.fillMaxWidth().onSizeChanged { headerHeight.intValue = it.height }) {
-            val summaryWidth = maxWidth * .56f
-            val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f
-            Row(Modifier.fillMaxWidth().testTag("work-process-header").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
-                if (requireClose && finished) return@conversationClickable
-                sectionInteraction?.value = true
-                disclosure.toggle(opening = !expanded)
-                overrideFinished = finishing; overrideStopped = stopped; expandedOverride = !expanded
+        // Disclosure ownership and its real handoff stay outside the measured header.
+        // Switching to expanded forces the same header slot, never a second click target.
+        val header = if (deferredArchive != null && LocalEarlierHistory.current && finished &&
+            !expanded && fullyClosed && !contentMounted && progressSummary.length <= 160)
+            ReplySegment.WorkflowHeader(title, progressSummary) else null
+        ReplySegmentSlot(header) {
+            if (header != null && trace.active) DisposableEffect(ownerKey) {
+                trace.sample("earlier_workflow_header_mount", "row" to trace.replayOwnerId(ownerKey))
+                onDispose { }
             }
-                .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(ToolOperationIcons.operation("chain"),
-                    null, Modifier.size(18.dp).testTag("work-process-icon"), tint = colors.accent)
-                Column(Modifier.weight(1f)) {
-                    Text(title, Modifier.fillMaxWidth(), color = colors.text,
-                        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (stacked) Text(progressSummary, Modifier.fillMaxWidth(), color = colors.muted,
-                        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
+            BoxWithConstraints(Modifier.fillMaxWidth().onSizeChanged { headerHeight.intValue = it.height }) {
+                val summaryWidth = maxWidth * .56f
+                val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f
+                Row(Modifier.fillMaxWidth().testTag("work-process-header").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
+                    if (requireClose && finished) return@conversationClickable
+                    sectionInteraction?.value = true
+                    disclosure.toggle(opening = !expanded)
+                    overrideFinished = finishing; overrideStopped = stopped; expandedOverride = !expanded
                 }
-                if (!stacked) Text(progressSummary, Modifier.widthIn(max = summaryWidth),
-                    color = colors.muted, style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
-                Icon(DaiyuIcons.ChevronRight,
-                    if (expanded) "收起$title" else "展开$title", Modifier.size(14.dp).settingsDisclosureRotation(expanded), tint = colors.muted)
+                    .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(ToolOperationIcons.operation("chain"),
+                        null, Modifier.size(18.dp).testTag("work-process-icon"), tint = colors.accent)
+                    Column(Modifier.weight(1f)) {
+                        Text(title, Modifier.fillMaxWidth(), color = colors.text,
+                            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (stacked) Text(progressSummary, Modifier.fillMaxWidth(), color = colors.muted,
+                            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
+                    }
+                    if (!stacked) Text(progressSummary, Modifier.widthIn(max = summaryWidth),
+                        color = colors.muted, style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
+                    Icon(DaiyuIcons.ChevronRight,
+                        if (expanded) "收起$title" else "展开$title", Modifier.size(14.dp).settingsDisclosureRotation(expanded), tint = colors.muted)
+                }
             }
         }
         AnimatedVisibility(visibility, enter = fadeIn(), exit = ExitTransition.None) {

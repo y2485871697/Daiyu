@@ -2942,6 +2942,11 @@ internal fun ChatMessageList(
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplySegments provides replySegments,
+                            LocalEarlierHistory provides (replySegments != null && !isTailRow &&
+                                turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
+                                turn.status == RunStatus.COMPLETED && !turn.isStreaming && !turn.stopRequested &&
+                                !turn.workflowPrefixSealed && turn.listKey !in actions.replyAdmissionKeys &&
+                                turn.listKey !in actions.workflowClosingKeys && reconnectPartsByKey[turn.listKey]?.parts.isNullOrEmpty()),
                             LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow) {
                                 ScrollTextTiming.Origin(if (isTailRow) ScrollTextTiming.RowKind.TAIL
                                     else ScrollTextTiming.RowKind.EARLIER, rowStartedNs)
@@ -3597,7 +3602,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
-    // An archive has no playback owner. Its immutable steps are all baseline entries;
+    // A completed history row without a playback owner has baseline entries;
     // don't enumerate them to build hidden admission, motion and disclosure state.
     val archived = settledHistory && turn.status == RunStatus.COMPLETED && !turn.stopRequested &&
         !turn.isStreaming && work?.running == false && !observedLive && !requireWorkflowClose &&
@@ -3765,7 +3770,8 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
 
 @Composable
 private fun scopeForArchivedDetails(): WorkflowVisualScope? {
-    if (LocalArchivedToolDetail.current == null || LocalReplyPlayback.current != null) return null
+    if (LocalReplyPlayback.current != null) return null
+    if (LocalArchivedToolDetail.current == null && !LocalEarlierHistory.current) return null
     return LocalWorkflowVisualScope.current?.takeIf { it.historicalBaseline }
 }
 
@@ -3793,14 +3799,15 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     if (trace.active) {
         val currentSteps by rememberUpdatedState(steps)
         val currentRunning by rememberUpdatedState(work.running)
-        DisposableEffect(ownerKey, visualScope, eagerAdmission, deferred, playback?.control) {
+        val earlierHistory = LocalEarlierHistory.current
+        DisposableEffect(ownerKey, visualScope, eagerAdmission, deferred, playback?.control, earlierHistory) {
             fun traceWorkflow(phase: String, snapshot: List<MessageContentUi>, running: Boolean) {
                 if (trace.active) trace.sample("workflow_presentation_binding",
                     "phase" to phase,
                     "row" to trace.replayOwnerId(ownerKey), "reply" to playback?.control?.diagnosticId,
                     "scope" to visualScope?.diagnosticId, "steps" to snapshot.size,
                     "admitted" to if (deferred) snapshot.size else eagerAdmission?.admittedCount(snapshot),
-                    "deferred_detail" to deferred,
+                    "deferred_detail" to deferred, "earlier_history" to earlierHistory,
                     "background_closed" to visualScope?.backgroundClosed(ownerKey, snapshot),
                     "running" to running, "observed_live_at_mount" to observedLive)
             }

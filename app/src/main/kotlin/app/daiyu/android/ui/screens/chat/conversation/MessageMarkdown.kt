@@ -222,11 +222,19 @@ internal fun ProjectedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?
 ) {
     val geometry = remember(MarkdownParserIdentity(LocalMarkdownParser.current)) { MarkdownBodyGeometry() }
     val body = rememberMarkdownBodySnapshot(text, blocks, sourceWindow)
+    // Keep the exact projection and ink owner above the lazy boundary. A missing
+    // parser result, streaming window or new projection cannot borrow this height.
+    val segment = if (LocalEarlierHistory.current && LocalRestoredBodyInk.current != null &&
+        generationComplete && sourceWindow == null && body != null && blocks != null &&
+        body.blocks === blocks && body.text == text && body.window == null && blocks.isNotEmpty())
+        ReplySegment.RestoredBody(ReplySegment.Prose(blocks)) else null
+    ReplySegmentSlot(segment) {
     if (body == null) Box(Modifier.height(with(LocalDensity.current) { geometry.heightPx.toDp() }).then(modifier))
     else Box(Modifier.onSizeChanged { geometry.heightPx = it.height }, propagateMinConstraints = true) {
         ParsedMessageMarkdown(body.text, body.blocks, modifier,
             visibleCharacters, generationComplete && body.text == text, visibility)
         if (blocks != null && body.text == text && body.window == sourceWindow) onCurrentBodyInstalled()
+    }
     }
 }
 

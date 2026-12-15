@@ -99,12 +99,26 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
     private fun finish(failure: Throwable?) = record("SUMMARY_END", phase, count, layer,
         (System.nanoTime() - start) / 1_000_000, failure, expired())
 
+    // Reduction happens after the model returns. Keep its correlation local to the input,
+    // not the thread or last completed request (multiple conversations may finish together).
+    class Batch(val epoch: Long, val id: Long) {
+        fun reduction(code: RuntimeDiagnostics.Code, before: Long, candidate: Long, target: Long?) {
+            try {
+                RuntimeDiagnostics.retainSummary(epoch, JSONObject().put("time_ms", System.currentTimeMillis())
+                    .put("batch", id).put("event", "SUMMARY_REDUCTION").put("result", code.name)
+                    .put("prefix_estimate", before).put("candidate_estimate", candidate)
+                    .put("checkpoint_target_tokens", target ?: JSONObject.NULL))
+            } catch (_: Exception) { /* Diagnostics never affect publication. */ }
+        }
+    }
+
     companion object {
         private val ids = AtomicLong(System.currentTimeMillis())
-        fun <T> measure(block: (SummaryTrace?) -> T): T {
-            val epoch = RuntimeDiagnostics.currentEpoch()
-            if (!RuntimeDiagnostics.enabled) return block(null)
-            val trace = SummaryTrace(epoch, ids.incrementAndGet())
+        fun newBatch(): Batch? = if (RuntimeDiagnostics.enabled)
+            Batch(RuntimeDiagnostics.currentEpoch(), ids.incrementAndGet()) else null
+        fun <T> measure(batch: Batch? = newBatch(), block: (SummaryTrace?) -> T): T {
+            if (batch == null || !RuntimeDiagnostics.enabled) return block(null)
+            val trace = SummaryTrace(batch.epoch, batch.id)
             var error: Throwable? = null
             try { return block(trace) }
             catch (failure: Throwable) { error = failure; throw failure }

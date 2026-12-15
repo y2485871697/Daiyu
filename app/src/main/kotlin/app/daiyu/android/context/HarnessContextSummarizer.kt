@@ -15,7 +15,7 @@ internal class HarnessContextSummarizer(
     private val archiveToolResult: ((Message, ContextPreparationCancellation) -> String)? = null,
 ) : ContextSummarizer {
     override val displayIdentity get() = bound.displayIdentity
-    override fun summarize(input: CompressionInput): String = SummaryTrace.measure { summarize(input, it) }
+    override fun summarize(input: CompressionInput): String = SummaryTrace.measure(input.traceBatch) { summarize(input, it) }
 
     private fun summarize(input: CompressionInput, trace: SummaryTrace?): String {
         cancellation.check()
@@ -27,7 +27,8 @@ internal class HarnessContextSummarizer(
         val sourceEvidence = if (bound.requireCheckpointFormat) DaiyuCheckpointEvidence.collect(originals, cancellation) else null
         val evidencePrompt = sourceEvidence?.prompt().orEmpty()
         fun finish(summary: String) = sourceEvidence?.finish(summary) ?: summary
-        val directive = if (bound.requireCheckpointFormat) listOf(SummaryCheckpoint.instruction, evidencePrompt)
+        val directive = if (bound.requireCheckpointFormat) listOf(
+            SummaryCheckpoint.instructionFor(input.checkpointTargetTokens), evidencePrompt)
             .filter(String::isNotEmpty).joinToString("\n") else HarnessCompactionPrompt.forCheckpointTarget(input.checkpointTargetTokens)
         val id = UUID.randomUUID().toString()
         val instruction = Message(MessageId("summary-directive-$id"), originals.first().conversationId,
@@ -55,7 +56,7 @@ internal class HarnessContextSummarizer(
             val repairDeadline = requests.startRequest()
             trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
-                SummaryCheckpoint.repairPrompt(candidate))))
+                SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetTokens))))
             val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)
             require(repairTokens <= budget) { "摘要格式修复输入超限" }
             repairDeadline.check()

@@ -399,6 +399,38 @@ class ProviderSummaryModelTest {
         try { block() } finally { RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = previous }
     }
 
+    @Test fun strictReplaySendsTheTargetAndKeepsReductionSeparateFromTransportSuccess() = tracing {
+        val wire = Connection(chatSummary())
+        val model = resolver(configuration(ProviderProtocol.CHAT_COMPLETIONS), wire).resolve(binding)!!
+        val source = input().copy(checkpointTargetTokens = 187L)
+        assertEquals(checkpointText(), HarnessContextSummarizer(model, ContextPreparationCancellation()).summarize(source))
+        assertEquals(1, wire.posts)
+        assertTrue(wire.json().getJSONArray("messages").toString().contains("187 tokens"))
+        assertEquals(256, wire.json().getInt("max_tokens"))
+        val other = input().copy(checkpointTargetTokens = 500L)
+        other.recordReduction(1000, 480, reduced = true)
+        source.recordReduction(374, 392, reduced = false)
+        RuntimeDiagnostics.awaitWrites()
+        val rows = RuntimeDiagnostics.exportSummaries()
+        assertEquals(4, rows.length())
+        val end = rows.getJSONObject(1)
+        assertEquals("REPLAY", end.getString("phase"))
+        assertEquals("OK", end.getString("result"))
+        val result = rows.getJSONObject(3)
+        assertEquals("SUMMARY_REDUCTION", result.getString("event"))
+        assertEquals(end.getLong("batch"), result.getLong("batch"))
+        assertNotEquals(rows.getJSONObject(2).getLong("batch"), result.getLong("batch"))
+        assertEquals("SUMMARY_NOT_REDUCED", result.getString("result"))
+        assertEquals(187L, result.getLong("checkpoint_target_tokens"))
+        assertEquals(374L, result.getLong("prefix_estimate"))
+        assertEquals(392L, result.getLong("candidate_estimate"))
+        assertFalse(rows.toString().contains("历史事实"))
+        RuntimeDiagnostics.clear()
+        source.recordReduction(374, 0, reduced = false, empty = true)
+        RuntimeDiagnostics.awaitWrites()
+        assertEquals(0, RuntimeDiagnostics.exportSummaries().length())
+    }
+
     @Test fun timeoutTraceSurvivesOtherEventsAndContainsOnlyMetadata() = tracing {
         val protocol = ProviderProtocol.RESPONSES
         val clock = ManualDeadline()

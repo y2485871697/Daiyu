@@ -61,6 +61,18 @@ class ModelContextSummarizerContractTest {
         } finally { cancellation.cancel(); release.countDown(); worker.join(5000) }
     }
 
+    @Test fun strictEvidenceRepairAndMultiPartMergeRespectTheCheckpointTarget() {
+        for (body in listOf("facts", "facts ".repeat(3800))) {
+            val f = Fixture { if (it == 1) "invalid" else checkpoint() }
+            val source = input(body).copy(checkpointTargetTokens = 375L)
+            assertEquals(checkpoint(), ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model)
+                .summarize(source))
+            assertTrue(f.prompts.all { it.contains("375 tokens") })
+            assertEquals(1, f.prompts.count { it.contains("只修复") })
+            if (body.length > 100) assertTrue(f.prompts.last().contains("中间摘要顺序"))
+        }
+    }
+
     @Test fun validCheckpointUsesOneRequestAndNoTools() {
         val f = Fixture { checkpoint() }
         assertEquals(checkpoint(), ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model).summarize(input("facts")))

@@ -167,10 +167,11 @@ internal class ProductionRunContext(
             activityState.lastActivity = activity
             progress(activity)
             val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false, videoTokens = videoTokens)
+            val input = CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
+                checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))
             val text = HarnessContextSummarizer(model, cancellation, definitions, systemPrompt,
-                nextModel = model.rebind?.let { rebind -> { rebind(usage()) } }, archiveToolResult = archiveToolResult).summarize(
-                CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
-                    checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))).trim()
+                nextModel = model.rebind?.let { rebind -> { rebind(usage()) } }, archiveToolResult = archiveToolResult)
+                .summarize(input).trim()
             if (cancelled()) return null
             require(text.isNotEmpty()) { "摘要为空" }
             val id = "summary-${activity.id}"
@@ -179,12 +180,9 @@ internal class ProductionRunContext(
                 listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(replay))), RunStatus.COMPLETED)
             val result = logical.take(systemCount) + summary + logical.drop(cut)
             val candidateTokens = DaiyuCompaction.history(listOf(summary), includeScreen = false, videoTokens = videoTokens)
-            val originalTokens = prefixTokens
             val reduced = DaiyuCompaction.reduced(logical.drop(systemCount), result.drop(systemCount),
                 logical.size - cut, windowTokens, replayProtocol, videoTokens)
-            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUMMARY_REDUCTION,
-                if (reduced) RuntimeDiagnostics.Code.SUMMARY_REDUCED else RuntimeDiagnostics.Code.SUMMARY_NOT_REDUCED,
-                count = originalTokens, size = candidateTokens)
+            input.recordReduction(prefixTokens, candidateTokens, reduced)
             require(reduced) { "压缩后上下文没有变短" }
             return result
         } finally { this.cancellation = null }

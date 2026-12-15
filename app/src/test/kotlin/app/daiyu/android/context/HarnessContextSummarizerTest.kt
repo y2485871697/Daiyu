@@ -24,6 +24,29 @@ class HarnessContextSummarizerTest {
         assertTrue(directive.contains("under about 1500 tokens"))
     }
 
+    @Test fun strictReplayRepairKeepsTheTargetAndAllEightRequiredHeadings() {
+        val prompts = mutableListOf<String>()
+        val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
+        fun model() = BoundSummaryModel(SummaryModelBinding("p", "m"), SummaryModelTransport { history, _ ->
+            prompts += (history.last().blocks.single() as MessageBlock.Text).text
+            object : ModelSession {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    sink(ModelEvent.TextFinal("summary", if (prompts.size == 1) "invalid" else reply))
+                }
+                override fun cancel() {}
+            }
+        }, 20000, 15000, { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true)
+        assertEquals(reply, HarnessContextSummarizer(model(), ContextPreparationCancellation(), nextModel = ::model)
+            .summarize(input.copy(checkpointTargetTokens = 255L)))
+        assertEquals(2, prompts.size)
+        assertTrue(prompts.last().contains("只修复"))
+        for (prompt in prompts) {
+            assertTrue(prompt.contains("255 tokens"))
+            assertTrue(SummaryCheckpoint.sections.all { prompt.contains("## $it") })
+        }
+        assertEquals(SummaryCheckpoint.instruction, SummaryCheckpoint.instructionFor(null))
+    }
+
     @Test fun onlyAnExplicitReasoningRejectionNegotiatesOnceWithTheSameReplayAndDeadline() {
         val levels = mutableListOf<SummaryReasoningLevel>()
         val histories = mutableListOf<List<Message>>()

@@ -122,7 +122,7 @@ class ModelContextSummarizer(
     private fun summarizeInput(input: CompressionInput): String {
         cancellation.check()
         val deadline = bound.startDeadline()
-        return SummaryTrace.measure { summarizePrepared(input, deadline, null, it) }
+        return SummaryTrace.measure(input.traceBatch) { summarizePrepared(input, deadline, null, it) }
     }
 
     internal fun summarizePrepared(input: CompressionInput, deadline: SummaryRequestDeadline,
@@ -135,7 +135,7 @@ class ModelContextSummarizer(
         require(originals.all { it.conversationId == conversation })
         cancellation.check()
         deadline.check()
-        val instruction = if (bound.requireCheckpointFormat) SummaryCheckpoint.instruction else INSTRUCTION
+        val instruction = if (bound.requireCheckpointFormat) SummaryCheckpoint.instructionFor(input.checkpointTargetTokens) else INSTRUCTION
         val evidenceSnapshot = if (bound.requireCheckpointFormat) sourceEvidence
             ?: DaiyuCheckpointEvidence.collect(originals, cancellation) else null
         val independentEvidence = evidenceSnapshot?.prompt().orEmpty()

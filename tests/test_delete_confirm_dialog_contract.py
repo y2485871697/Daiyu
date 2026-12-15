@@ -11,6 +11,9 @@ def source(path): return (APP / path).read_text()
 class DeleteConfirmDialogContractTest(unittest.TestCase):
     def test_card_is_centered_glass_with_no_description_or_close_control(self):
         card = source("ui/components/DaiyuDeleteConfirmDialog.kt")
+        delete = card.split("internal fun DaiyuDeleteConfirmDialog(", 1)[1].split("\n@Composable", 1)[0]
+        self.assertIn('tagPrefix = if (regenerate) "regenerate-confirm" else "delete-confirm"', delete)
+        self.assertNotIn("supportingText", delete)
         for token in ("PreviewDialog(", "align(Alignment.Center)", "widthIn(max = 360.dp)",
                       "RoundedCornerShape(28.dp)", "size(58.dp)", "size(26.dp)",
                       "radius = 30f, saturation = 1.45f", "scrimBlurRadius = 3f",
@@ -18,7 +21,7 @@ class DeleteConfirmDialogContractTest(unittest.TestCase):
                       "0xFFBB5358", "0xFFCB6B70", "Color.White", "heightIn(min = 48.dp)",
                       "height(IntrinsicSize.Min)", 'fillMaxHeight().testTag("dialog-cancel")',
                       'fillMaxHeight().testTag("dialog-confirm")',
-                      'testTag("delete-confirm-title")', 'testTag("dialog-cancel")', 'testTag("dialog-confirm")'):
+                      'testTag("$tagPrefix-title")', 'testTag("dialog-cancel")', 'testTag("dialog-confirm")'):
             self.assertIn(token, card)
         for token in ("message:", "Text(message", "ChatSelectionSheet", "WindowDialog", "bottomSheet = true", "DaiyuIcons.Close"):
             self.assertNotIn(token, card)

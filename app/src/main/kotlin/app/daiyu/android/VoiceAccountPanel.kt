@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
+import app.daiyu.android.ui.components.VoiceConsentDialog
 import app.daiyu.android.ui.screens.settings.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -79,7 +80,7 @@ internal class AccountLeafPreviewGuard(port: VoiceAccountPreviewPort) {
 }
 
 private data class AccountConfirmation(
-    val label: String?, val failureNotice: String?, val visit: Long,
+    val label: String?, val failureNotice: String?, val visit: Long, val voiceConsent: Boolean,
     val action: suspend ((String) -> Unit) -> Unit,
 )
 
@@ -168,8 +169,9 @@ internal fun VoiceAccountPanel(
             } finally { busy = false }
         }
     }
-    fun ask(label: String?, failureNotice: String? = null, action: suspend ((String) -> Unit) -> Unit) {
-        if (enabled) confirmation = AccountConfirmation(label, failureNotice, feedback.visit, action)
+    fun ask(label: String?, failureNotice: String? = null, voiceConsent: Boolean = false,
+            action: suspend ((String) -> Unit) -> Unit) {
+        if (enabled) confirmation = AccountConfirmation(label, failureNotice, feedback.visit, voiceConsent, action)
     }
     DisposableEffect(lifecycle, frozenConfiguration.revision, preview) {
         val observer = LifecycleEventObserver { _, event ->
@@ -324,9 +326,11 @@ internal fun VoiceAccountPanel(
                             }
                         })
                         if (voice.tts && !voice.accepted) SettingsRow("确认音色，允许正式合成", summary = "可能产生音色费用",
-                            showChevron = true, onClick = if (!enabled) null else ({ ask("我有权使用此声音，并同意正式合成可能产生音色费用") {
-                                withContext(Dispatchers.IO) { resources.voices.accept(voice) }
-                            } }))
+                            showChevron = true, onClick = if (!enabled) null else ({
+                                ask("我有权使用此声音，并同意正式合成可能产生音色费用", voiceConsent = true) {
+                                    withContext(Dispatchers.IO) { resources.voices.accept(voice) }
+                                }
+                            }))
                     }
                 }
             }
@@ -687,6 +691,8 @@ internal fun VoiceAccountPanel(
                 if (confirmation === pending && enabled && feedback.visit == pending.visit) execute(pending.failureNotice, block = pending.action)
             }
             if (pending.label == null) VoiceLocalRemovalSheet(onConfirm = confirm, onDismiss = { confirmation = null })
+            else if (pending.voiceConsent) VoiceConsentDialog(pending.label,
+                onConfirm = confirm, onDismiss = { confirmation = null })
             else DaiyuConfirmDialog("确认本次操作", pending.label, "确认", false,
                 onConfirm = confirm, onDismiss = { confirmation = null })
         }

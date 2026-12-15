@@ -18,9 +18,22 @@ class VoiceLocalRemovalSheetContractTest(unittest.TestCase):
         self.assertIn('val label: String?', self.panel)
         self.assertIn('if (pending.label == null) VoiceLocalRemovalSheet(', self.panel)
         self.assertIn('else DaiyuConfirmDialog("确认本次操作", pending.label, "确认", false,', self.panel)
-        self.assertIn('ask("我有权使用此声音，并同意正式合成可能产生音色费用")', self.panel)
+        self.assertIn('ask("我有权使用此声音，并同意正式合成可能产生音色费用", voiceConsent = true)', self.panel)
         self.assertIn('ask("查询项目 $p 的槽位；已制作槽位将用当前语音 Key 校验，不制作、不合成",', self.panel)
         self.assertEqual(1, self.panel.count('ask(null)'))
+
+    def test_voice_consent_alone_uses_the_centered_card_with_full_disclosure(self):
+        self.assertEqual(1, self.panel.count('voiceConsent = true'))
+        self.assertIn('else if (pending.voiceConsent) VoiceConsentDialog(pending.label,', self.panel)
+        card = (SRC / 'ui/components/DaiyuDeleteConfirmDialog.kt').read_text()
+        consent = card.split('internal fun VoiceConsentDialog(', 1)[1].split('\n@Composable', 1)[0]
+        for token in ('CenteredConfirmCard(', 'icon = DaiyuIcons.Voice', 'supportingText = disclosure',
+                      'title = "确认本次操作"', 'confirmText = "确认"', 'onConfirm = onConfirm', 'onDismiss = onDismiss'):
+            self.assertIn(token, consent)
+        self.assertLess(card.index('verticalScroll('), card.index('Text(supportingText,'))
+        body = card.split('Text(supportingText,', 1)[1].split('Row(', 1)[0]
+        self.assertIn('TextAlign.Center', body)
+        self.assertNotIn('maxLines', body)
 
     def test_confirmation_keeps_the_original_owner_and_execution_guards(self):
         confirm = self.panel.split('confirmation?.let { pending ->', 1)[1].split('@Composable', 1)[0]

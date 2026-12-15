@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -50,6 +51,41 @@ internal fun DaiyuDeleteConfirmDialog(
     modifier: Modifier = Modifier,
     regenerate: Boolean = false,
 ) {
+    CenteredConfirmCard(
+        title = title, confirmText = confirmText, onConfirm = onConfirm, onDismiss = onDismiss,
+        icon = if (regenerate) DaiyuIcons.Regenerate else DaiyuIcons.Delete,
+        tagPrefix = if (regenerate) "regenerate-confirm" else "delete-confirm",
+        confirmEnabled = confirmEnabled, cancelEnabled = cancelEnabled,
+        cancelModifier = cancelModifier, confirmModifier = confirmModifier,
+        onOutsideDismiss = onOutsideDismiss, modifier = modifier, regenerate = regenerate,
+    )
+}
+
+@Composable
+internal fun VoiceConsentDialog(disclosure: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    CenteredConfirmCard(
+        title = "确认本次操作", confirmText = "确认", onConfirm = onConfirm, onDismiss = onDismiss,
+        icon = DaiyuIcons.Voice, tagPrefix = "voice-consent", supportingText = disclosure,
+    )
+}
+
+@Composable
+private fun CenteredConfirmCard(
+    title: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    icon: ImageVector,
+    tagPrefix: String,
+    supportingText: String? = null,
+    confirmEnabled: Boolean = true,
+    cancelEnabled: Boolean = true,
+    cancelModifier: Modifier = Modifier,
+    confirmModifier: Modifier = Modifier,
+    onOutsideDismiss: () -> Unit = onDismiss,
+    modifier: Modifier = Modifier,
+    regenerate: Boolean = false,
+) {
     val dark = LocalAppearanceDark.current
     val red = Color(if (dark) 0xFFCB6B70 else 0xFFBB5358)
     val text = Color(if (dark) 0xFFE6EEE7 else 0xFF25362E)
@@ -65,7 +101,7 @@ internal fun DaiyuDeleteConfirmDialog(
             modifier.align(Alignment.Center).padding(24.dp)
                 .widthIn(max = 360.dp).fillMaxWidth()
                 .heightIn(max = (maxHeight - 48.dp).coerceAtLeast(0.dp))
-                .testTag(if (regenerate) "regenerate-confirm-dialog" else "delete-confirm-dialog").semantics { paneTitle = title }
+                .testTag("$tagPrefix-dialog").semantics { paneTitle = title }
                 .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = .06f),
                     spotColor = Color.Black.copy(alpha = if (dark) .3f else .15f))
                 .clip(shape).previewGlassBlur(shape, radius = 30f, saturation = 1.45f)
@@ -81,19 +117,23 @@ internal fun DaiyuDeleteConfirmDialog(
         ) {
             Box(Modifier.size(58.dp).clip(RoundedCornerShape(19.dp))
                 .background(red.copy(alpha = if (dark) .12f else .09f))
-                .testTag(if (regenerate) "regenerate-confirm-icon" else "delete-confirm-icon"), contentAlignment = Alignment.Center) {
-                Icon(if (regenerate) DaiyuIcons.Regenerate else DaiyuIcons.Delete,
-                    contentDescription = null, tint = red, modifier = Modifier.size(26.dp))
+                .testTag("$tagPrefix-icon"), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = red, modifier = Modifier.size(26.dp))
             }
             Spacer(Modifier.height(21.dp))
             if (regenerate) {
-                BasicText(title, modifier = Modifier.fillMaxWidth().testTag("regenerate-confirm-title"),
+                BasicText(title, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-title"),
                     style = TextStyle(color = text, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center), maxLines = 1,
                     autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 20.sp))
             } else Text(title, color = text, fontSize = 20.sp, lineHeight = 28.sp,
                 fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().testTag("delete-confirm-title"))
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-title"))
+            if (supportingText != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(supportingText, color = text.copy(alpha = .8f), fontSize = 14.sp, lineHeight = 21.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-disclosure"))
+            }
             Spacer(Modifier.height(27.dp))
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                 DeleteConfirmButton(stringResource(R.string.action_cancel), onDismiss, text,

@@ -525,7 +525,8 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
                 ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().singleOrNull()?.config
                     ?.getOrNull(SemanticsProperties.StateDescription) == "正在读取模型目录"
             }
-            ui.onNodeWithText("正在读取模型目录…").assertExists()
+            ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()
+            node("chat-model-empty").assertDoesNotExist()
             closeChatPicker()
             release.countDown()
             holder.join(5_000)

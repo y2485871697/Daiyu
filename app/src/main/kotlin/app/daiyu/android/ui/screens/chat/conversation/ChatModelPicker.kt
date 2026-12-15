@@ -171,7 +171,7 @@ private fun ChatModelPickerContent(
     val canSelect = state.enabled && !state.loading && !state.switching
     val visuallyEnabled = (state.enabled || state.switching) && !state.loading
     val status = when {
-        state.loading -> "正在读取模型目录…"
+        state.loading -> null // Keep loading in accessibility semantics only during entry and refresh.
         state.message != null -> state.message
         !state.enabled && !state.switching -> "当前任务结束后可切换模型"
         else -> null

@@ -25,8 +25,10 @@ class ModelPickerCaptionContractTest(unittest.TestCase):
         for fragment in ('showStatusMessages: Boolean = true', 'state.message != null -> state.message',
                          'if (showStatusMessages && status != null && hasListContent) Text(status',
                          'showStatusMessages && status != null -> status', 'GroupedPickerEmptyState(it,',
-                         'state.loading -> "正在读取模型目录…"', '"当前任务结束后可切换模型"'):
+                         'state.loading -> null', '"当前任务结束后可切换模型"',
+                         'stateDescription = if (state.loading) "正在读取模型目录" else "模型目录读取完成"'):
             self.assertIn(fragment, text)
+        self.assertNotIn('正在读取模型目录…', text)
         self.assertNotIn(PROMPT, text)
 
     def test_all_shared_entry_wrappers_are_free_of_the_introductory_copy(self):

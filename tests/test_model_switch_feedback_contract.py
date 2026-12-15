@@ -131,7 +131,7 @@ class ModelSwitchFeedbackContractTest(unittest.TestCase):
         for part in ("fixture.settings.modelCatalog.readConfiguration", "release.await(30, TimeUnit.SECONDS)",
                      "assertIsNotEnabled().performTouchInput", "captureScreenNode", "assertEquals(0, changed)",
                      'copy(revision = "saved-${saved.size}")', "assertSame(sheetRoot", "holder.join(5_000)",
-                     "testFirstDirectoryReadStillShowsLoading", "testStaleConnectionStillShowsFailureWithoutSaving"):
+                     "testFirstDirectoryReadExposesLoadingOnlyToAccessibility", "testStaleConnectionStillShowsFailureWithoutSaving"):
             self.assertIn(part, text)
         self.assertNotIn("configurationChange", text)
 

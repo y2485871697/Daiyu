@@ -64,11 +64,13 @@ class VoiceModelDialogSelectionTest : WiredActivityTestCase() {
         assertFalse(holder.isAlive)
         failure.get()?.let { throw AssertionError("Catalog read lease failed", it) }
     }
-    fun testFirstDirectoryReadStillShowsLoading() {
+    fun testFirstDirectoryReadExposesLoadingOnlyToAccessibility() {
         val source = seed()
         withReadHeld {
             show(source)
-            ui.onNodeWithText("正在读取模型目录…").assertIsDisplayed()
+            node("chat-model-picker").assert(SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription, "正在读取模型目录"))
+            ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()
             assertTrue(saved.isEmpty())
         }
         awaitLoaded()

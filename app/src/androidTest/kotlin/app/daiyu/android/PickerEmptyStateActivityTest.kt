@@ -69,7 +69,12 @@ class PickerEmptyStateActivityTest : WiredActivityTestCase() {
             for (state in listOf(value.value, value.value.copy(loading = true),
                 value.value.copy(message = "模型列表读取失败，请重新打开。"))) {
                 mainThread { value.value = state }
-                assertCentered(if (state.loading) "正在读取模型目录…" else state.message!!, "chat-model-content")
+                if (state.loading) {
+                    node("chat-model-empty").assertDoesNotExist()
+                    ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()
+                } else {
+                    assertCentered(state.message!!, "chat-model-content")
+                }
                 assertEquals(search, node("chat-model-search").fetchSemanticsNode().boundsInRoot)
             }
             mainThread { value.value = ChatModelPickerState("one", listOf(ModelCatalogEntryUi("one"))) }

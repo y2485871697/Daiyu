@@ -95,7 +95,8 @@ class ChatModelPickerLayoutTest : WiredActivityTestCase(object : androidx.compos
 
     fun testOtherPickerEntrancesStillShowStatusByDefault() {
         show(state.copy(loading = true))
-        ui.onNodeWithText("正在读取模型目录…").assertIsDisplayed()
+        ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()
+        node("chat-model-option:same").assertIsDisplayed().assertIsNotEnabled()
         show(state.copy(enabled = false))
         ui.onNodeWithText("当前任务结束后可切换模型").assertIsDisplayed()
         val failure = "模型列表读取失败，请重新打开。"

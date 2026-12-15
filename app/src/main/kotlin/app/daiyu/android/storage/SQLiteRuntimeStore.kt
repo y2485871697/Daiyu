@@ -198,7 +198,13 @@ internal class SQLiteRuntimeStore private constructor(
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
-                database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
+                // Initial admission, supplemental admission and terminal writes retain their
+                // full message UPDATE and trigger semantics. A revision is always committed.
+                if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
+                    database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
+                } else {
+                    database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
+                }
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)
                 }

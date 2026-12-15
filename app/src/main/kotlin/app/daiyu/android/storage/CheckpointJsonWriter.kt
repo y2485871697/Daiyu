@@ -67,7 +67,12 @@ internal class CheckpointJsonWriter(
 
     fun writeJsonUtf8(root: Any, maxBytes: Int): ByteArray = encodeUtf8(root, maxBytes, running = false)
 
-    private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean): ByteArray {
+    // Running assistant columns are JSON arrays, never checkpoint envelopes. Do not reorder
+    // their elements or keys. Bound each column independently so later fields stay in place.
+    fun writeRunningColumnUtf8(root: JSONArray, maxBytes: Int): ByteArray =
+        encodeUtf8(root, maxBytes, running = false, runningColumn = true)
+
+    private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean, runningColumn: Boolean = false): ByteArray {
         require(maxBytes >= 0)
         utf8FragmentBytes = 0
         utf8PayloadBytes = 0
@@ -75,7 +80,12 @@ internal class CheckpointJsonWriter(
         val stable = running && size >= STABLE_MIN_BYTES
         // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
         // absorbs small deltas without a second buffer or consuming the recovery reserve.
-        val padding = if (stable) minOf(maxBytes - size, (BUCKET - size % BUCKET) % BUCKET) else 0
+        val bucket = when {
+            stable -> BUCKET
+            runningColumn && size >= COLUMN_MIN_BYTES -> COLUMN_BUCKET
+            else -> 1
+        }
+        val padding = minOf(maxBytes - size, (bucket - size % bucket) % bucket)
         val result = ByteArray(size + padding)
         var offset = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->
@@ -293,6 +303,8 @@ internal class CheckpointJsonWriter(
     companion object {
         private const val STABLE_MIN_BYTES = 512 * 1024
         private const val BUCKET = 8192
+        internal const val COLUMN_MIN_BYTES = 64 * 1024
+        internal const val COLUMN_BUCKET = 4096
         private val EMPTY_BYTES = ByteArray(0)
         private const val HEX = "0123456789abcdef"
         private val ESCAPE_SLASH = JSONObject.quote("/") == "\"\\/\""

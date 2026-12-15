@@ -10,6 +10,43 @@ APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 
 
 class CheckpointEncodingHotpathContract(unittest.TestCase):
+    def test_message_row_append_wal_with_unchanged_protocol_and_history(self):
+        # Compare only the message row on a file-backed WAL; Kotlin tests cover the binding path.
+        source = (APP / 'storage/ConversationDatabase.kt').read_text()
+        schema = re.search(r'"(CREATE TABLE messages\(seq [^"]+)"', source)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'messages.db'
+            db = sqlite3.connect(path)
+            try:
+                db.execute('pragma page_size=4096')
+                self.assertEqual('wal', db.execute('pragma journal_mode=wal').fetchone()[0])
+                db.execute('pragma wal_autocheckpoint=0')
+                db.execute(schema)
+                db.execute("insert into messages(id,conversation_id,run_id,role,blocks,status,protocol) "
+                           "values('a','c','r','assistant','[]','RUNNING',?)", ('["' + 'p' * 120000 + '"]',))
+                prefix = b'[{"type":"text","id":"b","text":"' + b'x' * 150000
+
+                def wal(aligned):
+                    for rev in range(11):
+                        blocks = prefix + b'y' * (rev * 33) + b'"}]'
+                        history = b'[{"message_id":"a","role":"assistant","blocks":' + blocks + b',"protocol":[]}]'
+                        if aligned:
+                            blocks += b' ' * (-len(blocks) % 4096)
+                            history += b' ' * (-len(history) % 4096)
+                        db.execute("update messages set status='RUNNING', error=null, blocks=cast(? as text), "
+                                   "history_segments=cast(? as text) where id='a' and conversation_id='c' and run_id='r' "
+                                   "and role='assistant' and status='RUNNING'", (blocks, history))
+                        db.commit()
+                        if rev == 0:
+                            self.assertEqual(0, db.execute('pragma wal_checkpoint(truncate)').fetchone()[0])
+                    return Path(str(path) + '-wal').stat().st_size
+
+                before, after = wal(False), wal(True)
+                self.assertGreater(after, 0)
+                self.assertLess(after * 10, before, (before, after))
+            finally:
+                db.close()
+
     def test_stable_running_layout_reduces_wal_for_small_appends(self):
         # Isolate SQLite's overflow-page behavior. The Kotlin tests exercise the real encoder.
         with tempfile.TemporaryDirectory() as tmp:

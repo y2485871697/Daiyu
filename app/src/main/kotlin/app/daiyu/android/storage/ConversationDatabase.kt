@@ -775,18 +775,34 @@ class ConversationDatabase internal constructor(context: Context, private val af
         check(db.insertOrThrow("messages", null, values(supplement)) != -1L)
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
-        decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter()) {
+        decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
+        allowUnchanged: Boolean = false) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val prior = storedMessage(db, message.conversationId, message.id.value, decodeReuse = decodeReuse)
             check(prior.createdAt == message.createdAt) { "消息创建时间不可更改" }
+            check(prior.runId == message.runId && prior.role == Message.ASSISTANT_ROLE && prior.status == RunStatus.RUNNING) {
+                "运行消息已结束，拒绝迟到检查点"
+            }
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)
+            // The checkpoint may have fired SQL triggers. Only the second, fresh read above
+            // can prove this row unchanged; even here revalidate all run / supplement rows.
+            if (allowUnchanged && db.inTransaction() && prior == message) {
+                validateRunHistory(db, message.conversationId, message.runId, decodeReuse)
+                if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
+                    RuntimeDiagnostics.Code.MESSAGE_UNCHANGED, size = 0, count = 0)
+                return@measure
+            }
+            val running = message.status == RunStatus.RUNNING
+            fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
+                else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
-            if (prior.blocks != message.blocks) changed += "blocks" to writer.writeJsonUtf8(encodeStoredBlocks(message.blocks), RunCheckpointCodec.MAX_BYTES)
+            if (prior.blocks != message.blocks) changed += "blocks" to column(encodeStoredBlocks(message.blocks))
             if (prior.protocolItems != message.protocolItems) changed += "protocol" to writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)
-            if (prior.historySegments != message.historySegments) changed += historyColumn to writer.writeJsonUtf8(
-                MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts), RunCheckpointCodec.MAX_BYTES)
-            val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" }
+            if (prior.historySegments != message.historySegments) changed += historyColumn to column(
+                MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts))
+            val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
+                if (running) "" else compactRunningColumns(db, message.id.value, changed)
             db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'").use { statement ->
                 statement.bindString(1, message.status.name)
@@ -798,6 +814,25 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(statement.executeUpdateDelete() == 1) { "运行消息已结束，拒绝迟到检查点" }
             }
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse)
+            if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
+                RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },
+                count = changed.size.toLong())
+        }
+    }
+
+    // Finalization (including process recovery) can change just the status. Remove trailing
+    // ASCII padding from retained arrays in that same UPDATE. Never rewrite untouched protocol.
+    private fun compactRunningColumns(db: SQLiteDatabase, id: String, changed: List<Pair<String, ByteArray>>): String {
+        val retained = listOf("blocks", historyColumn).filter { name -> changed.none { it.first == name } }
+        if (retained.isEmpty()) return ""
+        val checks = retained.joinToString(",") { name ->
+            val bytes = "length(CAST($name AS BLOB))"
+            "CASE WHEN $bytes >= ${CheckpointJsonWriter.COLUMN_MIN_BYTES} AND $bytes % ${CheckpointJsonWriter.COLUMN_BUCKET}=0 " +
+                "THEN substr(CAST($name AS BLOB),-1)=x'20' ELSE 0 END"
+        }
+        return db.rawQuery("SELECT $checks FROM messages WHERE id=?", arrayOf(id)).use { row ->
+            check(row.moveToFirst())
+            retained.filterIndexed { index, _ -> row.getInt(index) == 1 }.joinToString("") { ",$it=rtrim($it,' ')" }
         }
     }
     fun exportBackup():String = exportBackup(null)

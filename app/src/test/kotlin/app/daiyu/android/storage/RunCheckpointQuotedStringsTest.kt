@@ -183,6 +183,20 @@ open class RunCheckpointQuotedStringsTest {
         }
     }
 
+    @Test fun runningMessageColumnsPreserveArrayOrderEscapesAndByteBudget() {
+        val writer = CheckpointJsonWriter()
+        val small = org.json.JSONArray().put("x")
+        assertArrayEquals(small.toString().toByteArray(), writer.writeRunningColumnUtf8(small, 4096))
+        val large = org.json.JSONArray().put(JSONObject().put("message", "x".repeat(120_000))
+            .put("history", "末尾🙂  ")).put("换行\n  ")
+        val raw = writer.writeJsonUtf8(large, 200_000)
+        assertArrayEquals(raw, writer.writeRunningColumnUtf8(large, raw.size))
+        val bytes = writer.writeRunningColumnUtf8(large, raw.size + 5)
+        assertArrayEquals(raw + ByteArray(5) { 32 }, bytes)
+        assertEquals(large.toString(), org.json.JSONArray(bytes.decodeToString()).toString())
+        reject { writer.writeRunningColumnUtf8(large, raw.size - 1) }
+    }
+
     @Test fun runningPaddingRespectsExactBudgetAndNeverChangesOrdinaryJson() {
         val writer = CheckpointJsonWriter()
         val root = JSONObject().put("text", "x".repeat(600_000))

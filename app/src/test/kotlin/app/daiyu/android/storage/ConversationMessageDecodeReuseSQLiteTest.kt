@@ -57,6 +57,71 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
+    @Test fun identicalLaterRevisionSkipsOnlyMessageUpdateAndStillCommitsCheckpoint() {
+        val db = database.writableDatabase
+        db.execSQL("CREATE TABLE update_audit(n INTEGER)")
+        db.execSQL("INSERT INTO update_audit VALUES(0)")
+        db.execSQL("CREATE TRIGGER count_message AFTER UPDATE ON messages WHEN OLD.id='assistant' " +
+            "BEGIN UPDATE update_audit SET n=n+1; END")
+        fun updates() = db.compileStatement("SELECT n FROM update_audit").use { it.simpleQueryForLong() }
+        runtime.commitCheckpoint(checkpoint())
+        assertEquals(1L, updates())
+        val second = checkpoint(revision = 2)
+        runtime.commitCheckpoint(second)
+        assertEquals(1L, updates())
+        assertEquals(second, SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+        rejected { runtime.commitCheckpoint(second) }
+        val next = checkpoint(assistant.copy(blocks = listOf(MessageBlock.Text("body", "same length A"))), 3)
+        runtime.commitCheckpoint(next)
+        val changed = checkpoint(assistant.copy(blocks = listOf(MessageBlock.Text("body", "same length B"))), 4)
+        runtime.commitCheckpoint(changed)
+        assertEquals(3L, updates())
+        assertEquals(changed.message, rows().last())
+        val extra = user.copy(id = MessageId("extra"), blocks = listOf(MessageBlock.Text("more", "extra")))
+        runtime.commitSupplement(changed.copy(revision = 5, supplements = listOf(extra)), extra)
+        assertEquals(4L, updates())
+        assertEquals(extra, rows().last())
+    }
+
+    @Test fun unchangedMessageMustNotIgnoreStatusChangeInsideCheckpointTrigger() {
+        runtime.commitCheckpoint(checkpoint())
+        val db = database.writableDatabase
+        db.execSQL("CREATE TRIGGER end_during_checkpoint AFTER UPDATE ON runtime_checkpoints BEGIN " +
+            "UPDATE messages SET status='STOPPED' WHERE id=NEW.message_id; END")
+        rejected { runtime.commitCheckpoint(checkpoint(revision = 2)) }
+        assertEquals(checkpoint(), SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+        assertEquals(assistant, rows().last())
+    }
+
+    @Test fun streamedMessageArraysStayAlignedUntilTerminalCommit() {
+        val db = database.writableDatabase
+        val prefix = "x".repeat(160_000)
+        fun step(rev: Long): RunCheckpoint {
+            val blocks = listOf(MessageBlock.Text("body", prefix + "增🙂".repeat(rev.toInt())))
+            val segment = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)
+            return checkpoint(assistant.copy(blocks = blocks, historySegments = listOf(segment)), rev)
+        }
+        fun lengths() = db.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(history_segments AS BLOB)) " +
+            "FROM messages WHERE id='assistant'", null).use { check(it.moveToFirst()); it.getInt(0) to it.getInt(1) }
+        val first = step(1)
+        runtime.commitCheckpoint(first)
+        val initial = lengths()
+        assertEquals(0, initial.first % 4096)
+        assertEquals(0, initial.second % 4096)
+        val next = step(2)
+        runtime.commitCheckpoint(next)
+        assertEquals(initial, lengths())
+        assertEquals(next.message, rows().last())
+        assertEquals(next, runtime.readCommittedCheckpoint(next))
+        val done = next.copy(message = next.message.copy(status = RunStatus.COMPLETED),
+            phase = ExecutionPhase.TERMINAL, revision = 3)
+        runtime.commitCheckpoint(done)
+        val compact = lengths()
+        assertTrue(compact.first < initial.first && compact.second < initial.second)
+        assertEquals(done.message, rows().last())
+        assertEquals(done, SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+    }
+
     @Test fun largeRunningSnapshotSurvivesRereadRollbackAndProcessRecovery() {
         val db = database.writableDatabase
         val body = "x".repeat(620_000)
@@ -76,6 +141,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val recovered = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
         assertEquals(RunStatus.INTERRUPTED, recovered.message.status)
         assertEquals(step(2).message.blocks, recovered.message.blocks)
+        assertEquals(1L, db.compileStatement("SELECT blocks=rtrim(blocks,' ') FROM messages WHERE id='assistant'")
+            .use { it.simpleQueryForLong() })
         assertEquals(recovered.message, rows().last())
     }
 

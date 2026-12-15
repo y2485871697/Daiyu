@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.NavigationWork
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.ChatScrollFrameContext
 import app.daiyu.android.diagnostics.chatScrollTrace
@@ -668,6 +670,9 @@ private fun ChatMessageListContent(
     headerTopInset: Dp,
     messageBackdrop: ChatMessageBackdrop?,
 ) {
+    val listWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(LocalView.current.context)?.navigationWork?.begin(NavigationStage.LIST)
+    val listInputs = remember { NavigationWork.Inputs() }
+    val inputFlags = if (listWork == null) 0 else listInputs.changes(listWork.capture, publication.turns, actions, turnExtras)
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
     val incomingTurns = publication.turns
@@ -761,7 +766,8 @@ private fun ChatMessageListContent(
     var initialPositionPending by remember {
         mutableStateOf(initialChatPositionPending(scrollRequest, consumedScrollSerial, followBottom))
     }
-    val pageActive by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageContentActive.current)
+    val listPageActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val pageActive by rememberUpdatedState(listPageActive)
     val pageInputOwned by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageInputOwned.current)
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
@@ -3236,6 +3242,7 @@ private fun ChatMessageListContent(
               targets = ::navigationTargets, onNavigate = ::navigateMessages, modifier = Modifier.align(side))
       }
     }
+    listWork?.finish(inputFlags or (if (listPageActive) 0 else 1))
 }
 
 @OptIn(ExperimentalFoundationApi::class)

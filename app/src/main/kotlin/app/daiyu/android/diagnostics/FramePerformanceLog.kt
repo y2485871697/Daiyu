@@ -360,6 +360,7 @@ internal class PerformanceFrameBatch(
     private val emit: (Long, JSONObject) -> Unit,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val navigationSamples: ScrollStackSamples? = null,
+    private val navigationWork: NavigationWork? = null,
 ) {
     // The route mark can be published after the costly handoff frame's intended vsync.
     // Keep only nearby misses, separate from the motion's counts and pacing series.
@@ -422,6 +423,7 @@ internal class PerformanceFrameBatch(
             .put("first_draw_frames", frames.count { it.firstDraw }).put("end_reason", reason)
             .put("frames", raw)
         if (page.isNavigationMotionRoute()) {
+            navigationWork?.append(summary, epoch, startedNs, frames.maxOf { it.vsyncNs + it.totalNs })
             val pacing = JSONArray()
             frames.forEachIndexed { index, f ->
                 pacing.put(JSONArray().put(index).put(f.navigationStartDelayUs).put(f.navigationVsyncGapUs))
@@ -812,6 +814,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("accessibility_activity_note", "Sampled app-side evidence on the frame monotonic clock. Dispatch intervals are not accessibility CPU time. Absence is not proof of no activity.")
                 .put("navigation_vsync_columns", JSONArray(listOf("frame_index", "actual_minus_intended_us", "since_previous_callback_vsync_us")))
                 .put("navigation_lead_note", "Up to six non-motion misses within 120ms before the first motion vsync, same columns as frames. Context only, not attributed to navigation or counted again.")
+                .put("navigation_work_note", "Main window, up to 48 completed spans incl. 120ms context: [id,stage,start_ns_from_batch,inclusive_ns,flags]. Dedup across batches by id and absolute start in this window; nested, never sum. ROOT/BIND/LIST bit1 inactive; LIST 2 baseline, 4 turns, 8 raw actions, 16 extras reference changed since previous execution. Composition attempts, not presentation.")
                 .put("navigation_paths_note", "Up to 32 watchdog samples over 12 lead/missed/30ms motion frames: [seq, dispatch_start_ns, sample_ns, dispatch_duration_ns_or_minus_one, stage, fixed_path]. Offsets from batch start. Overlap only; deduplicate by seq and sample instant. Never sum dispatch durations.")
                 .put("navigation_samples_note", "[frame_offset_us, [[seq, dispatch_start_offset_ns, sample_offset_ns, stage]]]; offsets inside samples relative to that frame. Overlap, not CPU attribution.")
                 .put("navigation_vsync_note", "App Choreographer vsync timestamps, not display presentation. -1 means unavailable or incomparable.")

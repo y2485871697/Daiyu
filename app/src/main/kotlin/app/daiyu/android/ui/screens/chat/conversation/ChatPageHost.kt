@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -109,6 +110,7 @@ internal fun ChatPageHost(
     val density = LocalDensity.current
     val active = LocalPageContentActive.current
     val parentInputOwned = LocalPageInputOwned.current
+    val timing = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(androidx.compose.ui.platform.LocalView.current.context)?.navigationWork
     val parentAuthorized = LocalChatPresentationActive.current
     val rootToken = remember { Any() }
     var committed by remember { mutableStateOf<ChatPageVisit?>(null) }
@@ -185,9 +187,11 @@ internal fun ChatPageHost(
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
                             if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
+                                val recordWork = timing?.begin(NavigationStage.RECORD)
                                 traceReturnPage("daiyu.chat.page-record") {
                                     layer.record { this@drawWithContent.drawContent() }
                                 }
+                                recordWork?.finish()
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
@@ -213,9 +217,11 @@ internal fun ChatPageHost(
         require(constraints.hasBoundedWidth && constraints.hasBoundedHeight)
         val width = constraints.maxWidth
         val height = constraints.maxHeight
+        val measureWork = timing?.begin(NavigationStage.MEASURE)
         val pages = traceReturnPage("daiyu.chat.page-measure") {
             measurables.map { it.measure(Constraints.fixed(width, height)) }
         }
+        measureWork?.finish()
         layout(width, height) {
             pages.indices.filter { visits[it] !== front }.forEach { pages[it].placeRelative(0, 0) }
             pages.indices.filter { visits[it] === front }.forEach { pages[it].placeRelative(0, 0) }

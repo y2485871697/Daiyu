@@ -59,6 +59,7 @@ internal class WindowFramePerformance private constructor(
     @Volatile private var scrollPhase = BackPerformanceRecorder.Scroll.IDLE
     private val textTiming = ScrollTextTiming()
     private val scrollStacks = ScrollStackSamples()
+    internal val navigationWork = NavigationWork(epoch = { if (resumed && !closed) log.captureEpoch() else null })
     private val htmlOpen = HtmlOpenEvidence()
     private val looperProbe = MainLooperProbe { row -> log.captureEpoch()?.let { epoch ->
         scrollStacks.observe(epoch, row)
@@ -153,7 +154,8 @@ internal class WindowFramePerformance private constructor(
             row.put("version_code", app.daiyu.android.BuildConfig.VERSION_CODE)
             row.put("budget_source", if (Build.VERSION.SDK_INT >= 31) "deadline_or_observed_refresh_period" else "observed_refresh_period")
             htmlOpen.append(log, epoch, row)
-        }, navigationSamples = scrollStacks.takeIf { kind == "main" })
+        }, navigationSamples = scrollStacks.takeIf { kind == "main" },
+            navigationWork = navigationWork.takeIf { kind == "main" })
         @Volatile var refreshHz = refreshRate(window)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
             val epoch = log.captureEpoch()

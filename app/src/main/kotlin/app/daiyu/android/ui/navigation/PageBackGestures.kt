@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.navigation
 
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import android.os.Build
 import app.daiyu.android.diagnostics.synchronousTrace
 import app.daiyu.android.diagnostics.BackPerformance
@@ -119,9 +120,13 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
     fun startDiagnostic(kind: BackPerformanceRecorder.Kind) {
         diagnosticToken = BackPerformance.start(diagnosticOwner, kind)
     }
-    fun releaseDiagnostic(predictive: Boolean = false) = BackPerformance.mark(
-        if (predictive) BackPerformanceRecorder.Event.PREDICTIVE_COMPLETE else BackPerformanceRecorder.Event.RELEASE,
-        diagnosticToken)
+    fun releaseDiagnostic(predictive: Boolean = false) {
+        val host = (diagnosticOwner as? BackPerformanceRecorder.Owner)?.host
+        (host as? app.daiyu.android.diagnostics.WindowFramePerformance)?.navigationWork?.begin(NavigationStage.RELEASE)?.finish()
+        BackPerformance.mark(
+            if (predictive) BackPerformanceRecorder.Event.PREDICTIVE_COMPLETE else BackPerformanceRecorder.Event.RELEASE,
+            diagnosticToken)
+    }
     var committing = false
         private set
 
@@ -487,7 +492,9 @@ internal fun PageBackGestureHost(
     val visualBackTargetKey = stack.targetKey(routeKey, backTargetKey)
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val departure = remember(layers, visualRouteKey) {
+        val transitionWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.TRANSITION)
         layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)
+            .also { transitionWork?.finish() }
     }
     val frame = remember(layers, visualRouteKey) {
         layers.frame(visualRouteKey, sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey, contentKey = contentKey)
@@ -843,7 +850,9 @@ internal fun PageBackGestureHost(
                             preview = overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent },
                             retainedRootContent = retainedRootContent)
                     }
+                    val targetWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.TARGET)
                     key(contentKey) { content() }
+                    targetWork?.finish()
                 }
             }
             if (tintLiveReturn) Box(Modifier.fillMaxSize().graphicsLayer {

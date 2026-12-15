@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
 import app.daiyu.android.ui.screens.chat.conversation.retainedChatActionRoute
@@ -1568,6 +1569,7 @@ class MainActivity : ComponentActivity() {
     private var retainedPage: String
         get() = retainedPageState
         set(value) {
+            val routeWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROUTE)
             app.daiyu.android.diagnostics.synchronousTrace("daiyu.back.route-change") {
             if (value != "chat") chatReturnRefresh = null
             if (value != retainedPageState) {
@@ -1650,6 +1652,7 @@ class MainActivity : ComponentActivity() {
             refreshFloatingCall()
             syncHaptics()
             }
+            routeWork?.finish()
         }
     private var paneState by mutableStateOf(ConversationPaneUiState(emptyList(), null, "", conversationsLoaded = false))
     private var paneConversationsByFolder: Map<String?, List<ConversationSummaryUi>> = emptyMap()
@@ -2765,6 +2768,7 @@ class MainActivity : ComponentActivity() {
                     "platform-settings", "settings", "offline-speech", "haptics", "providers", "models",
                     "backup", "appearance", "subagents")
                 val rootChatContent: @Composable (Boolean) -> Unit = { routeActive ->
+                    val rootWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROOT)
                     ConversationSidePaneScaffold(
                         controlsState = conversationDrawerControlsState,
                         dataProgress = if (backupBusy) backupStatus else null,
@@ -2818,6 +2822,8 @@ class MainActivity : ComponentActivity() {
                         onOpenSkills = { dismissSidebarState(); guard { openSkillManagement() } },
                         onOpenPermissions = { dismissSidebarState(); retainedPage = "permission-check" },
                     ) {
+                            val work = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork
+                            val bindingWork = work?.begin(NavigationStage.BIND)
                             val messageSpeech by speechHost.state.collectAsStateWithLifecycle()
                             val speechMessageId = messageSpeech.requestId.takeIf {
                                 messageSpeech.owner == speechHost.owner && messageSpeech.phase == SpeechPhase.SPEAKING
@@ -2879,7 +2885,9 @@ class MainActivity : ComponentActivity() {
                                 automaticCompression, automaticCompressionPending)
                             val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty())
+                            val actionWork = work?.begin(NavigationStage.ACTIONS)
                             val pageActions = chatActions(completionReadAction(), mediaParameters)
+                            actionWork?.finish()
                             val pageGeneration = editorGeneration
                             val switchDrawOwner = pageState.conversationKey
                             val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
@@ -2927,6 +2935,7 @@ class MainActivity : ComponentActivity() {
                             // The drawer covers input, not the whole list. A queued row can become visible behind it.
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive, awaitPlacement = true)
+                            bindingWork?.finish(if (routeActive) 0 else 1)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
@@ -3064,6 +3073,7 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                     }
+                    rootWork?.finish(if (routeActive) 0 else 1)
                 }
                 val returnRefreshRequest = chatReturnRefresh
                 app.daiyu.android.ui.navigation.PageBackGestureHost(

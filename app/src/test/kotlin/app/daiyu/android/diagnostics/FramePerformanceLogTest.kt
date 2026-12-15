@@ -699,6 +699,82 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "navigation-frames-0.jsonl").exists())
     }
 
+    @Test fun navigationWorkKeepsNestedHandoffAndFastControlWithoutChargingItToFrames() {
+        var now = 80_000_000L
+        val work = NavigationWork({ 9L }, { now })
+        val rows = mutableListOf<JSONObject>()
+        val batch = PerformanceFrameBatch({ _, row -> rows.add(row) }, navigationWork = work)
+        val root = work.begin(NavigationWork.Stage.ROOT)!!
+        now += 2_000_000L
+        val list = work.begin(NavigationWork.Stage.LIST)!!
+        now += 5_000_000L
+        list.finish(1)
+        now += 3_000_000L
+        root.finish(1)
+        now = 101_000_000L
+        work.begin(NavigationWork.Stage.TARGET)!!.finish()
+        batch.add(9, "chat", frame(80_000_000L))
+        batch.add(9, "settings/navigation=forward", frame(100_000_000L))
+        batch.add(9, "settings/navigation=drag", frame(112_000_000L))
+        batch.flush("test")
+        assertFalse(rows.first().has("navigation_work"))
+        assertEquals(0, rows[1].getInt("over_budget_frames"))
+        val spans = rows[1].getJSONArray("navigation_work")
+        assertEquals(3, spans.length())
+        assertEquals("ROOT", spans.getJSONArray(0).getString(1))
+        assertEquals(-20_000_000L, spans.getJSONArray(0).getLong(2))
+        assertEquals(10_000_000L, spans.getJSONArray(0).getLong(3))
+        assertEquals("LIST", spans.getJSONArray(1).getString(1))
+        assertEquals(5_000_000L, spans.getJSONArray(1).getLong(3))
+        assertEquals(1, spans.getJSONArray(1).getInt(4))
+        val repeated = rows[2].getJSONArray("navigation_work").getJSONArray(1)
+        assertEquals(spans.getJSONArray(1).getLong(0), repeated.getLong(0))
+        assertEquals(-30_000_000L, repeated.getLong(2))
+        assertFalse(rows[1].getBoolean("navigation_work_truncated"))
+    }
+
+    @Test fun navigationWorkDoesNotWalkPayloadsAndResetsIdentityAtCaptureBoundary() {
+        class Payload {
+            override fun equals(other: Any?): Boolean = error("no deep comparison")
+            override fun hashCode(): Int = error("no payload hash")
+            override fun toString(): String = error("no payload log")
+        }
+        val last = NavigationWork.Inputs()
+        val a = Payload(); val b = Payload(); val c = Payload()
+        assertEquals(2, last.changes(5, a, b, c))
+        repeat(100) { assertEquals(0, last.changes(5, a, b, c)) }
+        assertEquals(4, last.changes(5, b, b, c))
+        assertEquals(8, last.changes(5, b, c, c))
+        assertEquals(16, last.changes(5, b, c, a))
+        assertEquals(28, last.changes(5, a, b, c))
+        assertEquals(2, last.changes(6, a, b, c))
+    }
+
+    @Test fun navigationWorkDropsExpiredAndCrossEpochWorkAndBoundsOutput() {
+        var epoch: Long? = null
+        var now = 2L
+        val work = NavigationWork({ epoch }, { now })
+        assertNull(work.begin(NavigationWork.Stage.BIND))
+        epoch = 1L
+        val stale = work.begin(NavigationWork.Stage.ACTIONS)!!
+        epoch = 2L
+        stale.finish()
+        val boundary = JSONObject()
+        work.append(boundary, 2, now, now + 1)
+        assertEquals(0, boundary.getJSONArray("navigation_work").length())
+        work.begin(NavigationWork.Stage.BIND)!!.finish()
+        now = 300_000_000L
+        fun output(capture: Long) = JSONObject().also { work.append(it, capture, now, now + 1) }
+        assertEquals(0, output(2).getJSONArray("navigation_work").length())
+        repeat(300) { work.begin(NavigationWork.Stage.LIST)!!.finish() }
+        assertEquals(0, output(1).getJSONArray("navigation_work").length())
+        assertEquals(48, output(2).getJSONArray("navigation_work").length())
+        assertTrue(output(2).getBoolean("navigation_work_truncated"))
+        val future = JSONObject()
+        work.append(future, 2, now - 5, now)
+        assertEquals(0, future.getJSONArray("navigation_work").length())
+    }
+
     @Test fun navigationPathsKeepOwnersAndDispatchWithoutDoubleCountingAdjacentFrames() {
         val stacks = ScrollStackSamples()
         val rows = mutableListOf<JSONObject>()

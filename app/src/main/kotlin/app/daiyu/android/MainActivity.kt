@@ -2946,7 +2946,8 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxSize()) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
-                                    DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters, turnExtras = { turn ->
+                                    DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters,
+                                        modelPickerVisible = chatModelPicker != null, turnExtras = { turn ->
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }

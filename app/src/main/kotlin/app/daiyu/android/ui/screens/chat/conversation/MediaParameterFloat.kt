@@ -170,7 +170,7 @@ internal fun mediaPanelPosition(shift: Offset, area: IntSize, panel: IntSize): O
     shift.y.coerceIn((panel.height - area.height).coerceAtMost(0).toFloat(), 0f))
 
 @Composable
-internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean) {
+internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, motion: MediaParameterMotion) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp),
         contentAlignment = androidx.compose.ui.AbsoluteAlignment.BottomLeft) {
         val area = IntSize(constraints.maxWidth, constraints.maxHeight)
@@ -178,7 +178,7 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean) {
         val placement = Modifier.onSizeChanged { measured = it }.absoluteOffset {
             val position = mediaPanelPosition(s.displacement, area, measured)
             IntOffset(position.x.roundToInt(), position.y.roundToInt())
-        }
+        }.then(motion.transform(s.minimized))
         // Only start dragging beyond touch slop. The consumed movement cancels the child's click.
         val drag = if (!enabled) Modifier else Modifier.pointerInput(s, area, s.minimized) {
             detectDragGestures { change, amount ->
@@ -191,9 +191,14 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean) {
             MediaFloatIcon(s, enabled, placement.then(drag).shadow(4.dp, RoundedCornerShape(16.dp)))
         } else {
             val maxWidth = if (s.expanded) 396.dp else 338.dp
-            MediaParameterFloat(s, enabled, placement.widthIn(max = maxWidth)
-                .heightIn(max = if (s.expanded) 340.dp else 118.dp)
-                .shadow(4.dp, RoundedCornerShape(21.dp)), drag)
+            val shape = RoundedCornerShape(21.dp)
+            val window = placement.widthIn(max = maxWidth)
+                .heightIn(max = if (s.expanded) 340.dp else 118.dp).shadow(4.dp, shape)
+            if (motion.phase == MediaPanelPhase.FOLD || motion.phase == MediaPanelPhase.DROP) {
+                MediaFold(motion, window.clip(shape).background(usagePalette().background)) { compact ->
+                    MediaParameterFloat(s, false, Modifier, Modifier, compact)
+                }
+            } else MediaParameterFloat(s, enabled, window, drag)
         }
     }
 }
@@ -218,15 +223,15 @@ private fun MediaFloatIcon(s: MediaParameterState, enabled: Boolean, modifier: M
 }
 
 @Composable
-private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifier: Modifier, drag: Modifier) {
+private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifier: Modifier, drag: Modifier, forceCompact: Boolean = false) {
     val colors = usagePalette()
     val action = resolveAppearanceActions(colors.dark)
     val focus = LocalFocusManager.current
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
-    val showing = caps != null && s.expanded
+    val showing = caps != null && s.expanded && !forceCompact
     BackHandler(enabled && showing && !s.source && !s.picker) { s.expanded = false }
-    if (showing) LaunchedEffect(s) { focus.clearFocus() }
+    if (showing && enabled) LaunchedEffect(s) { focus.clearFocus() }
     Column(modifier.fillMaxWidth()
         .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
         .border(1.dp, colors.line, shape).testTag("media-parameter-float")) {

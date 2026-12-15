@@ -4,6 +4,8 @@ import app.daiyu.android.domain.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import app.daiyu.android.ui.screens.chat.conversation.mediaPanelPosition
+import app.daiyu.android.ui.screens.chat.conversation.mediaTransitionPlan
+import app.daiyu.android.ui.screens.chat.conversation.MediaPanelPhase.*
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.ResponsesModel
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
@@ -20,6 +22,17 @@ import org.junit.Test
 class ChatMediaParametersTest {
     private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-1", "fixture", false)
     private val video = """{"source":"https://example.invalid/docs/video","options":[{"ratio":"16:9","resolution":"4K","duration":8},{"ratio":"9:16","resolution":"720p","duration":4}]}"""
+
+    @Test fun pickerHoldsAllMotionUntilDismissalIncludingBothSidesOfASwitch() {
+        for (replacing in listOf(true,false)) for (expanded in listOf(true,false))
+            for (entering in listOf(true,false)) for (mini in listOf(true,false))
+                assertNull(mediaTransitionPlan(true,replacing,expanded,mini,entering))
+        assertEquals(listOf(ENTER),mediaTransitionPlan(false,false,false,false,true))
+        assertEquals(listOf(FOLD,DROP),mediaTransitionPlan(false,true,true,false,false))
+        assertEquals(listOf(FOLD,DROP,ENTER),mediaTransitionPlan(false,true,true,false,true))
+        assertEquals(listOf(SHRINK),mediaTransitionPlan(false,true,false,false,false))
+        assertEquals(listOf(SHRINK,ENTER),mediaTransitionPlan(false,true,true,true,true))
+    }
 
     @Test fun dragBoundsFollowKeyboardAndIconWithoutLosingThePlacement() {
         val full = IntSize(360, 520)

@@ -286,6 +286,7 @@ internal fun DaiyuChatScreen(
     presentationRetention: ChatReplyPresentationRetention? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     mediaParameters: MediaParameterState? = null,
+    modelPickerVisible: Boolean = false,
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
@@ -541,10 +542,8 @@ internal fun DaiyuChatScreen(
         composer.preparingSendKey == null && composer.regenerationPreparingKey == null &&
         composer.pendingSendPaused == null && composer.mediaSubmissionKey == null &&
         (composer.phase == ComposerPhase.IDLE || composer.presentationOnly) }
-    val floatingContent: (@Composable () -> Unit)? = if (floatingPanel == null) null else {
-        { MediaParameterOverlay(floatingPanel, presentationActive && !drawerBlocksInputForTrace && composer.enabled &&
-            app.daiyu.android.ui.navigation.LocalPageInputOwned.current) }
-    }
+    val floatingContent = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
+        presentationActive && !drawerBlocksInputForTrace && composer.enabled)
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()

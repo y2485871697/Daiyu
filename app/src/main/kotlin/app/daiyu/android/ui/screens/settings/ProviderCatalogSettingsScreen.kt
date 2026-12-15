@@ -180,15 +180,6 @@ internal fun <T> ProviderCatalogSettingsScreen(
         if (twoTabs && modelTab && localModelActions != null) {
             LocalCatalogModelsScreen(providerIdentity, persistence, localModelActions, modelDeletionEnabled && !state.saving, editingEnabled = enabled,
                 onBack = onBack, pageTitle = pageTitle, managementEndpoint = draft.endpoint,
-                more = {
-                    if (onDelete != null) ProviderMoreActions(configurationEnabled && !state.saving,
-                        providerDeleteEnabled && !state.saving, edit = {
-                            if (ownerCurrent() && !state.saving) {
-                                session.invalidate(); selectedModelIds.value = null
-                                modelTab = false; configurationListState.requestScrollToItem(0)
-                            }
-                        }, delete = { if (ownerCurrent() && !state.saving) { session.invalidate(); onDelete() } })
-                },
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     // The outgoing configuration list already owns its identity row.

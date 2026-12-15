@@ -50,6 +50,7 @@ import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.OptionSelectionItem
+import app.daiyu.android.ui.components.deletionButtonColors
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.haptics.miuix.TextButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -185,15 +186,7 @@ internal fun ModelSettingsScreen(
         val reserved = if (editingWithIme) bottomSpacerMinHeight else 0.dp
         SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
             modifier = Modifier.fillMaxSize().padding(bottom = reserved), listState = listState,
-            bottomSpacerMinHeight = bottomSpacerMinHeight - reserved, actions = {
-                if (onDelete != null) ProviderMoreActions(enabled, deleteEnabled,
-                    edit = { listState.requestScrollToItem(0) },
-                    delete = {
-                        if (latestDeleteEnabled && latestDraft === draft) {
-                            connection.cancel(); balance.cancel(); onDelete()
-                        }
-                    })
-            }) {
+            bottomSpacerMinHeight = bottomSpacerMinHeight - reserved) {
             if (providerName != null) item(key = "provider_enabled") {
                 ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
                     draft.providerEnabled, enabled && (onDelete == null || deleteEnabled)) { changeDraft(draft.copy(providerEnabled = it)) }
@@ -346,6 +339,14 @@ internal fun ModelSettingsScreen(
                     }
                 }
             }
+            }
+            if (onDelete != null) item(key = "provider_delete") {
+                ProviderActionButton(text = "删除提供商", enabled = enabled && deleteEnabled, onClick = {
+                    if (latestEnabled && latestDeleteEnabled && latestDraft === draft) {
+                        connection.cancel(); balance.cancel(); onDelete()
+                    }
+                }, colors = deletionButtonColors(),
+                    modifier = Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 12.dp))
             }
             if (providerName == null) item(key = "model_save") {
                 val error = fieldsSaveError ?: errorText

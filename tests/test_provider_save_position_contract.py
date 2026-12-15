@@ -73,11 +73,10 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         self.assertIn('actionInsets.testTag("model-save")', save)
         self.assertIn('modifier = saveModifier,', save)
         self.assertIn('onClick = submit', save)
-        delete = source("ProviderControls.kt").split("fun ProviderMoreActions", 1)[1]
-        self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 12.dp, vertical = 4.dp)', delete)
+        delete = screen.split('item(key = "provider_delete")', 1)[1].split('item(key = "model_save")', 1)[0]
+        self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 12.dp)', delete)
         self.assertIn('colors = deletionButtonColors()', delete)
-        self.assertIn('show = false; delete()', delete)
-        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', screen)
+        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', delete)
 
     def test_first_and_later_save_retain_only_the_page_ui_for_authoritative_reload(self):
         route = source("ProviderManagementRoute.kt")

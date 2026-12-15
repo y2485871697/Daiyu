@@ -72,7 +72,7 @@ class ProviderVisualContractTest(unittest.TestCase):
             if path.name == 'ProviderSettingsComponents.kt':
                 count -= 1
             calls.extend([path.name] * count)
-        self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderControls.kt', 'ProviderBalanceFields.kt',
+        self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderBalanceFields.kt',
                                       'ProviderBrandCards.kt', 'ProviderDirectoryPage.kt', 'ProviderModelsComponents.kt'])
 
     def test_connection_uses_primary_helper_only_on_provider_page(self):
@@ -116,13 +116,20 @@ class ProviderVisualContractTest(unittest.TestCase):
         self.assertIn('test.status?.let { SettingsNote(it) }', source)
         self.assertIn('request === flag && currentEnabled && currentOwner == owner', source)
 
+    def test_provider_detail_has_no_overflow_on_either_tab(self):
+        for name in ('ModelSettingsScreen.kt', 'ProviderCatalogSettingsScreen.kt',
+                     'LocalCatalogModelsScreen.kt', 'ProviderControls.kt'):
+            source = (SRC / name).read_text()
+            for removed in ('ProviderMoreActions', '"provider-more"', 'DaiyuIcons.More'):
+                self.assertNotIn(removed, source, name)
+
     def test_delete_keeps_color_cancel_and_owner_guards(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        delete = (SRC / 'ProviderControls.kt').read_text().split('internal fun ProviderMoreActions', 1)[1]
-        self.assertIn('if (latestDeleteEnabled && latestDraft === draft)', source)
-        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', source)
-        for fragment in ('ProviderActionButton(text = "删除提供商", enabled = deleteEnabled',
-                         'show = false; delete()', 'deletionButtonColors()', 'testTag("provider-delete")'):
+        delete = source.split('if (onDelete != null) item(key = "provider_delete")', 1)[1].split('item(key = "model_save")', 1)[0]
+        for fragment in ('ProviderActionButton(text = "删除提供商", enabled = enabled && deleteEnabled',
+                         'if (latestEnabled && latestDeleteEnabled && latestDraft === draft)',
+                         'connection.cancel(); balance.cancel(); onDelete()',
+                         'deletionButtonColors()', 'testTag("provider-delete")'):
             self.assertIn(fragment, delete)
 
     def test_anthropic_uses_the_real_mark_in_the_same_fixed_slot(self):

@@ -1,10 +1,8 @@
 package app.daiyu.android.ui.screens.settings
 
-import app.daiyu.android.ui.components.deletionButtonColors
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Tune
-import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,18 +69,4 @@ internal fun ProviderValue(text: String) {
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     Text(text, fontSize = 13.sp, color = color, modifier = Modifier.padding(end = 5.dp))
     DaiyuIcon(DaiyuIcons.ChevronRight, null, size = 17.dp, tint = color)
-}
-
-@Composable
-internal fun ProviderMoreActions(enabled: Boolean, deleteEnabled: Boolean, edit: () -> Unit, delete: () -> Unit) {
-    var show by remember { mutableStateOf(false) }
-    IconButton(onClick = { show = true }, enabled = enabled, modifier = Modifier.testTag("provider-more")) {
-        DaiyuIcon(DaiyuIcons.More, "更多操作")
-    }
-    if (show) ChatSelectionSheet("更多操作", { show = false }, showCloseButton = false) {
-        SettingsRow("编辑连接配置", { show = false; edit() }, leading = { ProviderOptionIcon(DaiyuIcons.Edit) })
-        ProviderActionButton(text = "删除提供商", enabled = deleteEnabled, onClick = { show = false; delete() },
-            colors = deletionButtonColors(),
-            modifier = Modifier.testTag("provider-delete").padding(horizontal = 12.dp, vertical = 4.dp))
-    }
 }

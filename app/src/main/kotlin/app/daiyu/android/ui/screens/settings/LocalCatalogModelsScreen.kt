@@ -84,7 +84,6 @@ internal fun <T> LocalCatalogModelsScreen(
     onBack: () -> Unit,
     pageTitle: String = "本地模型",
     headerContent: LazyListScope.() -> Unit = {},
-    more: @Composable () -> Unit = {},
     managementEndpoint: String? = null,
     fetchingModels: Boolean = false,
     onFetchModels: (() -> Unit)? = null,
@@ -300,7 +299,6 @@ internal fun <T> LocalCatalogModelsScreen(
     }
     FloatingPageActionsLayout(Modifier.fillMaxSize().background(settingsPageBackground()), content = { bottomSpacerMinHeight ->
         SettingsScaffoldPage(pageTitle, onBack = back, modifier = Modifier.fillMaxSize(),
-            actions = { if (selection == null) more() },
             bottomSpacerMinHeight = bottomSpacerMinHeight,
             // The short loading list must not clamp the retained model position to its first rows.
             listState = if (snapshot == null) loadingListState else listState,

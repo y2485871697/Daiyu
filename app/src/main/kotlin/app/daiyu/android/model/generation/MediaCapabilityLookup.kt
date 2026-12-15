@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.delegation.ReasoningEffort
+import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ModelFactory
 import app.daiyu.android.model.ProviderProtocol
@@ -42,10 +44,11 @@ internal object MediaCapabilityLookup {
 
     suspend fun query(
         settings: ModelSettings, model: String, host: String, video: Boolean, hasImage: Boolean, protocol: String,
+        effort: ReasoningEffort = ReasoningEffort.DEFAULT,
     ): String = try {
         withTimeoutOrNull(60_000L) {
             withContext(Dispatchers.IO) {
-                val snapshot = textSnapshot(settings)
+                val snapshot = textSnapshot(settings, effort)
                 require(publicHost(host) && model.matches(Regex("[\\p{L}0-9][\\p{L}0-9._:/+@-]{0,199}")) &&
                     protocol.matches(Regex("[\\p{L}0-9/][\\p{L}0-9._:/+ -]{0,95}")))
                 val target = JSONObject().put("model", model).put("host", host).put("video", video)
@@ -73,7 +76,7 @@ internal object MediaCapabilityLookup {
         throw MediaLookupFailure("生成能力查询失败或返回数据不符合要求")
     }
 
-    private fun textSnapshot(settings: ModelSettings): ProviderSnapshot {
+    internal fun textSnapshot(settings: ModelSettings, effort: ReasoningEffort): ProviderSnapshot {
         val options = settings.requestOptions
         if (!options.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint))
             throw MediaLookupFailure("请选择支持且已启用原生搜索的文本模型")
@@ -87,11 +90,13 @@ internal object MediaCapabilityLookup {
             ProviderProtocol.GEMINI -> """{"generationConfig":{"maxOutputTokens":8192}}"""
             else -> throw MediaLookupFailure("当前文本协议不支持原生搜索")
         }
-        return settings.copy(batteryEnabled = false, deviceStatusEnabled = false,
+        val isolated = settings.copy(batteryEnabled = false, deviceStatusEnabled = false,
             requestOptions = ProviderRequestOptions(customBody = budget, voiceTextOnly = true, lookupSources = true,
                 codex = options.codex, anthropicVersion = options.anthropicVersion,
                 openAiWebSearchEnabled = options.openAiWebSearchEnabled, preferNativeSearch = options.preferNativeSearch,
                 promptCacheRetention = options.promptCacheRetention)).requestSnapshot()
+        // Add only the lookup's explicit choice, after discarding the provider's custom body.
+        return if (effort == ReasoningEffort.DEFAULT) isolated else ReasoningRequestPolicy.freeze(isolated, effort)
     }
 
     private class Receipt {

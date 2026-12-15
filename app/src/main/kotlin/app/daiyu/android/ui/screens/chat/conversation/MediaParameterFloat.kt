@@ -36,14 +36,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.ChatController
 import app.daiyu.android.ChatGptSpeedSelection
+import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.generation.*
 import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.components.subagent.SubAgentModelPickerDialog
 import app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjector
-import app.daiyu.android.ui.components.subagent.SubAgentModelPickerUiState
 import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
+import app.daiyu.android.ui.components.subagent.SubAgentThinkingEffortPickerDialog
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.icons.DaiyuIcons
 import kotlinx.coroutines.*
@@ -56,16 +58,18 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     private val scope: CoroutineScope, context: Context) {
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     private val key = target.cacheKey
-    var catalog by mutableStateOf<SubAgentModelPickerUiState?>(null)
-    var agent by mutableStateOf<SubAgentModelOptionUi?>(null)
+    val picker = MediaLookupPicker()
+    val agent get() = picker.catalog?.selectedModel
+    var effort by mutableStateOf(ReasoningEffort.DEFAULT)
+        private set
     var caps by mutableStateOf<MediaCapabilities?>(null)
-    var loading by mutableStateOf(true)
+    var initialLoading by mutableStateOf(true)
+        private set
     var querying by mutableStateOf(false)
     var expanded by mutableStateOf(false)
     var minimized by mutableStateOf(false)
     // Position is measured from the bottom-left of the usable message viewport.
     var displacement by mutableStateOf(Offset.Zero)
-    var picker by mutableStateOf(false)
     var source by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var prior by mutableStateOf<MediaOption?>(null)
@@ -89,38 +93,47 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
             refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = "读取模型失败，请重新选择" }
-        finally { loading = false }
+        finally { initialLoading = false }
     }
 
-    private suspend fun refreshPicker() {
-        val result = withContext(Dispatchers.IO) {
-            val providers = controller.savedSubAgentProviders().map { p -> p.copy(models = p.models.filter {
-                !it.supportsImageGeneration && !it.supportsVideoGeneration && !it.supportsSpeechSynthesis
-            }) }
-            SubAgentModelPickerProjector.project(providers, prefs.getString("provider", null), prefs.getString("model", null))
+    private fun savedEffort(model: SubAgentModelOptionUi?): ReasoningEffort =
+        model?.let { ReasoningEffort.fromWireValue(prefs.getString(it.lookupEffortKey, null)) } ?: ReasoningEffort.DEFAULT
+
+    private suspend fun refreshPicker(open: Boolean = false) {
+        picker.refresh(open) {
+            withContext(Dispatchers.IO) {
+                val providers = controller.savedSubAgentProviders().map { p -> p.copy(models = p.models.filter {
+                    !it.supportsImageGeneration && !it.supportsVideoGeneration && !it.supportsSpeechSynthesis
+                }) }
+                SubAgentModelPickerProjector.project(providers, prefs.getString("provider", null), prefs.getString("model", null))
+            }
         }
-        catalog = result
-        agent = result.selectedModel
+        effort = savedEffort(agent)
     }
+    val canChoose get() = !initialLoading && !querying && picker.idle
     fun pick() {
-        if (querying || loading) return
+        if (!canChoose) return
         scope.launch {
-            loading = true
-            try { refreshPicker(); picker = true }
+            try { refreshPicker(open = true) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { error = "读取查询模型失败" }
-            finally { loading = false }
         }
     }
     fun select(provider: String, id: String) {
-        val selected = catalog?.providerGroups?.singleOrNull { it.providerId == provider }?.models?.singleOrNull { it.id == id } ?: return
-        picker = false; agent = selected; error = null
+        val selected = picker.select(provider, id) ?: return
+        effort = savedEffort(selected)
         prefs.edit().putString("provider", provider).putString("model", id).apply()
     }
+    fun changeEffort(model: SubAgentModelOptionUi, next: ReasoningEffort) {
+        if (!picker.thinking || model != agent || next !in ReasoningEffort.textChoices(model.apiModelId)) return
+        effort = next
+        prefs.edit().putString(model.lookupEffortKey, next.wireValue).apply()
+    }
     fun lookup() {
-        if (loading || querying) return
+        if (!canChoose) return
         val lookup = agent ?: return pick()
-        val providerName = catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
+        val depth = effort
+        val providerName = picker.catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
         source = false; expanded = false; error = null; querying = true
         job = scope.launch {
             try {
@@ -128,7 +141,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                     val settings = controller.readSavedChildProviderModel(lookup.providerId, lookup.id)
                     check(settings.model == lookup.apiModelId)
                     val raw = MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
-                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol)
+                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth)
                     MediaCapabilities.parse(raw, target.video)
                 }
                 ensureActive()
@@ -230,7 +243,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
     val showing = caps != null && s.expanded && !forceCompact
-    BackHandler(enabled && showing && !s.source && !s.picker) { s.expanded = false }
+    BackHandler(enabled && showing && !s.source && s.picker.idle) { s.expanded = false }
     if (showing && enabled) LaunchedEffect(s) { focus.clearFocus() }
     Column(modifier.fillMaxWidth()
         .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
@@ -240,7 +253,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             val selected = s.confirmed?.option
             val label = when {
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
-                s.loading -> "读取生成参数"
+                s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
                 selected != null -> selected.summary
                 caps != null -> "选择生成参数"
@@ -256,7 +269,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             }
             Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 MediaFloatIcon(s, enabled)
-                Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled && !busy && !s.loading) {
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled && s.canChoose) {
                     if (caps == null) s.lookup() else s.expanded = true
                 }.padding(start = 10.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
                     Text(label, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -267,7 +280,9 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                         modifier = Modifier.clickable(enabled) { if (busy) s.cancel() else s.source = true }.padding(10.dp))
                 } else {
                     Box(Modifier.width(1.dp).height(30.dp).background(colors.line))
-                    Row(Modifier.widthIn(max = 122.dp).clickable(enabled && !s.loading) { s.pick() }.padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
+                    Row(Modifier.widthIn(max = 122.dp).combinedClickable(enabled = enabled && s.canChoose,
+                        onLongClick = if (s.agent == null) null else s.picker::openThinking,
+                        onClick = s::pick).padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f, fill = false)) {
                             Text("查询模型", color = colors.muted, fontSize = 11.sp, lineHeight = 16.sp)
@@ -312,15 +327,22 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             }
         }
     }
-    if (enabled && s.picker) s.catalog?.let { models ->
-        SubAgentModelPickerDialog(models.copy(selectedModel = s.agent), true, { s.picker = false }, s::select, "选择查询模型")
+    if (enabled && s.picker.showModels) s.picker.catalog?.let { models ->
+        SubAgentModelPickerDialog(models, true, s.picker::dismiss, s::select, "选择查询模型")
+    }
+    if (enabled && s.picker.thinking) s.agent?.let { model ->
+        SubAgentThinkingEffortPickerDialog(show = true, mainChat = true, effort = s.effort,
+            options = ReasoningEffort.textChoices(model.apiModelId), onDismiss = s.picker::dismiss,
+            onEffortChange = { s.changeEffort(model, it) })
     }
     if (enabled && s.source && caps != null) ChatSelectionSheet("参数来源", { s.source = false }, showCloseButton = false) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             Text(caps.source, fontSize = 13.sp, color = colors.toolbar)
             Text("${caps.options.size} 种文档组合，非生成实测。查询仅发送模型名、域名、协议和生成方式。", color = colors.toolbar, fontSize = 13.sp)
-            Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().clickable { s.source = false; s.pick() }.padding(vertical = 10.dp), color = colors.selectionContent)
+            Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
+                enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
+                onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)
             Text("重新查找参数（可能计费）", Modifier.fillMaxWidth().clickable { s.source = false; s.lookup() }.padding(vertical = 10.dp), color = colors.selectionContent)
         }
     }

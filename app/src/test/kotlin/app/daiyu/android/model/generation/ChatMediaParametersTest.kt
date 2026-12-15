@@ -1,6 +1,12 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.delegation.ReasoningEffort
+import app.daiyu.android.ui.components.subagent.SubAgentModelGroupUi
+import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerUiState
+import app.daiyu.android.ui.screens.chat.conversation.MediaLookupPicker
+import app.daiyu.android.ui.screens.chat.conversation.lookupEffortKey
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import app.daiyu.android.ui.screens.chat.conversation.mediaPanelPosition
@@ -76,6 +82,58 @@ class ChatMediaParametersTest {
             assertTrue(it,runCatching { MediaCapabilities.parse(it,true) }.isFailure)
         }
         assertTrue(runCatching { MediaCapabilities.parse(video,false) }.isFailure)
+    }
+
+    @Test fun lookupPickerKeepsSelectionVisibleUntilDismissedAndSeparatesLongPress() = runBlocking {
+        val a = SubAgentModelOptionUi("local", "one", "A", false, false)
+        val b = a.copy(providerId = "two", displayName = "B")
+        val models = SubAgentModelPickerUiState(listOf(a, b).map {
+            SubAgentModelGroupUi(it.providerId, it.providerId, listOf(it))
+        }, a)
+        val picker = MediaLookupPicker()
+        picker.openThinking()
+        assertTrue(picker.idle)
+        picker.refresh(open = false) { models }
+        picker.refresh(open = true) {
+            assertFalse(picker.idle)
+            assertFalse(picker.showModels)
+            assertEquals(a, picker.catalog?.selectedModel)
+            models
+        }
+        assertEquals(b, picker.select("two", "local"))
+        assertTrue(picker.showModels)
+        assertNull(picker.select("two", "removed"))
+        assertEquals(b, picker.catalog?.selectedModel)
+        picker.openThinking()
+        assertFalse(picker.thinking)
+        assertEquals(a, picker.select("one", "local"))
+        assertTrue(picker.showModels)
+        picker.dismiss()
+        picker.openThinking()
+        assertTrue(picker.thinking)
+        assertNull(picker.select("two", "local"))
+        picker.dismiss()
+        assertTrue(picker.idle)
+        assertEquals(a, picker.catalog?.selectedModel)
+        assertNotEquals(a.lookupEffortKey, b.lookupEffortKey)
+        assertNotEquals(a.lookupEffortKey, a.copy(id = "another").lookupEffortKey)
+    }
+
+    @Test fun lookupEffortOnlyChangesTheIsolatedSearchRequest() {
+        val original = """{"reasoning":{"effort":"low"},"temperature":0.5}"""
+        val saved = settings.copy(model = "gpt-5", requestOptions = ProviderRequestOptions(
+            customBody = original, openAiWebSearchEnabled = true))
+        val options = MediaCapabilityLookup.textSnapshot(saved, ReasoningEffort.HIGH).requestOptions
+        val body = JSONObject(options.customBody)
+        assertEquals("high", body.getJSONObject("reasoning").getString("effort"))
+        assertEquals(8192, body.getInt("max_output_tokens"))
+        assertFalse(body.has("temperature"))
+        assertTrue(options.lookupSources && options.voiceTextOnly && options.nativeSearchRequested)
+        val off = MediaCapabilityLookup.textSnapshot(saved, ReasoningEffort.OFF)
+        assertEquals("none", JSONObject(off.requestOptions.customBody).getJSONObject("reasoning").getString("effort"))
+        val untouched = MediaCapabilityLookup.textSnapshot(saved, ReasoningEffort.DEFAULT)
+        assertFalse(JSONObject(untouched.requestOptions.customBody).has("reasoning"))
+        assertEquals(original, saved.requestOptions.customBody)
     }
 
     @Test fun missingSearchOptInFailsBeforeNetwork() {

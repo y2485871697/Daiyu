@@ -1,0 +1,108 @@
+package app.daiyu.android.diagnostics
+
+import android.os.Debug
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReferenceArray
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Fixed numeric metadata only. Never retain a Span, thread, source, identifier or payload.
+internal class FrameWorkHistory(private val capacity: Int = 256) {
+    internal class Interval(val epoch: Long, val start: Long, val stage: RuntimeDiagnostics.Stage, val size: Long, val field: Int) {
+        @Volatile var end = Long.MAX_VALUE
+    }
+    init { require(capacity > 0) }
+    private val slots = AtomicReferenceArray<Interval>(capacity)
+    private val cursor = AtomicLong()
+    fun start(epoch: Long, time: Long, stage: RuntimeDiagnostics.Stage, size: Long, revision: Long = -1): Interval? {
+        when (stage) {
+            RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION,
+            RuntimeDiagnostics.Stage.MESSAGE_WRITE, RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+            RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Stage.ARCHIVE_READ,
+            RuntimeDiagnostics.Stage.ARCHIVE_ENCODE, RuntimeDiagnostics.Stage.CONTEXT_PREPARE,
+            RuntimeDiagnostics.Stage.CONTEXT_READ, RuntimeDiagnostics.Stage.SUMMARY_SNAPSHOT,
+            RuntimeDiagnostics.Stage.SUMMARY_COMMIT, RuntimeDiagnostics.Stage.UI_PUBLISH,
+            RuntimeDiagnostics.Stage.GUI_ENCODE, RuntimeDiagnostics.Stage.IMAGE_SEND_PREPARE -> Unit
+            else -> return null
+        }
+        // Only SQL_TEXT_LARGE_READ uses SQLiteText.diagnosticField (a fixed enum, not a revision).
+        val field = if (stage == RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ && revision in 1L..9L)
+            revision.toInt() else 0
+        val interval = Interval(epoch, time, stage, size, field)
+        slots.set((cursor.getAndIncrement() % capacity).toInt(), interval)
+        return interval
+    }
+
+    // Observed overlaps, not additive costs: stages may nest or run in parallel.
+    fun overlapping(epoch: Long, from: Long, until: Long): JSONObject {
+        val groups = mutableMapOf<String, LongArray>()
+        for (i in 0 until capacity) {
+            val item = slots.get(i) ?: continue
+            if (item.epoch != epoch || item.start >= until) continue
+            val end = item.end
+            if (end <= from) continue
+            val key = if (item.field == 0) item.stage.name else "SQL_TEXT_LARGE_READ_${item.field}"
+            val counts = groups.getOrPut(key) { LongArray(4) }
+            counts[0]++
+            if (item.size >= 0) { counts[1]++; counts[2] += item.size }
+            if (end == Long.MAX_VALUE) counts[3]++
+        }
+        return JSONObject().apply {
+            for ((stage, counts) in groups) put(stage, JSONArray().also { row -> counts.forEach { row.put(it) } })
+        }
+    }
+}
+
+// ART counters are process-wide and sampled on the FrameMetrics worker. The sample
+// window is reported explicitly: it is NOT a per-frame main-thread wait duration.
+internal class FrameMemoryEvidence(
+    private val history: FrameWorkHistory,
+    private val read: (String) -> Long? = { Debug.getRuntimeStat(it)?.toLongOrNull() },
+    private val clock: () -> Long = System::nanoTime,
+) {
+    private val counters = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
+        "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+    private var capture = -1L
+    private var runtime = -1L
+    private var previous: LongArray? = null
+    private var sampledAt = 0L
+    private var sampleEndedAt = 0L
+    private var lastReport = 0L
+
+    fun observe(epoch: Long, runtimeEpoch: Long, route: String, frame: PerformanceFrame) {
+        if (route != "chat" && !route.startsWith("chat/") && route != "chat-sidebar" && !route.startsWith("chat-sidebar/")) return
+        val now = clock()
+        if (capture != epoch || runtime != runtimeEpoch) {
+            capture = epoch; runtime = runtimeEpoch; previous = null; lastReport = 0L
+        }
+        val slow = frame.totalNs >= CHAT_SCROLL_STALL_US * 1000L
+        val prior = previous
+        if (prior != null && now - sampledAt < (if (slow) 50_000_000L else 250_000_000L)) return
+        val values = LongArray(counters.size) { i ->
+            try { read(counters[i])?.takeIf { it >= 0 } ?: -1L } catch (_: RuntimeException) { -1L }
+        }
+        val before = sampledAt
+        val beforeEnd = sampleEndedAt
+        val sampleEnd = clock()
+        sampledAt = now
+        sampleEndedAt = sampleEnd
+        previous = values
+        if (!slow || lastReport != 0L && now - lastReport < 100_000_000L) return
+        lastReport = now
+        val from = frame.vsyncNs
+        val until = from + frame.totalNs
+        if (from <= 0 || until <= from) return
+        val info = JSONObject().put("sample_start_ns", now).put("sample_ns", sampleEnd)
+            .put("observed_overlaps_count_sized_sum_open", history.overlapping(runtimeEpoch, from, until))
+        val heap = Runtime.getRuntime()
+        info.put("heap_used_bytes", heap.totalMemory() - heap.freeMemory()).put("heap_max_bytes", heap.maxMemory())
+        if (prior != null && beforeEnd <= from && now >= until && sampleEnd - before in 1L..1_000_000_000L) {
+            info.put("since_ns", before).put("since_sample_end_ns", beforeEnd)
+            val delta = JSONObject()
+            for (i in counters.indices) if (prior[i] >= 0 && values[i] >= prior[i])
+                delta.put(counters[i], values[i] - prior[i])
+            if (delta.length() > 0) info.put("process_delta", delta)
+        }
+        frame.memoryEvidence = info
+    }
+}

@@ -408,6 +408,7 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 
+    internal val frameWorkHistory = FrameWorkHistory()
     private val active = ConcurrentHashMap<Long, Span>()
     private val modelStreamProgress = ModelStreamProgress()
     private val replyBodyDrawTrace = ReplyBodyDrawTrace()
@@ -499,12 +500,14 @@ internal object RuntimeDiagnostics {
         internal val epoch = generation.get()
         internal val started = System.nanoTime()
         internal val thread = Thread.currentThread()
+        private val frameInterval = if (id == 0L) null else frameWorkHistory.start(epoch, started, stage, size, revision)
         internal var lastStall = started
         private val ended = java.util.concurrent.atomic.AtomicBoolean()
         fun end(failure: Throwable? = null, imageSendTimings: ImageSendTimings? = null) {
             try {
             if (id == 0L || epoch != generation.get()) return
             if (!ended.compareAndSet(false, true)) return
+            frameInterval?.end = System.nanoTime()
             active.remove(id)
             if (failure is OutOfMemoryError) reserve = null
             val code = when {

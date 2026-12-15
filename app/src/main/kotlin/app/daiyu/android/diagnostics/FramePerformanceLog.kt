@@ -174,6 +174,7 @@ internal data class PerformanceFrame(
 ) {
     var scrollText: ScrollTextTiming.FrameSample? = null
     var scrollStacks: JSONArray? = null
+    var memoryEvidence: JSONObject? = null
 
     fun captureScrollWork(epoch: Long, page: String, timing: ScrollTextTiming, stacks: ScrollStackSamples) {
         if ("chat-scroll=" !in page) return
@@ -331,6 +332,11 @@ internal class PerformanceFrameBatch(
             if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)
             if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)
             summary.put("scroll_text_ns_frame_prepare_candidate_nextline_measure_wordwrap_partial", costs)
+        }
+        if (frames.any { it.memoryEvidence != null }) {
+            val samples = JSONArray()
+            frames.forEachIndexed { index, frame -> frame.memoryEvidence?.let { samples.put(JSONArray().put(index).put(it)) } }
+            summary.put("memory_samples_by_frame", samples)
         }
         emit(epoch, summary)
         frames.clear()
@@ -513,6 +519,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
+                .put("memory_samples_note", "[frame index, evidence]; process_delta spans since_ns..sample_ns, not main-thread wait. Observed frame overlaps [count, sized count, sum of reported sizes, open count] may nest. SQL_TEXT_LARGE_READ suffix = numeric field category (1 blocks, 2 protocol, 3 history, 5 checkpoint).")
                 .put("sidebar_motion_note", "drawer/sidebar-list: start_ns..at_ns on main; process_delta sampled on worker at sample_start_ns..sample_end_ns. Process-wide GC, allocation and traced completions, not UI wait or attribution. scroll includes non-drag scrolling. See navigation_frames.")
                 .put("draft_delete", exportRows("draft-delete", draftDeleteFileBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))

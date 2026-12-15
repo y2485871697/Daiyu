@@ -160,3 +160,24 @@ class PageFrameLoggingContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrameMemoryEvidenceContract(unittest.TestCase):
+    def test_capture_keeps_frame_memory_and_background_work_together(self):
+        source = (APP / "diagnostics/WindowFramePerformance.kt").read_text()
+        self.assertIn('if (kind == "main") FrameMemoryEvidence', source)
+        self.assertLess(source.index("memory?.observe"), source.index("batch.add(epoch, page, frame)"))
+        frame = (APP / "diagnostics/FramePerformanceLog.kt").read_text()
+        self.assertIn('summary.put("memory_samples_by_frame", samples)', frame)
+        self.assertIn('samples.put(JSONArray().put(index).put(it))', frame)
+
+    def test_evidence_is_bounded_numeric_and_reports_counter_sampling_interval(self):
+        source = (APP / "diagnostics/FrameMemoryEvidence.kt").read_text()
+        for part in ('capacity: Int = 256', 'AtomicReferenceArray<Interval>',
+                     'sample_start_ns', 'since_sample_end_ns', 'sample_ns', 'since_ns',
+                     'beforeEnd <= from', 'now >= until', '1_000_000_000L',
+                     '50_000_000L', '250_000_000L', '100_000_000L',
+                     'observed_overlaps_count_sized_sum_open'):
+            self.assertIn(part, source)
+        for part in ('message.id', 'conversation.id', '.stackTrace', 'failure.message', 'url', 'readText('):
+            self.assertNotIn(part, source)

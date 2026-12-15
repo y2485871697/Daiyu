@@ -612,4 +612,104 @@ class FramePerformanceLogTest {
         assertEquals(0, row.getInt("judged_frames")); assertTrue(row.isNull("over_budget_ratio"))
         assertEquals(-1, row.getJSONArray("frames").getJSONArray(0).getLong(2))
     }
+    @Test fun frameWorkHistoryCountsOnlyObservedOverlapsAndPreservesUnknownSizes() {
+        val history = FrameWorkHistory(4)
+        val encode = history.start(1, 100, RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, -1)!!
+        encode.end = 200
+        val write = history.start(1, 130, RuntimeDiagnostics.Stage.MESSAGE_WRITE, 4096, 3)!!
+        write.end = 160
+        history.start(1, 140, RuntimeDiagnostics.Stage.MESSAGE_WRITE, -1)
+        history.start(2, 130, RuntimeDiagnostics.Stage.MESSAGE_WRITE, 8192)!!.end = 180
+        assertNull(history.start(1, 150, RuntimeDiagnostics.Stage.MODEL_EVENT, 999))
+        val overlaps = history.overlapping(1, 150, 190)
+        assertEquals("[1,0,0,0]", overlaps.getJSONArray("CHECKPOINT_ENCODE").toString())
+        assertEquals("[2,1,4096,1]", overlaps.getJSONArray("MESSAGE_WRITE").toString())
+        assertEquals(2, overlaps.length())
+        assertEquals(0, history.overlapping(1, 1, 100).length())
+        assertFalse(history.overlapping(1, 200, 210).has("CHECKPOINT_ENCODE"))
+        // A full ring only reports retained evidence, including a still-open interval.
+        history.start(1, 300, RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, 2048)
+        assertFalse(history.overlapping(1, 150, 190).has("CHECKPOINT_ENCODE"))
+    }
+
+    private fun memoryFrame(start: Long, duration: Long = 40_000_000L) =
+        PerformanceFrame(start, duration, 16_666_667L, 60.0, LongArray(9), 0, false)
+
+    @Test fun frameMemorySamplesBracketTheFrameAndOnlyEmitMonotonicProcessCounters() {
+        val history = FrameWorkHistory()
+        history.start(7, 1_020_000_000L, RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, 4096, 3)!!.end = 1_060_000_000L
+        var now = 1_000_000_000L
+        var value = 100L
+        var calls = 0
+        val evidence = FrameMemoryEvidence(history, read = { key ->
+            calls++
+            when (key) {
+                "art.gc.bytes-freed" -> null
+                "art.gc.blocking-gc-time" -> if (value > 100) 99L else 100L
+                else -> value
+            }
+        }, clock = { now })
+        val baseline = memoryFrame(900_000_000L, 1_000_000L)
+        evidence.observe(1, 7, "chat", baseline)
+        assertNull(baseline.memoryEvidence)
+        now = 1_080_000_000L; value = 130
+        val frame = memoryFrame(1_025_000_000L)
+        evidence.observe(1, 7, "chat/chat-scroll=scroll", frame)
+        val row = frame.memoryEvidence!!
+        assertEquals(1_000_000_000L, row.getLong("since_ns"))
+        assertEquals(1_000_000_000L, row.getLong("since_sample_end_ns"))
+        assertEquals(now, row.getLong("sample_start_ns"))
+        assertEquals(now, row.getLong("sample_ns"))
+        val delta = row.getJSONObject("process_delta")
+        assertEquals(30L, delta.getLong("art.gc.bytes-allocated"))
+        assertFalse(delta.has("art.gc.bytes-freed"))
+        assertFalse(delta.has("art.gc.blocking-gc-time"))
+        assertEquals("[1,1,4096,0]", row.getJSONObject("observed_overlaps_count_sized_sum_open")
+            .getJSONArray("SQL_TEXT_LARGE_READ_3").toString())
+        val limited = memoryFrame(1_060_000_000L)
+        now += 10_000_000L
+        evidence.observe(1, 7, "chat-sidebar", limited)
+        assertNull(limited.memoryEvidence)
+        assertEquals(12, calls)
+        now += 200_000_000L
+        val otherPage = memoryFrame(now - 50_000_000L)
+        evidence.observe(1, 7, "settings", otherPage)
+        assertNull(otherPage.memoryEvidence)
+        assertEquals(12, calls)
+    }
+
+    @Test fun frameMemoryOmitsDeltasWithoutABaselineOrAcrossEpochsAndDelayedCallbacks() {
+        var now = 2_000_000_000L
+        val evidence = FrameMemoryEvidence(FrameWorkHistory(), read = { 100L }, clock = { now })
+        fun observe(epoch: Long = 1, runtime: Long = 7, start: Long = now - 50_000_000L): JSONObject {
+            val frame = memoryFrame(start)
+            evidence.observe(epoch, runtime, "chat-sidebar/sidebar-list=scroll", frame)
+            return frame.memoryEvidence!!
+        }
+        assertFalse(observe().has("process_delta"))
+        now += 200_000_000L
+        assertFalse(observe(epoch = 2).has("process_delta"))
+        now += 200_000_000L
+        assertFalse(observe(epoch = 2, runtime = 8).has("process_delta"))
+        now += 200_000_000L
+        assertFalse(observe(epoch = 2, runtime = 8, start = now - 300_000_000L).has("process_delta"))
+        now += 2_000_000_000L
+        assertFalse(observe(epoch = 2, runtime = 8).has("process_delta"))
+    }
+
+    @Test fun frameMemoryEvidenceKeepsItsExactFrameIndexInBatchOutput() {
+        val output = mutableListOf<JSONObject>()
+        val batch = PerformanceFrameBatch({ _, row -> output += row })
+        batch.add(1, "chat", memoryFrame(1_000_000_000L, 1_000_000L))
+        val sampled = memoryFrame(1_020_000_000L)
+        sampled.memoryEvidence = JSONObject().put("sample_ns", 1_070_000_000L)
+        batch.add(1, "chat", sampled)
+        batch.flush("test")
+        assertEquals(1, output.size)
+        val rows = output.single().getJSONArray("memory_samples_by_frame")
+        assertEquals(1, rows.length())
+        assertEquals(1, rows.getJSONArray(0).getInt(0))
+        assertEquals(1_070_000_000L, rows.getJSONArray(0).getJSONObject(1).getLong("sample_ns"))
+    }
+
 }

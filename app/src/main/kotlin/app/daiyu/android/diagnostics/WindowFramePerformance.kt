@@ -145,6 +145,7 @@ internal class WindowFramePerformance private constructor(
                 handler?.postDelayed({ incident.checkpoint() }, 2000)
             },
         )
+        private val memory = if (kind == "main") FrameMemoryEvidence(RuntimeDiagnostics.frameWorkHistory) else null
         val batch = PerformanceFrameBatch({ epoch, row ->
             row.put("window", kind).put("sdk", Build.VERSION.SDK_INT)
             row.put("app_version", app.daiyu.android.BuildConfig.VERSION_NAME)
@@ -192,6 +193,8 @@ internal class WindowFramePerformance private constructor(
                         if (intended > 0 && actual >= intended)
                             frame.navigationStartDelayUs = (actual - intended) / 1_000
                     }
+                    try { memory?.observe(epoch, RuntimeDiagnostics.currentEpoch(), page, frame) }
+                    catch (_: RuntimeException) { log.reportCaptureFailure() }
                     batch.add(epoch, page, frame)
                 }
                 if (diagnostic) incident.add(page, frame)

@@ -9,6 +9,52 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class ReconnectSettingsStoreTest {
+    @Test fun freshInstallPersistsOneMinuteOnceAndKeepsItAfterUpdate() {
+        val fake = Preferences()
+        val store = ReconnectSettingsStore(fake.preferences) { ReconnectSettingsStore.isFreshInstall(100L, 100L) }
+        val expected = ReconnectSettings(ReconnectDurationPreset.WINDOW_1M)
+        assertEquals(expected, store.snapshot())
+        assertEquals("v1:window_1m", fake.raw)
+        assertEquals(expected, store.snapshot())
+        assertEquals(expected, ReconnectSettingsStore(fake.preferences) { false }.snapshot())
+        assertEquals(1, fake.commits)
+    }
+
+    @Test fun upgradeWithoutSavedChoiceOrUnknownInstallKeepsContinuousWithoutWriting() {
+        for (detect in listOf<() -> Boolean>(
+            { ReconnectSettingsStore.isFreshInstall(100L, 200L) },
+            { ReconnectSettingsStore.isFreshInstall(0L, 0L) },
+            { error("package info unavailable") },
+        )) {
+            val fake = Preferences()
+            assertEquals(ReconnectSettings(ReconnectDurationPreset.CONTINUOUS),
+                ReconnectSettingsStore(fake.preferences, detect).snapshot())
+            assertEquals(0, fake.edits)
+        }
+    }
+
+    @Test fun existingChoicesAlwaysWinWithoutLookingUpInstallOrRewriting() {
+        for (preset in ReconnectDurationPreset.entries) {
+            val saved = ReconnectSettings(preset, responsesBackgroundEnabled = true)
+            val fake = Preferences(ReconnectSettingsCodec.encode(saved))
+            val store = ReconnectSettingsStore(fake.preferences) { throw AssertionError("unexpected lookup") }
+            assertEquals(saved, store.snapshot())
+            assertEquals(0, fake.edits)
+        }
+    }
+
+    @Test fun failedInitializationStaysFencedUntilExplicitSave() {
+        val fake = Preferences().apply { commitResult = false }
+        val store = ReconnectSettingsStore(fake.preferences) { true }
+        rejected { store.snapshot() }
+        fake.commitResult = true
+        rejected { store.snapshot() }
+        assertEquals(1, fake.commits)
+        val off = ReconnectSettings(ReconnectDurationPreset.NONE)
+        store.save(off)
+        assertEquals(off, store.snapshot())
+    }
+
     @Test fun missingRecordDoesNotWriteAndEachPresetSurvivesAnotherStore() {
         val fake = Preferences()
         val first = ReconnectSettingsStore(fake.preferences)

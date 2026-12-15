@@ -16,7 +16,7 @@ enum class ReconnectDurationPreset(val wireId: String, val windowMillis: Long?, 
     }
 }
 
-/** Global preference, captured once per run. The retained settings default is continuous;
+/** Global preference, captured once per run. The legacy fallback for upgrades is continuous;
  * this does NOT enable Runner retries or manufacture transport capability. NONE is explicit off. */
 data class ReconnectSettings(val duration: ReconnectDurationPreset = ReconnectDurationPreset.CONTINUOUS,
     val responsesBackgroundEnabled: Boolean = false) {

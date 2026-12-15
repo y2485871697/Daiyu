@@ -83,7 +83,10 @@ class BackPerformanceRuntimeTest {
             repeat(4) { recorder.frame(now, 40_000_000L + it, 16_666_667L, 60f, LongArray(9)) }
             recorder.end(BackPerformanceRecorder.End.TAIL)
             val full = RuntimeDiagnostics.export().getJSONObject(0)
-            assertEquals(23, full.getJSONArray("phases").length())
+            assertEquals(25, full.getJSONArray("phases").length())
+            val phaseNames = (0 until full.getJSONArray("phases").length())
+                .map { full.getJSONArray("phases").getJSONObject(it).getString("phase") }.toSet()
+            assertEquals(BackPerformanceRecorder.Phase.entries.map { it.name }.toSet(), phaseNames)
             assertEquals(4, full.getJSONArray("worst_frames").length())
             assertEquals(32, full.getJSONArray("timeline").length())
             assertEquals(18, full.getInt("timeline_dropped"))

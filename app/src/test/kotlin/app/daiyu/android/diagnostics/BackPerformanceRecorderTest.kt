@@ -157,8 +157,22 @@ class BackPerformanceRecorderTest {
         val phase = f.rows.single().phases.single()
         assertEquals(1, phase.count); assertEquals(7, phase.inFlight)
     }
+    @Test fun pageMeasureAndRecordStaySeparateAfterCompilerSamplingLimit() {
+        val f = Fixture(); val token = f.start(); f.frame()
+        f.recorder.compositionLimited(token)
+        assertFalse(f.recorder.hasCompositionBudget())
+        val measure = f.recorder.begin("daiyu.chat.page-measure", f.recorder.compositionToken())
+        f.now += 7_000_000L; f.recorder.complete(measure)
+        val record = f.recorder.begin("daiyu.chat.page-record", f.recorder.compositionToken())
+        f.now += 3_000_000L; f.recorder.complete(record)
+        f.end()
+        val phases = f.rows.single().phases
+        assertEquals(2, phases.size)
+        assertEquals(7_000_000L, phases.single { it.phase == BackPerformanceRecorder.Phase.CHAT_MEASURE }.max)
+        assertEquals(3_000_000L, phases.single { it.phase == BackPerformanceRecorder.Phase.CHAT_RECORD }.max)
+    }
     @Test fun chatRefreshAndPublishHaveSeparateInclusiveCountsWithoutNewFields() {
-        assertEquals(23, BackPerformanceRecorder.Phase.entries.size)
+        assertEquals(25, BackPerformanceRecorder.Phase.entries.size)
         val f = Fixture(); f.start(); f.frame()
         val refresh = f.recorder.begin("daiyu.chat.refresh")
         f.now += 2_000_000L

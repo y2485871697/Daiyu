@@ -129,8 +129,19 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }', mount)
         chat = ' '.join(CHAT.read_text().split())
         self.assertIn('settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop || '
-                      'turn.status == RunStatus.FAILED && !turn.isStreaming)', chat)
+                      '(turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming)', chat)
         self.assertIn('val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()', chat)
+
+    def test_interrupted_history_includes_saved_prose_before_workflow_handoff(self):
+        chat = ' '.join(CHAT.read_text().split())
+        gate = chat.split('val historicalSections = ', 1)[1].split('LaunchedEffect(', 1)[0]
+        self.assertIn('!observedLive', gate)
+        self.assertIn('playbackControl.finished && !playbackControl.stopped', gate)
+        section = chat.split('settledHistory = historicalSections && (', 1)[1].split('backgroundBodyComplete =', 1)[0]
+        self.assertIn('RunStatus.INTERRUPTED) && !turn.isStreaming', section)
+        self.assertIn('val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()', chat)
+        self.assertIn('val bodyVisible = showSettledHistory || answerReleased', chat)
+        self.assertIn('if (bodyVisible) emptySet() else ordered.body', chat)
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()

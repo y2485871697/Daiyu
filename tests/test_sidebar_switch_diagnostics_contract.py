@@ -6,6 +6,18 @@ SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andro
 
 
 class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
+    def test_terminal_visibility_diagnostics_match_occurrence_without_label_or_arguments(self):
+        mapper = (SRC / 'ui/screens/chat/conversation/RunningTerminalTargets.kt').read_text()
+        check = mapper.split('if (trace.active && previousTurns.isNotEmpty())', 1)[1].split('return if (changed)', 1)[0]
+        for condition in ('before.owner == after.owner', 'before.renderKey == after.renderKey',
+                          'before.toolName == after.toolName', 'before.isVisibleInWorkflow != after.isVisibleInWorkflow'):
+            self.assertIn(condition, check)
+        fields = check.split('trace.sample("terminal_projection_visibility",', 1)[1]
+        self.assertIn('trace.replayOwnerId(after.renderKey)', fields)
+        self.assertIn('targets.containsKey(block.invocation)', fields)
+        for token in ('executionTargetLabel', '.arguments', 'to after.id', 'to after.renderKey', '.copy('):
+            self.assertNotIn(token, fields)
+
     def test_regular_switch_publishes_before_reading_the_archive(self):
         activity = (SRC / 'MainActivity.kt').read_text()
         switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]

@@ -3512,8 +3512,10 @@ private fun AssistantTurnContent(
                             onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                             actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                             sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
+                            // A saved interrupted turn can mount twice (indexed prefix, then full row).
+                            // Include its existing prose in both first measurements, not after card handoff.
                             settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
-                                turn.status == RunStatus.FAILED && !turn.isStreaming),
+                                (turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming),
                             backgroundBodyComplete = index + 1 < backgroundSections)
                     }
                 }
@@ -3628,6 +3630,7 @@ private fun AssistantTurnSection(
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_body_state",
                 "owner" to reveal.diagnosticOwner, "body_visible" to bodyVisible,
+                "settled_history" to settledHistory, "show_settled_history" to showSettledHistory,
                 "answer_released" to answerReleased, "reasoning_ready" to reasoningReady,
                 "work_running" to ordered.work?.running, "request_complete" to requestComplete,
                 "generation_complete" to generationComplete, "content_ready" to contentReady,

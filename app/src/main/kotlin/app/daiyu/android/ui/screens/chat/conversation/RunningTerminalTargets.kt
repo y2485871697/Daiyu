@@ -120,6 +120,34 @@ internal object RunningTerminalTargets {
                 turn.copy(workProcess = work, content = displayedContent, reconnectSource = reconnect)
             }
         }
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active && previousTurns.isNotEmpty()) {
+            // A target can disappear without a count or streaming change. Compare the same
+            // occurrence only; no labels, invocation arguments or durable identifiers in logs.
+            fun lastTerminal(rows: List<ChatTurnUi>): WorkStepUi? {
+                val tail = rows.lastOrNull() as? ChatTurnUi.Assistant ?: return null
+                return tail.workProcess?.segments?.asReversed()?.firstNotNullOfOrNull { segment ->
+                    segment.steps.lastOrNull { it.category == "terminal" || it.category == "background_job" }
+                }
+            }
+            val before = lastTerminal(previousTurns)
+            val after = lastTerminal(projected)
+            if (before != null && after != null && before.owner != null && before.owner == after.owner &&
+                before.renderKey == after.renderKey && before.toolName == after.toolName &&
+                before.isVisibleInWorkflow != after.isVisibleInWorkflow) {
+                val blocks = live?.blocks.orEmpty().filterIsInstance<MessageBlock.Tool>()
+                    .filter { it.invocation.id.value == after.id }
+                val block = blocks.singleOrNull()
+                trace.sample("terminal_projection_visibility",
+                    "terminal" to trace.replayOwnerId(after.renderKey),
+                    "visible" to after.isVisibleInWorkflow, "owner_matches" to (scope == after.owner),
+                    "matching_blocks" to blocks.size, "render_keys" to (renderedKeys[after.id]?.size ?: 0),
+                    "result_present" to (block?.result != null),
+                    "exact_target" to (block != null && targets.containsKey(block.invocation)),
+                    "resolved_label" to pending.containsKey(after.id), "admitted" to (after.renderKey in admitted),
+                    "awaiting_dispatch" to after.awaitingDispatch, "state" to after.state.name)
+            }
+        }
         return if (changed) projected else turns
     }
 }

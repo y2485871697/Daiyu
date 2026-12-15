@@ -33,11 +33,16 @@ class SelectionAccentContractTest(unittest.TestCase):
         self.assertNotIn('colorScheme.primary', block)
 
     def test_explicit_settings_selection_overrides_share_accent(self):
-        for path in ('ProviderDirectoryPage.kt', 'LocalCatalogModelsScreen.kt'):
-            text = source('ui/screens/settings/' + path)
-            self.assertIn('background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)', text)
-            self.assertIn('CurrentBadge(', text)
-            self.assertIn('tint = colors.onPrimary, size = 18.dp', text)
+        provider = source('ui/screens/settings/ProviderDirectoryPage.kt')
+        self.assertIn('CurrentBadge(', provider)
+        self.assertIn('DaiyuPalette.selectionAccent.copy(alpha = .20f)', provider)
+        self.assertIn('border(1.8.dp, if (checked) fill else ring, CircleShape)', provider)
+        self.assertIn('background(if (checked) fill else Color.Transparent)', provider)
+        self.assertIn('tint = MiuixTheme.colorScheme.onPrimary, size = 16.dp', provider)
+        local = source('ui/screens/settings/LocalCatalogModelsScreen.kt')
+        self.assertIn('background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)', local)
+        self.assertIn('CurrentBadge(', local)
+        self.assertIn('tint = colors.onPrimary, size = 18.dp', local)
         badge = source('ui/screens/settings/ProviderControls.kt').split('internal fun CurrentBadge(', 1)[1].split('@Composable', 1)[0]
         self.assertIn('colors.primaryContainer', badge)
         self.assertIn('colors.onPrimaryContainer', badge)

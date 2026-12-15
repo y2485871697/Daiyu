@@ -106,7 +106,11 @@ class MarkdownAdmissionCompositionTest {
 
     @Test fun earlierCompletedTurnSkipsOnlyDistantHeadersAndTextWhileKeepingRealOwners() {
         val counts = listOf(25, 29, 24)
-        val texts = counts.indices.map { "Recent paragraph $it. ".repeat(28) }
+        // Robolectric may measure a single long paragraph as one line. Separate
+        // paragraphs guarantee that the last header is beyond the 96dp margin.
+        val texts = counts.indices.map { group ->
+            (1..7).joinToString("\n\n") { "Recent paragraph $group, line $it." }
+        }
         val items = buildList<MessageContentUi> {
             counts.forEachIndexed { group, count ->
                 repeat(count) { step ->
@@ -173,8 +177,9 @@ class MarkdownAdmissionCompositionTest {
             val full = mount(false, 0)
             val cold = mount(true, 0)
             assertEquals(full.first, cold.first)
+            assertTrue("fixture must extend well beyond both viewport edges: $cold", cold.first > 600)
             assertEquals(3, cold.second)
-            assertTrue("cold=$cold", cold.third >= 3)
+            assertTrue("cold=$cold", cold.third >= 21)
             assertEquals(Triple(cold.first, 0, 0), mount(true, 4000))
             val top = mount(true, 0)
             assertEquals(cold.first, top.first)

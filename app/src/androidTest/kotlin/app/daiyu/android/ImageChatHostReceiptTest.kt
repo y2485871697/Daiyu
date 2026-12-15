@@ -37,9 +37,14 @@ class ImageChatHostReceiptTest : InstrumentationTestCase() {
             listOf(MessageBlock.Image(reference)), RunStatus.COMPLETED)
         assertNull(copyableImageHostText(message))
         assertNull(voiceHostText(ChatTurnMapper.map(listOf(message)), message.id.value))
+        val image = MessageBlock.Image(reference)
+        val video = MessageBlock.Video("clip.mp4", "video/mp4", 20, "b".repeat(64), 1000, 32, 24)
+        assertNull(copyableImageHostText(message.copy(blocks = listOf(image, video))))
         val mixed = message.copy(blocks = listOf(MessageBlock.Text("before", "before"),
-            MessageBlock.Image(reference), MessageBlock.Text("after", "after")))
-        assertEquals("before\n[图片]\nafter", copyableImageHostText(mixed))
+            image, video, MessageBlock.Text("after", "after")))
+        assertEquals("before\nafter", copyableImageHostText(mixed))
+        val literal = MessageBlock.Text("literal", "[图片]\n[视频]")
+        assertEquals(literal.text, copyableImageHostText(message.copy(blocks = listOf(video, literal, image))))
         assertFalse(checkNotNull(copyableImageHostText(mixed)).contains(reference.sha256))
     }
 }

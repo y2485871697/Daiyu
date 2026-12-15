@@ -10504,15 +10504,16 @@ internal class VoiceHost(
     }
 }
 
-/** Image references are not text: no private path, hash, ID or metadata enters the clipboard. */
+/** Skip media before joining so attachments add neither placeholders nor line breaks. */
 internal fun copyableImageHostText(message: Message): String? {
     if (message.blocks.none { it is MessageBlock.Tool || it is MessageBlock.Text && it.text.isNotBlank() }) return null
-    return message.blocks.map(LegacySearchDisplay::display).joinToString("\n") { block -> when (block) {
-        is MessageBlock.Text -> block.text
-        is MessageBlock.Tool -> copyableTerminalToolText(block) ?: "${block.invocation.name}: ${block.result ?: "未完成"}"
-        is MessageBlock.Video -> "[视频]"
-        is MessageBlock.Image -> "[图片]"
-    } }
+    return message.blocks.mapNotNull { source ->
+        when (val block = LegacySearchDisplay.display(source)) {
+            is MessageBlock.Text -> block.text
+            is MessageBlock.Tool -> copyableTerminalToolText(block) ?: "${block.invocation.name}: ${block.result ?: "未完成"}"
+            is MessageBlock.Image, is MessageBlock.Video -> null
+        }
+    }.joinToString("\n")
 }
 
 /** Resolve the current reply, not a captured payload from a stale row. */

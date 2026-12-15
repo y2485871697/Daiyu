@@ -70,6 +70,21 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
             self.assertIn('mark(Code.DICTATION_FIRST_PCM)', source)
             self.assertIn('mark(Code.DICTATION_FIRST_TEXT)', source)
 
+    def test_remote_dictation_opens_on_connection_io_and_rechecks_before_capture(self):
+        host = (SRC / 'ActivityRemoteVoiceHost.kt').read_text().split('private inner class Attempt(', 1)[1]
+        io = host.split('withContext(Dispatchers.IO) {', 1)[1].split('coroutineScope {', 1)[0]
+        self.assertEqual(1, io.count('audio.open {'))
+        before, after = io.split('audio.open { scope.launch { fail() } }')
+        self.assertIn('DICTATION_CONNECT_READY', before)
+        self.assertTrue(before.rstrip().endswith('withContext(Dispatchers.Main.immediate) { check(current()) }\n'
+                                                '                                currentCoroutineContext().ensureActive()'))
+        self.assertRegex(after, r'^\s*withContext\(Dispatchers.Main.immediate\) \{\s*check\(current\(\)\)')
+        self.assertLess(after.index('check(current())'), after.index('audio.startCapture'))
+        self.assertLess(after.index('audio.startCapture'), after.index('mutableListeningTarget.value = target'))
+        self.assertIn('audio.closeAndDrain()', host.split('fun cleanup()', 1)[1])
+        audio = (SRC / 'voice/duplex/AndroidDuplexAudio.kt').read_text()
+        self.assertRegex(audio, r'override fun open\(onFailure: .*?\{\s*synchronized\(lock\) \{\s*check\(!opened && !closing\)')
+
     def test_missing_offline_pack_stays_in_chat(self):
         request = self.main.split('fun requestDictation(', 1)[1].split('fun openContextPage()', 1)[0]
         self.assertIn('else voiceConfigurationToast("请先下载离线语音包")', request)

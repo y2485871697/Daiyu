@@ -470,7 +470,7 @@ class FramePerformanceLogTest {
         timing.draws.add(ScrollDrawTiming.Kind.CARD_OUTSIDE, 104, 109)
         timing.draws.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, 99, 110)
         batch.add(2, "chat/chat-scroll=drag", frame(100).apply {
-            scrollText = timing.sample(100, 200, countMeasureInputs = true)
+            scrollText = timing.sample(100, 200, countMeasureInputs = true, uiStagesNs = longArrayOf(6, 0, 1, 0, 2))
             scrollStacks = index.overlaps(2, 100, 200)
         })
         batch.flush("test")
@@ -479,6 +479,7 @@ class FramePerformanceLogTest {
             "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
         assertEquals("[[0,\"indexed\",-30,0,1,0,0,0]]", summary.getJSONArray(
             "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same").toString())
+        assertEquals("[[0,0,0,1,3,0,0,0,0,0,0,0]]", summary.getJSONArray("scroll_ui_rows").toString())
         assertEquals("[[0,0,0,1,10,0,0,0,0,0,0,0]]", summary.getJSONArray(
             "scroll_row_frame_calls_ns_plain_compose_reconnect_compose_measure_place_workflow_compose_lost").toString())
         assertEquals("[[0,0,0,1,5,0]]", summary.getJSONArray(

@@ -152,6 +152,26 @@ class ScrollTextTimingTest {
         assertEquals(1L, t.sample(10, 24).rowPhaseStats!!.last())
     }
 
+    @Test fun uiRowsExcludeAdjacentDispatchesAndClipNestedWorkflow() {
+        val t = ScrollTextTiming()
+        val k = ScrollDrawTiming.Kind.WORKFLOW_COMPOSE
+        t.draws.add(k, 10, 15)
+        t.draws.add(k, 14, 18)
+        t.draws.add(ScrollDrawTiming.Kind.PLAIN_COMPOSE, 12, 21)
+        t.draws.add(k, 19, 23)
+        t.draws.add(k, 20, 25)
+        // Input through draw is [15, 20); no neighboring frame's call counts.
+        val sample = t.sample(10, 30, true, longArrayOf(5, 1, 2, 1, 1))
+        assertArrayEquals(longArrayOf(1, 9, 0, 0, 0, 0, 0, 0, 4, 18, 0), sample.rowPhaseStats)
+        assertArrayEquals(longArrayOf(1, 5, 0, 0, 0, 0, 0, 0, 2, 4, 0), sample.uiRowPhaseStats)
+        assertArrayEquals(LongArray(11), t.sample(10, 30, true, longArrayOf(15, 0, 1, 1, 1)).uiRowPhaseStats)
+        assertNull(t.sample(10, 30, true, longArrayOf(5, -1, 1, 1, 1)).uiRowPhaseStats)
+        assertNull(t.sample(10, 30, true, longArrayOf(5, 10, 10, 1, 1)).uiRowPhaseStats)
+        assertNull(t.sample(10, 30).uiRowPhaseStats)
+        repeat(1024) { t.draws.add(ScrollDrawTiming.Kind.GEOMETRY, 31L + it, 32L + it) }
+        assertEquals(1L, t.sample(10, 30, true, longArrayOf(5, 1, 2, 1, 1)).uiRowPhaseStats!!.last())
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

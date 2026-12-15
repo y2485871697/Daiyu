@@ -206,9 +206,15 @@ internal class ActivityRemoteVoiceHost(
                             val connection = DoubaoAsrProtocol.open(DoubaoAsrConfig(config.asrKey, config.asrResource), VoiceNetworkAdapters.asr())
                             try {
                                 startupTrace?.mark(Code.DICTATION_CONNECT_READY)
+                                // Native recorder setup can block for many frames. Stay on the
+                                // connection's IO dispatcher for open, but never start capture
+                                // before rechecking the editor and the lease on Main. The same
+                                // single-use audio lock serializes open with cleanup on cancel.
+                                withContext(Dispatchers.Main.immediate) { check(current()) }
+                                currentCoroutineContext().ensureActive()
+                                audio.open { scope.launch { fail() } }
                                 withContext(Dispatchers.Main.immediate) {
                                     check(current())
-                                    audio.open { scope.launch { fail() } }
                                     var firstPcm = true
                                     audio.startCapture { pcm ->
                                         if (firstPcm) {

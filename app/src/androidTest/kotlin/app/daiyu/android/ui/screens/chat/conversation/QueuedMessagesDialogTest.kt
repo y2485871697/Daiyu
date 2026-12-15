@@ -8,7 +8,6 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.RunControlFixture
-import app.daiyu.android.awaitControl
 import app.daiyu.android.encodeOfflineBackupMp4
 import app.daiyu.android.queuedSource
 import app.daiyu.android.domain.MessageBlock
@@ -67,7 +66,8 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
             mainThread { retainedControls(activity).onTextChange("") }
             node("queued-messages-open").performClick()
             node("queued-message-edit:${id.value}").performClick()
-            awaitControl("old row transferred to draft") { rows().isEmpty() }
+            // The copy resumes on the Compose test dispatcher. Pump its frames while waiting.
+            ui.waitUntil(15_000) { rows().isEmpty() }
             node("queued-messages-list").assertDoesNotExist()
             assertDraft("原文")
             node("chat-reference:0").assertExists()
@@ -75,7 +75,7 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
             assertEquals("原文\n$refs", fixture.database.conversations().single { it.id == conversation.id }.draft)
             setDraft("改后")
             node("chat-send").assertIsEnabled().performClick()
-            awaitControl("edited copy was queued") { rows().size == 1 && controller.supplementDraft.pending == null }
+            ui.waitUntil(15_000) { rows().size == 1 && controller.supplementDraft.pending == null }
             val edited = rows().single().message
             assertTrue(edited.id != id)
             assertEquals("改后\n$refs", edited.queuedSource())

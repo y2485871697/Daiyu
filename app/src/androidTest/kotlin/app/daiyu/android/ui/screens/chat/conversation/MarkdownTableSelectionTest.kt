@@ -51,7 +51,7 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         node.config.any { it.key.name == "SelectionHandleInfo" }
     }
     private fun handles() = ui.onAllNodes(handle, useUnmergedTree = true).fetchSemanticsNodes().size
-    private fun node(text: String) = ui.onNodeWithText(text, useUnmergedTree = true)
+    private fun textLeaf(text: String) = ui.onNodeWithText(text, useUnmergedTree = true)
     private fun awaitBody() {
         ui.waitUntil(10_000) { ui.onAllNodesWithText(after, useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
         ui.waitForIdle()
@@ -89,7 +89,7 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
     }
 
     private fun checkPress(label: String, text: String, segmented: Boolean? = null, sustained: Boolean = false) {
-        val target = node(text)
+        val target = textLeaf(text)
         target.performScrollTo()
         ui.waitForIdle()
         awaitNodeTouchReady(target)
@@ -111,7 +111,14 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         }
         val trace = presses.lastOrNull()
         val leaf = trace?.optJSONObject("selection_leaf")
-        val count = handles()
+        // Popups attach in a later window traversal. Keep the up-time trace even on timeout.
+        val deadline = android.os.SystemClock.uptimeMillis() + 5_000L
+        var count = handles()
+        while (count != 2 && android.os.SystemClock.uptimeMillis() < deadline) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            count = handles()
+        }
         val report = "$label handles=$count trace=$trace"
         android.util.Log.i("TablePressProbe", report)
         assertTrue(report, leaf?.optBoolean("hit") == true && leaf.optBoolean("inside"))
@@ -160,8 +167,8 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
 
     fun testScrollPastTableAndBackThenSelect() {
         mount(segmented = true, assistant = false)
-        node("第 20 段补充说明，滚动后仍应可以选择。").performScrollTo().assertIsDisplayed()
-        node(before).performScrollTo().assertIsDisplayed()
+        textLeaf("第 20 段补充说明，滚动后仍应可以选择。").performScrollTo().assertIsDisplayed()
+        textLeaf(before).performScrollTo().assertIsDisplayed()
         checkPress("scroll-return", after, true)
     }
 

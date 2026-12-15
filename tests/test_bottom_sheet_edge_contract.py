@@ -60,7 +60,7 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
 
     def test_model_editor_docks_to_safe_edge_with_only_top_corners_rounded(self):
         editor = source("ui/screens/settings/CatalogModelEditorDialog.kt")
-        shell = editor.split('PreviewDialog(onDismiss = ::close, bottomSheet = true', 1)[1].split('Spacer(', 1)[0]
+        shell = editor.split('PreviewDialog(onDismiss = requestClose, bottomSheet = true', 1)[1].split('Spacer(', 1)[0]
         self.assertIn('.align(Alignment.BottomCenter).widthIn(max = 550.dp).fillMaxWidth()', shell)
         self.assertIn('.heightIn(max = maxHeight * .95f).testTag("catalog-model-dialog")', shell)
         self.assertIn('.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))', shell)

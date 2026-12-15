@@ -63,7 +63,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
     var contextInput by remember(initial) { mutableStateOf(initialContext) }
     var discard by remember(initial) { mutableStateOf(false) }
     val changed = value != initial || contextInput != initialContext
-    fun close() {
+    val requestClose: () -> Unit = {
         if (dismissible) {
             if (changed) discard = true else onDismiss()
         }
@@ -91,7 +91,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
     val fieldFill = if (dark) colors.surfaceContainerHigh else Color(0xFFF6F6F9)
     MiuixTheme(colors = colors) {
         WithoutPressRipple {
-            PreviewDialog(onDismiss = ::close, bottomSheet = true, dismissEnabled = dismissible) {
+            PreviewDialog(onDismiss = requestClose, bottomSheet = true, dismissEnabled = dismissible) {
                 Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 550.dp).fillMaxWidth()
                     .heightIn(max = maxHeight * .95f).testTag("catalog-model-dialog")
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(settingsCardColor())
@@ -101,7 +101,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                     Box(Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(horizontal = 9.dp)
                         .testTag("catalog-model-actions"), contentAlignment = Alignment.Center) {
                         CatalogEditorAction(DaiyuIcons.Close, "取消", "dialog-cancel", colors.onSurfaceVariantSummary,
-                            dismissible, saving, Modifier.align(Alignment.CenterStart), ::close)
+                            dismissible, saving, Modifier.align(Alignment.CenterStart), requestClose)
                         Text(if (isNew) "添加模型" else "编辑模型", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = if (isNew) 48.dp else 96.dp))

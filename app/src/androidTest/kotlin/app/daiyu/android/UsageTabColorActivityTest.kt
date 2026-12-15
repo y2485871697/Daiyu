@@ -28,11 +28,13 @@ class UsageTabColorActivityTest : WiredActivityTestCase() {
                 val title = activity.getString(label)
                 val active = node("usage-tab:$title").assertIsDisplayed()
                 if (label == R.string.stats_tab_models) active.performClick()
+                ui.mainClock.advanceTimeBy(300)
                 awaitVisualIdle()
                 active.assertIsSelected()
                 val pixels = captureScreenNode(active).toPixelMap()
                 assertEquals("selected tab fill: $title, dark=$dark", (if (dark) colors.primary else Color.White).toArgb(),
-                    pixels[pixels.width / 8, pixels.height / 2].toArgb())
+                    // Sample the center strip below the label, not the leading icon in English.
+                    pixels[pixels.width / 2, pixels.height * 5 / 6].toArgb())
                 val layouts = mutableListOf<TextLayoutResult>()
                 ui.onNodeWithText(title, useUnmergedTree = true)
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }

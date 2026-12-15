@@ -389,7 +389,10 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
 
     private fun discardEditorChanges() {
         node("dialog-cancel").assertContentDescriptionEquals("取消").performClick()
-        ui.waitUntil(5_000) { ui.onAllNodesWithText("放弃本次编辑？").fetchSemanticsNodes().size == 1 }
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithText("放弃本次编辑？").fetchSemanticsNodes().size == 1
+        }
         node("catalog-model-dialog").assertDoesNotExist()
         val discard = node("dialog-confirm").assertTextEquals("放弃")
         awaitNodeTouchReady(discard)

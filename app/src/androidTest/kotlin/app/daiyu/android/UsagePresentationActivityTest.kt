@@ -567,12 +567,18 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         usagePage().scrollToDescendant(hasText(activeDays))
         ui.onNodeWithText(activeDays).assertIsDisplayed()
         val filterTitle = activity.getString(R.string.stats_model_filter_title)
-        usagePage().scrollToDescendant(hasText(filterTitle))
-        ui.onNode(hasText(filterTitle) and hasClickAction()).performClick()
+        // Return the whole filter to the viewport before expanding it under the pinned header.
+        usagePage().performScrollToIndex(0)
+        awaitVisualIdle()
+        ui.onNode(hasText(filterTitle) and hasClickAction()).assertIsDisplayed().performClick()
+        ui.mainClock.advanceTimeBy(500)
         val preset = activity.getString(R.string.stats_model_filter_preset_today)
         // Keep the expanding filter composed until its options are placed; a lazy scan can recycle it.
         val todayOption = ui.onNode(hasText(preset) and isSelectable())
-        ui.waitUntil(5_000) { ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1 }
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1
+        }
         awaitVisualIdle()
         todayOption.scrollToVisible().assertIsDisplayed().performClick()
         todayOption.assertIsSelected()
@@ -607,12 +613,18 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         usagePage().scrollToDescendant(hasText("Retained model"))
         ui.onNode(hasText("Retained model") and hasClickAction()).performClick()
         val filterTitle = activity.getString(R.string.stats_model_filter_title)
-        usagePage().scrollToDescendant(hasText(filterTitle))
-        ui.onNode(hasText(filterTitle) and hasClickAction()).performClick()
+        // Return the whole filter to the viewport before expanding it under the pinned header.
+        usagePage().performScrollToIndex(0)
+        awaitVisualIdle()
+        ui.onNode(hasText(filterTitle) and hasClickAction()).assertIsDisplayed().performClick()
+        ui.mainClock.advanceTimeBy(500)
         val preset = activity.getString(R.string.stats_model_filter_preset_today)
         // Keep the expanding filter composed until its options are placed; a lazy scan can recycle it.
         val todayOption = ui.onNode(hasText(preset) and isSelectable())
-        ui.waitUntil(5_000) { ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1 }
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodes(hasText(preset) and isSelectable()).fetchSemanticsNodes().size == 1
+        }
         awaitVisualIdle()
         todayOption.scrollToVisible().assertIsDisplayed().performClick()
         todayOption.assertIsSelected()

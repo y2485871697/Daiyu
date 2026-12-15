@@ -301,7 +301,9 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
         }
         // An ID-only or success-code-only submission is a receipt, not proof of a usable voice.
         val receiptOnly = !query && !root.has("status") && (codedSuccess || identityMatches)
-        if ((returnedIdentity && !identityMatches) || (!receiptOnly && (status !is Int || status !in 0..4)) ||
+        // Legacy coded queries use -1 for unavailable. It cannot confirm a pending upload or pass canImport.
+        val unavailable = query && codedSuccess && status == -1
+        if ((returnedIdentity && !identityMatches) || (!receiptOnly && !unavailable && (status !is Int || status !in 0..4)) ||
             (query && (status == 2 || status == 4) && !validModels) ||
             (root.has("speaker_status") && !validModels)) {
             if (query) throw PersonalVoiceQueryFailure("音色查询响应不完整或音色 ID 不匹配，请重新查询。")

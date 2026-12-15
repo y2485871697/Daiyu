@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.domain.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +15,31 @@ class DiagnosticLogStoreTest {
         try { val file = File(root, "diagnostics/state.json"); work(file, DiagnosticLogStore(file, clock = { 123L })) }
         finally { root.deleteRecursively() }
     }
+    @Test fun tlsFailureSurvivesTraceRotationWithoutCredentialsAndClearsWithDiagnostics() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-model-tls").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            val diagnostic = ModelRequestDiagnostic(transport = ModelTransportDiagnostic(
+                ModelTransportPhase.SENDING, ModelTransportCause.TLS, ModelRequestKind.POST, 15, null, 0, null,
+                false, false, tls = ModelTlsDiagnostic(ModelTlsStage.HANDSHAKE, ModelTlsIssue.RESET, true)))
+            val failure = ModelRequestException(ModelFailure.TLS, diagnostic)
+            RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST).end(failure)
+            RuntimeDiagnostics.awaitWrites()
+            repeat(16) {
+                repeat(24) { RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_EVENT).end() }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            val rows = RuntimeDiagnostics.export()
+            val row = (0 until rows.length()).map { rows.getJSONObject(it) }.single { it.optString("model_failure") == "TLS" }
+            assertEquals("HANDSHAKE", row.getString("tls_stage")); assertEquals("RESET", row.getString("tls_issue"))
+            assertTrue(row.getBoolean("tls_codex")); assertFalse(row.toString().contains("chatgpt.com"))
+            for (key in listOf("url", "headers", "body", "message", "cause", "certificate")) assertFalse(row.has(key))
+            RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+            RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST).end(failure)
+            assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun bodyDrawTraceDistinguishesRemountAndRewindFromAnotherSourceOrWindow() {
         val trace = ReplyBodyDrawTrace(clock = { 123L })
         trace.setEnabled(true)

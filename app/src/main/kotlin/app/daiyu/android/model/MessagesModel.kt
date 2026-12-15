@@ -241,7 +241,7 @@ class MessagesModel internal constructor(
                     throw failure
                 }
                 checkCancelled()
-                val classified = providerTransportFailure(failure, configuringRequest, trace)
+                val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection)
                 retry.failed(classified)
                 throw classified
             } finally {

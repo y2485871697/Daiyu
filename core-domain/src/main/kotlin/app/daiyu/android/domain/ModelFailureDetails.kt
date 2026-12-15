@@ -72,7 +72,8 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
                 else -> "模型服务未返回兼容的事件流，请检查接口协议。"
             }
             ModelFailure.INCOMPLETE -> "模型回复未完整结束。"
-            ModelFailure.TLS -> "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
+            ModelFailure.TLS -> transport?.tls?.let { tlsFailureDetails(transport, it) }
+                ?: "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
         }
     val chinese = if (diagnostic?.unsupportedReasoningEffort != null) explanation
         else provider?.message?.let { providerErrorExplanation(it, reason) } ?: explanation
@@ -83,6 +84,39 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
         provider?.type?.takeUnless { it == provider?.code || it == diagnostic?.providerCode?.wireName }
             ?.let { append("\n服务商类型：").append(it) }
         provider?.requestId?.let { append("\n请求 ID：").append(it) }
+    }
+}
+
+private fun tlsFailureDetails(transport: ModelTransportDiagnostic, tls: ModelTlsDiagnostic): String {
+    val symptom = when (tls.issue) {
+        ModelTlsIssue.CERTIFICATE_EXPIRED -> "服务证书已过期，请核对设备时间和服务证书有效期。"
+        ModelTlsIssue.CERTIFICATE_NOT_YET_VALID -> "服务证书尚未生效，请核对设备时间和服务证书有效期。"
+        ModelTlsIssue.UNTRUSTED_CHAIN -> "系统不信任服务证书链，请检查服务端证书链或网络中的 HTTPS 检查。"
+        ModelTlsIssue.CERTIFICATE -> "服务证书校验失败，请检查设备时间、服务证书和网络。"
+        ModelTlsIssue.PEER_IDENTITY -> "无法验证服务端身份，请核对域名和证书是否匹配。"
+        ModelTlsIssue.RESET -> "安全连接被重置，可换网络对比。"
+        ModelTlsIssue.CLOSED -> "安全连接意外关闭，可换网络对比。"
+        ModelTlsIssue.TIMEOUT -> "安全连接超时，请检查网络和服务状态。"
+        ModelTlsIssue.PROTOCOL -> "TLS 协议错误，请检查服务端和网络代理的兼容性。"
+        ModelTlsIssue.HANDSHAKE -> "TLS 握手失败，请检查网络和服务证书。"
+        ModelTlsIssue.UNKNOWN -> "模型 HTTPS 安全连接失败，未识别具体原因。"
+    }
+    val phase = when {
+        transport.responseHeadersSeen -> "读取回复"
+        tls.stage == ModelTlsStage.HANDSHAKE -> "建立安全连接"
+        transport.phase == ModelTransportPhase.WAITING_HEADERS -> "等待响应头"
+        transport.phase == ModelTransportPhase.SENDING -> "连接或发送请求"
+        else -> "准备请求"
+    }
+    return buildString {
+        if (tls.codex) append("Codex 模型服务（chatgpt.com）\n")
+        append(symptom)
+        append("\n阶段：").append(phase)
+        append(" · 耗时 ").append(transport.requestElapsedMs).append(" ms")
+        if (transport.responseHeadersSeen) append(" · 已收到 ").append(transport.sseFrames).append(" 帧")
+        if (tls.stage == ModelTlsStage.REUSED) append(" · 复用连接")
+        if (tls.stage == ModelTlsStage.ESTABLISHED) append(" · 新连接已完成握手")
+        append("\n诊断：").append(tls.stage.name).append(" / ").append(tls.issue.name)
     }
 }
 

@@ -219,7 +219,7 @@ class NativeCompletionModel internal constructor(
                     throw failure
                 }
                 checkCancelled()
-                val classified = providerTransportFailure(failure, configuringRequest, trace)
+                val classified = providerTransportFailure(failure, configuringRequest, trace, owned)
                 retry.failed(classified)
                 throw classified
             } finally {

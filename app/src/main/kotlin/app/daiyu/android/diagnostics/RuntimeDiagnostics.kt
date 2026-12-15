@@ -901,8 +901,9 @@ internal object RuntimeDiagnostics {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
                 sendCancellation = sendCancellation, tree = tree, virtualCleanup = virtualCleanup)
-            val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
-                app.daiyu.android.domain.ModelFailure.PROTOCOL
+            val modelFailure = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure
+            val retainProtocol = modelFailure == app.daiyu.android.domain.ModelFailure.PROTOCOL
+            val retainTls = modelFailure == app.daiyu.android.domain.ModelFailure.TLS
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
@@ -912,6 +913,7 @@ internal object RuntimeDiagnostics {
                         appendRetainedRow(COMPOSER_ADMISSIONS, row, limit = COMPOSER_ADMISSION_LIMIT)
                     if (stage == Stage.SCREEN_PIPELINE) appendRetainedRow(SCREEN_EVENTS, row, limit = SCREEN_EVENT_LIMIT)
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
+                    if (retainTls) appendRetainedRow(TLS_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (sendCancellation != null) appendRetainedRow(SEND_CONTEXT_CANCELLATIONS, row)
                     if (stage == Stage.UI_OPERATION_FAILURE) appendRetainedRow(UI_OPERATION_FAILURES, row)
@@ -994,6 +996,9 @@ internal object RuntimeDiagnostics {
                         .put("socket_detail", transport.socketDetail.name)
                         .put("stream_stage", transport.streamStage?.name ?: "NONE")
                         .put("stream_issue", transport.streamIssue?.name ?: "NONE")
+                    transport.tls?.let { tls ->
+                        value.put("tls_stage", tls.stage.name).put("tls_issue", tls.issue.name).put("tls_codex", tls.codex)
+                    }
                     transport.announcedToolCalls?.let { value.put("announced_tool_calls", it) }
                     transport.confirmedToolCalls?.let { value.put("confirmed_tool_calls", it) }
                     transport.matchedToolCalls?.let { value.put("matched_tool_calls", it) }
@@ -1266,6 +1271,7 @@ internal object RuntimeDiagnostics {
         childDropped.set(0)
     }
 
+    private const val TLS_FAILURES = "model-tls-failures.jsonl"
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     private const val RUN_CLEANUP_FAILURES = "run-cleanup-failures.jsonl"
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
@@ -1292,7 +1298,7 @@ internal object RuntimeDiagnostics {
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
-    private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
+    private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024

@@ -1,5 +1,6 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.domain.ModelTlsStage
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -30,6 +31,7 @@ internal interface ModelHttpConnection {
     val errorStream: InputStream?
     fun responseHeader(name: String): String? = null
     val diagnosticRedactions: Collection<String> get() = emptyList()
+    val tlsStage: ModelTlsStage get() = ModelTlsStage.UNKNOWN
     fun disconnect()
 }
 
@@ -53,6 +55,17 @@ internal object ModelHttpTransport {
         }
         .eventListenerFactory {
             object : EventListener() {
+                override fun secureConnectStart(call: Call) {
+                    call.request().tag(RequestSent::class.java)?.tlsStage = ModelTlsStage.HANDSHAKE
+                }
+                override fun secureConnectEnd(call: Call, handshake: okhttp3.Handshake?) {
+                    if (handshake != null) call.request().tag(RequestSent::class.java)?.tlsStage = ModelTlsStage.ESTABLISHED
+                }
+                override fun connectionAcquired(call: Call, connection: okhttp3.Connection) {
+                    val sent = call.request().tag(RequestSent::class.java) ?: return
+                    if (connection.handshake() != null && sent.tlsStage == ModelTlsStage.UNKNOWN)
+                        sent.tlsStage = ModelTlsStage.REUSED
+                }
                 override fun requestBodyEnd(call: Call, byteCount: Long) {
                     call.request().tag(RequestSent::class.java)?.completed?.invoke()
                 }
@@ -74,6 +87,7 @@ internal object ModelHttpTransport {
 
     private class RequestSent(val completed: () -> Unit) {
         val networkStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile var tlsStage = ModelTlsStage.UNKNOWN
     }
 
     internal class OkHttpModelConnection(private val url: URL, private val client: OkHttpClient) : ModelHttpConnection {
@@ -89,6 +103,8 @@ internal object ModelHttpTransport {
         private var disconnected = false
         private var executed = false
         private var call: Call? = null
+        override val tlsStage: ModelTlsStage get() = synchronized(lock) { call }?.request()
+            ?.tag(RequestSent::class.java)?.tlsStage ?: ModelTlsStage.UNKNOWN
         @Volatile private var response: Response? = null
 
         override fun setRequestProperty(name: String, value: String) { headers.set(name, value) }

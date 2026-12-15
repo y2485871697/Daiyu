@@ -62,7 +62,7 @@ internal class ProviderRequestTrace(
     fun endOfStream(partial: Boolean) { eof = true; partialFrame = partial }
     fun completionReceived() { completed = true; phase = ModelTransportPhase.DECODING }
 
-    fun diagnostic(failure: Exception, reason: ModelFailure): ModelTransportDiagnostic {
+    fun diagnostic(failure: Exception, reason: ModelFailure, tls: ModelTlsDiagnostic? = null): ModelTransportDiagnostic {
         val at = now()
         fun elapsed(from: Long) = ((at - from) / 1_000_000).coerceAtLeast(0)
         val cause = when {
@@ -83,7 +83,7 @@ internal class ProviderRequestTrace(
         }
         return ModelTransportDiagnostic(phase, cause, kind, elapsed(started), streamStarted?.let(::elapsed),
             frames, lastFrame?.let(::elapsed), headersSeen, completed, eofSeen = eof, partialFrame = partialFrame,
-            localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure),
+            localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure), tls = tls,
             streamStage = streamStage.takeIf { reason == ModelFailure.PROTOCOL },
             streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL },
             announcedToolCalls = announcedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },

@@ -28,6 +28,70 @@ class ProviderDetailedFailureTest {
         override fun responseCode(onRequestSent: () -> Unit): Int { onRequestSent(); return status }
         override fun disconnect() {}
     }
+    @Test fun tlsDiagnosticsAreClosedAndNeverTurnIntoAuthOrReplayableFailures() {
+        val canary = "private-host.invalid?access_token=private-canary"
+        fun handshake(cause: Throwable) = javax.net.ssl.SSLHandshakeException(canary).apply { initCause(cause) }
+        val connection = object : ModelHttpConnection by Connection(0, "") {
+            override val tlsStage = ModelTlsStage.HANDSHAKE
+        }
+        val cycle = javax.net.ssl.SSLException(canary)
+        cycle.initCause(java.io.IOException(canary, cycle))
+        for ((failure, issue) in listOf(
+            handshake(java.security.cert.CertificateExpiredException(canary)) to ModelTlsIssue.CERTIFICATE_EXPIRED,
+            handshake(java.security.cert.CertificateNotYetValidException(canary)) to ModelTlsIssue.CERTIFICATE_NOT_YET_VALID,
+            handshake(java.security.cert.CertPathValidatorException("Trust anchor for certification path not found. $canary")) to ModelTlsIssue.UNTRUSTED_CHAIN,
+            handshake(java.security.cert.CertificateException(canary)) to ModelTlsIssue.CERTIFICATE,
+            javax.net.ssl.SSLPeerUnverifiedException(canary) to ModelTlsIssue.PEER_IDENTITY,
+            handshake(java.net.SocketException("Connection reset by peer $canary")) to ModelTlsIssue.RESET,
+            handshake(java.io.EOFException(canary)) to ModelTlsIssue.CLOSED,
+            handshake(java.net.SocketTimeoutException(canary)) to ModelTlsIssue.TIMEOUT,
+            javax.net.ssl.SSLProtocolException(canary) to ModelTlsIssue.PROTOCOL,
+            javax.net.ssl.SSLHandshakeException(canary) to ModelTlsIssue.HANDSHAKE,
+            cycle to ModelTlsIssue.UNKNOWN)) {
+            val error = providerTransportFailure(failure, false, ProviderRequestTrace(), connection, codex = true) as ModelRequestException
+            assertEquals(ModelFailure.TLS, error.failure)
+            assertEquals(ModelTlsDiagnostic(ModelTlsStage.HANDSHAKE, issue, true), error.diagnostic!!.transport!!.tls)
+            assertNull(error.cause); assertNull(error.diagnostic!!.httpStatus)
+            assertTrue(error.detailedMessage.contains("chatgpt.com"))
+            assertTrue(error.detailedMessage.contains("HANDSHAKE / ${issue.name}"))
+            assertFalse(error.diagnostic.toString().contains(canary)); assertFalse(error.detailedMessage.contains(canary))
+            val retry = ModelRequestRetry()
+            retry.capture(emptyList()) { fail("TLS must not replay") }
+            retry.failed(error)
+            assertFalse(retry.available)
+        }
+    }
+
+    @Test fun tlsStreamFailureKeepsPhaseAndDoesNotAssumeCodexOrHandshake() {
+        val trace = ProviderRequestTrace(ModelRequestKind.RESUME)
+        trace.headersReceived(); trace.frameReceived()
+        val connection = object : ModelHttpConnection by Connection(0, "") {
+            override val tlsStage = ModelTlsStage.REUSED
+        }
+        val failure = javax.net.ssl.SSLException("Connection closed by peer private-canary")
+        val error = providerTransportFailure(failure, false, trace, connection) as ModelRequestException
+        assertTrue(error.detailedMessage.contains("已收到 1 帧"))
+        assertTrue(error.detailedMessage.contains("REUSED / CLOSED"))
+        assertFalse(error.detailedMessage.contains("chatgpt.com")); assertFalse(error.detailedMessage.contains("private-canary"))
+        val auth = providerTransportFailure(ModelRequestException(ModelFailure.AUTHENTICATION), false, trace, connection) as ModelRequestException
+        assertEquals(ModelFailure.AUTHENTICATION, auth.failure); assertNull(auth.diagnostic!!.transport!!.tls)
+    }
+
+    @Test fun tlsHandshakeInterruptionIsObservedBeforeSendingAnyRequestBody() {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
+            val url = server.url("/model").newBuilder().host("127.0.0.1").scheme("https").build().toUrl()
+            val connection = ModelHttpTransport.open(url, null)
+            try {
+                connection.requestMethod = "POST"; connection.doOutput = true
+                connection.connectTimeout = 3000; connection.readTimeout = 3000
+                connection.send(1) { fail("must not write the model body before TLS") }
+                try { connection.responseCode(); fail("expected handshake interruption") }
+                catch (_: java.io.IOException) { assertEquals(ModelTlsStage.HANDSHAKE, connection.tlsStage) }
+            } finally { connection.disconnect() }
+        }
+    }
+
     @Test fun allHttpErrorStatusesKeepUnknownProviderCodesAndRequestIdWithoutSecrets() {
         for (status in listOf(400, 401, 403, 404, 413, 422, 429, 500, 503)) {
             val conn = Connection(status, """{"error":{"code":"vendor_901","type":"billing_error","message":"Insufficient balance ZyX654321 bare-key-123"}}""")

@@ -205,6 +205,11 @@ enum class ModelStreamIssue { VALIDATION, JSON_SHAPE, JSON_VALUE, EMPTY_RESPONSE
 enum class ModelTerminalItemKind { MESSAGE, REASONING, FUNCTION_CALL, FUNCTION_CALL_OUTPUT, WEB_SEARCH_CALL,
     CUSTOM_TOOL_CALL, COMPUTER_CALL, FILE_SEARCH_CALL, OTHER, MISSING, UNINDEXED, DIFFERENT_FUNCTION_CALL }
 
+enum class ModelTlsStage { UNKNOWN, HANDSHAKE, ESTABLISHED, REUSED }
+enum class ModelTlsIssue { UNKNOWN, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, UNTRUSTED_CHAIN,
+    CERTIFICATE, PEER_IDENTITY, RESET, CLOSED, TIMEOUT, PROTOCOL, HANDSHAKE }
+data class ModelTlsDiagnostic(val stage: ModelTlsStage, val issue: ModelTlsIssue, val codex: Boolean)
+
 data class ModelTransportDiagnostic(
     val phase: ModelTransportPhase,
     val cause: ModelTransportCause,
@@ -229,6 +234,7 @@ data class ModelTransportDiagnostic(
     val terminalOutputCount: Int? = null,
     val announcedSlotMin: Int? = null,
     val announcedSlotMax: Int? = null,
+    val tls: ModelTlsDiagnostic? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

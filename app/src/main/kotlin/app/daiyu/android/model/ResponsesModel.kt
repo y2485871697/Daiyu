@@ -193,7 +193,7 @@ class ResponsesModel internal constructor(
                     throw failure
                 }
                 checkCancelled()
-                val classified = providerTransportFailure(failure, configuringRequest, trace)
+                val classified = providerTransportFailure(failure, configuringRequest, trace, conn, codex = settings.oauth != null)
                 if (classified !is ModelDeliveryRejectedException &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
                     !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
@@ -556,7 +556,7 @@ class ResponsesModel internal constructor(
                 }
                 checkCancelled()
                 if (!transportStarted) throw failure
-                val classified = providerTransportFailure(failure, configuringRequest, trace)
+                val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection, codex = settings.oauth != null)
                 if (classified !is ModelDeliveryRejectedException &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
                     !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false

@@ -115,13 +115,32 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
     fun covers(next: MarkdownTypingSource, length: Int) = source == next && position >= length
     var onGlyphDrawn: ((Int) -> Unit)? = null
-    fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
+    // Only a fully restored projection can omit the per-leaf reveal machinery. A cursor
+    // that advanced (even to completion) may still owe a glyph, stop or feedback receipt.
+    fun staticBaseline(length: Int, playback: ReplyPlayback?): Boolean =
+        length > 0 && baselineEnd == length && !detached &&
+            (playback == null || !playback.paused && !playback.control.stopped &&
+                (!playback.control.hasObservedLive() || playback.control.finished)) &&
+            position == length.toDouble() && layoutPosition == position
+
+    // Called only after the native leaf really drew. Never credit an unmounted table row.
+    fun baselineDraw(offset: Int, length: Int) {
+        if (length <= 0 || offset < 0 || offset > baselineEnd - length) return
+        paintPosition(offset, length, stopped = false)
+        recordFirstGlyph(offset, length)
+    }
+
+    private fun recordFirstGlyph(offset: Int, whole: Int) {
         val end = offset + whole
         if (whole > 0 && firstGlyphCursor == null) {
             firstGlyphCursor = Snapshot.withoutReadObservation { position }
             firstGlyphRoute = lastAdvanceRoute ?: "initial"
         }
         if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
+    }
+    fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
+        recordFirstGlyph(offset, whole)
+        val end = offset + whole
         if (end <= tickFrontier) return
         var start = (tickFrontier - offset).coerceAtLeast(0)
         tickFrontier = end

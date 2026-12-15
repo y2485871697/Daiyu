@@ -44,6 +44,19 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(size, sizes.lookup(tool, constraints))
     }
 
+    @Test fun horizontalTableRowsRequireTheSameTableIndexAndOuterWidth() {
+        val table = Any()
+        val row = ReplySegment.TableRow(ReplySegment.Prose(table), 2, 960)
+        val constraints = Constraints()
+        val sizes = SegmentSizes()
+        val value = IntSize(1200, 140)
+        sizes.record(row, constraints, value)
+        assertEquals(value, sizes.lookup(row.copy(table = ReplySegment.Prose(table)), constraints))
+        assertEquals(null, sizes.lookup(row.copy(outerWidth = 640), constraints))
+        assertEquals(null, sizes.lookup(row.copy(index = 1), constraints))
+        assertEquals(null, sizes.lookup(row.copy(table = ReplySegment.Prose(Any())), constraints))
+    }
+
     @Test fun distantReturnUsesCurrentPlacementWithNoDirectionalAssumption() {
         fun window(offset: Int) = (0 until 64).filter {
             segmentNearViewport((it * 180 - offset).toFloat(), 180, 2640, 270)

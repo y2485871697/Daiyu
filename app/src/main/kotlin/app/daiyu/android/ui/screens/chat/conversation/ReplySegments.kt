@@ -31,6 +31,9 @@ import java.lang.ref.WeakReference
 internal sealed interface ReplySegment {
     data class Tool(val title: String, val label: String, val terminal: Boolean) : ReplySegment
     data class Thought(val millis: Long?, val summary: Boolean) : ReplySegment
+    // A horizontally scrolling table measures its rows with unbounded width. The outer
+    // table width, not just the row constraints, determines the cell widths and wrapping.
+    data class TableRow(val table: Prose, val index: Int, val outerWidth: Int) : ReplySegment
     class Prose(block: Any) : ReplySegment {
         private val ref = WeakReference(block)
         private val hash = System.identityHashCode(block)

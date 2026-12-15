@@ -6,6 +6,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealTest {
+    @Test fun onlyTheExactRestoredBaselineUsesStaticInkAndOnlyDrawnCellsGetReceipts() {
+        val ink = MarkdownInk(12)
+        val control = ReplyPresentationControl("reply", initiallyLive = false)
+        val playback = ReplyPlayback(control, false)
+        assertTrue(ink.staticBaseline(12, playback))
+        assertFalse(ink.staticBaseline(11, playback))
+        assertFalse(ink.staticBaseline(13, playback))
+        assertFalse(ink.staticBaseline(12, ReplyPlayback(control, true)))
+        control.observeLive()
+        assertFalse(ink.staticBaseline(12, playback))
+        control.finish()
+        assertTrue(ink.staticBaseline(12, playback))
+        control.stopAtVisible()
+        assertFalse(ink.staticBaseline(12, playback))
+        ink.detached = true
+        assertFalse(ink.staticBaseline(12, null))
+        ink.detached = false
+        ink.onGlyphDrawn = { error("Restored cells must not replay feedback") }
+        ink.baselineDraw(11, 2)
+        assertFalse(ink.hasPaintedGlyph)
+        ink.baselineDraw(4, 4)
+        assertEquals(0, ink.paintedLength(0))
+        assertEquals(4, ink.paintedLength(4))
+        assertTrue(ink.hasPaintedGlyph)
+        assertEquals(-1.0, ink.diagnosticDrawCursor, 0.0)
+        ink.baselineDraw(8, 4)
+        assertEquals(12.0, ink.diagnosticDrawCursor, 0.0)
+        assertEquals(12, ink.feedbackFrontier)
+    }
+
     @Test fun restoredEndpointsAndSubsequentInteriorGraphemesUseTheSameOffsets() {
         val text = "a\u0301😀b"
         val bounds = MarkdownTextBoundaries(text)

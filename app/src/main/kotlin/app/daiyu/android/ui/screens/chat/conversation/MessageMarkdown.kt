@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming.Part
 import app.daiyu.android.ui.haptics.TouchHaptics
@@ -164,6 +165,9 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
         markdownWindowsAppend(it.windows, requestedWindows) }
 }
 
+private val LocalRestoredBodyInk = staticCompositionLocalOf<MarkdownInk?> { null }
+private val LocalTableSelection = staticCompositionLocalOf<State<Boolean>?> { null }
+
 /** Read animation state at the text leaf, not at the assistant row or its tool cards. */
 @Composable
 internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, reveal: MarkdownReveal,
@@ -179,7 +183,12 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
         if (sourceReady && blocks != null) reveal.presented(partId)
     }
     val ink = rememberPartInk(reveal, partId, bodyPaintFeedback)
-    CompositionLocalProvider(LocalMarkdownPaintPublication provides publication, LocalMarkdownInk provides ink) {
+    val restored = if (bodyPaintFeedback && generationComplete && sourceReady && blocks != null &&
+        LocalStreamingTextClearance.current == null && LocalReplySegments.current != null &&
+        ink != null && ink.staticBaseline(reveal.limit(partId), LocalReplyPlayback.current) &&
+        ink.covers(MarkdownTypingSource(partId, text, sourceWindow), reveal.limit(partId))) ink else null
+    CompositionLocalProvider(LocalMarkdownPaintPublication provides publication, LocalMarkdownInk provides ink,
+        LocalRestoredBodyInk provides restored) {
         val clearance = LocalStreamingTextClearance.current
         val presented = if (ink != null && bodyPaintFeedback && clearance != null && LocalReplyCursorDetached.current) {
             DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }
@@ -249,6 +258,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val admitted = visibility ?: rememberUpdatedState(visibleCharacters)
     val ink = LocalMarkdownInk.current
     val leafEnds = remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
+    val restored = ink != null && ink === LocalRestoredBodyInk.current && ink.baselineEnd == leafEnds.lastOrNull()
     SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
     val visible = remember(admitted, ink, control) { derivedStateOf {
@@ -268,7 +278,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         else if (blocks.singleOrNull() is MarkdownBlock.Paragraph) {
             // Preserve the existing tagged/selectable text node for ordinary message segments.
             MarkdownInlineText((blocks.single() as MarkdownBlock.Paragraph).content, openLink, modifier, visibility = visible)
-        } else if (ink != null) {
+        } else if (ink != null && !restored) {
             // A Column passes the same maxWidth to every direct, unweighted paragraph and
             // heading. Resolve it once, including when an already streaming body remounts.
             // A quote, list item or table cell must still use its own inner constraints.
@@ -282,11 +292,13 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         } else {
             // A live ink/clearance lane must receive every draw. Only the entire, static
             // projection can borrow previous measurements. Keep native selection per body.
-            val eligible = clearance == null && generationComplete && blocks.size >= 8 &&
+            val eligible = clearance == null && generationComplete && leafEnds.size >= 8 &&
                 LocalReplySegments.current != null && visible.value >= (leafEnds.lastOrNull() ?: Int.MAX_VALUE)
             val selection = if (eligible) remember(blocks) { mutableStateOf(false) } else null
-            Column(modifier.prepareSegmentSelection(selection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MarkdownBlocks(blocks, openLink, visible, generationComplete, selection = selection)
+            CompositionLocalProvider(LocalTableSelection provides selection) {
+                Column(modifier.prepareSegmentSelection(selection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MarkdownBlocks(blocks, openLink, visible, generationComplete, selection = selection)
+                }
             }
         }
       }
@@ -343,6 +355,26 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         return
     }
     val origin = LocalScrollTextOrigin.current
+    if (clearance == null && ink != null && ink === LocalRestoredBodyInk.current &&
+        inkOffset >= 0 && inkOffset <= ink.baselineEnd - text.length && nextLineText == null && trailingHiddenChars == 0) {
+        // The full native layout is the visible layout. Keep selection, links, timing and
+        // real draw receipts, without a second layout callback or grapheme cursor per cell.
+        val measured = remember(text, style, softWrap) { booleanArrayOf(false) }
+        val native = modifier.layout { measurable, constraints ->
+            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length,
+                constraints.maxWidth, inkOffset, origin, { if (measured[0]) ScrollTextTiming.InputChange.SAME_TEXT
+                    else ScrollTextTiming.InputChange.FIRST_LAYOUT }) { measurable.measure(constraints) }
+            measured[0] = true
+            layout(child.width, child.height) { child.placeRelative(0, 0) }
+        }.drawWithContent {
+            ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
+                drawContent()
+                ink.baselineDraw(inkOffset, text.length)
+            }
+        }
+        BasicText(text, native, style, softWrap = softWrap)
+        return
+    }
     val drawCursor = remember(ink, inkOffset) { ink?.let { MarkdownInkDrawCursor(it, inkOffset) } }
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
@@ -830,14 +862,22 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val extra = if (constraints.hasBoundedWidth)
             (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
         val widths = remember(minimumWidths, extra) { minimumWidths.map { it + extra } }
+        val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
+        val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .horizontalScroll(rememberScrollState())) {
             for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
-                MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
-                    visibility, openLink, style, gridStroke, gridColor, headerBackground,
-                    firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
+                val render: @Composable () -> Unit = {
+                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
+                        visibility, openLink, style, gridStroke, gridColor, headerBackground,
+                        firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
+                }
+                if (identity != null && selection != null) {
+                    ReplySegmentSlot(ReplySegment.TableRow(identity, rowIndex, constraints.maxWidth),
+                        force = selection.value, content = render)
+                } else render()
             }
         }
     }

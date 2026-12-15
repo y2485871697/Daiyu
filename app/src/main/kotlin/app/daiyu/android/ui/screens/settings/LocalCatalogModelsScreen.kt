@@ -410,11 +410,11 @@ internal fun <T> LocalCatalogModelsScreen(
                             onClick = {
                                 if (selection != null) changeSelection(
                                     if (model.id in selection) selection - model.id else selection + model.id)
-                                else if (selectionCurrent() && currentEnabled && selectedIds == null && request == null &&
+                                else if (actions.choose != null && selectionCurrent() && currentEnabled && selectedIds == null && request == null &&
                                     ticket != null && matches(ticket) && choosing == null && editing == null && adding == null) {
                                     when {
-                                        actions.choose != null && !actions.providerEnabled -> notice = "请先启用提供商并保存配置"
-                                        model.id == actions.currentModelId || actions.choose == null -> {
+                                        !actions.providerEnabled -> notice = "请先启用提供商并保存配置"
+                                        model.id == actions.currentModelId -> {
                                             notice = null; editorStale = false; editing = ticket.copy()
                                         }
                                         else -> choosing = ticket.copy()
@@ -430,19 +430,46 @@ internal fun <T> LocalCatalogModelsScreen(
                         val selected = model.id == actions.currentModelId
                         val palette = conversationAgentColors()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp, top = 13.dp, bottom = 13.dp)
-                                .testTag("local-model-text:${model.id}")) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(model.displayName, modifier = Modifier.weight(1f, fill = false),
-                                        fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (selected) CurrentBadge()
+                            if (actions.choose == null) {
+                                Column(Modifier.weight(1f)) {
+                                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp)
+                                        .testTag("local-model-text:${model.id}")) {
+                                        Text(model.displayName, fontWeight = FontWeight.Medium, fontSize = 16.sp,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(model.id, fontSize = 12.sp, lineHeight = 18.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    }
+                                    FlowRow(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val context = form?.contextWindow?.toIntOrNull()
+                                        val labels = listOfNotNull(
+                                            modelContextWindowLabel(context),
+                                            "支持视觉".takeIf { form?.vision == true },
+                                            (if (form?.preferNativeSearch == true && actions.nativeSearchSupported(model.id)) "原生搜索" else "搜索工具").takeIf { form?.searchTools == true })
+                                        labels.forEach { label ->
+                                            Text(label, style = MiuixTheme.textStyles.body2.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                                color = MiuixTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                                                    .background(MiuixTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp))
+                                        }
+                                    }
                                 }
-                                Text(model.id, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            } else {
+                                Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp, top = 13.dp, bottom = 13.dp)
+                                    .testTag("local-model-text:${model.id}")) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(model.displayName, modifier = Modifier.weight(1f, fill = false),
+                                            fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (selected) CurrentBadge()
+                                    }
+                                    Text(model.id, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                }
+                                val context = form?.contextWindow?.toIntOrNull()
+                                Text(modelContextWindowLabel(context).removeSuffix(" 上下文"), fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
-                            val context = form?.contextWindow?.toIntOrNull()
-                            Text(modelContextWindowLabel(context).removeSuffix(" 上下文"), fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (selection != null) {
                                     val checked = model.id in selection
@@ -453,6 +480,7 @@ internal fun <T> LocalCatalogModelsScreen(
                                         if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
                                     }
                                 } else {
+                                    if (selected && actions.choose == null) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)
                                     Box(Modifier.size(48.dp).clip(CircleShape).testTag("local-model-rename:${model.id}")
                                         .clickable(enabled = editorEnabled) {
                                             if (current() && currentEnabled && selectedIds == null && request == null && ticket != null && matches(ticket)) {

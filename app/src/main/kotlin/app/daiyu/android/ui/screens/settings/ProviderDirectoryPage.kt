@@ -243,7 +243,10 @@ internal fun ProviderDirectoryPage(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(registration.name, modifier = Modifier.weight(1f, fill = false), fontSize = 16.sp,
                                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (currentProviderSlotId == registration.slotId) CurrentBadge(Modifier.testTag("provider-current-${registration.slotId}"))
+                                if (currentProviderSlotId == registration.slotId && selectedSlots == null) {
+                                    CurrentBadge(Modifier.testTag("provider-current-${registration.slotId}")
+                                        .semantics { contentDescription = "当前提供商" })
+                                }
                             }
                             info?.let { card ->
                                 val format = when {

@@ -36,8 +36,11 @@ class SelectionAccentContractTest(unittest.TestCase):
         for path in ('ProviderDirectoryPage.kt', 'LocalCatalogModelsScreen.kt'):
             text = source('ui/screens/settings/' + path)
             self.assertIn('background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)', text)
-            self.assertIn('tint = DaiyuPalette.selectionAccent)', text)
+            self.assertIn('CurrentBadge(', text)
             self.assertIn('tint = colors.onPrimary, size = 18.dp', text)
+        badge = source('ui/screens/settings/ProviderControls.kt').split('internal fun CurrentBadge(', 1)[1].split('@Composable', 1)[0]
+        self.assertIn('colors.primaryContainer', badge)
+        self.assertIn('colors.onPrimaryContainer', badge)
         self.assertIn('checkedColor = DaiyuPalette.selectionAccent', source('ui/screens/settings/ProviderModelSelectionDialog.kt'))
         self.assertIn('tint = DaiyuPalette.selectionAccent, size = 24.dp', source('ui/screens/settings/RunningModeSettingsScreen.kt'))
         theme = source('ui/screens/settings/AppearanceSettingsScreen.kt')

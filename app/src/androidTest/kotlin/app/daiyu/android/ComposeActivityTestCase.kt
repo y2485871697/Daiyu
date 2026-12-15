@@ -827,7 +827,7 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
         reveal("settings-row:模型提供商", "设置").performClick()
         awaitUniqueTag("provider-management")
         ui.waitUntil(5_000) {
-            ui.onAllNodes(hasTestTag("provider-add") and isEnabled()).fetchSemanticsNodes().size == 1
+            ui.onAllNodes(hasTestTag("provider-library-add") and isEnabled()).fetchSemanticsNodes().size == 1
         }
         reveal("provider-open-primary", "模型提供商").assertIsDisplayed().assertIsEnabled()
     }

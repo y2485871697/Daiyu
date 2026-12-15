@@ -69,7 +69,8 @@ class DeleteConfirmDialogContractTest(unittest.TestCase):
         provider = source("ui/screens/settings/ProviderManagementRoute.kt")
         self.assertIn('"删除这个提供商？"', provider)
         self.assertIn('"删除选中的 ${selected.size} 个提供商？"', provider)
-        self.assertIn('if (confirm.deletionAppearance) "删除" else "确认"', provider)
+        self.assertIn('if (deletionAppearance) "删除" else "确认"', provider)
+        self.assertIn('confirm.label, confirm.destructive, deletionAppearance = confirm.deletionAppearance', provider)
         self.assertIn('"删除这个服务器？"', source("ui/screens/settings/McpSettingsScreen.kt"))
         self.assertIn('"删除这个参考声音？", "", "删除", true, deletionAppearance = true', source("VoiceSettingsPanel.kt"))
 

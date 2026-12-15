@@ -21,7 +21,7 @@ class ResumeLayoutContractTest(unittest.TestCase):
             self.assertNotIn(workaround, row)
 
     def test_all_audited_temporary_actions_keep_their_existing_chevron_slot(self):
-        expected = {'ui/screens/settings/BackupScreen.kt': 2, 'ui/screens/settings/CompressionSettingsForm.kt': 1, 'ui/screens/settings/LinuxSettingsScreen.kt': 2, 'ui/screens/settings/PetSettingsScreen.kt': 1, 'ui/screens/settings/BrowserSettingsScreen.kt': 1, 'ui/screens/settings/IndependentModelScreen.kt': 1, 'ui/screens/settings/OfflineSpeechSettingsScreen.kt': 1, 'ui/screens/settings/ModelSettingsScreen.kt': 1, 'ui/screens/settings/GuiSettingsPanel.kt': 4, 'ui/screens/settings/McpSettingsScreen.kt': 2, 'ui/screens/settings/SettingsHomeScreen.kt': 1, 'ui/screens/settings/SettingsDiagnosticsHost.kt': 2, 'ui/screens/settings/RequestBodyFieldsEditor.kt': 1, 'ui/screens/settings/ProviderDirectoryPage.kt': 4, 'title/TitleModelSettingsPanel.kt': 1, 'VoiceAccountPanel.kt': 11, 'VoiceSettingsPanel.kt': 14, 'VoiceSettingsPreview.kt': 1}
+        expected = {'ui/screens/settings/BackupScreen.kt': 2, 'ui/screens/settings/CompressionSettingsForm.kt': 1, 'ui/screens/settings/LinuxSettingsScreen.kt': 2, 'ui/screens/settings/PetSettingsScreen.kt': 1, 'ui/screens/settings/BrowserSettingsScreen.kt': 1, 'ui/screens/settings/IndependentModelScreen.kt': 1, 'ui/screens/settings/OfflineSpeechSettingsScreen.kt': 1, 'ui/screens/settings/ModelSettingsScreen.kt': 1, 'ui/screens/settings/GuiSettingsPanel.kt': 4, 'ui/screens/settings/McpSettingsScreen.kt': 2, 'ui/screens/settings/SettingsHomeScreen.kt': 1, 'ui/screens/settings/SettingsDiagnosticsHost.kt': 2, 'ui/screens/settings/RequestBodyFieldsEditor.kt': 1, 'ui/screens/settings/ProviderDirectoryPage.kt': 2, 'title/TitleModelSettingsPanel.kt': 1, 'VoiceAccountPanel.kt': 11, 'VoiceSettingsPanel.kt': 14, 'VoiceSettingsPreview.kt': 1}
         for path, count in expected.items():
             with self.subTest(path=path):
                 text = (SRC / path).read_text()
@@ -56,8 +56,12 @@ class ResumeLayoutContractTest(unittest.TestCase):
         directory = route.split("ProviderDirectoryPage(", 1)[1].split("if (d != null", 1)[0]
         self.assertIn("addEnabled = configurationEnabled && registry != null", directory)
         page = (SRC / "ui/screens/settings/ProviderDirectoryPage.kt").read_text()
-        for action in ("onAddOpenAi", "onAddAnthropic", "onAddSpeech"):
-            self.assertIn(f"showChevron = true, onClick = if (addEnabled && selectedSlots == null) {action} else null", page)
+        templates = (SRC / "ui/screens/settings/ProviderBrandCards.kt").read_text()
+        self.assertIn('directory.showTemplates && addEnabled && selectedSlots == null', page)
+        self.assertIn('DaiyuIcon(DaiyuIcons.ChevronRight', templates.split('private fun TemplateEntrance', 1)[1])
+        for key, action in (("openai", "onAddOpenAi"), ("claude", "onAddAnthropic"), ("doubao", "onAddSpeech")):
+            self.assertIn(f'"{key}" -> {action}()', page)
+            self.assertIn(f'TemplateEntrance("{key}",', templates)
             self.assertIn(f"{action} = {{ if (current(p) && configurationEnabled)", directory)
         self.assertIn("showChevron = true, onClick = if (enabled) onApiKey else null", page)
 
@@ -72,10 +76,14 @@ class ResumeLayoutContractTest(unittest.TestCase):
         offline = (SRC / "ui/screens/settings/OfflineSpeechSettingsScreen.kt").read_text()
         self.assertIn("showChevron = !pack.ready, onClick = if (pack.checking || pack.ready) null", offline)
 
-    def test_indirect_local_catalog_action_also_keeps_its_chevron(self):
+    def test_local_catalog_action_keeps_its_icon_and_disabled_state(self):
         text = (SRC / "ui/screens/settings/LocalCatalogModelsScreen.kt").read_text()
         self.assertIn("val add = if (actions.add != null && editorEnabled && editingEnabled && selection == null", text)
-        self.assertIn("showChevron = true, onClick = add)", text)
+        self.assertIn('ModelManagementAction("手动添加", DaiyuIcons.Add, "local-model-add"', text)
+        self.assertIn('ProviderModelManagementCard(fetchingModels, onFetchModels.takeIf { editorEnabled }, add)', text)
+        actions = (SRC / "ui/screens/settings/ProviderModelsComponents.kt").read_text()
+        self.assertIn('if (onClick == null) Modifier.semantics { disabled() }', actions)
+        self.assertIn('DaiyuIcon(icon, null, size = 20.dp, tint = tint)', actions)
 
     def test_collaboration_presentation_is_retained_but_authority_is_not(self):
         row = (SRC / "ui/components/SubAgentProfileRow.kt").read_text()

@@ -1,7 +1,19 @@
 package app.daiyu.android
 
 import android.content.ContextWrapper
-import androidx.compose.ui.geometry.Offset
+import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.toPixelMap
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.settings.ProviderDirectoryPage
+import app.daiyu.android.ui.screens.settings.ProviderSettingsTheme
+import app.daiyu.android.storage.ProviderRegistrySnapshot
+import app.daiyu.android.storage.RegisteredProvider
+import app.daiyu.android.ui.screens.settings.ProviderCardSummary
+import app.daiyu.android.ui.screens.settings.ProviderModelCaption
+import app.daiyu.android.ui.screens.settings.brandFor
+import app.daiyu.android.model.ProviderProtocol
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -41,31 +53,127 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         openModels()
         openLocalModelTab()
     }
-    fun testModelRowsIgnoreTitleAndBlankAreaTouchesWhileSettingsButtonStillEdits() {
+    fun testCustomHeroArtworkAndEnabledSwitchPixelsAcrossThemes() {
+        val row = RegisteredProvider("primary", "开车", true)
+        val state = ProviderRegistrySnapshot(1L, listOf(row), row.slotId)
+        val summary = ProviderCardSummary("https://fixture.invalid", ProviderProtocol.RESPONSES, 1,
+            mapOf("gpt-5" to "通用"), ProviderModelCaption("通用", 400000, "gpt-5"))
+        for (mode in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
+                    ProviderSettingsTheme {
+                        ProviderDirectoryPage(state, mapOf(row.slotId to summary), "", {}, true, null,
+                            {}, {}, {}, {}, {}, currentProviderSlotId = row.slotId)
+                    }
+                }
+            } }
+            awaitUniqueTag("provider-current-card")
+            val artwork = captureScreenNode(node("provider-art:openai")).toPixelMap()
+            var textured = 0
+            for (x in 0 until artwork.width step 3) {
+                val base = artwork[x, 0]
+                for (y in 0 until artwork.height step 3) {
+                    val pixel = artwork[x, y]
+                    if (kotlin.math.abs(pixel.green - base.green) > .08f) textured++
+                }
+            }
+            assertTrue("$mode: expected illustration, not flat gradient", textured > 10)
+            val pixels = captureScreenNode(node("provider-toggle-primary").assertIsOn()).toPixelMap()
+            val track = pixels[pixels.width / 4, pixels.height / 2]
+            val thumb = pixels[pixels.width * 3 / 4, pixels.height / 2]
+            assertTrue("$mode: checked track should be purple: $track", track.blue - track.green > .07f)
+            assertTrue("$mode: white thumb must be on the right: $thumb", thumb.green > .90f)
+        }
+    }
+
+    fun testProviderAliasUsesRealModelIdAndDoesNotGuessMixedCatalogs() {
+        val custom = ProviderCardSummary("https://fixture.invalid/v1", ProviderProtocol.RESPONSES, 2,
+            mapOf("gpt-5" to "通用", "mimo-v2.5-tts" to "朗读"))
+        assertNull(custom.brandFor("开车"))
+        val gpt = ProviderModelCaption("gpt-5", 400000).copy(name = "通用")
+        assertEquals("openai", custom.copy(current = gpt).brandFor("开车")?.id)
+        val speech = ProviderModelCaption("mimo-v2.5-tts", null).copy(name = "朗读")
+        assertEquals("xiaomimimo", custom.copy(current = speech).brandFor("开车")?.id)
+    }
+
+    fun testProviderAddSheetAuthAndFirstSaveOpenModelsWithoutChangingChat() {
+        openProviderManagement()
+        val before = fixture.controller.providers.snapshot()
+        val binding = fixture.database.modelBinding(null)
+        node("provider-current-card").assertIsDisplayed()
+        node("provider-toggle-primary").assertIsOn()
+        node("provider-add").assertDoesNotExist()
+        node("provider-library-add").assertIsEnabled().performClick()
+        awaitUniqueTag("provider-add")
+        node("chat-selection-sheet").assertIsDisplayed()
+        node("provider-add").performClick()
+        awaitUniqueTag("provider-auth-api-key")
+        node("page:认证方式").assertDoesNotExist()
+        node("provider-auth-oauth").assertHasClickAction()
+        node("provider-auth-api-key").performClick()
+        awaitUniqueTag("page:添加提供商")
+        selectProviderTab("模型", "添加提供商")
+        ui.onNodeWithText("返回配置").performClick()
+        awaitUniqueTag("model-save")
+        reveal("provider-name", "添加提供商").performTextReplacement("V4 fixture")
+        reveal("settings-field:Base URL", "添加提供商").performTextReplacement("https://fixture.invalid/v1")
+        reveal("settings-field:API Key", "添加提供商").performTextReplacement("synthetic-test-only")
+        dismissIme()
+        assertEquals(before, fixture.controller.providers.snapshot())
+        node("model-save").assertTextContains("保存并管理模型").assertIsDisplayed().performClick()
+        awaitUniqueTag("page:V4 fixture")
+        awaitUniqueTag("local-model-add")
+        node("settings-radio:模型").assertIsSelected()
+        val after = fixture.controller.providers.snapshot()
+        assertEquals(before.providers.size + 1, after.providers.size)
+        assertTrue(after.providers.single { it.name == "V4 fixture" }.enabled)
+        assertEquals(before.activeSlotId, after.activeSlotId)
+        assertEquals(binding, fixture.database.modelBinding(null))
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testConfirmOnlyChangesConversationBindingAndCurrentNameEdits() {
+        openLocalModels()
+        val saved = fixture.settings.load()
+        val before = checkNotNull(fixture.settings.localModelCatalogSnapshot())
+        val extra = before.models.single { it.id == "extra-local" }
+        val registry = fixture.controller.providers.snapshot()
+        reveal("local-model:extra-local").performClick()
+        awaitUniqueTag("dialog-confirm")
+        node("dialog-confirm").performClick()
+        awaitControl("selected exact local model") {
+            fixture.database.modelBinding(null)?.localModelIdentity == extra.settings.localIdentity
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("local-model:extra-local") and hasText("当前")).fetchSemanticsNodes().size == 1
+        }
+        reveal("local-model:extra-local").performClick()
+        awaitUniqueTag("catalog-model-editor")
+        node("dialog-cancel").performClick()
+        assertEquals(saved, fixture.settings.load())
+        assertEquals(before, fixture.settings.localModelCatalogSnapshot())
+        assertEquals(registry, fixture.controller.providers.snapshot())
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testNameAsksBeforeSwitchAndSettingsButtonEditsWithoutSelection() {
         setDraft("model management stays unsent")
         openLocalModels()
         val saved = fixture.settings.load()
         val before = checkNotNull(fixture.settings.localModelCatalogSnapshot())
         val messages = fixture.database.exportBackup()
-        fun assertNoModelSelection() {
-            ui.waitForIdle()
-            node("catalog-model-editor").assertDoesNotExist()
-            ui.onNodeWithText("当前模型已切换").assertDoesNotExist()
-            ui.onNodeWithText("模型未切换，请重新选择").assertDoesNotExist()
-            assertEquals(saved, fixture.settings.load())
-            assertEquals(before, fixture.settings.localModelCatalogSnapshot())
-        }
-        for (modelId in listOf("extra-local", saved.model)) {
-            val tag = "local-model:$modelId"
-            reveal(tag)
-            val row = ui.onNodeWithTag(tag, useUnmergedTree = true).assertHasClickAction()
-            val name = before.models.single { it.id == modelId }.displayName
-            ui.onAllNodes(hasText(name) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-                .onFirst().performTouchInput { click(center) }
-            assertNoModelSelection()
-            row.performTouchInput { click(Offset(8f, center.y)) }
-            assertNoModelSelection()
-        }
+        val binding = fixture.database.modelBinding(null)
+        val tag = "local-model:extra-local"
+        reveal(tag)
+        ui.onNode(hasText("Extra local model") and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            .performTouchInput { click(center) }
+        awaitUniqueTag("dialog-cancel")
+        ui.onNodeWithText("切换当前模型？").assertIsDisplayed()
+        assertEquals(binding, fixture.database.modelBinding(null))
+        node("dialog-cancel").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-cancel").fetchSemanticsNodes().isEmpty() }
+        assertEquals(binding, fixture.database.modelBinding(null))
+        node("catalog-model-editor").assertDoesNotExist()
         val editTag = "local-model-rename:extra-local"
         reveal(editTag)
         ui.onNodeWithTag(editTag, useUnmergedTree = true).assertHasClickAction().performClick()
@@ -107,7 +215,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         dismissIme()
         reveal("local-model:extra-local")
         ui.onNodeWithText("上下文未知").assertExists()
-        ui.onNodeWithText("支持视觉").assertExists()
+        ui.onNodeWithText("支持视觉").assertDoesNotExist()
         ui.onNodeWithText("搜索工具").assertDoesNotExist()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
         ui.onNodeWithContentDescription("当前模型").assertDoesNotExist()
@@ -136,10 +244,10 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         }
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         reveal("local-model:extra-local")
-        ui.onNodeWithText("8K 上下文").assertExists()
+        ui.onNodeWithText("8K").assertExists()
         ui.onNodeWithText("支持视觉").assertDoesNotExist()
         ui.onNodeWithText("搜索工具").assertDoesNotExist()
-        ui.onNodeWithText("原生搜索").assertExists()
+        ui.onNodeWithText("原生搜索").assertDoesNotExist()
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
         awaitDialogEnter(node("catalog-model-editor"))
@@ -155,7 +263,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         }
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         reveal("local-model:extra-local")
-        ui.onNodeWithText("搜索工具").assertExists()
+        ui.onNodeWithText("搜索工具").assertDoesNotExist()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
@@ -170,8 +278,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         node("local-model-search").performTextReplacement(current)
         dismissIme()
         reveal("local-model:$current")
-        ui.onNodeWithContentDescription("当前模型").assertExists()
-        for (old in listOf("当前", "推理", "视觉", "搜索"))
+        ui.onNodeWithText("当前").assertExists()
+        for (old in listOf("推理", "视觉", "搜索"))
             ui.onNodeWithText(old).assertDoesNotExist()
         assertEquals(current, fixture.settings.load().model)
         assertEquals(0, fixture.opens.get())

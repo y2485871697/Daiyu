@@ -10,7 +10,7 @@ class PageNavigationRegressionContract(unittest.TestCase):
     def test_provider_loading_does_not_suppress_the_shared_visual_route(self):
         source = (APP / 'ui/screens/settings/ProviderManagementRoute.kt').read_text()
         stack = source.split('    PageBackStack(when {', 1)[1]
-        self.assertIn('BackHandler(previewEnabled = selectedSlots == null) { back() }', stack)
+        self.assertIn('BackHandler(previewEnabled = selectedSlots == null && !dirty && !authentication) { back() }', stack)
         self.assertNotIn('!loading || initialSlot', stack)
         self.assertIn('(detail != null || openingSlot != null)', stack)
         self.assertIn('"provider:${detail?.editor?.slotId ?: openingSlot}"', stack)

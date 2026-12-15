@@ -76,7 +76,7 @@ internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: Provide
         .heightIn(min = 124.dp).testTag(if (preview) "brand-card:${brand?.id}" else "provider-current-card")) {
         if (brand != null) {
             Image(painterResource(if (dark) brand.dark else brand.light), null,
-                Modifier.align(Alignment.CenterEnd).fillMaxWidth(.43f).height(126.dp), contentScale = ContentScale.Fit)
+                Modifier.align(Alignment.CenterEnd).testTag("provider-art:${brand.id}").fillMaxWidth(.43f).height(126.dp), contentScale = ContentScale.Fit)
         } else if (model != null) {
             app.daiyu.android.ui.icons.ModelBrandIcon(model.apiId,
                 Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).size(74.dp), model.name, scheme.primary)

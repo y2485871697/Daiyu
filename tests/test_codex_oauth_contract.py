@@ -25,7 +25,7 @@ class OAuthContract(unittest.TestCase):
   self.assertIn('oauthReturned = true',receipt);self.assertIn('} else { discardOAuth(auth) }',receipt)
   for gate in ('ownerCheck(', 'current(', 'resumed', 'permit', 'attachOAuth('):self.assertNotIn(gate,receipt)
   self.assertIn('lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && ownerCheck()',s)
-  back=s.split('fun back() {',1)[1].split('PageBackStack(',1)[0]
+  back=s.split('fun back(discard: Boolean = false) {',1)[1].split('PageBackStack(',1)[0]
   self.assertIn('oauthAttempt = null; oauthRegistryRevision = null; oauthReturned = false; oauthDraft = null',back)
   self.assertIn('discardOAuth(oauthResult); oauthResult = null',back);self.assertIn('clearPrompts()',back)
   dispose=s.split('DisposableEffect(lifecycle)',1)[1].split('LaunchedEffect(resumed, permit, oauthReturned)',1)[0].split('onDispose {',1)[1]

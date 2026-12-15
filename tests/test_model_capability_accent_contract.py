@@ -21,7 +21,7 @@ class ModelCapabilityAccentContractTest(unittest.TestCase):
     def test_all_labels_keep_their_conditions_and_compact_noninteractive_layout(self):
         for fragment in ('modelContextWindowLabel(context)', '"支持视觉".takeIf { form?.vision == true }',
                          '(if (form?.preferNativeSearch == true && actions.nativeSearchSupported(model.id)) "原生搜索" else "搜索工具").takeIf { form?.searchTools == true }',
-                         'if (selected) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)',
+                         'if (selected && actions.choose == null) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)',
                          "horizontalArrangement = Arrangement.spacedBy(6.dp)",
                          "verticalArrangement = Arrangement.spacedBy(4.dp)"):
             self.assertIn(fragment, self.source)
@@ -29,6 +29,8 @@ class ModelCapabilityAccentContractTest(unittest.TestCase):
                          ".padding(horizontal = 7.dp, vertical = 2.dp)"):
             self.assertIn(fragment, self.tags)
         self.assertNotIn(".clickable", self.tags)
+        self.assertIn('if (selected) CurrentBadge()', self.source)
+        self.assertIn('modelContextWindowLabel(context).removeSuffix(" 上下文")', self.source)
         labels = self.source.split("val labels = listOfNotNull(", 1)[1].split("labels.forEach", 1)[0]
         for removed in ('"推理"', '"当前"', '"视觉"', '"搜索"', 'form?.reasoning', 'selected'):
             self.assertNotIn(removed, labels)

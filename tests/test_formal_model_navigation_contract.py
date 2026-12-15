@@ -54,17 +54,17 @@ class FormalModelNavigationContractTests(unittest.TestCase):
     def test_badges_distinguish_saved_native_preference_from_tool_search_and_reopen(self):
         source = (DEVICE / 'LocalCatalogModelsActivityTest.kt').read_text()
         body = source.split('fun testModelBadgesUseExplicitNamesAndKeepOnlyTheCurrentModelCheck()', 1)[1].split('fun testContextUnits', 1)[0]
-        order = ('"badge configuration saved"', 'ui.onNodeWithText("原生搜索").assertExists()',
+        order = ('"badge configuration saved"', 'ui.onNodeWithText("原生搜索").assertDoesNotExist()',
                  'node("settings-switch:原生搜索").assertIsOn().performClick().assertIsOff()',
                  'it.openAiWebSearchEnabled && !it.preferNativeSearch',
-                 'ui.onNodeWithText("搜索工具").assertExists()',
+                 'ui.onNodeWithText("搜索工具").assertDoesNotExist()',
                  'node("settings-switch:原生搜索").assertIsOff()',
                  'node("dialog-cancel").performClick()', 'assertEquals(current, fixture.settings.load().model)',
                  'assertEquals(0, fixture.opens.get())')
         cursor = 0
         for token in order:
             cursor = body.index(token, cursor) + len(token)
-        self.assertIn('ui.onNodeWithContentDescription("当前模型").assertExists()', body)
+        self.assertIn('ui.onNodeWithText("当前").assertExists()', body)
 
     def test_empty_catalog_and_no_matches_assert_exact_text_on_the_unique_child(self):
         source = (DEVICE / 'ui/screens/settings/ProviderModelSelectionDialogTest.kt').read_text()

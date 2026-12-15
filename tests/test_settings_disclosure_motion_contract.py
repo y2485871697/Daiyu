@@ -34,7 +34,10 @@ class SettingsDisclosureMotionContractTest(unittest.TestCase):
                     self.assertIn(call, source)
         editor = (UI / 'IconAppearanceEditor.kt').read_text()
         self.assertNotIn('if (!expanded) return', editor)
-        self.assertEqual(2, (UI / 'ProviderInlineEditors.kt').read_text().count('SettingsExpandableContent(expanded)'))
+        fields = (UI / 'ProviderInlineEditors.kt').read_text()
+        self.assertEqual(1, fields.count('SettingsExpandableContent(expanded)'))
+        self.assertEqual(1, fields.count('SettingsExpandableContent(inSheet || expanded)'))
+        self.assertIn('rememberUpdatedState(inSheet || expanded)', fields)
 
     def test_exiting_content_loses_actions_and_only_clears_its_own_focus(self):
         source = (UI / 'SettingsDisclosureMotion.kt').read_text()

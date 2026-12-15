@@ -74,7 +74,9 @@ class ProviderBrandCardsTest(unittest.TestCase):
     def test_provider_switch_only_mutates_conversation_after_confirmation(self):
         local = (UI / 'LocalCatalogModelsScreen.kt').read_text()
         route = (UI / 'ProviderManagementRoute.kt').read_text()
-        self.assertIn('model.id == actions.currentModelId || actions.choose == null', local)
+        self.assertIn('actions.choose != null && selectionCurrent()', local)
+        self.assertIn('model.id == actions.currentModelId ->', local)
+        self.assertIn('if (actions.choose == null) {', local)
         self.assertIn('else -> choosing = ticket.copy()', local)
         confirmation = local.split('choosing?.let { selection ->', 1)[1].split('val addVisit', 1)[0]
         self.assertIn('DaiyuConfirmDialog("切换当前模型？"', confirmation)

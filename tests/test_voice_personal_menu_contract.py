@@ -20,21 +20,15 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
         self.assertIn("VoiceChoiceDialog(voice.name,", panel)
         self.assertIn("SettingsRadioRow", (SRC / "VoiceSettingsDialogs.kt").read_text())
 
-    def test_empty_message_is_centered_without_replacing_list_or_feedback(self):
+    def test_empty_and_filtered_messages_coexist_with_list_and_feedback(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()
         scaffold = (SRC / "VoicePersonalScaffold.kt").read_text()
-        self.assertIn('emptyMessage = if (page == "LIST" && visibleVoices.isEmpty())', panel)
-        self.assertIn('"还没有声音。点击 + 制作或导入声音。" else null', panel)
-        self.assertNotIn('item { SettingsNote("还没有声音。点击 + 制作或导入声音。") }', panel)
-        self.assertIn('emptyMessage: String? = null', scaffold)
-        self.assertIn('if (emptyMessage != null) Text(', scaffold)
-        self.assertIn('text = emptyMessage', scaffold)
-        self.assertIn('Modifier.align(Alignment.Center).fillMaxWidth()', scaffold)
-        self.assertIn('textAlign = TextAlign.Center', scaffold)
-        self.assertIn('color = MiuixTheme.colorScheme.onSurfaceVariantSummary', scaffold)
-        self.assertIn('testTag("voice-account-empty-message")', scaffold)
-        self.assertNotIn('fillParentMaxSize', scaffold)
-        self.assertIn('items(visibleVoices.size, key = { visibleVoices[it].id })', panel)
+        self.assertIn('if (studioRows.isEmpty()) item', panel)
+        self.assertIn('testTag("voice-account-empty-message")', panel)
+        self.assertIn('if (visibleVoices.isEmpty()) "还没有声音。', panel)
+        self.assertIn('else "没有匹配的声音。"', panel)
+        self.assertIn('items(studioRows.size, key = { studioRows[it].id })', panel)
+        self.assertIn('StudioLibraryHeader(studio, visibleVoices.size)', panel)
         self.assertIn('if (notice.isNotBlank()) item { SettingsNote(notice) }', panel)
         self.assertIn('previewState.error?.let { value -> item { SettingsNote(value, error = true) } }', panel)
         self.assertIn('if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) item { SettingsNote(', panel)
@@ -101,20 +95,24 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
         self.assertIn("minHeight = 56.dp, minWidth = 56.dp, cornerRadius = 18.dp", scaffold)
         self.assertIn('testTag("voice-account-add")', scaffold)
 
-    def test_record_actions_are_compact_play_and_vertical_menu_icons(self):
+    def test_record_actions_share_studio_without_changing_read_aloud(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()
-        row = panel.split('SettingsRow(voice.name,', 1)[1].split('if (voice.tts && !voice.accepted)', 1)[0]
-        self.assertEqual(2, row.count('IconButton('))
-        for token in ('Modifier.size(48.dp)', 'minHeight = 48.dp, minWidth = 48.dp',
-                      'backgroundColor = Color.Transparent', 'ChatPreviewIcons.Play', 'DaiyuIcons.Stop',
-                      'ChatPreviewIcons.More', 'Modifier.rotate(90f)',
-                      'testTag("voice-preview:', 'testTag("voice-menu:',
-                      'enabled && voice.tts && voice.demo.isNotBlank()', 'preview.toggle(speech!!, voice)',
-                      'if (current() && !busy)', 'onSelect(frozenConfiguration, selectedVoice)'):
+        row = (SRC / 'VoiceStudio.kt').read_text().split('fun StudioVoiceRow(', 1)[1].split('fun StudioSteps', 1)[0]
+        for token in ('Modifier.size(48.dp)', 'ChatPreviewIcons.Play', 'DaiyuIcons.Stop',
+                      'ChatPreviewIcons.More', 'testTag("voice-preview:', 'testTag("voice-menu:',
+                      'if (started) Text("试听中"', 'selected = selectedForPreview'):
             self.assertIn(token, row)
-        self.assertIn('runCatching { resources.voices.selected(voice.id, speech!!) }.getOrNull()', row)
-        self.assertNotIn('TextButton(', row)
-        self.assertIn('summary = if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice)', row)
+        for token in ('preview.toggle(speech!!, voice, studio.rate)', 'voice.tts && voice.demo.isNotBlank()',
+                      'preview.stop(); studio.selectedId = voice.id', 'playing && !previewState.loading',
+                      'if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice)',
+                      'resources.voices.find(voice.id, speech!!) == voice'):
+            self.assertIn(token, panel)
+        self.assertNotIn('onSelect(frozenConfiguration,', panel)
+        demo = panel.split('fun playDemo(', 1)[1].split('fun playText(', 1)[0]
+        self.assertNotIn('playConfirmed', demo)
+        custom = panel.split('fun playText(', 1)[1].split('fun navigate(', 1)[0]
+        self.assertIn('!voice.accepted', custom)
+        self.assertLess(custom.index('可能产生费用'), custom.index('preview.playConfirmed'))
 
     def test_record_menu_has_status_local_rename_and_removal_with_live_summary(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()

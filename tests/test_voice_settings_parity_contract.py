@@ -91,18 +91,19 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
     def test_clone_account_uses_compact_secret_eye_and_explicit_theme_pill_save(self):
         panel = source('VoiceSettingsPanel.kt')
         account = panel.split('if (child == "DOUBAO_ACCOUNT") {', 1)[1].split('val pageTitle =', 1)[0]
-        field, button = account.split('VoiceAccountSaveButton("保存账户", "voice-account-save"', 1)
-        self.assertIn('SettingsTextField("声音复刻 API Key"', field)
-        self.assertIn('password = true, enabled = !busy, compact = true', field)
-        self.assertIn('{ if (!busy) accountKeyDraft = it }', field)
-        for required in ('enabled = !busy && accountKeyDraft.isNotBlank()',
-                         'runtime.saveAccount(value)', 'key = accountKeyDraft.trim()'):
-            self.assertIn(required, button)
+        form = source('DoubaoAccountForm.kt')
+        self.assertIn('SettingsTextField("声音复刻 API Key"', form)
+        self.assertIn('password = true, enabled = enabled && keyEditable, compact = true', form)
+        self.assertIn('VoiceAccountSaveButton("保存账户", "voice-account-save"', form)
+        self.assertIn('SettingsRow("打开豆包控制台"', form)
+        for required in ('DoubaoAccountForm(accountKeyDraft, access', 'onEdit = { accountKeyDraft = it;',
+                         'enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure()',
+                         'runtime.saveAccount(value)', 'key = accountKeyDraft.trim()',
+                         'child = null; accountKeyDraft = ""', '账户未保存，请检查密钥后重试。'):
+            self.assertIn(required, account)
+        self.assertLess(account.index('accounts.saveDoubaoAccess('), account.index('runtime.saveAccount(value)'))
         self.assertNotIn('SettingsRow("保存账户"', account)
         self.assertNotIn('save(draft', account)
-        self.assertIn('child = null; accountKeyDraft = ""', button)
-        self.assertIn('账户未保存，请检查密钥后重试。', button)
-        self.assertIn('SettingsRow("打开豆包控制台"', button)
 
     def test_doubao_without_account_opens_browsing_home_and_only_then_requests_credentials(self):
         panel = source('VoiceSettingsPanel.kt')
@@ -147,8 +148,9 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
     def test_saved_doubao_account_editor_uses_eye_pill_and_returns_real_new_snapshot(self):
         leaf = source('VoiceAccountPanel.kt')
         account = leaf.split('if (page == "ACCOUNT") item', 1)[1].split('if (page == "SYNC")', 1)[0]
-        for marker in ('password = true, enabled = !busy, compact = true', 'VoiceAccountSaveButton("保存账户", "voice-account-save"', 'onAccountKeyChange?.invoke(key)'):
-            self.assertIn(marker, account)
+        self.assertIn('DoubaoAccountForm(accountKey, accessDraft', account)
+        self.assertIn('onSave = ::saveAccount', account)
+        self.assertLess(leaf.index('resources.saveDoubaoAccess('), leaf.index('checkNotNull(onAccountKeyChange).invoke(key)'))
         self.assertNotIn('SettingsRow("保存账户"', account)
         page = source('ProductionVoiceAccountPage.kt')
         saved = page.split('onAccountKeyChange = { key ->', 1)[1].split('stopPreviewStrictly = {', 1)[0]
@@ -174,7 +176,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('summary = if (sampleUri == null) null else sampleName', leaf)
         self.assertIn('SettingsSwitchRow("我有权使用此录音并同意本次上传制作", agreed', leaf)
         self.assertIn('SettingsRow("确认上传并制作"', leaf)
-        project = leaf.split('if (projectPicker) ChatSelectionSheet(', 1)[1].split('voiceMenu?.let', 1)[0]
+        project = leaf.split('if (projectPicker && page == "SYNC") ChatSelectionSheet(', 1)[1].split('voiceMenu?.let', 1)[0]
         self.assertIn('showCloseButton = false', project)
         self.assertIn('item.name.takeIf { it != item.displayName }', project)
         self.assertNotIn('TextButton("关闭"', project)
@@ -206,19 +208,24 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
 
     def test_mimo_preview_editor_has_its_own_shared_card_and_keeps_text_pipeline(self):
         panel = source('VoiceSettingsPanel.kt')
-        mimo = panel.split('} else if (child == "MIMO") {', 1)[1].split('} else when (section)', 1)[0]
-        editor = mimo.split('item { VoiceSettingsCard(Modifier.testTag("voice-mimo-preview-card")) {', 1)[1].split('} }', 1)[0]
-        self.assertIn('SettingsTextField("试听文字", sampleText, { sampleText = it.take(300) }, multiline = true)', editor)
-        self.assertEqual(1, mimo.count('SettingsTextField("试听文字"'))
-        self.assertIn('var sampleText by remember { mutableStateOf("你好，这是我的声音。") }', panel)
-        self.assertIn('!busy && preview != null && sampleText.isNotBlank()', mimo)
-        self.assertIn('::current, installPreviewRevoke, sampleText, configuration = preview?.configuration', mimo)
-        self.assertNotIn('.background(', editor)
-        self.assertNotIn('runtime.', editor)
+        mimo = source('MimoStudio.kt')
+        studio = source('VoiceStudio.kt')
+        self.assertIn('MimoStudio(runtime, profile, connection, voices', panel)
+        self.assertIn('"voice-mimo-preview-card"', studio)
+        self.assertIn('draft.text = it.take(300)', studio)
+        self.assertIn('sampleText = studio.text', mimo)
+        self.assertIn('runtime.preparePersonalPreview(connection, voice.id)', mimo)
+        self.assertIn('it.providerId == connection?.referenceOwner()', mimo)
+        self.assertIn('studio.text.isNotBlank()', mimo)
+        self.assertIn('assistantPreviewPalette()', studio)
+        self.assertIn('if (c.dark)', studio)
+        self.assertIn('OptionSelectionSheet("试听语速"', studio)
+        self.assertNotIn('用于朗读', panel + mimo)
+        self.assertNotIn('runtime.save', mimo)
 
     def test_reference_voice_save_uses_theme_pill_without_changing_import_boundary(self):
         panel = source('VoiceSettingsPanel.kt')
-        button = panel.split('TextButton("保存参考声音"', 1)[1].split('SettingsTextField("试听文字"', 1)[0]
+        button = panel.split('TextButton("保存参考声音"', 1)[1].split('SettingsNote("支持 MP3 / WAV', 1)[0]
         for required in ('fillMaxWidth().testTag("voice-sample-save")',
                          'minHeight = 48.dp, cornerRadius = 24.dp',
                          'colors = ButtonDefaults.textButtonColorsPrimary()',

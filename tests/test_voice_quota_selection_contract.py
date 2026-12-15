@@ -14,7 +14,7 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         cls.first = block(cls.panel, 'if (page == "CREATE" && step == 0)')
         cls.row = block(cls.first, 'item { SettingsCard(Modifier.testTag("voice-create-sync-card"))')
         cls.imported = block(cls.panel, 'if (page == "IMPORT") item')
-        cls.import_sheet = cls.panel.split('if (importSlotPicker && page == "IMPORT") VoiceTonePicker(', 1)[1].split('if (projectPicker)', 1)[0]
+        cls.import_sheet = cls.panel.split('if (importSlotPicker && page == "IMPORT") VoiceTonePicker(', 1)[1].split('if (projectPicker && page == "SYNC")', 1)[0]
         cls.sheet = cls.panel.split('if (slotPicker && page == "CREATE" && step == 0) VoiceTonePicker(', 1)[1].split('if (importSlotPicker', 1)[0]
 
     def test_creation_replaces_inline_choices_with_one_shared_sheet_entry(self):
@@ -58,7 +58,9 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         self.assertIn('slotPicker = false', block(self.panel, 'fun navigate(target: String)'))
         self.assertIn('slotPicker = false', block(self.panel, 'fun back()'))
         self.assertIn('slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; operation?.cancel(); preview.stop()', self.panel)
-        self.assertIn('if (target == "SYNC" || target == "ACCOUNT") parentPage = page', self.panel)
+        self.assertIn('if (target == "SYNC") parentPage = page', self.panel)
+        self.assertIn('accountParent = page', block(self.panel, 'fun navigate(target:'))
+        self.assertIn('page = accountParent', block(self.panel, 'fun closeAccount()'))
         self.assertIn('page = parentPage', block(self.panel, 'fun back()'))
 
     def test_existing_clones_remain_in_list_and_warn_about_original_quota_overwrite(self):
@@ -75,12 +77,12 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
     def test_sync_still_requires_explicit_read_and_save_actions(self):
         sync = block(self.panel, 'if (page == "SYNC")')
         read = block(sync, 'SettingsCard(Modifier.testTag("voice-sync-read-card"))')
-        save = block(sync, 'SettingsCard(Modifier.testTag("voice-sync-storage-card"))')
+        save = block((SRC / 'DoubaoAccountForm.kt').read_text(), 'suspend fun VoiceAccountResources.saveDoubaoAccess(')
         self.assertIn('SettingsRow("读取我的名额"', read)
         self.assertIn('ask(', read)
         self.assertEqual(1, read.count('resources.voices.importPurchased('))
         self.assertNotIn('.save(', read)
-        self.assertLess(save.index('refreshProjects(a, s, preferred)'), save.index('resources.preferences.save('))
+        self.assertLess(save.index('projects.list(a, s)'), save.index('preferences.save('))
         self.assertNotIn('importPurchased(', save)
         self.assertIn('选取我的名额', self.imported)
         self.assertIn('val importSlots = importCandidates.filter { it.canImport }', self.panel)
@@ -108,7 +110,7 @@ class VoiceQuotaSelectionContractTest(unittest.TestCase):
         self.assertIn('importCandidates.any { it.account == account?.fingerprint && it.id == voice.id && it.canImport }', self.import_sheet)
         self.assertIn('existingId = voice.id; confirmation = null', self.import_sheet)
         callback = self.import_sheet.split('onSelect = { id ->', 1)[1]
-        self.assertNotIn('importSlotPicker = false', callback)
+        self.assertIn('existingId = voice.id; confirmation = null; importSlotPicker = false', callback)
         self.assertNotIn('canTrain', self.import_sheet)
         self.assertNotIn('name =', callback)
         self.assertNotIn('voiceSlotSummary(', self.import_sheet)

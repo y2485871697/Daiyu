@@ -26,6 +26,8 @@ internal class AccountPreviewRequest(
     val voice: DoubaoPersonalVoice,
     val demoUrl: String,
     val demoOnly: Boolean = false,
+    val rate: Float = 1f,
+    val confirmedText: String? = null,
 ) {
     override fun toString() = "AccountPreviewRequest(redacted)"
 }
@@ -40,17 +42,30 @@ internal class PersonalVoicePreview(private val port: VoiceAccountPreviewPort) {
     val state = mutable.asStateFlow()
     private var generation = 0
     private var lease: VoiceAccountPreviewPort.Lease? = null
-    fun toggle(config: SpeechProviderConfig, voice: PersonalVoices.Voice) {
+    fun toggle(config: SpeechProviderConfig, voice: PersonalVoices.Voice, rate: Float = 1f) {
         if (mutable.value.matches(voice.account, voice.id)) { stop(); return }
         stop()
         val identity = VoiceAccountIdentity.from(config)
         require(identity.fingerprint == voice.account && voice.tts) { "请先确认此账户音色可用" }
         val url = try { URI(voice.demo) } catch (_: Exception) { throw IllegalArgumentException("试听地址无效") }
         require(url.scheme == "https" && !url.host.isNullOrBlank() && url.rawUserInfo == null && url.rawFragment == null) { "试听需要 HTTPS 地址" }
+        start(voice, AccountPreviewRequest(config, voice.providerVoice(), voice.demo, demoOnly = true, rate = rate))
+    }
+
+    /** Separate opt-in route. A missing demo must never fall back to paid synthesis. */
+    fun playConfirmed(config: SpeechProviderConfig, voice: PersonalVoices.Voice, text: String, rate: Float) {
+        stop()
+        require(text.isNotBlank() && text.length <= 300 && voice.accepted && voice.tts)
+        require(VoiceAccountIdentity.from(config).fingerprint == voice.account)
+        start(voice, AccountPreviewRequest(config, voice.providerVoice(), "", rate = rate, confirmedText = text))
+    }
+
+    private fun start(voice: PersonalVoices.Voice, request: AccountPreviewRequest) {
+        require(request.rate in .75f..2f)
         val token = ++generation
         mutable.value = State(voice.account, voice.id, loading = true)
         try {
-            val owned = port.play(AccountPreviewRequest(config, voice.providerVoice(), voice.demo, demoOnly = true), object : VoiceAccountPreviewPort.Listener {
+            val owned = port.play(request, object : VoiceAccountPreviewPort.Listener {
                 override fun started() {
                     if (token == generation) mutable.value = State(voice.account, voice.id)
                 }

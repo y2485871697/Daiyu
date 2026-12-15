@@ -18,12 +18,16 @@ import kotlinx.coroutines.Job
 internal fun stopVoicePreview(host: VoiceHost, gate: AudioOwnerGate): Boolean =
     host.stop(host.owner) && gate.releaseHealthy()
 
+internal class StudioPlayback(val active: Boolean, val started: Boolean, val error: String?,
+    val stop: () -> Boolean, val play: (FrozenVoiceSpeech) -> Unit)
+
 /** Uses the same audio gate and players as chat, and only starts after an explicit click. */
 @Composable
 internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: VoiceProfile,
     enabled: Boolean, isCurrent: () -> Boolean, installRevoke: (() -> Unit) -> (() -> Unit),
     sampleText: String = "你好，这是代鱼的语音试听。", configuration: VoiceConfiguration? = null,
-    onInitialize: (() -> Unit)? = null, personalPreview: FrozenVoiceSpeech? = null, embedded: Boolean = false) {
+    onInitialize: (() -> Unit)? = null, personalPreview: FrozenVoiceSpeech? = null, embedded: Boolean = false,
+    studio: StudioDraft? = null, content: (@Composable (StudioPlayback) -> Unit)? = null) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -40,7 +44,7 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
             val frozen = checkNotNull(prepared)
             check(current() && allowed && runtime.current(frozen))
             if (frozen.configuration.engine == "SYSTEM") AndroidVoiceHostPlayer(AndroidSpeechPlayer(context))
-            else RemoteVoiceHostPlayer(context, scope, runtime, frozen)
+            else RemoteVoiceHostPlayer(context, scope, runtime, frozen, previewRate = studio?.rate ?: 1f)
         }
     }
     val state by host.state.collectAsState()
@@ -83,6 +87,14 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
     }
     LaunchedEffect(enabled, configuration) { if (!enabled) stop() }
     val active = preparing || voiceHostIsActive(state)
+    if (content != null) {
+        content(StudioPlayback(active, !preparing && state.phase == SpeechPhase.SPEAKING,
+            error.takeIf { it.isNotBlank() } ?: if (state.phase == SpeechPhase.ERROR || state.phase == SpeechPhase.UNAVAILABLE)
+                "试听失败，请检查语音配置。" else null, ::stop) { frozen ->
+            if (stop()) { error = ""; play(frozen) }
+        })
+        return
+    }
     val previewRow: @Composable () -> Unit = {
         SettingsRow(if (active) "停止试听" else "试听", tag = "voice-preview",
             summary = when {

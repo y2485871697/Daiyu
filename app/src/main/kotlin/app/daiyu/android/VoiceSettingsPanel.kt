@@ -80,7 +80,7 @@ internal fun VoiceSettingsPanel(
     var busy by remember { mutableStateOf(false) }
     var accountReadError by remember { mutableStateOf(false) }
     var sampleName by remember { mutableStateOf("") }
-    var sampleText by remember { mutableStateOf("你好，这是我的声音。") }
+    var addingMimo by remember { mutableStateOf(false) }
     var accountKeyDraft by remember { mutableStateOf("") }
     var confirmedMimo by remember { mutableStateOf<VoiceConfiguration?>(null) }
     var mimoBaseRevision by remember { mutableStateOf<String?>(null) }
@@ -261,29 +261,52 @@ internal fun VoiceSettingsPanel(
             return@PageBackStack
         }
         if (child == "DOUBAO_ACCOUNT") {
+            val access = remember { DoubaoAccessDraft() }
+            var accessCheck by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            DisposableEffect(lifecycle) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) accessCheck?.cancel()
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer); accessCheck?.cancel(); accountKeyDraft = "" }
+            }
+            fun canConfigure() = current() && child == "DOUBAO_ACCOUNT" && !accountReadError &&
+                runtime.loadingState.value == ControllerVoiceRuntime.LoadState.LOADED &&
+                runtime.accountConfigurations.value["DOUBAO"] == null
             SettingsScaffoldPage("声音复刻账户", { leavePage { child = "DOUBAO_VOICES"; notice = "" } }) {
-                item { VoiceSettingsCard {
-                    SettingsTextField("声音复刻 API Key", accountKeyDraft, { if (!busy) accountKeyDraft = it },
-                        password = true, enabled = !busy, compact = true)
-                    VoiceAccountSaveButton("保存账户", "voice-account-save",
-                        enabled = !busy && accountKeyDraft.isNotBlank(), onClick = {
-                        if (current() && !busy && stopAudio()) {
-                            val value = VoiceConfiguration(engine = "DOUBAO", provider = "personal-doubao",
-                                endpoint = "https://openspeech.bytedance.com", key = accountKeyDraft.trim(),
-                                model = "seed-tts-2.0", voice = DoubaoVoices.DEFAULT_ID)
-                            busy = true
-                            scope.launch {
-                                try {
-                                    runtime.saveAccount(value)
-                                    if (current()) { accountPage = runtime.accountConfigurations.value["DOUBAO"]; child = null; accountKeyDraft = "" }
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { notice = "账户未保存，请检查密钥后重试。" }
-                                finally { busy = false }
+                item {
+                    DoubaoAccountForm(accountKeyDraft, access, hasSavedAccess = false,
+                        enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure(),
+                        current = { !busy && canConfigure() }, onEdit = { accountKeyDraft = it; notice = "" }, onSave = {
+                            if (canConfigure() && !busy && stopAudio()) {
+                                val value = VoiceConfiguration(engine = "DOUBAO", provider = "personal-doubao",
+                                    endpoint = "https://openspeech.bytedance.com", key = accountKeyDraft.trim(),
+                                    model = "seed-tts-2.0", voice = DoubaoVoices.DEFAULT_ID)
+                                busy = true; notice = ""
+                                scope.launch {
+                                    var failure = DOUBAO_ACCESS_FAILURE
+                                    try {
+                                        accessCheck = coroutineContext[kotlinx.coroutines.Job]
+                                        val saved = accounts.saveDoubaoAccess(value, access, "default", ::canConfigure)
+                                        accessCheck = null
+                                        failure = if (saved == null) "账户未保存，请检查密钥后重试。"
+                                            else "AK 和 SK 已加密保存，但 API Key 保存未确认，请返回核对。"
+                                        check(canConfigure())
+                                        runtime.saveAccount(value)
+                                        val updated = checkNotNull(runtime.accountConfigurations.value["DOUBAO"])
+                                        check(runtime.accountCurrent(updated) && updated.key == value.key)
+                                        if (current() && child == "DOUBAO_ACCOUNT") {
+                                            accountPage = updated; child = null; accountKeyDraft = ""
+                                        }
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (problem: Exception) {
+                                        if (alive.get() && child == "DOUBAO_ACCOUNT") notice = voiceAccountFailure(problem, failure)
+                                    } finally { accessCheck = null; busy = false }
+                                }
                             }
-                        }
-                    })
-                    SettingsRow("打开豆包控制台", onClick = { if (current()) uriHandler.openUri("https://console.volcengine.com/speech/app") })
-                }; SettingsNote("声音复刻 API Key 与音色名额须属于同一项目；不会改动朗读或实时通话的账户。") }
+                        })
+                }
+                if (!busy && personalAccounts["DOUBAO"] != null) item { SettingsNote("账户已变化，请返回我的声音核对。") }
                 if (notice.isNotBlank()) item { SettingsNote(notice, error = true) }
             }
             return@PageBackStack
@@ -321,7 +344,53 @@ internal fun VoiceSettingsPanel(
                         }
                     }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("page:语音设置"),
+                if (child == "MIMO") {
+                    val connection = mimoConnection()
+                    MimoStudio(runtime, profile, connection, voices,
+                        providerLabel = connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
+                        enabled = !busy, isCurrent = ::current, installRevoke = installPreviewRevoke,
+                        onChooseProvider = { dialog = "MIMO_MODEL" }, onAdd = { addingMimo = true },
+                        onRemove = { removing = it }, notice = notice, report = { notice = it })
+                    if (addingMimo && dialog == null) {
+                        val dismiss: () -> Unit = {
+                            if (!busy) { addingMimo = false; invalidatePicker(); sampleName = "" }
+                        }
+                        ChatSelectionSheet("添加声音", onDismiss = dismiss, showCloseButton = false, dismissEnabled = !busy) {
+                            Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState())) {
+                            SettingsRow("MiMo 提供商", summary = connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
+                                showChevron = true, onClick = if (busy) null else ({ dialog = "MIMO_MODEL" }))
+                            SettingsTextField("声音名称", sampleName, { if (!busy) { sampleName = it.take(80); selectedSample = null } }, enabled = !busy)
+                            SettingsRow(if (selectedSample == null) "选择 MP3 / WAV 录音" else "录音已选择 · 重新选择",
+                                tag = "voice-sample-import", showChevron = true, onClick = if (busy || pickerPending) null else ({
+                                    val selected = mimoConnection()
+                                    if (current() && sampleName.isNotBlank() && selected != null && picker.begin(selected, sampleName)) {
+                                        pickerPending = true
+                                        try { importer.launch("audio/*") }
+                                        catch (_: Exception) { picker.deliver(null); pickerPending = picker.pending; resultRevision++; notice = "未能打开录音选择器" }
+                                    } else notice = if (selected == null) "请先选择 MiMo 提供商。" else "请先填写声音名称。"
+                                }))
+                            TextButton("保存参考声音", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                .fillMaxWidth().testTag("voice-sample-save"),
+                                minHeight = 48.dp, cornerRadius = 24.dp,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                enabled = !busy && selectedSample != null, onClick = {
+                                val selection = selectedSample
+                                if (current() && !busy && selection != null && selection.configuration == mimoConnection()) {
+                                    busy = true
+                                    scope.launch {
+                                        try { runtime.personal.import(context, selection.value, selection.name, selection.configuration.referenceOwner()); selectedSample = null; sampleName = ""; addingMimo = false; notice = "参考声音已保存在本机" }
+                                        catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { notice = "录音未保存，请检查名称及 MP3 / WAV 文件。" }
+                                        finally { busy = false }
+                                    }
+                                }
+                            })
+                            SettingsNote("支持 MP3 / WAV，参考录音不超过 7.5 MB。")
+                            if (notice.isNotBlank()) SettingsNote(notice)
+                            }
+                        }
+                    }
+                } else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("page:语音设置"),
                     contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (child == "ASR") {
                         item { Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -357,58 +426,6 @@ internal fun VoiceSettingsPanel(
                                 SettingsRow("打开豆包控制台", tag = "voice-asr-console", showChevron = true,
                                     onClick = { if (current()) uriHandler.openUri("https://console.volcengine.com/speech/app") })
                             } }
-                        }
-                    } else if (child == "MIMO") {
-                        item { VoiceSettingsCard {
-                            SettingsRow("MiMo 提供商", summary = mimoConnection()?.let { modelSource.providerName(it.provider) } ?: "请选择提供商",
-                                showChevron = true, onClick = if (busy) null else ({ dialog = "MIMO_MODEL" }))
-                            SettingsTextField("声音名称", sampleName, { if (!busy) { sampleName = it.take(80); selectedSample = null } }, enabled = !busy)
-                            SettingsRow(if (selectedSample == null) "选择 MP3 / WAV 录音" else "录音已选择 · 重新选择",
-                                tag = "voice-sample-import", showChevron = true, onClick = if (busy || pickerPending) null else ({
-                                    val selected = mimoConnection()
-                                    if (current() && sampleName.isNotBlank() && selected != null && picker.begin(selected, sampleName)) {
-                                        pickerPending = true
-                                        try { importer.launch("audio/*") }
-                                        catch (_: Exception) { picker.deliver(null); pickerPending = picker.pending; resultRevision++; notice = "未能打开录音选择器" }
-                                    } else notice = "请先选择 MiMo 提供商。"
-                                }))
-                            TextButton("保存参考声音", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                .fillMaxWidth().testTag("voice-sample-save"),
-                                minHeight = 48.dp, cornerRadius = 24.dp,
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                enabled = !busy && selectedSample != null, onClick = {
-                                val selection = selectedSample
-                                if (current() && !busy && selection != null && selection.configuration == mimoConnection()) {
-                                    busy = true
-                                    scope.launch {
-                                        try { runtime.personal.import(context, selection.value, selection.name, selection.configuration.referenceOwner()); selectedSample = null; notice = "参考声音已保存在本机" }
-                                        catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { notice = "录音未保存，请检查名称及 MP3 / WAV 文件。" }
-                                        finally { busy = false }
-                                    }
-                                }
-                            })
-                        } }
-                        item { VoiceSettingsCard(Modifier.testTag("voice-mimo-preview-card")) {
-                            SettingsTextField("试听文字", sampleText, { sampleText = it.take(300) }, multiline = true)
-                        } }
-                        item { SettingsNote("支持 MP3 / WAV，参考录音不超过 7.5 MB。") }
-                        items(voices.size, key = { voices[it].id }) { index ->
-                            val voice = voices[index]
-                            VoiceSettingsCard {
-                                SettingsRow(voice.name, summary = "${voice.durationMs / 1000.0} 秒 · " +
-                                    if (mimoConnection()?.referenceOwner() == voice.providerId) modelSource.providerName(mimoConnection()!!.provider).orEmpty() else "所属提供商不可用")
-                                val connection = mimoConnection()
-                                val preview = connection?.takeIf { it.referenceOwner() == voice.providerId }
-                                    ?.let { runCatching { runtime.preparePersonalPreview(it, voice.id) }.getOrNull() }
-                                VoiceSettingsPreview(runtime, profile, !busy && preview != null && sampleText.isNotBlank(),
-                                    ::current, installPreviewRevoke, sampleText, configuration = preview?.configuration,
-                                    personalPreview = preview, embedded = true)
-                                SettingsRow("用于朗读", showChevron = true, onClick = if (busy || mimoConnection()?.referenceOwner() != voice.providerId) null else ({
-                                    mimoConnection()?.let { save(it.copy(voice = voice.id), speechOnly = true) }
-                                }))
-                                SettingsRow("删除", showChevron = true, onClick = if (busy) null else ({ removing = voice.id }))
-                            }
                         }
                     } else when (section) {
                         "RECOGNITION" -> {
@@ -534,7 +551,8 @@ internal fun VoiceSettingsPanel(
                                     endpoint = settings.endpoint, key = settings.apiKey, customHeaders = settings.customHeaders,
                                     model = if (kind == "MIMO") "mimo-v2.5-tts" else "seed-tts-2.0",
                                     voice = if (kind == "MIMO") "mimo_default" else DoubaoVoices.DEFAULT_ID)
-                                if (kind == "DOUBAO") dialog = null
+                                if (kind == "MIMO") invalidatePicker()
+                                dialog = null
                                 busy = true
                                 scope.launch {
                                     try {

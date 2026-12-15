@@ -95,6 +95,12 @@ class MimoPersonalVoices(
         mutable.value = voices
     }
 
+    @Synchronized fun rename(original: Voice, name: String) {
+        load()
+        require(name.isNotBlank() && name.trim().length <= 80 && original in mutable.value)
+        persist(mutable.value.map { if (it == original) it.copy(name = name.trim()) else it })
+    }
+
     @Synchronized fun remove(id: String) {
         load()
         val voice = mutable.value.firstOrNull { it.id == id } ?: return

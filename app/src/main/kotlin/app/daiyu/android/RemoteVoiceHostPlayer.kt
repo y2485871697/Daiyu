@@ -31,6 +31,7 @@ internal class RemoteVoiceHostPlayer(
     private val diagnostics: DiagnosticLogStore? = null,
     private val pcmFactory: (AudioAttributes, () -> Unit) -> StreamingPcmPlayer = ::androidStreamingPcmPlayer,
     private val temporaryVoiceOwner: String? = null,
+    private val previewRate: Float = 1f,
 ) : VoiceHostPlayer {
     private val transport = transport ?: VoiceNetworkAdapters.speechHttp(frozen.configuration.speech().engine, diagnostics)
     private val mutable = MutableStateFlow(SpeechPlaybackState())
@@ -184,6 +185,7 @@ internal class RemoteVoiceHostPlayer(
                             if (player === source) finish(owner, requestId, false)
                             return@setOnPreparedListener
                         }
+                        if (previewRate != 1f) source.playbackParams = android.media.PlaybackParams().setSpeed(previewRate.coerceIn(.75f, 2f))
                         source.start()
                         diagnostics?.recordAsync(DiagnosticEvent.SPEECH_NATIVE_STARTED)
                         mutable.value = SpeechPlaybackState(owner, requestId, SpeechPhase.SPEAKING)

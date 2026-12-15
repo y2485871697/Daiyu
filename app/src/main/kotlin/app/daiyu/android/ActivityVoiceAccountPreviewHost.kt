@@ -93,7 +93,7 @@ internal class ActivityVoiceAccountPreviewHost(
                 player.state.collect { accept(entry, player, it) }
             }
             if (active === entry && !entry.terminal) {
-                val accepted = player.play(entry.playerOwner, entry.requestId, PREVIEW_TEXT)
+                val accepted = player.play(entry.playerOwner, entry.requestId, request.confirmedText ?: PREVIEW_TEXT)
                 accept(entry, player, player.state.value)
                 if (!accepted && active === entry) finish(entry, failed = true)
             }
@@ -225,7 +225,7 @@ internal class AccountPreviewSpeechPlayer(
         private set
     override fun bindOwner(owner: String) { check(!fenced && this.owner == null); this.owner = owner }
     override fun play(owner: String, requestId: String, text: String): Boolean {
-        if (fenced || used || this.owner != owner || !admission() || text != ActivityVoiceAccountPreviewHost.PREVIEW_TEXT) return false
+        if (fenced || used || this.owner != owner || !admission() || text != (request.confirmedText ?: ActivityVoiceAccountPreviewHost.PREVIEW_TEXT)) return false
         used = true
         mutable.value = SpeechPlaybackState(owner, requestId, SpeechPhase.QUEUED)
         // Independent IO dispatcher: strict main-thread close can wait without a main/IO join deadlock.
@@ -267,6 +267,7 @@ internal class AccountPreviewSpeechPlayer(
             if (fenced || player !== source) return@setOnPreparedListener
             try {
                 check(admission())
+                if (request.rate != 1f) source.playbackParams = android.media.PlaybackParams().setSpeed(request.rate.coerceIn(.75f, 2f))
                 source.start()
                 mutable.value = SpeechPlaybackState(owner, requestId, SpeechPhase.SPEAKING)
             } catch (_: Exception) { fail(owner, requestId) }

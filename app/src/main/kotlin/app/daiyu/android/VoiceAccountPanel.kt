@@ -130,9 +130,14 @@ internal fun VoiceAccountPanel(
     var busy by remember { mutableStateOf(false) }
     var operation by remember { mutableStateOf<Job?>(null) }
     var confirmation by remember(frozenConfiguration.revision) { mutableStateOf<AccountConfirmation?>(null) }
-    var ak by remember(frozenConfiguration.revision) { mutableStateOf("") }
-    var sk by remember(frozenConfiguration.revision) { mutableStateOf("") }
-    var project by remember(frozenConfiguration.revision) { mutableStateOf("default") }
+    // Only committed credentials are used by quota, creation and import operations.
+    var ak by remember(resources, frozenConfiguration.revision) { mutableStateOf("") }
+    var sk by remember(resources, frozenConfiguration.revision) { mutableStateOf("") }
+    var project by remember(resources, frozenConfiguration.revision) { mutableStateOf("default") }
+    var projectPicker by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
+    var accessLoaded by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
+    var accessUnreadable by remember(resources, frozenConfiguration.revision) { mutableStateOf(false) }
+    val hasAccess = ak.isNotBlank() && sk.isNotBlank()
     var name by remember(frozenConfiguration.revision) { mutableStateOf("") }
     var renameVoice by remember(frozenConfiguration.revision) { mutableStateOf<PersonalVoices.Voice?>(null) }
     var existingId by remember(frozenConfiguration.revision) { mutableStateOf("") }
@@ -179,6 +184,7 @@ internal fun VoiceAccountPanel(
     DisposableEffect(lifecycle, frozenConfiguration.revision, preview) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                projectPicker = false
                 slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; operation?.cancel(); preview.stop()
             }
         }
@@ -197,7 +203,11 @@ internal fun VoiceAccountPanel(
             val credentials = account?.let { withContext(Dispatchers.IO) { resources.preferences.load(it.fingerprint) } }
             if (credentials != null) { ak = credentials.keyId; sk = credentials.secret; project = credentials.project }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { feedback = feedback.report(origin, "本机账户资料或控制面凭据不可读；请重新填写 AK 和 SK 后保存。") }
+        catch (_: Exception) {
+            accessUnreadable = true
+            feedback = feedback.report(origin, "本机账户资料或控制面凭据不可读；请重新填写 AK 和 SK 后保存。")
+        }
+        accessLoaded = true
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         samplePicker.deliver(uri); pickerResult++
@@ -222,6 +232,7 @@ internal fun VoiceAccountPanel(
     }
     var page by remember { mutableStateOf("LIST") }
     var parentPage by remember { mutableStateOf("LIST") }
+    var accountParent by remember { mutableStateOf("LIST") }
     var step by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
@@ -229,30 +240,132 @@ internal fun VoiceAccountPanel(
     var advancedCreation by remember { mutableStateOf(false) }
     var agreed by remember { mutableStateOf(false) }
     var checkingId by remember(frozenConfiguration.revision) { mutableStateOf<String?>(null) }
-    var projectPicker by remember { mutableStateOf(false) }
     var voiceMenu by remember { mutableStateOf<PersonalVoices.Voice?>(null) }
-    var accountKey by remember(frozenConfiguration.revision) { mutableStateOf(frozenConfiguration.key) }
+    var accountKey by remember(resources, frozenConfiguration.revision) { mutableStateOf(frozenConfiguration.key) }
+    var accessDraft by remember(resources, frozenConfiguration.revision) { mutableStateOf(DoubaoAccessDraft()) }
     val creationSlots = personalVoiceSlots(creationCandidates ?: voices, creating = true, postpaid = false)
         .filter { it.id.matches(Regex("S_[A-Za-z0-9_-]+")) }
     val creationSlotId = manualSlotId.trim().ifBlank { slotId }
     val importSlots = importCandidates.filter { it.canImport }.sortedBy { it.name }
         .filter { DoubaoVoiceIdentity.isPersonal(it.id) }
+    val studio = remember(frozenConfiguration.revision) { StudioDraft() }
+    val picked = visibleVoices.firstOrNull { it.id == studio.selectedId }
+        ?: visibleVoices.firstOrNull { it.tts && it.demo.isNotBlank() } ?: visibleVoices.firstOrNull()
+    val studioRows = visibleVoices.filter { studio.matches(it.name) }
+    fun playDemo(voice: PersonalVoices.Voice) {
+        if (!enabled || !current() || busy) return
+        if (previewState.matches(voice.account, voice.id)) { preview.stop(); return }
+        if (!voice.tts || voice.demo.isBlank()) return
+        studio.selectedId = voice.id
+        onPreviewRequest()
+        execute {
+            check(current() && page == "LIST" && resources.voices.find(voice.id, speech!!) == voice)
+            preview.toggle(speech!!, voice, studio.rate)
+        }
+    }
+    fun playText(voice: PersonalVoices.Voice) {
+        val text = studio.text.trim()
+        val speed = studio.rate
+        if (!enabled || !voice.accepted || !voice.tts || text.isBlank() || !current()) return
+        ask("将把本次试听文本发送给豆包，用「${voice.name}」合成，可能产生费用。仅试听，不更改朗读设置。") {
+            check(current() && page == "LIST" && resources.voices.find(voice.id, speech!!) == voice)
+            onPreviewRequest()
+            preview.playConfirmed(speech!!, voice, text, speed)
+        }
+    }
     fun navigate(target: String) {
         if (!current() || busy) return
         clearPageFeedback()
         slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; menu = false; addMenu = false
-        if (target == "SYNC" || target == "ACCOUNT") parentPage = page
+        if (target == "SYNC") parentPage = page
+        if (target == "ACCOUNT") {
+            accountParent = page
+            accountKey = frozenConfiguration.key
+            accessDraft = DoubaoAccessDraft()
+        }
+        projectPicker = false
         page = target
     }
-    suspend fun refreshProjects(a: String, s: String, preferred: String): String {
-        val origin = feedback.visit
-        projects = emptyList(); projectPicker = false
-        val fetched = resources.projects.list(a, s)
-        currentCoroutineContext().ensureActive()
-        check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
-        val selected = VoiceProjectCatalog.selectProject(fetched, preferred)
-        projects = fetched; project = selected.name
-        return selected.name
+    fun closeAccount() {
+        accountKey = frozenConfiguration.key
+        accessDraft = DoubaoAccessDraft()
+        page = accountParent
+    }
+    fun saveAccount() {
+        if (!current() || busy || !accessLoaded || page != "ACCOUNT" || !accessDraft.valid(accountKey)) return
+        val key = accountKey.trim()
+        val changingKey = key != frozenConfiguration.key
+        if (changingKey && onAccountKeyChange == null) return
+        if (!changingKey && accessUnreadable && accessDraft.empty) {
+            feedback = feedback.report(feedback.visit, "同步凭据不可读，请重新填写 AK 和 SK 后保存。")
+            return
+        }
+        val target = if (changingKey) frozenConfiguration.copy(key = key) else frozenConfiguration
+        val preferred = if (!changingKey && accessDraft.ak.trim() == ak) project else "default"
+        execute(if (accessDraft.empty) "账户未保存，请检查密钥后重试。" else DOUBAO_ACCESS_FAILURE) { report ->
+            val origin = feedback.visit
+            fun editing() = current() && feedback.visit == origin && page == "ACCOUNT"
+            if (changingKey && VoiceAccountIdentity.from(target.speech()).key != key) {
+                report("自定义请求头覆盖了 API Key，未更改账户。")
+                return@execute
+            }
+            val saved = resources.saveDoubaoAccess(target, accessDraft, preferred, ::editing)
+            currentCoroutineContext().ensureActive()
+            check(editing())
+            if (changingKey) {
+                // The host replaces the entire page. Never publish the new pair to this revision.
+                try { checkNotNull(onAccountKeyChange).invoke(key) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (problem: Exception) {
+                    if (saved == null) throw problem
+                    if (feedback.visit == origin && page == "ACCOUNT") feedback = feedback.report(origin,
+                        "AK 和 SK 已加密保存，但 API Key 保存未确认，请返回核对。")
+                }
+            } else {
+                if (saved != null) {
+                    ak = saved.keyId; sk = saved.secret; project = saved.project
+                    accessUnreadable = false; projects = emptyList(); projectPicker = false
+                }
+                clearPageFeedback(); closeAccount()
+                feedback = feedback.report(feedback.visit, "账户信息已加密保存在本机")
+            }
+        }
+    }
+    fun chooseProject() {
+        if (!enabled || !current() || busy || page != "SYNC" || ak.isBlank() || sk.isBlank()) return
+        val a = ak; val s = sk
+        execute("项目获取失败或没有可访问的项目，请核对 AK／SK 与项目权限后重试。") { report ->
+            val origin = feedback.visit
+            projects = emptyList(); projectPicker = false
+            val fetched = resources.projects.list(a, s)
+            currentCoroutineContext().ensureActive()
+            check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
+            check(fetched.any { it.allowed })
+            projects = fetched; projectPicker = true
+            report("请选择与语音 API Key 相同的项目。")
+        }
+    }
+    fun selectProject(selected: VoiceProjectCatalog.Project) {
+        if (!enabled || !current() || busy || page != "SYNC" || !projectPicker ||
+            projects.none { it === selected && it.allowed }) return
+        projectPicker = false; confirmation = null; feedback = feedback.clear()
+        if (project == selected.name) return
+        val a = ak; val s = sk
+        execute("项目保存未确认，请检查本机存储后重新选择。") { report ->
+            val origin = feedback.visit
+            withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
+                val fingerprint = account!!.fingerprint
+                val stored = resources.preferences.load(fingerprint)
+                check(stored != null && stored.keyId == a && stored.secret == s)
+                currentCoroutineContext().ensureActive()
+                resources.preferences.save(fingerprint, a, s, selected.name)
+            }
+            currentCoroutineContext().ensureActive()
+            check(current() && page == "SYNC" && ak == a && sk == s && feedback.visit == origin)
+            project = selected.name
+            report("项目已更新，请确认与语音 API Key 匹配后读取名额。")
+        }
     }
     fun beginFlow(target: String) {
         if (!current() || busy) return
@@ -268,9 +381,8 @@ internal fun VoiceAccountPanel(
         samplePicker.invalidate()
         slotPicker = false; importSlotPicker = false; renameVoice = null; confirmation = null; menu = false; addMenu = false; voiceMenu = null
         when {
-            page == "SYNC" || page == "ACCOUNT" -> {
-                page = parentPage
-            }
+            page == "ACCOUNT" -> closeAccount()
+            page == "SYNC" -> { projectPicker = false; page = parentPage }
             page == "CREATE" && step > 0 -> { step--; agreed = false }
             page != "LIST" -> page = "LIST"
             else -> { operation?.cancel(); onBack() }
@@ -281,7 +393,8 @@ internal fun VoiceAccountPanel(
         "CREATE" -> "CREATE:$step"
         else -> page
     }, when {
-        page == "SYNC" || page == "ACCOUNT" -> when (parentPage) {
+        page == "ACCOUNT" -> accountParent.takeUnless { it == "LIST" }
+        page == "SYNC" -> when (parentPage) {
             "LIST" -> null
             "CREATE" -> "CREATE:$step"
             else -> parentPage
@@ -295,111 +408,90 @@ internal fun VoiceAccountPanel(
             "IMPORT" -> "导入声音"; "CREATE" -> "制作声音"; else -> "我的声音"
         }
         VoicePersonalScaffold(title, ::back, enabled = !busy && current(),
-            onAdd = if (page == "LIST") ({ if (current()) addMenu = true }) else null,
-            onSettings = if (page == "LIST") ({ if (current()) menu = true }) else null,
-            emptyMessage = if (page == "LIST" && visibleVoices.isEmpty())
-                "还没有声音。点击 + 制作或导入声音。" else null) {
+            onSettings = if (page == "LIST") ({ if (current()) menu = true }) else null) {
             if (page == "LIST") {
-                items(visibleVoices.size, key = { visibleVoices[it].id }) { index ->
-                    val voice = visibleVoices[index]
-                    VoiceSettingsCard {
-                        val playing = previewState.matches(voice.account, voice.id)
-                        SettingsRow(voice.name, summary = if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice), showChevron = false,
-                            onClick = if (!enabled || !voice.tts || !voice.accepted) null else ({
-                                if (current() && !busy) {
-                                    val selectedVoice = runCatching { resources.voices.selected(voice.id, speech!!) }.getOrNull()
-                                    if (selectedVoice != null) { preview.stop(); onSelect(frozenConfiguration, selectedVoice) }
-                                    else feedback = feedback.report(feedback.visit, "音色状态已变化，请查看状态后重试。")
-                                }
-                            }), trailing = {
-                            IconButton(enabled = enabled && voice.tts && voice.demo.isNotBlank(),
-                                modifier = Modifier.size(48.dp).testTag("voice-preview:${voice.id}"),
-                                minHeight = 48.dp, minWidth = 48.dp, backgroundColor = Color.Transparent, onClick = {
-                                    if (current() && !busy) {
-                                        if (previewState.matches(voice.account, voice.id)) preview.stop()
-                                        else { onPreviewRequest(); execute { check(current()); preview.toggle(speech!!, voice) } }
-                                    }
-                                }) {
-                                DaiyuIcon(if (playing) DaiyuIcons.Stop else ChatPreviewIcons.Play,
-                                    if (playing) "停止试听" else "播放试听")
-                            }
-                            IconButton(enabled = enabled, modifier = Modifier.size(48.dp).testTag("voice-menu:${voice.id}"),
-                                minHeight = 48.dp, minWidth = 48.dp, backgroundColor = Color.Transparent,
-                                onClick = { if (current() && !busy) voiceMenu = voice }) {
-                                DaiyuIcon(ChatPreviewIcons.More, "音色菜单", modifier = Modifier.rotate(90f))
-                            }
-                        })
-                        if (voice.tts && !voice.accepted) SettingsRow("确认音色，允许正式合成", summary = "可能产生音色费用",
-                            showChevron = true, onClick = if (!enabled) null else ({
-                                ask("我有权使用此声音，并同意正式合成可能产生音色费用", voiceConsent = true) {
-                                    withContext(Dispatchers.IO) { resources.voices.accept(voice) }
-                                }
-                            }))
+                item {
+                    val playing = picked != null && previewState.matches(picked.account, picked.id)
+                    val custom = picked != null && picked.tts && picked.accepted
+                    StudioCard(studio, false, picked?.name, picked?.let { "豆包 · ${voiceStatus(it)}" } ?: "豆包 · 声音复刻",
+                        enabled && picked != null && picked.tts && (custom || picked.demo.isNotBlank()), playing,
+                        playing && !previewState.loading, onPlay = {
+                            if (picked != null) { if (custom) playText(picked) else playDemo(picked) }
+                        }, onStop = { preview.stop() }, editable = custom)
+                }
+                item {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        StudioButton("制作声音", Modifier.weight(1f).testTag("voice-account-add"), enabled,
+                            icon = DaiyuIcons.Voice) { beginFlow("CREATE") }
+                        StudioButton("导入声音", Modifier.weight(1f).testTag("voice-account-import"), enabled,
+                            primary = false, icon = DaiyuIcons.File) { beginFlow("IMPORT") }
                     }
                 }
-            }
-            if (page == "ACCOUNT") item {
-                VoiceSettingsCard {
-                    SettingsTextField("声音复刻 API Key", accountKey, { if (!busy) { accountKey = it; confirmation = null } },
-                        password = true, enabled = !busy, compact = true)
-                    VoiceAccountSaveButton("保存账户", "voice-account-save",
-                        enabled = !busy && current() && accountKey.isNotBlank() && onAccountKeyChange != null, onClick = {
-                            val key = accountKey
-                            execute { onAccountKeyChange?.invoke(key) }
-                        })
+                item { StudioLibraryHeader(studio, visibleVoices.size) }
+                if (studioRows.isEmpty()) item {
+                    Box(Modifier.testTag("voice-account-empty-message")) {
+                        SettingsNote(if (visibleVoices.isEmpty()) "还没有声音。可以用录音制作，或导入已有音色。" else "没有匹配的声音。")
+                    }
                 }
-                SettingsNote("声音复刻账户独立保存；API Key 与音色名额须属于同一项目。")
-                VoiceSettingsCard { SettingsRow("打开豆包控制台", onClick = { if (current()) uriHandler.openUri("https://console.volcengine.com/speech/app") }) }
+                items(studioRows.size, key = { studioRows[it].id }) { index ->
+                    val voice = studioRows[index]
+                    val playing = previewState.matches(voice.account, voice.id)
+                    StudioVoiceRow(voice.id, voice.name,
+                        if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice),
+                        picked == voice, playing, playing && !previewState.loading, enabled,
+                        voice.tts && voice.demo.isNotBlank(), index == 0, index == studioRows.lastIndex,
+                        onSelect = {
+                            if (current() && !busy && picked != voice) {
+                                preview.stop(); studio.selectedId = voice.id
+                            }
+                        }, onPlay = { playDemo(voice) }, onMore = { if (current() && !busy) voiceMenu = voice })
+                    if (voice.tts && !voice.accepted) SettingsRow("确认音色，允许正式合成", summary = "可能产生音色费用",
+                        showChevron = true, onClick = if (!enabled) null else ({
+                            ask("我有权使用此声音，并同意正式合成可能产生音色费用", voiceConsent = true) {
+                                withContext(Dispatchers.IO) { resources.voices.accept(voice) }
+                            }
+                        }))
+                }
+                if (picked?.accepted == true && picked.tts) item { SettingsNote("列表播放原样音。自定义文本试听需另行确认，可能产生费用。") }
+            }
+            if (page == "CREATE") item { StudioSteps(step) }
+            if (page == "ACCOUNT") item {
+                if (accessUnreadable) SettingsNote("本机账户资料或控制面凭据不可读；请重新填写 AK 和 SK 后保存。", error = true)
+                DoubaoAccountForm(accountKey, accessDraft, hasSavedAccess = hasAccess && accountKey.trim() == frozenConfiguration.key,
+                    enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current(),
+                    current = { current() && !busy && page == "ACCOUNT" }, keyEditable = onAccountKeyChange != null,
+                    onEdit = { accountKey = it; confirmation = null; feedback = feedback.clear() },
+                    onSave = ::saveAccount)
             }
             if (page == "SYNC") {
-                item { SettingsCard(Modifier.testTag("voice-sync-credentials-card")) {
-                    SettingsTextField("AK", ak, { if (!busy && current()) { ak = it; sk = ""; project = "default"; projects = emptyList(); projectPicker = false; confirmation = null; feedback = feedback.clear() } },
-                        password = true, enabled = !busy, compact = true)
-                    SettingsTextField("SK", sk, { if (!busy && current()) { sk = it; project = "default"; projects = emptyList(); projectPicker = false; confirmation = null; feedback = feedback.clear() } },
-                        password = true, enabled = !busy, compact = true)
-                } }
                 item { SettingsCard(Modifier.testTag("voice-sync-project-card")) {
-                    SettingsRow("当前项目", summary = project, showChevron = true, onClick = if (!enabled || ak.isBlank() || sk.isBlank()) null else ({
-                        val a = ak; val s = sk; val p = project
-                        execute("项目获取失败或没有可访问的项目，请核对 AK／SK 与项目权限后重试。") { report ->
-                            refreshProjects(a, s, p)
-                            projectPicker = true
-                            report("请选择与语音 API Key 相同的项目。")
-                        }
-                    }))
+                    SettingsRow("当前项目", summary = if (hasAccess) project else "未配置", showChevron = hasAccess,
+                        onClick = if (enabled && hasAccess) ({ chooseProject() }) else null)
                 } }
                 item { SettingsCard(Modifier.testTag("voice-sync-read-card")) {
-                    SettingsRow("读取我的名额", showChevron = true, onClick = if (!enabled || ak.isBlank() || sk.isBlank() || project.isBlank()) null else ({
+                    SettingsRow("读取我的名额", showChevron = hasAccess, onClick = if (!enabled || !hasAccess || project.isBlank()) null else ({
                         val a = ak; val s = sk; val p = project
                         ask("查询项目 $p 的槽位；已制作槽位将用当前语音 Key 校验，不制作、不合成",
                             "名额读取失败，请手动重试；若持续失败，请检查网络或本机存储。") { report ->
+                            check(current() && page == "SYNC" && ak == a && sk == s && project == p)
                             val count = resources.voices.importPurchased(speech!!, a, s, p)
                             report(if (count == 0) "本项目未找到名额；请核对项目与语音 API Key。" else "已同步 $count 个名额；未使用和已复刻的音色均可在制作声音时选择。")
                         }
                     }))
                 } }
-                item { SettingsCard(Modifier.testTag("voice-sync-storage-card")) {
-                    VoiceAccountSaveButton("保存账户信息", "voice-sync-save",
-                        enabled = enabled && ak.isNotBlank() && sk.isNotBlank(), onClick = {
-                        val a = ak; val s = sk; val preferred = project
-                        execute("账户保存未确认，请核对 AK／SK、项目访问权限及本机存储后重试。") { report ->
-                            val p = refreshProjects(a, s, preferred)
-                            withContext(Dispatchers.IO) {
-                                currentCoroutineContext().ensureActive()
-                                resources.preferences.save(account!!.fingerprint, a, s, p)
-                            }
-                            report("账户信息已加密保存在本机")
-                        }
-                    })
+                item { SettingsCard {
+                    SettingsRow("声音复刻账户", summary = when {
+                        !accessLoaded -> "正在读取本机账户资料…"
+                        accessUnreadable -> "本机同步凭据不可读，请重新填写 AK 和 SK 后保存。"
+                        !hasAccess -> "请先配置 AK 和 SK，再读取音色名额。"
+                        else -> "API Key 须与当前项目匹配。"
+                    }, onClick = if (!busy && current()) ({ navigate("ACCOUNT") }) else null)
                 } }
                 item { SettingsCard(Modifier.testTag("voice-sync-console-card")) {
-                    SettingsRow("打开火山访问密钥管理", onClick = { if (current()) uriHandler.openUri("https://console.volcengine.com/iam/keymanage/") })
+                    SettingsRow("打开火山访问密钥管理", showChevron = true, onClick = {
+                        if (!busy && current()) uriHandler.openUri("https://console.volcengine.com/iam/keymanage/")
+                    })
                 } }
-            }
-            if (page == "CREATE") item {
-                SettingsSectionTitle("${step + 1} / 3")
-                androidx.compose.material3.LinearProgressIndicator(progress = { (step + 1) / 3f },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
             }
             if (page == "IMPORT") item {
                 VoiceSettingsCard {
@@ -440,6 +532,7 @@ internal fun VoiceAccountPanel(
                             resources.voices.importExisting(speech!!, id, n)
                             currentCoroutineContext().ensureActive()
                             check(current() && feedback.visit == origin)
+                            studio.clearSearch(); studio.selectedId = id.trim()
                             clearPageFeedback(); page = "LIST"
                             feedback = feedback.report(feedback.visit, "声音已导入；没有重新制作。")
                         }
@@ -571,6 +664,7 @@ internal fun VoiceAccountPanel(
                                 val id = resources.voices.create(speech!!, sample, n, slot, confirmed = true)
                                 currentCoroutineContext().ensureActive()
                                 check(current() && feedback.visit == origin)
+                                studio.clearSearch(); studio.selectedId = id
                                 clearPageFeedback(); page = "LIST"; step = 0
                                 val listVisit = feedback.visit
                                 val created = resources.voices.find(id, speech)
@@ -613,7 +707,7 @@ internal fun VoiceAccountPanel(
                 val voice = creationSlots.firstOrNull { it.id == id }
                 if (voice != null && enabled && !busy && current() && page == "CREATE" && step == 0 &&
                     creationSlots.any { it.account == account?.fingerprint && it.id == voice.id && it.canTrain }) {
-                    slotId = voice.id; manualSlotId = ""; postpaid = false; manualId = false; confirmation = null
+                    slotId = voice.id; manualSlotId = ""; postpaid = false; manualId = false; confirmation = null; slotPicker = false
                 }
             },
         )
@@ -641,11 +735,11 @@ internal fun VoiceAccountPanel(
                 val voice = importSlots.firstOrNull { it.id == id }
                 if (voice != null && enabled && !busy && current() && page == "IMPORT" &&
                     importCandidates.any { it.account == account?.fingerprint && it.id == voice.id && it.canImport }) {
-                    existingId = voice.id; confirmation = null
+                    existingId = voice.id; confirmation = null; importSlotPicker = false
                 }
             },
         )
-        if (projectPicker) ChatSelectionSheet("选择项目", onDismiss = { projectPicker = false },
+        if (projectPicker && page == "SYNC") ChatSelectionSheet("选择项目", onDismiss = { projectPicker = false },
             showCloseButton = false, titleFontSize = 20.sp) {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 projects.forEach { item -> SettingsRadioRow(item.displayName, project == item.name,
@@ -653,9 +747,7 @@ internal fun VoiceAccountPanel(
                         item.name.takeIf { it != item.displayName },
                         "无此项目访问权限".takeIf { !item.allowed },
                     ).joinToString(" · ").ifBlank { null }) {
-                    if (current() && !busy && page == "SYNC" && projects.any { it.name == item.name && it.allowed }) {
-                        project = item.name; confirmation = null; feedback = feedback.clear()
-                    }
+                    selectProject(item)
                 } }
             }
         }

@@ -52,22 +52,23 @@ class VoiceDisclosureButtonsContractTest(unittest.TestCase):
                       'minHeight = 48.dp, cornerRadius = 24.dp', 'enabled = enabled'):
             self.assertIn(token, button)
         self.assertNotIn('Color(0x', button)
-        self.assertEqual(1, self.panel.count('VoiceAccountSaveButton("保存账户", "voice-account-save"'))
-        self.assertEqual(1, self.panel.count('VoiceAccountSaveButton("保存账户信息", "voice-sync-save"'))
-        settings = (SRC / 'VoiceSettingsPanel.kt').read_text()
-        self.assertEqual(1, settings.count('VoiceAccountSaveButton("保存账户", "voice-account-save"'))
+        form = (SRC / 'DoubaoAccountForm.kt').read_text()
+        self.assertEqual(1, form.count('VoiceAccountSaveButton("保存账户", "voice-account-save"'))
+        self.assertIn('DoubaoAccountForm(accountKey,', self.panel)
+        self.assertIn('DoubaoAccountForm(accountKeyDraft,', (SRC / 'VoiceSettingsPanel.kt').read_text())
+        self.assertNotIn('voice-sync-save', self.panel)
         self.assertNotIn('SettingsRow("保存账户信息"', self.panel)
 
     def test_sync_save_still_fetches_projects_before_encrypted_save(self):
-        storage = block(self.panel, 'SettingsCard(Modifier.testTag("voice-sync-storage-card"))')
-        self.assertIn('enabled = enabled && ak.isNotBlank() && sk.isNotBlank()', storage)
-        ordered = ['val a = ak; val s = sk; val preferred = project', 'execute("账户保存未确认',
-                   'val p = refreshProjects(a, s, preferred)', 'currentCoroutineContext().ensureActive()',
-                   'resources.preferences.save(account!!.fingerprint, a, s, p)',
-                   'report("账户信息已加密保存在本机")']
+        form = (SRC / 'DoubaoAccountForm.kt').read_text()
+        storage = block(form, 'suspend fun VoiceAccountResources.saveDoubaoAccess(')
+        ordered = ['require(draft.valid(target.key))', 'if (draft.empty) return null',
+                   'VoiceAccountIdentity.from(target.speech())', 'projects.list(a, s)',
+                   'currentCoroutineContext().ensureActive()', 'withContext(Dispatchers.IO)',
+                   'preferences.save(identity.fingerprint, a, s, selected.name)']
         self.assertEqual(sorted(storage.index(s) for s in ordered), [storage.index(s) for s in ordered])
-        self.assertNotIn('resources.voices.create(', storage)
-        self.assertNotIn('resources.preferences.clear(', storage)
+        self.assertNotIn('voices.create(', storage)
+        self.assertNotIn('preferences.clear(', storage)
 
 
 if __name__ == '__main__':

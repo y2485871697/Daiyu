@@ -12,6 +12,12 @@ internal class TurnSnapshotKey(val turns: List<ChatTurnUi>) {
     override fun hashCode() = System.identityHashCode(turns)
 }
 
+/** Identity is only a cache key. Receipt gates still require exact content equality. */
+internal class ReplySnapshotKey(private val reply: ChatTurnUi.Assistant?) {
+    override fun equals(other: Any?) = other is ReplySnapshotKey && reply === other.reply
+    override fun hashCode() = System.identityHashCode(reply)
+}
+
 /** Presentation-only state: timestamps are already formatted by the caller. */
 data class ChatScreenState(
     val title: String,

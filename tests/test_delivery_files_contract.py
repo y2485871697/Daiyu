@@ -231,8 +231,8 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
         self.assertIn('DeliveryPhase.WAITING_FOR_REPLY -> return', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
-        self.assertIn('?.receipt?.ready == turn', row)
-        self.assertIn('?.receipt?.revealed == turn', row)
+        self.assertIn('?.receipt?.readyFor(turn) == true', row)
+        self.assertIn('?.receipt?.revealedFor(turn) == true', row)
         self.assertIn('projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED', row)
         self.assertIn('LocalDeliveryPhase provides deliveryPhase) { turnExtras(turn) }', row)
 

@@ -412,7 +412,8 @@ internal fun DaiyuChatScreen(
     val composerPhase = if (!presentationOnly) runtimePhase else if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING
     val terminalReplyHoldingPause = presentationActive && composerPhase == ComposerPhase.RUNNING &&
         reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED
-    val latestReply by rememberUpdatedState(reply)
+    val latestReply by remember { mutableStateOf(reply, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = reply }
     val latestRuntimePhase by rememberUpdatedState(runtimePhase)
     LaunchedEffect(presentation, terminalReplyHoldingPause) {
         if (!terminalReplyHoldingPause) return@LaunchedEffect

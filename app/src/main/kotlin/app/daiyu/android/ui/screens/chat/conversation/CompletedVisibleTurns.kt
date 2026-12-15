@@ -1,16 +1,45 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.runtime.SnapshotMutationPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.daiyu.android.domain.RunStatus
+import java.lang.ref.WeakReference
+
+/** The same immutable snapshots are checked by layout, projection and reveal, often
+ * several times per draw. Share one exact comparison across those reads and writes.
+ * Weak keys don't pin superseded tool payloads. Losing an entry only costs a comparison. */
+private class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant?> {
+    private class Comparison(a: ChatTurnUi.Assistant, b: ChatTurnUi.Assistant, val equal: Boolean) {
+        val left = WeakReference(a)
+        val right = WeakReference(b)
+    }
+
+    @Volatile private var last: Comparison? = null
+
+    override fun equivalent(a: ChatTurnUi.Assistant?, b: ChatTurnUi.Assistant?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        val cached = last
+        if (cached != null && cached.left.get() === a && cached.right.get() === b) return cached.equal
+        val equal = a == b
+        last = Comparison(a, b, equal)
+        return equal
+    }
+}
 
 /** Reading one row's receipt must not subscribe its layout to every other row. */
 internal class ReplyRowReceipt {
-    var ready by mutableStateOf<ChatTurnUi.Assistant?>(null)
-    var resumeSectionsLaidOut by mutableStateOf<ChatTurnUi.Assistant?>(null)
-    var revealed by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    private val revision = ReplyRevisionPolicy()
+    var ready by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
+    var resumeSectionsLaidOut by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
+    var revealed by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
     var admissionRevision by mutableStateOf<Long?>(null)
+
+    fun readyFor(turn: ChatTurnUi.Assistant) = revision.equivalent(ready, turn)
+    fun laidOutFor(turn: ChatTurnUi.Assistant) = revision.equivalent(resumeSectionsLaidOut, turn)
+    fun revealedFor(turn: ChatTurnUi.Assistant) = revision.equivalent(revealed, turn)
 }
 
 /** Scroll samples inspect only measured visible keys, not the whole loaded history. */

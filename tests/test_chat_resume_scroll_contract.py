@@ -337,9 +337,9 @@ class ChatResumeScrollContract(unittest.TestCase):
     def test_reply_readiness_is_scoped_to_one_row_and_keeps_exact_revision(self):
         self.assertNotIn('mutableStateMapOf<String, ChatTurnUi.Assistant>()', self.chat)
         self.assertIn('val receipt = ReplyRowReceipt()', self.chat)
-        self.assertIn('nestedStates[turn.listKey]?.receipt?.ready == turn', self.chat)
-        self.assertIn('nestedStates[turn.listKey]?.receipt?.resumeSectionsLaidOut == turn', self.chat)
-        self.assertIn('nestedStates[turn.listKey]?.receipt?.revealed == turn', self.chat)
+        self.assertIn('nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true', self.chat)
+        self.assertIn('nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true', self.chat)
+        self.assertIn('nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true', self.chat)
         self.assertIn('viewportState?.receipt?.ready = turn.takeIf { ready }', self.chat)
         self.assertIn('viewportState?.receipt?.resumeSectionsLaidOut = turn.takeIf { laidOut }', self.chat)
         self.assertIn('viewportState?.receipt?.let { receipt ->', self.chat)

@@ -633,7 +633,7 @@ internal fun ChatMessageList(
     val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else remember(turnSnapshot, reconnects) {
         reconnectPartsForTurns(turns, reconnects)
     }
-    val placedReconnectIds = remember(reconnectPartsByKey) {
+    val placedReconnectIds = if (reconnects.isEmpty()) emptySet<String>() else remember(turnSnapshot, reconnects) {
         reconnectPartsByKey.values.flatMapTo(hashSetOf()) { it.placedIds }
     }
     val fallbackAfter = remember(turnSnapshot, timeline, placedReconnectIds) {
@@ -678,7 +678,8 @@ internal fun ChatMessageList(
         initialChatListIndex(scrollRequest, requestedIndex, tailIndex)
     }
     val tailAssistant = presentationReply(turns)
-    val liveReply by remember(tailAssistant, replyPlayback?.control) {
+    val tailSnapshot = ReplySnapshotKey(tailAssistant)
+    val liveReply by remember(tailSnapshot, replyPlayback?.control) {
         derivedStateOf {
             tailAssistant?.let { tail ->
                 tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true
@@ -936,12 +937,12 @@ internal fun ChatMessageList(
         val bottom = layout.viewportEndOffset - maxOf(layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx)
         return tail.offset.toLong() + tail.size <= bottom + 1L || !listState.canScrollForward
     }
-    val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
+    val workflowTailOwner = remember(tailSnapshot) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
-    fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.ready == turn
-    fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.resumeSectionsLaidOut == turn
-    fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealed == turn
+    fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
+    fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true
+    fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
     // All tool blocks belong to the workflow. A route change needs their question keys,
@@ -949,7 +950,7 @@ internal fun ChatMessageList(
     assistantTurns.forEach { (key, turn) ->
         nestedStates.getOrPut(key) { StreamingTailViewport(turn.status == RunStatus.RUNNING) }
     }
-    if (initialQuestionContent) DisposableEffect(assistantTurns, nestedStates) {
+    if (initialQuestionContent) DisposableEffect(turnSnapshot, nestedStates) {
         assistantTurns.forEach { (key, turn) ->
             val state = nestedStates.getValue(key)
             if (turn.content.isNotEmpty()) {
@@ -3011,8 +3012,8 @@ internal fun ChatMessageList(
                                     val detached = turn.listKey == tailAssistant?.listKey && detachedBody.value
                                     if (presentationActive && currentTurn && turn.status == RunStatus.COMPLETED) {
                                         replyPlayback?.control?.takeIf { it.needsComposerControls(turn) }?.observeTerminalGates(turn,
-                                            TerminalReplyGates(viewportState?.receipt?.ready == turn,
-                                                viewportState?.receipt?.revealed == turn, drawn, pageActive, scrollResumed,
+                                            TerminalReplyGates(viewportState?.receipt?.readyFor(turn) == true,
+                                                viewportState?.receipt?.revealedFor(turn) == true, drawn, pageActive, scrollResumed,
                                                 initialPositionPending, currentRetainingRows, currentTurn, detached,
                                                 playback != null && playback.control === replyPlayback?.control))
                                     }
@@ -3301,7 +3302,7 @@ internal fun AssistantTurn(
                     section.leading.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
                     section.body.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
                     section.steps.none { it.isInlineMedia() }
-                val segment = if (eligible) remember(turn, index, showIdentity, showActions) {
+                val segment = if (eligible) remember(ReplySnapshotKey(turn), index, showIdentity, showActions) {
                     ReplySegment.Section(ReplySegment.Prose(turn), index, showIdentity && index == 0, showActions && last)
                 } else null
                 ArchiveSectionSlot(segment, force = speaking || preparing || sectionKey in actions.workflowClosingKeys ||
@@ -3309,7 +3310,7 @@ internal fun AssistantTurn(
                     Box(modifier.onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached) laidOutSections[index] = coordinates.size
                     }) {
-                        val sectionTurn = remember(turn, sectionKey, last) {
+                        val sectionTurn = remember(ReplySnapshotKey(turn), sectionKey, last) {
                             if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last },
                                 cleanupUnconfirmed = last && turn.cleanupUnconfirmed)
                         }
@@ -3495,7 +3496,8 @@ private fun AssistantTurnSection(
     // Only the footer owner can retain a measured slot. In multi-section history,
     // don't repartition the entire reply for each preceding tool group.
     val skipFooter = settledHistory && !actionSlotOwner && !showActions
-    val actionSlotSources = if (skipFooter) emptyList() else remember(actionTurn) {
+    val actionSnapshot = ReplySnapshotKey(actionTurn)
+    val actionSlotSources = if (skipFooter) emptyList() else remember(actionSnapshot) {
         val workflow = actionTurn.workflowContent()
         (workflow.leading + workflow.body + workflow.pending).filterIsInstance<MessageContentUi.Text>()
             .map { MarkdownTypingSource(it.itemId, it.text) }
@@ -3509,10 +3511,10 @@ private fun AssistantTurnSection(
     val stoppedFooter = actionTurn.status == RunStatus.STOPPED ||
         actionTurn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true
     val actionRunning = actionTurn.status == RunStatus.RUNNING
-    val hasTextActions = !skipFooter && remember(actionTurn) { actionTurn.hasMessageActionText() }
-    val responseVisible = remember(turn) { turn.hasVisibleResponse() }
+    val hasTextActions = !skipFooter && remember(actionSnapshot) { actionTurn.hasMessageActionText() }
+    val responseVisible = remember(ReplySnapshotKey(turn)) { turn.hasVisibleResponse() }
     val actionResponseVisible = if (actionTurn === turn) responseVisible
-        else remember(actionTurn) { actionTurn.hasVisibleResponse() }
+        else remember(actionSnapshot) { actionTurn.hasVisibleResponse() }
     val actionsVisible = showActions && when {
         actionRunning || actionTurn.stopRequested -> false
         stoppedFooter -> actionResponseVisible

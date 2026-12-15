@@ -29,6 +29,53 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
 }) {
     override val requiresWindowDraw = true
 
+    fun testReturnReceiptReusesExactComparisonAndRejectsSameKeyChanges() {
+        var comparisons = 0
+        fun reply(text: String): ChatTurnUi.Assistant {
+            val content = object : AbstractList<MessageContentUi>() {
+                override val size = 1
+                override fun get(index: Int) = if (index == 0) MessageContentUi.Text("part", text)
+                    else throw IndexOutOfBoundsException()
+                override fun equals(other: Any?): Boolean {
+                    comparisons++
+                    return super.equals(other)
+                }
+                override fun hashCode(): Int = error("Do not hash reply payloads")
+            }
+            return ChatTurnUi.Assistant("same-key", content = content)
+        }
+        val original = reply("one")
+        val copy = reply("one")
+        val changed = reply("two")
+        val receipt = ReplyRowReceipt().apply {
+            ready = original; resumeSectionsLaidOut = original; revealed = original
+        }
+        assertEquals(ReplySnapshotKey(original), ReplySnapshotKey(original))
+        assertFalse(ReplySnapshotKey(original) == ReplySnapshotKey(copy))
+        assertEquals(ReplySnapshotKey(copy).hashCode(), ReplySnapshotKey(copy).hashCode())
+        assertEquals(0, comparisons)
+        repeat(100) {
+            receipt.ready = copy; receipt.revealed = copy; receipt.resumeSectionsLaidOut = copy
+            assertTrue(receipt.readyFor(copy))
+            assertTrue(receipt.laidOutFor(copy))
+            assertTrue(receipt.revealedFor(copy))
+        }
+        assertEquals(1, comparisons)
+        repeat(100) {
+            assertFalse(receipt.readyFor(changed))
+            assertFalse(receipt.laidOutFor(changed))
+            assertFalse(receipt.revealedFor(changed))
+        }
+        assertEquals(2, comparisons)
+        receipt.ready = changed
+        assertTrue(receipt.readyFor(changed))
+        assertFalse(receipt.readyFor(original))
+        assertFalse(receipt.revealedFor(changed))
+        assertTrue(receipt.laidOutFor(original))
+        receipt.revealed = null
+        assertFalse(receipt.revealedFor(copy))
+    }
+
     fun testReturnProjectionUsesNewestEqualRowsWithoutReadingToolPayloads() {
         val comparisons = java.util.concurrent.atomic.AtomicInteger()
         fun snapshot(row: ChatTurnUi): List<ChatTurnUi> = object : AbstractList<ChatTurnUi>() {

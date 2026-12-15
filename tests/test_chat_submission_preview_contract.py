@@ -177,6 +177,12 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('alpha = userMessageActionEntranceAlpha(entering.progress.value)', rows)
         self.assertIn('interactionEnabled = actionsAvailable', rows)
 
+    def test_sidebar_blocks_actions_but_not_the_visible_user_bubble(self):
+        main = (APP / 'MainActivity.kt').read_text()
+        entrance = main.split('val pageUserMessageEntrance =', 1)[1].split('conversation.ChatPageHost(', 1)[0]
+        self.assertIn('pageState.userMessageEntrance, routeActive, awaitPlacement = true', entrance)
+        self.assertIn('messageActionsCovered = !chatRouteSelected || sidebarVisible', main)
+
     def test_send_first_paint_waits_for_current_tail_geometry_and_reserves_the_reply_gap(self):
         main = (APP / 'MainActivity.kt').read_text()
         send = main.split('private fun sendDraft(', 1)[1].split('private fun cancelPendingTextSend(', 1)[0]

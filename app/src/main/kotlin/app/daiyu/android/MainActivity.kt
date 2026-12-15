@@ -2919,8 +2919,9 @@ class MainActivity : ComponentActivity() {
                                             .takeIf { it.isNotEmpty() }
                                     }
                             }
+                            // The drawer covers input, not the whole list. A queued row can become visible behind it.
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
-                                pageState.userMessageEntrance, routeActive && !sidebarVisible, awaitPlacement = true)
+                                pageState.userMessageEntrance, routeActive, awaitPlacement = true)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,

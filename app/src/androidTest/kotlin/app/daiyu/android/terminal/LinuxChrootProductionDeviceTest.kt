@@ -52,6 +52,13 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
         }
     }
 
+    private val uidParents = listOf("/uid_0", "/system/uid_0")
+
+    private fun scopeGone(scope: String) = uidParents.joinToString("") { parent ->
+        val path = "/sys/fs/cgroup$parent/$scope"
+        "test ! -e $path; test ! -L $path; "
+    }
+
     private fun leased(store: LinuxEnvironmentStore) {
         try { store.clearSelection(); fail("close must retain the selected generation until join") }
         catch (failure: IllegalStateException) { assertEquals("linux_environment_in_use", failure.message) }
@@ -155,8 +162,7 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
                 evidence.put("joined", joined)
                 assertTrue("failed startup must drain scope and exit launcher", joined)
                 val scopeAfter = rootObservation("set -eu; test \"$(/system/bin/id -u)\" = 0; " +
-                    "test ! -e /sys/fs/cgroup/uid_0/$failedScope; " +
-                    "test ! -L /sys/fs/cgroup/uid_0/$failedScope; printf 'original_scope_gone\\n'")
+                    scopeGone(failedScope) + "printf 'original_scope_gone\\n'")
                 assertEquals("original_scope_gone", scopeAfter.trim())
                 val hostMountsAfter = rootObservation("awk '\$5 == \"$rootPath\" || " +
                     "index(\$5, \"$rootPath/\") == 1' /proc/self/mountinfo")
@@ -205,10 +211,13 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
             check(parent > 1 && child > 1 && parent != child)
             val originalScope = checkNotNull(scope)
             check(originalScope.matches(Regex("daiyu-[0-9a-f]{32}")))
+            val membership = rootObservation("cat /proc/$parent/cgroup").lineSequence().toSet()
+            val scopePath = uidParents.map { "$it/$originalScope" }.single { "0::$it" in membership }
+            report.put("scope_path", scopePath)
             val before = rootObservation("set -eu; test \"$(/system/bin/id -u)\" = 0; " +
                 "for p in $parent $child; do printf 'PID:%s\\n' \"\$p\"; " +
                 "cat /proc/\$p/status /proc/\$p/stat /proc/\$p/cgroup; readlink /proc/\$p/root; done; " +
-                "cat /sys/fs/cgroup/uid_0/$originalScope/cgroup.events")
+                "cat /sys/fs/cgroup$scopePath/cgroup.events")
             val mounts = rootObservation("set -eu; awk '\$5 == \"/proc\"' /proc/$parent/mountinfo")
             val procMount = mounts.lineSequence().single { line ->
                 line.split(" ").getOrNull(4) == "/proc" && line.contains(" - proc ")
@@ -222,7 +231,7 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
                 .put("live_store_rebuild_lease_verified", true)
             report.put("before", before).put("scope", originalScope).put("parent_pid", parent).put("child_pid", child)
             assertEquals(2, Regex("(?m)^Uid:\\s+0\\s+0\\s+0\\s+0$").findAll(before).count())
-            assertEquals(2, Regex("(?m)^0::/uid_0/$originalScope$").findAll(before).count())
+            assertEquals(2, before.lineSequence().count { it == "0::$scopePath" })
             assertEquals(2, before.lineSequence().count { it == rootfs.canonicalPath })
             val childStat = before.lineSequence().single { it.startsWith("$child (") }
             val fields = childStat.substringAfterLast(") ").split(" ")
@@ -247,7 +256,7 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
                     holdSamples.put(sample)
                     val observed = rootObservation("set -eu; for p in $parent $child; do " +
                         "cat /proc/\$p/stat /proc/\$p/cgroup; readlink /proc/\$p/root; done; " +
-                        "cat /sys/fs/cgroup/uid_0/$originalScope/cgroup.events")
+                        "cat /sys/fs/cgroup$scopePath/cgroup.events")
                     val observedAt = SystemClock.elapsedRealtime()
                     val gapMs = observedAt - lastVerifiedAt
                     maxGapMs = maxOf(maxGapMs, gapMs)
@@ -255,7 +264,7 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
                     check(gapMs <= 5000L) { "chroot_hold_observation_gap" }
                     assertEquals(parentStartTime, startTime(observed.lineSequence().single { it.startsWith("$parent (") }))
                     assertEquals(childStartTime, startTime(observed.lineSequence().single { it.startsWith("$child (") }))
-                    assertEquals(2, observed.lineSequence().count { it == "0::/uid_0/$originalScope" })
+                    assertEquals(2, observed.lineSequence().count { it == "0::$scopePath" })
                     assertEquals(2, observed.lineSequence().count { it == rootfs.canonicalPath })
                     assertTrue(observed.lineSequence().any { it == "populated 1" })
                     leased(persisted)
@@ -273,7 +282,7 @@ class LinuxChrootProductionDeviceTest : InstrumentationTestCase() {
             assertTrue("must observe D receipt, reader exit and launcher exit", joined)
             val after = rootObservation("set -eu; test \"$(/system/bin/id -u)\" = 0; " +
                 "test ! -e /proc/$parent; test ! -e /proc/$child; " +
-                "test ! -e /sys/fs/cgroup/uid_0/$originalScope; printf 'original_scope_and_pids_gone\\n'")
+                scopeGone(originalScope) + "printf 'original_scope_and_pids_gone\\n'")
             assertEquals("original_scope_and_pids_gone", after.trim())
             val afterMounts = rootObservation("awk '\$5 == \"${rootfs.canonicalPath}/proc\"' /proc/self/mountinfo")
             assertFalse(afterMounts.contains(" ${rootfs.canonicalPath}/proc "))

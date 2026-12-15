@@ -42,6 +42,14 @@ static int root_read(int fd,char *bytes,size_t size) {
     bytes[n]=0; return 0;
 }
 static int root_flush(int timeout_ms);
+static int root_open_directory(const char *path);
+/* Android may split system UIDs from apps. Only a missing flat parent
+ * selects the split layout; never create a UID group or retry a failed scope. */
+static int root_scope_parent(void) {
+    int parent=root_open_directory("/sys/fs/cgroup/uid_0");
+    if(parent<0 && errno==ENOENT) return root_open_directory("/sys/fs/cgroup/system/uid_0");
+    return parent;
+}
 static int root_create(void) {
     unsigned char nonce[16]; size_t at=0; int made=0,have_identity=0,typefd=-1;
     struct statfs fs; char type[64];
@@ -55,7 +63,7 @@ static int root_create(void) {
     }
     memcpy(root_scope.name,"daiyu-",6);
     for(size_t i=0;i<sizeof(nonce);i++) snprintf(root_scope.name+6+2*i,3,"%02x",nonce[i]);
-    root_scope.parent=open("/sys/fs/cgroup/uid_0",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    root_scope.parent=root_scope_parent();
     if(root_scope.parent<0 || fstatfs(root_scope.parent,&fs)<0) goto fail;
     if((unsigned long)fs.f_type!=CGROUP2_SUPER_MAGIC) { errno=ENODEV; goto fail; }
     /* EEXIST is never adopted. No existing scope control file is written. */

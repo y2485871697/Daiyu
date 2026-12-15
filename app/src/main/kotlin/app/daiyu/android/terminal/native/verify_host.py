@@ -97,8 +97,13 @@ finally:
     if p.poll() is None:p.kill()
     p.wait(timeout=3)
 faults=subprocess.run([str(helper.with_name('root_scope_faults'))],check=True,capture_output=True,text=True,timeout=5)
-assert faults.stdout.strip()=='root_scope_faults: 41 passed',faults.stdout
-record['root_scope_faults']={'passed':41,'stdout':faults.stdout.strip()}
+assert faults.stdout.strip()=='root_scope_faults: 49 passed',faults.stdout
+record['root_scope_faults']={'passed':49,'stdout':faults.stdout.strip()}
+tests.extend(['missing UID parents fail without creating a fallback',
+    'split UID scope creates and drains', 'non-cgroup2 split parent refused',
+    'intermediate system symlink refused', 'flat UID symlink refused',
+    'flat layout wins when both exist', 'access denial does not select another parent',
+    'flat UID scope creates and drains'])
 tests.extend(['workspace bind creates fixed target and reuses existing directory',
     'workspace bind verifies frozen source device and inode',
     'workspace bind refusal preserves errno',

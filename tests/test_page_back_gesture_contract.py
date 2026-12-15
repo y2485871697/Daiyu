@@ -661,7 +661,8 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn('onFailure = { openingSlot = null;', opening)
         visual = route[route.index('    PageBackStack(when {'):route.index('        BackHandler(previewEnabled')]
         self.assertLess(visual.index('creating != null'), visual.index('(detail != null || openingSlot != null)'))
-        self.assertLess(visual.index('(detail != null || openingSlot != null)'), visual.index('directory.gallery ->'))
+        self.assertLess(visual.index('(detail != null || openingSlot != null)'), visual.index('else -> null'))
+        self.assertNotIn('directory.gallery', visual)
         self.assertNotIn('authentication ->', visual)
         self.assertIn('directory.showTemplates = true; refresh(); return', route)
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/navigation/PageBackStackActivityTest.kt').read_text()

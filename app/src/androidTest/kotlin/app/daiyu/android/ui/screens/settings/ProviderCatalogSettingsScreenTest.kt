@@ -268,7 +268,7 @@ class ProviderCatalogSettingsScreenTest : WiredActivityTestCase() {
             selectProviderTab("模型")
             node("local-model:existing").assertExists()
             ui.onNodeWithText("正在读取本地模型").assertDoesNotExist()
-            ui.onNodeWithText("本地模型 · 1").assertExists()
+            ui.onNodeWithText("模型数量 · 1").assertExists()
         }
         assertEquals("Tab changes must not read the catalog again", 1, reads.get())
         assertNull(fetched)
@@ -282,7 +282,7 @@ class ProviderCatalogSettingsScreenTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) { reads.get() == 1 }
             selectProviderTab("模型")
             ui.onNodeWithText("正在读取本地模型").assertDoesNotExist()
-            ui.onNodeWithText("本地模型 · 0").assertDoesNotExist()
+            ui.onNodeWithText("模型数量 · 0").assertDoesNotExist()
             ui.onNodeWithText("还没有模型，请从远端拉取或添加自定义模型").assertDoesNotExist()
             ui.onNodeWithText("模型列表").assertExists()
             assertEquals(1, reads.get())

@@ -2,7 +2,12 @@ package app.daiyu.android
 
 import android.content.ContextWrapper
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import app.daiyu.android.ui.app.DaiyuPalette
+import app.daiyu.android.ui.screens.settings.ModelSettingsDraftUi
+import app.daiyu.android.ui.screens.settings.ProviderBalanceFields
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -55,15 +60,16 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
     }
     fun testCustomHeroArtworkAndEnabledSwitchPixelsAcrossThemes() {
         val row = RegisteredProvider("primary", "开车", true)
-        val state = ProviderRegistrySnapshot(1L, listOf(row), row.slotId)
         val summary = ProviderCardSummary("https://fixture.invalid", ProviderProtocol.RESPONSES, 1,
             mapOf("gpt-5" to "通用"), ProviderModelCaption("通用", 400000, "gpt-5"))
         for (mode in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
+            val active = mutableStateOf(true)
             mainThread { activity.setContent {
+                val state = ProviderRegistrySnapshot(1L, listOf(row.copy(enabled = active.value)), row.slotId)
                 AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
                     ProviderSettingsTheme {
                         ProviderDirectoryPage(state, mapOf(row.slotId to summary), "", {}, true, null,
-                            {}, {}, {}, {}, {}, currentProviderSlotId = row.slotId)
+                            {}, {}, {}, {}, {}, currentProviderSlotId = row.slotId, onToggle = { active.value = !it.enabled })
                     }
                 }
             } }
@@ -81,9 +87,39 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             val pixels = captureScreenNode(node("provider-toggle-primary").assertIsOn()).toPixelMap()
             val track = pixels[pixels.width / 4, pixels.height / 2]
             val thumb = pixels[pixels.width * 3 / 4, pixels.height / 2]
-            assertTrue("$mode: checked track should be purple: $track", track.blue - track.green > .07f)
-            assertTrue("$mode: white thumb must be on the right: $thumb", thumb.green > .90f)
+            val palette = if (mode == AppearanceThemeMode.DARK) DaiyuPalette.dark else DaiyuPalette.light
+            fun checkColor(part: String, expected: Color, actual: Color) {
+                assertTrue("$mode $part: expected $expected, got $actual",
+                    kotlin.math.abs(expected.red - actual.red) < .016f &&
+                    kotlin.math.abs(expected.green - actual.green) < .016f &&
+                    kotlin.math.abs(expected.blue - actual.blue) < .016f)
+            }
+            checkColor("checked track", Color(0xFF82728F), track)
+            checkColor("checked thumb", palette.onPrimary, thumb)
+            node("provider-toggle-primary").performClick()
+            val off = captureScreenNode(node("provider-toggle-primary").assertIsOff()).toPixelMap()
+            checkColor("unchecked thumb", palette.onSurfaceVariantSummary, off[off.width / 4, off.height / 2])
+            checkColor("unchecked track", palette.surface, off[off.width * 3 / 4, off.height / 2])
         }
+    }
+
+    fun testBalanceSwitchDirectlyRevealsPresetWithoutDisclosure() {
+        val draft = mutableStateOf(ModelSettingsDraftUi())
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), false) {
+                ProviderSettingsTheme {
+                    ProviderBalanceFields(draft.value, true, { draft.value = it })
+                }
+            }
+        } }
+        awaitUniqueTag("settings-switch:余额")
+        node("provider-balance-preset").assertDoesNotExist()
+        node("settings-switch:余额").assertIsOff().performClick()
+        awaitUniqueTag("provider-balance-preset")
+        node("provider-balance-expand").assertDoesNotExist()
+        node("provider-balance-preset").assertIsDisplayed().assertHasClickAction()
+        node("settings-switch:余额").assertIsOn().performClick()
+        node("provider-balance-preset").assertDoesNotExist()
     }
 
     fun testProviderAliasUsesRealModelIdAndDoesNotGuessMixedCatalogs() {
@@ -103,6 +139,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         node("provider-current-card").assertIsDisplayed()
         node("provider-toggle-primary").assertIsOn()
         node("provider-add").assertDoesNotExist()
+        node("provider-gallery").assertDoesNotExist()
         node("provider-library-add").assertIsEnabled().performClick()
         awaitUniqueTag("provider-add")
         node("chat-selection-sheet").assertIsDisplayed()
@@ -132,39 +169,32 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testConfirmOnlyChangesConversationBindingAndCurrentNameEdits() {
+    fun testRowEditsModelWithoutChangingConversationBinding() {
         openLocalModels()
         val saved = fixture.settings.load()
         val before = checkNotNull(fixture.settings.localModelCatalogSnapshot())
         val extra = before.models.single { it.id == "extra-local" }
         val registry = fixture.controller.providers.snapshot()
-        reveal("local-model:extra-local").performClick()
-        awaitUniqueTag("dialog-confirm")
-        node("dialog-confirm").performClick()
-        awaitControl("selected exact local model") {
-            fixture.database.modelBinding(null)?.localModelIdentity == extra.settings.localIdentity
-        }
-        ui.waitUntil(5_000) {
-            ui.onAllNodes(hasTestTag("local-model:extra-local") and hasText("当前") and isEnabled()).fetchSemanticsNodes().size == 1
-        }
+        val binding = fixture.database.modelBinding(null)
+        ui.onNodeWithText("模型数量 · ${before.models.size}").assertExists()
         reveal("local-model:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
-        // Switching consumes one ticket but must not change any model or provider setting.
+        assertEquals(binding, fixture.database.modelBinding(null))
         assertEquals(saved, fixture.settings.load())
-        assertEquals(before.copy(revision = before.revision + 1L), fixture.settings.localModelCatalogSnapshot())
+        assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         assertEquals(registry, fixture.controller.providers.snapshot())
-        node("settings-field:展示名称").performTextReplacement("After switch")
+        node("settings-field:展示名称").performTextReplacement("Edited from row")
         node("dialog-confirm").assertIsEnabled().performClick()
-        awaitControl("edited current model with a fresh ticket") {
+        awaitControl("edited model without switching") {
             fixture.settings.localModelCatalogSnapshot()?.models?.singleOrNull {
                 it.settings.localIdentity == extra.settings.localIdentity
-            }?.displayName == "After switch"
+            }?.displayName == "Edited from row"
         }
-        assertEquals(extra.settings.localIdentity, fixture.database.modelBinding(null)?.localModelIdentity)
+        assertEquals(binding, fixture.database.modelBinding(null))
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testNameAsksBeforeSwitchAndSettingsButtonEditsWithoutSelection() {
+    fun testNameAndSettingsButtonBothEditWithoutSelection() {
         setDraft("model management stays unsent")
         openLocalModels()
         val saved = fixture.settings.load()
@@ -175,8 +205,9 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         reveal(tag)
         ui.onNode(hasText("Extra local model") and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
             .performTouchInput { click(center) }
-        awaitUniqueTag("dialog-cancel")
-        ui.onNodeWithText("切换当前模型？").assertIsDisplayed()
+        awaitUniqueTag("catalog-model-editor")
+        ui.onNodeWithText("切换当前模型？").assertDoesNotExist()
+        node("settings-field:展示名称").assertEditableText("Extra local model")
         assertEquals(binding, fixture.database.modelBinding(null))
         node("dialog-cancel").performClick()
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-cancel").fetchSemanticsNodes().isEmpty() }

@@ -460,7 +460,6 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         creating != null -> "create-provider"
         (detail != null || openingSlot != null) && initialSlot != ProviderRegistry.PRIMARY ->
             "provider:${detail?.editor?.slotId ?: openingSlot}"
-        directory.gallery -> "provider-gallery"
         else -> null
     }) {
         // Loading and detail share one visual route; loading must not discard its entry animation.
@@ -713,23 +712,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 this[RetainedProviderConnectionTest] = draft to connection
             } else Modifier
             val actions = LocalCatalogModelActions<CatalogModelParameters>(d.boundModelId.orEmpty(),
-                providerEnabled = d.providerEnabled,
-                choose = { selection, requestCancelled, complete ->
-                    if (!live() || !d.providerEnabled || controller.taskConfigurationBusy(conversationId) ||
-                        controller.dataBusy || requestCancelled() || d.draft !== draft || dirty) {
-                        complete(false)
-                    } else try {
-                        controller.selectActiveProviderCatalogModel(null, null, d.editor, saved, selection,
-                            cancelled = { cancelled() || requestCancelled() }, conversation = conversationId,
-                            completed = { success ->
-                                if (success) controller.revokeImageProvider()
-                                if (live() && !requestCancelled()) {
-                                    if (success) d.boundModelId = selection.record.id
-                                    complete(success)
-                                }
-                            })
-                    } catch (_: Exception) { complete(false) }
-                },
+                providerLayout = true,
                 rename = { selection, name, requestCancelled, complete ->
                     if (live() && !requestCancelled()) controller.renameProviderCatalogModel(d.editor, selection, name,
                         { cancelled() || requestCancelled() }) { if (live() && !requestCancelled()) complete(it) }

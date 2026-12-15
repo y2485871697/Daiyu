@@ -53,7 +53,7 @@ internal fun ProviderDetailIdentity(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("$type · $auth", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
             }
-            SettingsSwitch(checked, onCheckedChange, enabled = enabled, colors = providerSwitchColors(),
+            SettingsSwitch(checked, onCheckedChange, enabled = enabled, colors = settingsRowSwitchColors(),
                 modifier = Modifier.testTag("settings-switch:启用").semantics { contentDescription = "启用提供商：$displayName" })
         }
     }

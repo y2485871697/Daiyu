@@ -70,8 +70,7 @@ internal class LocalCatalogModelActions<T>(
     val update: ((CatalogModelSelection<T>, CatalogModelEdit, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
     val add: ((SavedModelCatalogSnapshot<T>, CatalogModelEdit, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
     val deleteSelected: ((List<CatalogModelSelection<T>>, () -> Boolean, (CatalogLocalEditResult) -> Unit) -> Unit)? = null,
-    val providerEnabled: Boolean = true,
-    val choose: ((CatalogModelSelection<T>, () -> Boolean, (Boolean) -> Unit) -> Unit)? = null,
+    val providerLayout: Boolean = false,
     val nativeSearchSupported: (String) -> Boolean = { false },
 )
 
@@ -106,7 +105,6 @@ internal fun <T> LocalCatalogModelsScreen(
     val loaded = catalog.loaded
     var request by remember { mutableStateOf<AtomicBoolean?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var choosing by remember { mutableStateOf<CatalogModelSelection<T>?>(null, referentialEqualityPolicy()) }
     var editing by remember { mutableStateOf<CatalogModelSelection<T>?>(null, referentialEqualityPolicy()) }
     val selectionIndex = remember(snapshot) { snapshot?.selectionIndex().orEmpty() }
     var query by queryState
@@ -122,14 +120,12 @@ internal fun <T> LocalCatalogModelsScreen(
     var deletingSelected by remember { mutableStateOf<List<CatalogModelSelection<T>>?>(null) }
     fun current() = visit.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun cancel() {
-        choosing = null
         selectionLease.revoke()
         request?.set(true); request = null; editing = null; deleting = null; adding = null
         selectedIds = null; deletingSelected = null; savingEditor = false
     }
     fun pause() {
         catalog.invalidate()
-        choosing = null
         selectionLease.revoke()
         request?.set(true); request = null; deleting = null; savingEditor = false
         deletingSelected = null
@@ -262,31 +258,6 @@ internal fun <T> LocalCatalogModelsScreen(
     } }
     BackHandler(previewEnabled = backPreviewEnabled && selectedIds == null) { back() }
     val editorEnabled = enabled && resumed && request == null && !catalog.refreshing && !catalog.failed
-    choosing?.let { selection ->
-        DaiyuConfirmDialog("切换当前模型？", "使用 $pageTitle 的 ${selection.record.displayName} 作为当前会话模型。", "切换", false,
-            onConfirm = {
-                val choose = actions.choose
-                if (choosing === selection && current() && selectedIds == null && request == null) {
-                    choosing = null
-                    if (choose == null || !currentEnabled || !actions.providerEnabled || !matches(selection)) {
-                        notice = "目录或提供商状态已变化，请重新选择模型"
-                    } else {
-                        val token = AtomicBoolean(false)
-                        request = token
-                        // Consuming a ticket advances the revision even if binding later fails.
-                        // Invalidate before dispatch so leaving this tab cannot retain stale tickets.
-                        catalog.invalidate()
-                        choose(selection, { token.get() || !visit.get() }) { success ->
-                            if (current() && request === token && !token.get()) {
-                                request = null
-                                notice = if (success) "已切换至 ${selection.record.displayName}" else "未能切换，请确认会话空闲且配置有效后重试"
-                                reload()
-                            }
-                        }
-                    }
-                }
-            }, onDismiss = { if (choosing === selection) choosing = null })
-    }
     val addVisit = adding
     if (addVisit != null) CatalogModelEditorDialog(CatalogModelEdit("", "自定义模型"), isNew = true,
         enabled = editorEnabled, canSave = !editorStale && editingEnabled, errorText = notice, saving = savingEditor,
@@ -364,7 +335,7 @@ internal fun <T> LocalCatalogModelsScreen(
                 if (selection == null) {
                     Row(Modifier.fillMaxWidth().padding(end = 22.dp), verticalAlignment = Alignment.Bottom) {
                         Column(Modifier.weight(1f)) {
-                            SettingsSectionTitle(if (loaded && !catalog.failed) "本地模型 · $count" else "模型列表")
+                            SettingsSectionTitle(if (loaded && !catalog.failed) "模型数量 · $count" else "模型列表")
                         }
                         if (ready && count > 0 && actions.deleteSelected != null) {
                             Text("管理", style = titleStyle, color = if (editorEnabled) accent else titleColor,
@@ -404,6 +375,13 @@ internal fun <T> LocalCatalogModelsScreen(
             visibleModels.forEachIndexed { index, model ->
                 item("local-model:${model.id}") {
                     val ticket = selectionIndex[model.id]
+                    fun openEditor() {
+                        if (selectionCurrent() && currentEnabled && selectedIds == null && request == null &&
+                            editing == null && adding == null && deleting == null && deletingSelected == null &&
+                            ticket != null && matches(ticket)) {
+                            notice = null; editorStale = false; editing = ticket.copy()
+                        }
+                    }
                     ProviderGroupItem(first = index == 0, last = index == visibleModels.lastIndex,
                         modifier = Modifier.testTag("local-model:${model.id}").semantics {
                             if (selection != null) {
@@ -414,16 +392,7 @@ internal fun <T> LocalCatalogModelsScreen(
                             onClick = {
                                 if (selection != null) changeSelection(
                                     if (model.id in selection) selection - model.id else selection + model.id)
-                                else if (actions.choose != null && selectionCurrent() && currentEnabled && selectedIds == null && request == null &&
-                                    ticket != null && matches(ticket) && choosing == null && editing == null && adding == null) {
-                                    when {
-                                        !actions.providerEnabled -> notice = "请先启用提供商并保存配置"
-                                        model.id == actions.currentModelId -> {
-                                            notice = null; editorStale = false; editing = ticket.copy()
-                                        }
-                                        else -> choosing = ticket.copy()
-                                    }
-                                }
+                                else if (actions.providerLayout) openEditor()
                             },
                             onLongClickLabel = "选择模型", onLongClick = {
                                 if (selectionCurrent() && currentEnabled && request == null && selectedIds == null && editing == null && adding == null && deleting == null && deletingSelected == null && ticket != null && matches(ticket)) {
@@ -434,7 +403,7 @@ internal fun <T> LocalCatalogModelsScreen(
                         val selected = model.id == actions.currentModelId
                         val palette = conversationAgentColors()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            if (actions.choose == null) {
+                            if (!actions.providerLayout) {
                                 Column(Modifier.weight(1f)) {
                                     Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp)
                                         .testTag("local-model-text:${model.id}")) {
@@ -484,13 +453,9 @@ internal fun <T> LocalCatalogModelsScreen(
                                         if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
                                     }
                                 } else {
-                                    if (selected && actions.choose == null) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)
+                                    if (selected && !actions.providerLayout) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)
                                     Box(Modifier.size(48.dp).clip(CircleShape).testTag("local-model-rename:${model.id}")
-                                        .clickable(enabled = editorEnabled) {
-                                            if (current() && currentEnabled && selectedIds == null && request == null && ticket != null && matches(ticket)) {
-                                                notice = null; editorStale = false; editing = ticket.copy()
-                                            }
-                                        }, contentAlignment = Alignment.Center) {
+                                        .clickable(enabled = editorEnabled) { openEditor() }, contentAlignment = Alignment.Center) {
                                         DaiyuIcon(Icons.Rounded.Tune, "模型设置", size = 20.dp, tint = palette.onSoft,
                                             modifier = Modifier.background(palette.soft, CircleShape).padding(8.dp))
                                     }
@@ -499,9 +464,6 @@ internal fun <T> LocalCatalogModelsScreen(
                         }
                     }
                 }
-            }
-            if (selection == null && actions.choose != null && visibleModels.isNotEmpty()) item("model-hint") {
-                SettingsNote("点按名称可切换模型，点右侧按钮编辑能力和上下文窗口。")
             }
         }
     }) {

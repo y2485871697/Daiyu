@@ -2,14 +2,6 @@ package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import app.daiyu.android.ui.haptics.clickable
-import app.daiyu.android.ui.icons.DaiyuIcon
-import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.icons.MoneyBag02
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -60,21 +52,12 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
             latestChange(draft.copy(balanceOption = value))
         }
     }
-    var expanded by rememberSaveable(options.enabled) { mutableStateOf(options.enabled) }
     Column(Modifier.fillMaxWidth()) {
         SettingsSwitchRow("余额查询", options.enabled, enabled = enabled, tag = "settings-switch:余额",
-            summary = "从提供商获取账户余额", leading = { ProviderOptionIcon(MoneyBag02) },
-            accessory = if (!options.enabled) null else ({
-                Box(Modifier.size(44.dp).testTag("provider-balance-expand")
-                    .semantics { contentDescription = if (expanded) "收起余额设置" else "展开余额设置" }
-                    .clickable(enabled = enabled, role = Role.Button) { expanded = !expanded },
-                    contentAlignment = Alignment.Center) {
-                    DaiyuIcon(DaiyuIcons.ChevronRight, null, size = 18.dp,
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.settingsDisclosureRotation(expanded))
-                }
-            })) { change(options.copy(enabled = it)) }
-        if (options.enabled && expanded) {
+            summary = "从提供商获取账户余额", leading = { ProviderOptionIcon(MoneyBag02) }) {
+            change(options.copy(enabled = it))
+        }
+        if (options.enabled) {
             ProviderChoiceRow("预设模板", names.getOrElse(presets.indexOf(options.preset)) { "自定义" },
                 "provider-balance-preset", enabled, names, presets.map { "provider-balance-preset:$it" },
                 presets.indexOf(options.preset), fieldStyle = true) { change(BalanceOption.applyPreset(presets[it], options)) }
@@ -94,8 +77,6 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
             ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
                 enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start,
                 modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
-        }
-        if (options.enabled) {
             test.money?.let { money ->
                 Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
                     .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {

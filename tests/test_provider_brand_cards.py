@@ -60,33 +60,38 @@ class ProviderBrandCardsTest(unittest.TestCase):
     def test_custom_provider_uses_real_model_id_before_display_label_and_no_fake_gallery_values(self):
         page = (UI / 'ProviderDirectoryPage.kt').read_text()
         source = (UI / 'ProviderBrandCards.kt').read_text()
-        examples = (UI / 'ProviderExamples.kt').read_text()
-        self.assertEqual({t[0] for t in self.brands}, set(re.findall(r'"([a-z0-9]+)" to ProviderModelCaption', examples)))
         self.assertIn('val apiId: String = name', source)
         self.assertIn('infer(it.apiId, it.name)', source)
         self.assertIn('models.all { (id, label) -> infer(id, label) == brand }', source)
         self.assertIn('ProviderHero(brand, current?.name.orEmpty(), card?.current)', page)
         self.assertNotIn('providerCardExamples', page)
         self.assertIn('ProviderGroupItem(first = index == 0, last = index == rows.lastIndex)', page)
-        self.assertIn('colors = providerSwitchColors()', page)
-        self.assertIn('disabledCheckedTrackColor = active', (UI / 'ProviderControls.kt').read_text())
+        self.assertNotIn('providerCardExamples', source)
+        self.assertNotIn('provider-gallery', page)
+        self.assertIn('size(48.dp).testTag("provider-library-add")', page)
+        self.assertIn('size(28.dp).background(MiuixTheme.colorScheme.primary, CircleShape)', page)
 
-    def test_provider_switch_only_mutates_conversation_after_confirmation(self):
+    def test_provider_switches_share_the_parent_settings_colors(self):
+        for name in ('ProviderDirectoryPage.kt', 'ProviderDetailComponents.kt', 'SettingsUiComponents.kt'):
+            self.assertIn('colors = settingsRowSwitchColors()', (UI / name).read_text())
+        theme = (UI / 'ProviderSettingsTheme.kt').read_text()
+        self.assertLess(theme.index('val switches = settingsRowSwitchColors()'), theme.index('MiuixTheme(colors = colors)'))
+        self.assertIn('LocalSettingsSwitchColors provides switches', theme)
+        self.assertNotIn('providerSwitchColors', (UI / 'ProviderControls.kt').read_text())
+
+    def test_provider_row_and_settings_button_edit_without_switching_conversations(self):
         local = (UI / 'LocalCatalogModelsScreen.kt').read_text()
         route = (UI / 'ProviderManagementRoute.kt').read_text()
-        self.assertIn('actions.choose != null && selectionCurrent()', local)
-        self.assertIn('model.id == actions.currentModelId ->', local)
-        self.assertIn('if (actions.choose == null) {', local)
-        self.assertIn('else -> choosing = ticket.copy()', local)
-        confirmation = local.split('choosing?.let { selection ->', 1)[1].split('val addVisit', 1)[0]
-        self.assertIn('DaiyuConfirmDialog("切换当前模型？"', confirmation)
-        self.assertLess(confirmation.index('!matches(selection)'), confirmation.index('choose(selection,'))
-        action = route.split('choose = { selection,', 1)[1].split('rename = {', 1)[0]
-        self.assertIn('controller.taskConfigurationBusy(conversationId)', action)
-        self.assertIn('controller.selectActiveProviderCatalogModel(', action)
-        self.assertIn('conversation = conversationId', action)
-        self.assertIn('if (success) d.boundModelId = selection.record.id', action)
-        self.assertNotIn('repo.activate(', action)
+        self.assertIn('providerLayout = true', route)
+        self.assertIn('else if (actions.providerLayout) openEditor()', local)
+        self.assertIn('.clickable(enabled = editorEnabled) { openEditor() }', local)
+        self.assertIn('ticket != null && matches(ticket)', local.split('fun openEditor() {', 1)[1].split('ProviderGroupItem(', 1)[0])
+        self.assertIn('if (selection != null) changeSelection(', local)
+        self.assertIn('selectedIds = setOf(model.id)', local)
+        for old in ('切换当前模型？', 'actions.choose', 'model-hint', '点按名称可切换模型'):
+            self.assertNotIn(old, local)
+        self.assertNotIn('controller.selectActiveProviderCatalogModel(', route)
+        self.assertNotIn('repo.activate(', route)
 
     def test_transition_to_models_is_gated_by_readback(self):
         route = (UI / 'ProviderManagementRoute.kt').read_text()

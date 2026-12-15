@@ -60,7 +60,7 @@ internal fun ProviderMark(brand: ProviderTemplate?, size: Dp = 42.dp) {
 private val monochrome = setOf("openai", "xiaomimimo", "grok", "zai", "groq", "github", "ollama", "lmstudio", "openwebui", "yi", "kimi")
 
 @Composable
-internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: ProviderModelCaption?, preview: Boolean = false) {
+internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: ProviderModelCaption?) {
     val dark = LocalAppearanceDark.current
     val scheme = MiuixTheme.colorScheme
     val start = if (brand == null) scheme.primaryContainer else Color(if (dark) brand.night else brand.start)
@@ -73,7 +73,7 @@ internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: Provide
         else -> Color(brand.ink)
     }
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.horizontalGradient(listOf(start, end)))
-        .heightIn(min = 124.dp).testTag(if (preview) "brand-card:${brand?.id}" else "provider-current-card")) {
+        .heightIn(min = 124.dp).testTag("provider-current-card")) {
         if (brand != null) {
             Image(painterResource(if (dark) brand.dark else brand.light), null,
                 Modifier.align(Alignment.CenterEnd).testTag("provider-art:${brand.id}").fillMaxWidth(.43f).height(126.dp), contentScale = ContentScale.Fit)
@@ -85,7 +85,7 @@ internal fun ProviderHero(brand: ProviderTemplate?, name: String, model: Provide
             .padding(start = 18.dp, top = 15.dp, bottom = 15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (model != null) Box(Modifier.size(8.dp).background(Color(0xff35ab89), CircleShape))
-                Text(if (preview) "模型预览" else "当前模型", fontSize = 13.sp, color = ink.copy(alpha = .83f))
+                Text("当前模型", fontSize = 13.sp, color = ink.copy(alpha = .83f))
             }
             Text(model?.name ?: "尚未选择模型", modifier = Modifier.modelNameOpticalAlignment(), color = ink, fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
@@ -139,48 +139,27 @@ internal fun ProviderChips(labels: List<String>, index: Int, even: Boolean = fal
 }
 
 @Composable
-internal fun ProviderLibrary(preview: Boolean, onDismiss: () -> Unit, select: (ProviderTemplate) -> Unit) {
+internal fun ProviderLibrary(onDismiss: () -> Unit, select: (ProviderTemplate) -> Unit) {
     var query by remember { mutableStateOf("") }
     var category by remember { mutableIntStateOf(0) }
-    val labels = if (preview) listOf("全部", "国内", "海外", "聚合", "本地")
-        else listOf("常用", "国内", "海外", "聚合", "本地", "全部")
+    val labels = listOf("常用", "国内", "海外", "聚合", "本地", "全部")
     val state = rememberLazyListState()
     val colors = MiuixTheme.colorScheme
-    val popular = !preview && category == 0 && query.isBlank()
-    val entries = remember(category, query, preview) {
+    val popular = category == 0 && query.isBlank()
+    val entries = remember(category, query) {
         val key = query.lowercase().filter(Char::isLetterOrDigit)
         if (popular) popularProviders else providerTemplates.filter {
             val inGroup = labels[category] == "全部" || it.section == labels[category]
-            val match = it.search.contains(key) || (preview && providerCardExamples[it.id]?.name.orEmpty()
-                .lowercase().filter(Char::isLetterOrDigit).contains(key))
-            match && (inGroup || (!preview && query.isNotBlank()))
+            it.search.contains(key) && (inGroup || query.isNotBlank())
         }
     }
     LaunchedEffect(query, category) { state.scrollToItem(0) }
-    val controls: @Composable () -> Unit = {
-        ProviderSearch(query, { query = it }, if (preview) "搜索品牌或示例模型" else "搜索 ${providerTemplates.size} 个模板，如 GLM、MiMo",
-            "provider-template-search", inset = if (preview) 16.dp else 0.dp, inSheet = !preview)
-        if (preview || query.isBlank()) Box(Modifier.padding(horizontal = if (preview) 16.dp else 0.dp, vertical = 9.dp)) {
+    ChatSelectionSheet("添加提供商", onDismiss, height = 755.dp, showCloseButton = false) {
+        ProviderSearch(query, { query = it }, "搜索 ${providerTemplates.size} 个模板，如 GLM、MiMo",
+            "provider-template-search", inset = 0.dp, inSheet = true)
+        if (query.isBlank()) Box(Modifier.padding(vertical = 9.dp)) {
             ProviderChips(labels, category, even = true) { category = it }
         }
-    }
-    if (preview) {
-        app.daiyu.android.ui.navigation.PageBackHandler { onDismiss() }
-        SettingsScaffoldPage("提供商卡片", onDismiss, listState = state,
-            actions = { Text("${entries.size} 款", color = colors.onSurfaceVariantSummary, fontSize = 13.sp) }) {
-            item { controls() }
-            if (entries.isEmpty()) item { SettingsNote("没有匹配的卡片，请更换关键词或分类") }
-            items(entries.size, key = { entries[it].id }) { index ->
-                val brand = entries[index]
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
-                    ProviderHero(brand, brand.name, providerCardExamples[brand.id], preview = true)
-                }
-            }
-        }
-        return
-    }
-    ChatSelectionSheet("添加提供商", onDismiss, height = 755.dp, showCloseButton = false) {
-        controls()
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("provider-library"), state = state,
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (entries.isEmpty()) item {

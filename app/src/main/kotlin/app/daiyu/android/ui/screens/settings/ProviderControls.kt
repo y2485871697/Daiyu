@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -19,8 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.ui.app.LocalAppearanceDark
-import app.daiyu.android.ui.app.daiyuSwitchColors
 import app.daiyu.android.ui.components.imeCursorBrush
 import app.daiyu.android.ui.components.managedInput
 import app.daiyu.android.ui.haptics.miuix.IconButton
@@ -28,19 +25,6 @@ import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-@Composable
-internal fun providerSwitchColors(): androidx.compose.material3.SwitchColors {
-    val dark = LocalAppearanceDark.current
-    val active = if (dark) Color(0xffa18bb5) else Color(0xff847393)
-    val inactive = if (dark) Color(0xff504a59) else Color(0xffdedbe4)
-    return daiyuSwitchColors().copy(checkedTrackColor = active, checkedThumbColor = Color.White,
-        checkedBorderColor = Color.Transparent, uncheckedTrackColor = inactive, uncheckedThumbColor = Color.White,
-        uncheckedBorderColor = Color.Transparent, disabledCheckedTrackColor = active.copy(alpha = .65f),
-        disabledCheckedThumbColor = Color.White, disabledCheckedBorderColor = Color.Transparent,
-        disabledUncheckedTrackColor = inactive, disabledUncheckedThumbColor = Color.White,
-        disabledUncheckedBorderColor = Color.Transparent)
-}
 
 @Composable
 internal fun CurrentBadge(modifier: Modifier = Modifier) {

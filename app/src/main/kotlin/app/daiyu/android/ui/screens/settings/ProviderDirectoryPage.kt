@@ -74,7 +74,6 @@ internal class ProviderDirectoryState {
     var filter by mutableIntStateOf(0)
     var order by mutableIntStateOf(0)
     var showTemplates by mutableStateOf(false)
-    var gallery by mutableStateOf(false)
 }
 
 internal val RetainedListSelectionAction = SemanticsPropertyKey<() -> Unit>("RetainedListSelectionAction")
@@ -127,11 +126,7 @@ internal fun ProviderDirectoryPage(
             OptionSelectionItem(name, index == order) { directory.order = index; sorting = false }
         }
     }
-    if (directory.gallery) {
-        ProviderLibrary(true, { directory.gallery = false }) {}
-        return
-    }
-    if (directory.showTemplates) ProviderLibrary(false, { directory.showTemplates = false }) { item ->
+    if (directory.showTemplates) ProviderLibrary({ directory.showTemplates = false }) { item ->
         if (directory.showTemplates && addEnabled && selectedSlots == null) {
             directory.showTemplates = false
             when (item.id) {
@@ -146,14 +141,11 @@ internal fun ProviderDirectoryPage(
         SettingsScaffoldPage("模型提供商", onBack, Modifier.fillMaxSize(), listState = listState,
             bottomSpacerMinHeight = bottomSpacerMinHeight, actions = {
                 if (selectedSlots == null) {
-                    IconButton(onClick = { directory.gallery = true }, modifier = Modifier.testTag("provider-gallery")) {
-                        DaiyuIcon(DaiyuIcons.Image, "预览品牌卡片", size = 21.dp)
-                    }
                     IconButton(onClick = { directory.showTemplates = true }, enabled = addEnabled,
-                        modifier = Modifier.testTag("provider-library-add")) {
-                        Box(Modifier.size(34.dp).background(MiuixTheme.colorScheme.primary, CircleShape),
+                        modifier = Modifier.size(48.dp).testTag("provider-library-add")) {
+                        Box(Modifier.size(28.dp).background(MiuixTheme.colorScheme.primary, CircleShape),
                             contentAlignment = Alignment.Center) {
-                            DaiyuIcon(DaiyuIcons.Add, "添加提供商", tint = MiuixTheme.colorScheme.onPrimary, size = 22.dp)
+                            DaiyuIcon(DaiyuIcons.Add, "添加提供商", tint = MiuixTheme.colorScheme.onPrimary, size = 18.dp)
                         }
                     }
                 }
@@ -273,7 +265,7 @@ internal fun ProviderDirectoryPage(
                         } else {
                             SettingsSwitch(registration.enabled, { onToggle(registration) },
                                 modifier = Modifier.testTag("provider-toggle-${registration.slotId}")
-                                    .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled, colors = providerSwitchColors())
+                                    .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled, colors = settingsRowSwitchColors())
                             DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 16.dp)
                         }
                     }

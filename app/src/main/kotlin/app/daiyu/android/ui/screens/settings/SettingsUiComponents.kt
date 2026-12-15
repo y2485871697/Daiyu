@@ -38,7 +38,9 @@ import app.daiyu.android.ui.screens.settings.SettingsSwitch as Switch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
@@ -151,7 +153,6 @@ internal fun SettingsSwitchRow(title: String, checked: Boolean, enabled: Boolean
     leading: (@Composable () -> Unit)? = null, accessory: (@Composable () -> Unit)? = null,
     busy: Boolean = false, onRowClick: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit) {
-    val colors = MiuixTheme.colorScheme
     SettingsRow(title = title, tag = tag, summary = summary, leading = leading, modifier = if (onRowClick == null) Modifier.toggleable(
         value = checked, role = Role.Switch, enabled = enabled && !busy, onValueChange = onCheckedChange
     ) else Modifier.clickable(enabled = enabled && !busy, role = Role.Button, onClick = onRowClick), trailing = {
@@ -161,16 +162,24 @@ internal fun SettingsSwitchRow(title: String, checked: Boolean, enabled: Boolean
             enabled = enabled,
             onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null,
             modifier = if (onRowClick != null) Modifier.testTag("$tag:toggle") else Modifier,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onPrimary,
-                checkedTrackColor = DaiyuPalette.switchTrack,
-                checkedBorderColor = DaiyuPalette.switchTrack,
-                uncheckedThumbColor = colors.onSurfaceVariantSummary,
-                uncheckedTrackColor = colors.surface,
-                uncheckedBorderColor = colors.onSurfaceVariantSummary,
-            ),
+            colors = settingsRowSwitchColors(),
         )
     })
+}
+
+internal val LocalSettingsSwitchColors = staticCompositionLocalOf<SwitchColors?> { null }
+
+@Composable
+internal fun settingsRowSwitchColors(): SwitchColors {
+    val colors = MiuixTheme.colorScheme
+    return LocalSettingsSwitchColors.current ?: SwitchDefaults.colors(
+        checkedThumbColor = colors.onPrimary,
+        checkedTrackColor = DaiyuPalette.switchTrack,
+        checkedBorderColor = DaiyuPalette.switchTrack,
+        uncheckedThumbColor = colors.onSurfaceVariantSummary,
+        uncheckedTrackColor = colors.surface,
+        uncheckedBorderColor = colors.onSurfaceVariantSummary,
+    )
 }
 
 @Composable

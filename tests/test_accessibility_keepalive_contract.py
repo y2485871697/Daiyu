@@ -44,6 +44,15 @@ class AccessibilityKeepAliveContract(unittest.TestCase):
         for value in ("ProcessBuilder", "Shizuku", "sendOrderedBroadcast", "ACTION_SET", "openForUser(", "getRootInActiveWindow"):
             self.assertNotIn(value, source)
 
+    def test_module_description_in_application_metadata(self):
+        base = ROOT / "app/src/main"
+        app = ET.parse(base / "AndroidManifest.xml").find("application")
+        self.assertEqual("@string/xposed_module_description", app.get(A + "description"))
+        for folder in ("values", "values-zh"):
+            strings = ET.parse(base / "res" / folder / "strings.xml")
+            self.assertEqual("保持无障碍服务不被系统关闭",
+                             strings.findtext("string[@name='xposed_module_description']"))
+
     def test_names_are_only_daiyu_without_system_detail_description(self):
         for folder in ("values", "values-zh"):
             values = ET.parse(ROOT / f"app/src/main/res/{folder}/gui_strings.xml").getroot()

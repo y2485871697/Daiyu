@@ -368,6 +368,40 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testShareLongPressTracksSegmentsUntilReleaseOrCancellation() {
+        val providers = listOf(
+            ModelUsageProviderUi("a", "First", listOf(ModelUsageModelUi("a", "Alpha", 46, 0, 1, 1),
+                ModelUsageModelUi("z", "Zero", 0, 0, 1, 1), ModelUsageModelUi("b", "Beta", 27, 0, 1, 1))),
+            ModelUsageProviderUi("b", "Second", listOf(ModelUsageModelUi("c", "Tiny", 4, 0, 1, 1),
+                ModelUsageModelUi("d", "Delta", 23, 0, 1, 1))))
+        show { empty().copy(tokenAccountingAvailable = true, modelUsage = ModelUsageSnapshot(providers)) }
+        selectTab(R.string.stats_tab_models)
+        awaitUniqueTag("usage-model-shares")
+        val bar = node("usage-model-shares").assertIsDisplayed()
+        val hint = "usage-share-hint"
+        fun checkHint(name: String) {
+            ui.onNode(hasText(name) and hasAnyAncestor(hasTestTag(hint)), useUnmergedTree = true).assertIsDisplayed()
+        }
+        bar.performTouchInput { click(center) }
+        node(hint).assertDoesNotExist()
+        bar.performTouchInput { down(center.copy(x = width * .15f)) }
+        ui.mainClock.advanceTimeBy(1100)
+        checkHint("Alpha"); checkHint("First"); checkHint("46.0%")
+        bar.performTouchInput { moveTo(center.copy(x = width * .55f)) }
+        checkHint("Beta")
+        bar.performTouchInput { moveTo(center.copy(x = width * .75f)) }
+        checkHint("Tiny"); checkHint("Second"); checkHint("4.0%")
+        bar.performTouchInput { moveTo(center.copy(x = width * .95f)) }
+        checkHint("Delta")
+        bar.performTouchInput { up() }
+        node(hint).assertDoesNotExist()
+        bar.performTouchInput { down(center) }
+        ui.mainClock.advanceTimeBy(1100)
+        checkHint("Beta")
+        bar.performTouchInput { cancel() }
+        node(hint).assertDoesNotExist()
+    }
+
     fun testZeroInputModelCacheRateDisplaysZero() {
         val model = ModelUsageModelUi("zero-input", "Zero input model", 0, 0, 0, 0)
         show { empty().copy(tokenAccountingAvailable = true,
@@ -482,8 +516,8 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
                 pixels[pixels.width / 2, pixels.height / 2].toArgb()
             }
             assertEquals("Zero and the four heat levels must stay distinct", 5, colors.toSet().size)
-            assertEquals(UsagePalette(dark).heatmapEmpty.toArgb(), colors.first())
-            assertEquals(UsagePalette(dark).accent.toArgb(), colors.last())
+            assertEquals(if (dark) UsagePalette(dark).heatmapEmpty.toArgb() else 0xffe8e8f0.toInt(), colors.first())
+            assertEquals(if (dark) UsagePalette(dark).accent.toArgb() else 0xff54337e.toInt(), colors.last())
             assertHeatmapCellContrastsWithCard(today.minusDays(8))
             val grid = node("usage-heatmap-grid")
             val gridBounds = grid.fetchSemanticsNode().boundsInRoot
@@ -496,7 +530,12 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
                 val y = (bounds.center.y - gridBounds.top).toInt()
                 // The 2dp gap above this row exposes the actual card backing.
                 val gapY = (bounds.top - gridBounds.top - cell.layoutInfo.density.density).toInt()
-                val expected = UsagePalette(dark).accent.copy(alpha = alpha).compositeOver(pixels[x, gapY])
+                val expected = if (dark) UsagePalette(dark).accent.copy(alpha = alpha).compositeOver(pixels[x, gapY])
+                    else androidx.compose.ui.graphics.Color(when (alpha) {
+                        .25f -> 0xffd1bfeb
+                        .5f -> 0xffad8ad6
+                        else -> 0xff8157b2
+                    })
                 val actual = pixels[x, y]
                 assertEquals(expected.red, actual.red, .015f)
                 assertEquals(expected.green, actual.green, .015f)

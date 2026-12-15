@@ -79,10 +79,10 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
 
     def test_all_four_balance_templates_omit_only_preset_description(self):
         page = source("ui/screens/settings/ProviderBalanceFields.kt")
-        selector = page.split('ProviderChoiceRow("预设模板",', 1)[1].split('if (options.preset ==', 1)[0]
+        selector = page.split('ProviderSegments(names,', 1)[1].split('if (options.preset ==', 1)[0]
         self.assertNotIn('summary =', selector)
         self.assertIn('change(BalanceOption.applyPreset(presets[it], options))', selector)
-        self.assertIn('listOf("自定义", "NewAPI", "Sub2API", "DeepSeek")', page)
+        self.assertIn('listOf("NewAPI", "Sub2API", "DeepSeek", "自定义")', page)
         self.assertNotIn('从 NewAPI 的个人安全设置获取；留空使用提供商 API Key。', page)
-        self.assertIn('summary = "从提供商获取账户余额"', page)
+        self.assertIn('SettingsSwitchRow("启用余额查询"', page)
         self.assertIn('enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start', page)

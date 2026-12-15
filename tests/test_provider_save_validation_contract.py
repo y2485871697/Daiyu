@@ -42,20 +42,19 @@ class ProviderSaveValidationContractTest(unittest.TestCase):
     def test_save_stays_clickable_for_validation_and_summary_is_before_button(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
         footer = source.split('item(key = "model_save")', 1)[1].split('advanced?.let { title ->', 1)[0]
-        self.assertIn('val fieldError = fieldsSaveError', footer)
-        self.assertIn('if (fieldError != null) ProviderFormError(fieldError)', footer)
-        self.assertIn('if (providerName != null) WidePageContent(fillHeight = false)', footer)
-        self.assertIn('else if (!errorText.isNullOrBlank())', footer)
-        self.assertLess(footer.index('ProviderFormError(fieldError'), footer.rindex('val saveModifier'))
-        self.assertIn('this[RetainedModelSaveAction] = submit', footer)
-        self.assertEqual(1, footer.count('enabled = enabled,'))
-        self.assertIn('enabled = enabled && (!oauthOnly || draft.oauth != null),', footer)
+        self.assertIn('val message = fieldsSaveError ?: errorText', footer)
+        self.assertIn('if (providerName != null && !message.isNullOrBlank()) WidePageContent', footer)
+        self.assertIn('ProviderFormError(message)', footer)
+        self.assertEqual(2, source.count('this[RetainedModelSaveAction] = submit'))
+        self.assertIn('IconButton(onClick = submit, enabled = canSave', source)
+        self.assertIn('val canSave = enabled && hasChanges && (!oauthOnly || draft.oauth != null)', source)
+        footer = source.split('val canSave =', 1)[1].split('headerContent()', 1)[0]
         self.assertNotIn('&& draft.headerFieldsValid', footer)
         self.assertNotIn('&& draft.bodyFieldsValid', footer)
 
     def test_android_regressions_cover_actual_clicks_no_write_and_error_lifetime(self):
         source = (ANDROID / 'ui/screens/settings/ProviderSaveValidationTest.kt').read_text()
-        for name in ('testInvalidRowsOnlyShowOneSummaryAboveSaveAfterClickAndNeverSubmit',
+        for name in ('testInvalidRowsOnlyShowOneBottomSummaryAfterClickAndNeverSubmit',
                      'testEditingClearsFailedAttemptAndCorrectedHeaderCanSave',
                      'testMalformedOriginalConfigurationIsHiddenUntilSaveAndClearStillWorks',
                      'testInvalidGatewayUsesTheSameSaveSummary',
@@ -63,7 +62,7 @@ class ProviderSaveValidationContractTest(unittest.TestCase):
                      'testHostSaveFailureAppearsOnlyAfterSaveAndClearsOnEdit'):
             self.assertIn('fun ' + name + '()', source)
         for token in ('providerName = "提供商"', 'save.performClick()', '.assertDoesNotExist()',
-                      'boundsInRoot.bottom <=', 'boundsInRoot.top', 'assertEquals(0, saves)',
+                      'bottom.center.y > page.top + page.height * .75f', 'providerSaveError()', 'assertEquals(0, saves)',
                       'assertEquals(1, saves)', 'assertEquals(0, fixture.opens.get())',
                       'mainThread { stale() }', 'mainThread { current() }', 'assertIsNotEnabled()'):
             self.assertIn(token, source)

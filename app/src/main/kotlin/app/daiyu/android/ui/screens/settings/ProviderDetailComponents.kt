@@ -9,64 +9,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.components.subagent.conversationAgentColors
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.components.settingsOptionCardSurface
 import app.daiyu.android.ui.components.usageCardSurface
 import app.daiyu.android.ui.components.usagePalette
-import app.daiyu.android.ui.haptics.toggleable
 import app.daiyu.android.ui.icons.DaiyuIcon
-import androidx.compose.runtime.remember
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun ProviderDetailIdentity(
-    name: String, endpoint: String, protocol: ProviderProtocol, speechOnly: Boolean, oauth: Boolean,
-    checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = MiuixTheme.colorScheme
-    val type = if (speechOnly) "语音合成" else when (protocol) {
-        ProviderProtocol.MESSAGES -> "Anthropic Messages"
-        ProviderProtocol.GEMINI -> "Gemini"
-        ProviderProtocol.RESPONSES -> "OpenAI Responses"
-        ProviderProtocol.CHAT_COMPLETIONS -> "Chat Completions"
-        ProviderProtocol.UNKNOWN -> "未选择协议"
-    }
-    val auth = if (oauth) "OAuth" else "API Key"
-    val displayName = name.ifBlank { "未命名提供商" }
-    SettingsCard {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val brand = remember(displayName, endpoint) { providerBrand(displayName, endpoint) }
-            ProviderMark(brand, 50.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(displayName, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$type · $auth", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
-            }
-            SettingsSwitch(checked, onCheckedChange, enabled = enabled, colors = settingsRowSwitchColors(),
-                modifier = Modifier.testTag("settings-switch:启用").semantics { contentDescription = "启用提供商：$displayName" })
-        }
+internal fun ProviderCardHeader(title: String, icon: ImageVector, action: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        ProviderOptionIcon(icon)
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        action()
     }
 }
 
 @Composable
-internal fun ProviderFieldLabel(title: String, inset: Boolean = true) {
-    Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        modifier = if (inset) Modifier.padding(start = 18.dp, top = 10.dp)
-            else Modifier.padding(start = 2.dp, bottom = 6.dp))
+internal fun ProviderInlineLabel(title: String) {
+    Text(title, modifier = Modifier.widthIn(min = 70.dp, max = 96.dp).padding(end = 8.dp),
+        color = MiuixTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.size(1.dp, 18.dp).background(usagePalette().line))
+    Spacer(Modifier.width(11.dp))
 }
 
 @Composable
@@ -91,4 +62,11 @@ internal fun ProviderGroupItem(
         content()
         if (!last) HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = Dp.Hairline, color = usagePalette().line)
     }
+}
+
+@Composable
+internal fun ProviderFieldLabel(title: String) {
+    Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.padding(start = 18.dp, top = 10.dp))
 }

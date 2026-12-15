@@ -47,6 +47,24 @@ class UsageHeatmapContractTest(unittest.TestCase):
         self.assertIn('else -> colors.accent.copy(alpha = alpha)', self.cell)
         self.assertNotIn('available = true', self.chart)
 
+    def test_page_only_light_ramp_is_shared_by_legend_and_calendar(self):
+        screen = (ROOT / SCREEN).read_text()
+        self.assertIn('listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach', screen)
+        self.assertIn('HeatmapCell(alpha = alpha, sizeDp = 11)', screen)
+        light = self.cell.split('!colors.dark -> when (alpha)', 1)[1].split('}', 1)[0]
+        for level, shade in (('0f', 'E8E8F0'), ('.25f', 'D1BFEB'), ('.5f', 'AD8AD6'),
+                             ('.75f', '8157B2'), ('else', '54337E')):
+            self.assertIn(f'{level} -> Color(0xFF{shade})', light)
+        self.assertLess(self.cell.index('alpha < 0f'), self.cell.index('!colors.dark'))
+        self.assertLess(self.cell.index('unknown ->'), self.cell.index('!colors.dark'))
+        self.assertIn('val heatmapEmpty = base.heatmapEmpty', (ROOT / SCREEN.with_name('UsageStatsStyle.kt')).read_text())
+
+    def test_day_selection_reads_snapshot_and_excludes_future_or_unknown(self):
+        for fragment in ('if (available && !date.isAfter(today))', 'if (picked == date) null else date',
+                         'conversationsPerDay[date] ?: 0', 'if (available && !isFuture)',
+                         'onClick { pick(date); true }', 'picked = picked == date', 'usage-heatmap-picked'):
+            self.assertIn(fragment, self.chart)
+
     def test_empty_shade_is_local_to_heatmap_and_not_the_card_background(self):
         palette = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/components/UsagePresentation.kt').read_text()
         self.assertIn('val heatmapEmpty = Color(if (dark) 0xff45414c else 0xffe0dde5)', palette)

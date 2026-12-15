@@ -55,7 +55,14 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         val endpoint = reveal("settings-field:Base URL-container").fetchSemanticsNode().boundsInRoot
         val key = reveal("settings-field:API Key-container").fetchSemanticsNode().boundsInRoot
         val eye = node("settings-secret-visibility:API Key").fetchSemanticsNode().boundsInRoot
-        reveal("model-connection-test").assertHeightIsAtLeast(48.dp)
+        val test = reveal("model-connection-test", lazyKey = "model_connection").assertHeightIsAtLeast(48.dp)
+            .assertHasClickAction().assertIsEnabled().assertTextContains("测试连接").fetchSemanticsNode().boundsInRoot
+        val heading = ui.onNodeWithText("基础配置", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val firstField = node("provider-name-container").fetchSemanticsNode().boundsInRoot
+        assertEquals(heading.center.y, test.center.y, 2f)
+        assertTrue("connection test is at the right of the card header", test.left >= heading.right && test.center.x > firstField.center.x)
+        assertTrue("connection test precedes fields", test.bottom <= firstField.top + 1f)
+        reveal("settings-switch:启用", lazyKey = "model_connection").assertIsOn().assertIsEnabled()
         val density = activity.resources.displayMetrics.density
         assertTrue("name must not reserve multiline space", name.height / density < 80f)
         assertTrue("URL must not reserve multiline space", endpoint.height / density < 80f)
@@ -75,32 +82,39 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         node("settings-field:模型名").assertDoesNotExist()
         assertEquals("主模型服务商", fixture.controller.providers.snapshot().providers.single().name)
         assertEquals(before, fixture.settings.load())
+        providerSave().assertIsEnabled()
+        reveal("settings-radio:模型").performClick()
+        awaitUniqueTag("dialog-cancel")
+        ui.onNodeWithText("先保存连接配置？").assertExists()
+        node("dialog-cancel").performClick()
+        node("settings-radio:配置").assertIsSelected()
+        reveal("provider-name").assertEditableText("本地名称草稿").performTextReplacement("主模型服务商")
+        providerSave().assertIsNotEnabled()
         selectProviderTab("模型")
         reveal("model-catalog-fetch").assertExists()
         reveal("local-model-add").assertExists()
         reveal("local-model-search").assertExists()
         selectProviderTab("配置")
-        reveal("provider-name").assertEditableText("本地名称草稿")
+        reveal("provider-name").assertEditableText("主模型服务商")
         assertEquals(0, fixture.opens.get())
     }
-    fun testProviderFooterKeepsSaveConfigurationAndAlignedDeleteButtons() {
+    fun testProviderTopBarHasSeparateSaveAndDeleteIconsAndCancelKeepsConfiguration() {
         val before = fixture.controller.providers.snapshot()
         val settingsBefore = fixture.settings.load()
         openModels()
-        reveal("provider-delete", lazyKey = "provider_delete").scrollToVisible().assertIsEnabled()
-        val save = node("model-save").assertIsDisplayed().assertTextContains("保存配置")
-            .fetchSemanticsNode().boundsInRoot
-        val delete = node("provider-delete").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val save = providerSave().assertContentDescriptionEquals("保存配置").assertIsNotEnabled()
+        val delete = providerDelete().assertIsEnabled()
         val density = activity.resources.displayMetrics.density
-        assertEquals(save.left, delete.left, 1f)
-        assertEquals(save.right, delete.right, 1f)
-        val saveTouch = node("model-save").fetchSemanticsNode().touchBoundsInRoot
-        val deleteTouch = node("provider-delete").fetchSemanticsNode().touchBoundsInRoot
-        assertTrue("save keeps a full-width touch target: $saveTouch", saveTouch.width / density > 200f && saveTouch.height / density >= 48f)
-        assertTrue("delete keeps a full-width touch target: $deleteTouch", deleteTouch.width / density > 200f && deleteTouch.height / density >= 48f)
-        assertTrue("delete is below save", delete.top >= save.bottom)
-        assertTrue("touch targets do not overlap", deleteTouch.top >= saveTouch.bottom)
-        node("provider-delete").performClick()
+        val saveTouch = save.fetchSemanticsNode().touchBoundsInRoot
+        val deleteTouch = delete.fetchSemanticsNode().touchBoundsInRoot
+        for (target in listOf(saveTouch, deleteTouch)) {
+            assertTrue("icon has a 48dp touch target: $target", minOf(target.width, target.height) >= 48f * density - 1f)
+        }
+        assertEquals(saveTouch.center.y, deleteTouch.center.y, 1f)
+        assertTrue("delete and save touch targets are separate", deleteTouch.right <= saveTouch.left)
+        save.performTouchInput { click() }
+        ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertDoesNotExist()
+        delete.performClick()
         awaitUniqueTag("dialog-confirm")
         awaitNodeWindowFocus(node("dialog-confirm"))
         awaitVisualIdle()
@@ -122,7 +136,7 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
     fun testProviderActionsHaveFullHeightAccentFillAndScalableLabels() {
-        val titles = listOf("测试连接", "测试余额查询", "保存配置", "删除提供商")
+        val titles = listOf("测试余额查询", "正在测试余额查询", "删除")
         for (dark in listOf(false, true)) for (fontScale in listOf(.9f, 1.3f)) {
             val clicks = IntArray(titles.size)
             val enabled = mutableStateOf(true)
@@ -270,7 +284,7 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         assertEquals(primary, registered.activeSlotId)
         assertTrue(survivor.enabled)
         openModels()
-        reveal("provider-delete", lazyKey = "provider_delete").performClick()
+        providerDelete().performClick()
         awaitUniqueTag("dialog-confirm")
         awaitNodeWindowFocus(node("dialog-confirm"))
         awaitVisualIdle()
@@ -307,7 +321,9 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         node("settings-radio:OpenAI Responses").assertIsSelected()
         node("settings-radio:Google Gemini").assertDoesNotExist()
         node("settings-radio:Anthropic Messages").assertDoesNotExist()
-        node("settings-radio:OpenAI Chat Completions").performClick()
+        node("settings-radio:OpenAI Chat Completions").performClick().assertIsSelected()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-endpoint-select-menu").fetchSemanticsNodes().isEmpty() }
         reveal("provider-endpoint-select").assertTextContains("Chat Completions API")
         ui.onNodeWithText("使用 Chat Completions API", useUnmergedTree = true).assertDoesNotExist()
         assertModelSecret(before.apiKey)

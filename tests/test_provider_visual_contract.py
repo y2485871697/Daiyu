@@ -33,18 +33,14 @@ class ProviderVisualContractTest(unittest.TestCase):
                          'val secondary = conversationAgentColors()',
                          'return ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)'):
             self.assertIn(fragment, palette)
-        for fragment in ('val buttonColors = providerTabColors(selected)',
-                         '.background(if (enabled) buttonColors.color else buttonColors.disabledColor)',
-                         'color = if (enabled) buttonColors.textColor else buttonColors.disabledTextColor',
-                         'listOf("配置", "模型")', 'val selected = modelTab == (index == 1)',
-                         '.selectableGroup()', '.weight(1f).heightIn(min = 48.dp)',
-                         'RoundedCornerShape(14.dp)', '.testTag("settings-radio:$title")',
+        for fragment in ('ProviderSegments(listOf("连接配置", "模型管理")',
+                         'listOf("settings-radio:配置", "settings-radio:模型")',
+                         'providerTabColors(selected).textColor', 'if (dark) providerTabColors(true).color else Color.White',
+                         'Color(0xffeaeaf0)', 'animateDpAsState(', 'selectableGroup()', 'else 48.dp',
                          '.selectable(selected = selected, enabled = enabled, role = Role.Tab,',
-                         'onClick = { onSelect(index == 1) }'):
+                         'if (!selected) onSelect(index)'):
             self.assertIn(fragment, tabs)
-        self.assertIn('import app.daiyu.android.ui.components.subagent.conversationAgentColors', source)
-        for forbidden in ('.border(', 'colors.surfaceVariant', 'colors.onSurface', 'Color('):
-            self.assertNotIn(forbidden, tabs)
+        self.assertNotIn('.border(', tabs)
 
     def test_provider_actions_use_local_comfortable_sizes_and_haptic_button(self):
         source = (SRC / 'ProviderSettingsComponents.kt').read_text()
@@ -72,34 +68,32 @@ class ProviderVisualContractTest(unittest.TestCase):
             if path.name == 'ProviderSettingsComponents.kt':
                 count -= 1
             calls.extend([path.name] * count)
-        self.assertCountEqual(calls, ['ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ModelSettingsScreen.kt', 'ProviderBalanceFields.kt',
+        self.assertCountEqual(calls, ['ProviderBalanceFields.kt',
                                       'ProviderBrandCards.kt', 'ProviderModelsComponents.kt'])
 
-    def test_connection_uses_primary_helper_only_on_provider_page(self):
+    def test_connection_action_inside_header_preserves_regular_screen(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        block = source.split('if (testConnection != null) {', 1)[1].split('connection.status?.let', 1)[0]
-        provider, normal = block.split('if (providerName != null) {', 1)[1].split('} else {', 1)
-        self.assertIn('ProviderActionButton(', provider)
-        self.assertNotIn('ProviderActionButton(', normal)
+        top = source.split('ProviderCardHeader("基础配置"', 1)[1].split('SettingsTextField("名称"', 1)[0]
+        normal = source.split('if (testConnection != null) {', 2)[2].split('connection.status?.let', 1)[0]
+        self.assertIn('val active = enabled && !connection.running', top)
+        self.assertIn('.heightIn(min = 48.dp)', top)
+        self.assertIn('if (providerName == null)', normal)
         self.assertIn('TextButton(', normal)
         self.assertIn('fillMaxWidth().padding(12.dp)', normal)
-        self.assertIn('actionInsets.testTag("model-connection-test")', provider)
-        for branch in (provider, normal):
+        for branch in (top, normal):
             self.assertIn('if (connection.running) "正在测试连接" else "测试连接"', branch)
-            self.assertIn('enabled = enabled && !connection.running, onClick = connection.start', branch)
+            self.assertIn('onClick = connection.start', branch)
             self.assertIn('testTag("model-connection-test")', branch)
 
     def test_nonprovider_save_retains_its_existing_size_and_owner(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        footer = source.split('item(key = "model_save")', 1)[1].split('if (onDelete != null)', 1)[0]
-        self.assertIn('semantics { this[RetainedModelSaveAction] = submit }', footer)
-        normal, provider = footer.split('if (providerName != null) WidePageContent(', 1)
-        self.assertIn('ProviderActionButton(', provider)
-        self.assertIn('text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置"', provider)
-        self.assertIn('onClick = submit', provider)
-        self.assertIn('enabled = enabled', provider)
-        self.assertIn('val actionInsets = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)', source)
-        self.assertIn('actionInsets.testTag("model-save")', provider)
+        normal = source.split('item(key = "model_save")', 1)[1].split('val message = fieldsSaveError', 1)[0]
+        provider = source.split('actions = {', 1)[1].split('headerContent()', 1)[0]
+        for block in (normal, provider):
+            self.assertIn('semantics { this[RetainedModelSaveAction] = submit }', block)
+            self.assertIn('testTag("model-save")', block)
+        self.assertIn('if (providerName.isEmpty()) "保存并管理模型" else "保存配置"', provider)
+        self.assertIn('IconButton(onClick = submit, enabled = canSave', provider)
         for fragment in ('TextButton(', 'text = "保存"', 'onClick = submit',
                          'colors = ButtonDefaults.textButtonColorsPrimary()',
                          'enabled = enabled',
@@ -125,11 +119,11 @@ class ProviderVisualContractTest(unittest.TestCase):
 
     def test_delete_keeps_color_cancel_and_owner_guards(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
-        delete = source.split('if (onDelete != null) item(key = "provider_delete")', 1)[1].split('item(key = "model_save")', 1)[0]
-        for fragment in ('ProviderActionButton(text = "删除提供商", enabled = enabled && deleteEnabled',
+        delete = source.split('if (onDelete != null) IconButton', 1)[1].split('item(key = "model_save")', 1)[0]
+        for fragment in ('enabled = canDelete',
                          'if (latestEnabled && latestDeleteEnabled && latestDraft === draft)',
                          'connection.cancel(); balance.cancel(); onDelete()',
-                         'deletionButtonColors()', 'testTag("provider-delete")'):
+                         'destructiveColors().container', 'DaiyuIcons.Delete, "删除提供商"', 'testTag("provider-delete")'):
             self.assertIn(fragment, delete)
 
     def test_anthropic_uses_the_real_mark_in_the_same_fixed_slot(self):
@@ -152,7 +146,7 @@ class ProviderVisualContractTest(unittest.TestCase):
                          'assertEquals(22.sp, layout.layoutInput.style.lineHeight)',
                          'deleteText else onPrimary, layout.layoutInput.style.color)',
                          'layout.hasVisualOverflow', 'large font grows the fill',
-                         'listOf("测试连接", "测试余额查询", "保存配置", "删除提供商")',
+                         'listOf("测试余额查询", "正在测试余额查询", "删除")',
                          'testConfirmedFooterDeletionClearsCurrentProviderAndReturnsToDirectory',
                          'testNameIsSavedInsideConfigurationWithoutChangingModelOrCredentials'):
             self.assertIn(fragment, actions)

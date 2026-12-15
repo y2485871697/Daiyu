@@ -23,7 +23,7 @@ class FloatingPageActionsContract(unittest.TestCase):
                 self.assertIn("bottomSpacerMinHeight = bottomSpacerMinHeight", text)
                 self.assertNotIn("Column(Modifier.fillMaxSize().background(settingsPageBackground()))", text)
                 self.assertNotIn("Column(modifier.fillMaxSize().background(settingsPageBackground()))", text)
-                self.assertIn(".navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)", text)
+                self.assertIn(".navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)", text)
                 self.assertIn("colors = deletionButtonColors()", text)
                 self.assertIn("color = accents.secondaryContainer", text)
 

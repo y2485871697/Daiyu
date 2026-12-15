@@ -24,7 +24,7 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         first = android.split("fun testFirstRegistrationAndFollowingEditSaveKeepOneFormAndBottomPosition()", 1)[1].split("fun testExistingProvider", 1)[0]
         self.assertIn("it.localModelCatalogSnapshot()", first)
         self.assertNotIn("it.modelCatalogSnapshot()", first)
-        self.assertIn('node("local-model-add").assertIsEnabled()', first)
+        self.assertIn('hasTestTag("local-model-add") and isEnabled()).fetchSemanticsNodes().size == 1', android.split("private fun saveAtBottom", 1)[1])
 
     def test_saved_feedback_requires_readback_and_clears_on_edits_and_new_attempts(self):
         route = source("ProviderManagementRoute.kt")
@@ -40,10 +40,9 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         screen = source("ModelSettingsScreen.kt")
         self.assertIn("saveSucceeded && !LocalProviderConfigurationSavePending.current", screen)
         self.assertIn("fieldsSaveError == null && errorText.isNullOrBlank()", screen)
-        self.assertLess(screen.index('item(key = "model_save")'), screen.index('if (showSaveSuccess)'))
-        self.assertLess(screen.index('if (showSaveSuccess)'), screen.index('ProviderActionButton(', screen.index('if (showSaveSuccess)')))
-        self.assertIn('Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233)', screen)
-        self.assertIn("textAlign = TextAlign.Center", screen)
+        self.assertLess(screen.index('if (showSaveSuccess)'), screen.index('headerContent()'))
+        self.assertIn('DaiyuIcon(DaiyuIcons.Check, "已保存"', screen)
+        self.assertIn('tint = Color(0xFF34B233)', screen)
         self.assertIn('testTag("model-save-status")', screen)
 
     def test_partial_registration_and_paused_callbacks_do_not_forge_or_lose_receipts(self):
@@ -65,18 +64,14 @@ class ProviderSavePositionContractTest(unittest.TestCase):
         balance = source("ProviderBalanceFields.kt").split('ProviderActionButton(text = if (test.running)', 1)[1].split('test.money?.let', 1)[0]
         self.assertIn('.padding(horizontal = 12.dp, vertical = 8.dp)', balance)
         screen = source("ModelSettingsScreen.kt")
-        actions = screen.split('item(key = "model_save")', 1)[1]
-        save = actions.split('if (providerName != null)', 1)[1].split('} else {', 1)[0]
-        self.assertIn('WidePageContent(fillHeight = false)', save)
-        self.assertIn('.horizontalCutoutPadding().navigationBarsPadding()', save)
-        self.assertIn('.padding(horizontal = sidePadding).padding(horizontal = 16.dp)', save)
-        self.assertIn('actionInsets.testTag("model-save")', save)
-        self.assertIn('modifier = saveModifier,', save)
-        self.assertIn('onClick = submit', save)
-        delete = screen.split('item(key = "provider_delete")', 1)[1].split('item(key = "model_save")', 1)[0]
-        self.assertIn('Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 12.dp)', delete)
-        self.assertIn('colors = deletionButtonColors()', delete)
-        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', delete)
+        actions = screen.split('actions = {', 1)[1].split('headerContent()', 1)[0]
+        self.assertIn('Modifier.testTag("model-save")', actions)
+        self.assertIn('onClick = submit', actions)
+        self.assertIn('Modifier.testTag("provider-delete")', actions)
+        self.assertIn('destructiveColors().container', actions)
+        self.assertIn('connection.cancel(); balance.cancel(); onDelete()', actions)
+        self.assertIn('.horizontalCutoutPadding().navigationBarsPadding()', screen)
+        self.assertIn('.padding(horizontal = sidePadding).padding(horizontal = 16.dp)', screen)
 
     def test_first_and_later_save_retain_only_the_page_ui_for_authoritative_reload(self):
         route = source("ProviderManagementRoute.kt")
@@ -168,7 +163,7 @@ class ProviderSavePositionContractTest(unittest.TestCase):
                          "RetainedProviderConfigurationForm", "firstVisibleItemIndex", "firstVisibleItemScrollOffset",
                          "assertSame", "assertNotSame", 'saveAtBottom("添加提供商", "Position provider")',
                          'saveAtBottom("Position provider", "Renamed position provider")',
-                         'reveal("model-save-error"', "currentCatalog?.models", "previous.activeSlotId"):
+                         'providerSaveError()', "currentCatalog?.models", "previous.activeSlotId"):
             self.assertIn(required, android)
 
     def test_equal_readback_uses_reference_state_without_weakening_old_callback_guards(self):
@@ -198,9 +193,9 @@ class ProviderSavePositionContractTest(unittest.TestCase):
     def test_real_route_repeats_name_edits_and_holds_the_save_transaction_for_visual_checks(self):
         android = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ProviderSavePositionActivityTest.kt").read_text()
         for required in ("testEqualDraftReplacementUpdatesIdentityAndKeepsCurrentNameEditable",
-                         "testBlockedSaveKeepsButtonColorsAndRejectsTouchAndStaleActions",
-                         "After unchanged save", "After renamed save", "Third position name",
-                         "readConfiguration", "staleSave(); staleSave()", "expected.red", "actual.red"):
+                         "testBlockedSaveKeepsTopBarAndRejectsTouchAndStaleActions",
+                         "providerSave(title).assertIsNotEnabled()", "After renamed save", "Third position name",
+                         "readConfiguration", "staleSave(); staleSave()", "green saved check", "color.red"):
             self.assertIn(required, android)
 
 

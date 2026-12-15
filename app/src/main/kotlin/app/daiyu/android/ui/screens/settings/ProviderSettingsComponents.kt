@@ -1,6 +1,10 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.foundation.layout.*
 import app.daiyu.android.ui.haptics.selectable
@@ -52,21 +56,50 @@ internal fun providerTabColors(selected: Boolean): TextButtonColors {
 
 @Composable
 internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, count: Int? = null, onSelect: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf("配置", "模型").forEachIndexed { index, title ->
-            val selected = modelTab == (index == 1)
-            val buttonColors = providerTabColors(selected)
-            val shape = RoundedCornerShape(14.dp)
-            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(shape)
-                .background(if (enabled) buttonColors.color else buttonColors.disabledColor)
-                .testTag("settings-radio:$title")
-                .selectable(selected = selected, enabled = enabled, role = Role.Tab,
-                    onClick = { onSelect(index == 1) }).padding(horizontal = 12.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center) {
-                Text(if (index == 0) "连接配置" else "模型管理" + (count?.let { "  $it" } ?: ""),
-                    style = MiuixTheme.textStyles.body1.copy(fontSize = 14.sp),
-                    color = if (enabled) buttonColors.textColor else buttonColors.disabledTextColor)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        ProviderSegments(listOf("连接配置", "模型管理"), listOf("settings-radio:配置", "settings-radio:模型"),
+            if (modelTab) 1 else 0, enabled, Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+            count = count, onSelect = { onSelect(it == 1) })
+    }
+}
+
+@Composable
+internal fun ProviderSegments(labels: List<String>, tags: List<String>, selectedIndex: Int, enabled: Boolean,
+    modifier: Modifier = Modifier, count: Int? = null, onSelect: (Int) -> Unit) {
+    val dark = LocalAppearanceDark.current
+    val compact = labels.size > 2
+    val base = if (dark) providerTabColors(false).color else Color(0xffeaeaf0)
+    val fill = if (dark) providerTabColors(true).color else Color.White
+    val shape = RoundedCornerShape(13.dp)
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(16.dp)).background(base).padding(3.dp)) {
+        val slot = maxWidth / labels.size
+        val slide by animateDpAsState(slot * selectedIndex.coerceAtLeast(0), label = "provider-segment")
+        if (selectedIndex in labels.indices) Box(Modifier.matchParentSize()) {
+            Box(Modifier.offset(x = slide).width(slot).fillMaxHeight().shadow(if (dark) 0.dp else 2.dp, shape)
+                .background(fill, shape))
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            labels.forEachIndexed { index, title ->
+                val selected = index == selectedIndex
+                val ink = when {
+                    dark -> providerTabColors(selected).textColor
+                    selected -> Color(0xff685080)
+                    else -> Color(0xff626270)
+                }.let { if (enabled) it else it.copy(alpha = .5f) }
+                Row(Modifier.weight(1f).heightIn(min = if (compact) 42.dp else 48.dp).clip(shape)
+                    .testTag(tags[index]).selectable(selected = selected, enabled = enabled, role = Role.Tab,
+                        onClick = { if (!selected) onSelect(index) }).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                    if (!compact && slot >= 131.dp) DaiyuIcon(if (index == 0) DaiyuIcons.Provider else DaiyuIcons.Model,
+                        null, tint = ink, size = 17.dp)
+                    Text(title, fontSize = if (!compact) 14.sp else if (slot < 73.dp) 11.sp else 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = ink,
+                        maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                    if (index == 1 && count != null) Text(count.toString(), fontSize = 11.sp, color = ink,
+                        modifier = Modifier.background(ink.copy(alpha = .09f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp))
+                }
             }
         }
     }
@@ -108,16 +141,16 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
         val trigger = Modifier.testTag(tag).fillMaxWidth()
         val open: () -> Unit = { menuVisit++; expanded = true }
         if (fieldStyle) {
-            Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp).then(trigger)
-                .clickable(enabled = enabled && !busy, role = Role.Button, onClick = open)) {
-                ProviderFieldLabel(title, inset = false)
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .background(daiyuInputContainerColor(), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(value, style = MiuixTheme.textStyles.body1, modifier = Modifier.weight(1f),
-                        color = if (enabled) colors.onSurface else colors.onSurfaceVariantSummary)
-                    DaiyuIcon(DaiyuIcons.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariantSummary)
-                }
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).then(trigger)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (LocalAppearanceDark.current) daiyuInputContainerColor() else settingsPageBackground())
+                .clickable(enabled = enabled && !busy, role = Role.Button, onClick = open)
+                .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ProviderInlineLabel(title)
+                Text(value, style = MiuixTheme.textStyles.body1, modifier = Modifier.weight(1f),
+                    color = if (enabled) colors.onSurface else colors.onSurfaceVariantSummary)
+                DaiyuIcon(DaiyuIcons.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariantSummary)
             }
         } else {
             Row(trigger.heightIn(min = 64.dp)

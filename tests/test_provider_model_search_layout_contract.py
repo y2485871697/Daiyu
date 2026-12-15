@@ -8,16 +8,36 @@ SEARCH = 'ProviderSearch(query, { query = it }, "搜索模型名称或 ID", "loc
 
 
 class ProviderModelSearchLayoutContractTest(unittest.TestCase):
-    def test_catalog_search_heads_the_model_list_before_its_title(self):
+    def test_catalog_search_heads_provider_rows_without_a_duplicate_section_title(self):
         source = (UI / 'LocalCatalogModelsScreen.kt').read_text()
-        layout = source.split('        headerContent()', 1)[1]
-        title = 'SettingsSectionTitle(if (loaded && !catalog.failed) "模型数量 · $count" else "模型列表")'
+        layout = source.split('if (selectionBar == null) headerContent()', 1)[1]
         self.assertEqual(1, layout.count(SEARCH))
-        self.assertLess(layout.index('ProviderModelManagementCard('), layout.index(title))
-        self.assertLess(layout.index(SEARCH), layout.index(title))
+        self.assertLess(layout.index('ProviderModelManagementCard('), layout.index(SEARCH))
         self.assertLess(layout.index(SEARCH), layout.index('if (loaded && !catalog.failed && snapshot?.models.isNullOrEmpty())'))
         self.assertLess(layout.index(SEARCH), layout.index('item("local-model:${model.id}")'))
-        self.assertIn('query.isBlank() || it.id.contains(query.trim(), true) || it.displayName.contains(query.trim(), true)', layout)
+        self.assertLess(layout.index('if (!provider) {'), layout.index('SettingsSectionTitle('))
+        self.assertIn('val filter = query.trim()', source)
+        self.assertIn('filter.isEmpty() || it.id.contains(filter, true) || it.displayName.contains(filter, true)', source)
+        self.assertIn('filtering = true) { query = "" }', layout)
+        self.assertIn('if (caption != model.id) Text(model.id', layout)
+        self.assertIn('if (context != null) Text(modelContextWindowLabel(context)', layout)
+        self.assertIn('CatalogModelSymbol(if (image) DaiyuIcons.Image else DaiyuIcons.Model', layout)
+
+    def test_provider_add_and_fetch_share_one_card_and_management_moves_to_toolbar(self):
+        source = (UI / 'LocalCatalogModelsScreen.kt').read_text()
+        controls = (UI / 'ProviderModelsComponents.kt').read_text()
+        card = controls.split('internal fun ProviderModelManagementCard(', 1)[1].split('@Composable', 1)[0]
+        self.assertEqual(2, card.count('ModelManagementAction('))
+        self.assertIn('RoundedCornerShape(22.dp)).background(settingsCardColor())', card)
+        self.assertLess(card.index('"model-catalog-fetch"'), card.index('Spacer('))
+        self.assertLess(card.index('Spacer('), card.index('"local-model-add"'))
+        self.assertIn('if (provider && actions.deleteSelected != null && selection == null)', source)
+        self.assertIn('alternateTopBar = selectionBar', source)
+        self.assertIn('CatalogSelectionBar(selection.size', source)
+        self.assertIn('CatalogSelectionAction("反选"', source)
+        self.assertIn('CatalogSelectionAction("删除"', source)
+        self.assertIn('DaiyuIcons.Close', controls)
+        self.assertIn('if (allSelected) "全不选" else "全选"', controls)
 
     def test_unsaved_provider_returns_to_configuration_instead_of_dead_actions(self):
         source = (UI / 'ProviderModelsComponents.kt').read_text()

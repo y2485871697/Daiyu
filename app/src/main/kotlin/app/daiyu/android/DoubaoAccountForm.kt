@@ -1,18 +1,53 @@
 package app.daiyu.android
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.ui.unit.dp
-import app.daiyu.android.ui.icons.DaiyuIcons
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.NorthEast
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.daiyu.android.ui.components.DaiyuConfirmDialog
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.selectable
+import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.navigation.PageBackHandler
+import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
+import app.daiyu.android.ui.screens.settings.LocalSettingsPageStyle
 import app.daiyu.android.ui.screens.settings.SettingsNote
-import app.daiyu.android.ui.screens.settings.SettingsRow
 import app.daiyu.android.ui.screens.settings.SettingsTextField
+import app.daiyu.android.ui.screens.settings.settingsPageBackground
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import app.daiyu.android.voice.account.VoiceAccountIdentity
 import app.daiyu.android.voice.account.VoiceAccountResources
 import app.daiyu.android.voice.account.VoiceCatalogPreferences
@@ -40,55 +75,304 @@ internal class DoubaoAccessDraft {
     }
 }
 
+private enum class AccountGroup { Speech, Access }
+private enum class AccountDecision(val title: String) {
+    Discard("放弃未保存的修改？"),
+    ChangeKey("更改 API Key 并清空待保存的 AK、SK？"),
+    ChangeId("更改 AK 并清空待保存的 SK？"),
+}
+
 @Composable
 internal fun DoubaoAccountForm(
     apiKey: String,
     access: DoubaoAccessDraft,
+    savedKey: String,
     hasSavedAccess: Boolean,
     enabled: Boolean,
     current: () -> Boolean,
+    busy: Boolean,
+    onBack: () -> Unit,
     keyEditable: Boolean = true,
     onEdit: (String) -> Unit,
     onSave: () -> Unit,
+    notices: @Composable () -> Unit,
 ) {
     val uri = LocalUriHandler.current
-    val mismatch = access.mismatched(apiKey)
-    StudioPanel(Modifier.testTag("voice-account-speech-card")) {
-        Column(Modifier.padding(horizontal = 19.dp, vertical = 17.dp)) {
-            StudioCaption("声音复刻", "制作与试听")
-            StudioLabel("声音复刻 API Key")
-            SettingsTextField("声音复刻 API Key", apiKey, { if (enabled && keyEditable && current()) onEdit(it) },
-                password = true, enabled = enabled && keyEditable, compact = true, embedded = true)
+    val focus = LocalFocusManager.current
+    var compact by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<AccountGroup?>(null) }
+    var attempted by remember { mutableStateOf(false) }
+    var decision by remember { mutableStateOf<AccountDecision?>(null) }
+    var replacement by remember { mutableStateOf("") }
+    val keyChanged = apiKey.trim() != savedKey.trim()
+    val dirty = keyChanged || !access.empty
+    val valid = access.valid(apiKey)
+    val canSave = enabled && !busy && dirty && (keyEditable || !keyChanged)
+    val pairFilled = if (access.empty) hasSavedAccess && !keyChanged
+        else access.ak.isNotBlank() && access.sk.isNotBlank() && !access.mismatched(apiKey)
+    val missingKey = attempted && apiKey.isBlank()
+    val badPair = attempted && !missingKey && !valid
+
+    fun ask(action: AccountDecision, value: String = "") {
+        focus.clearFocus()
+        replacement = value
+        decision = action
+    }
+    fun back() {
+        if (dirty && !busy) ask(AccountDecision.Discard) else onBack()
+    }
+    // The parent owns clean navigation. Block predictive dismissal while a draft needs a decision.
+    PageBackHandler(enabled = dirty || busy, previewEnabled = false) { back() }
+    fun editKey(value: String) {
+        if (!enabled || !keyEditable || !current()) return
+        if (!access.empty && value.trim() != apiKey.trim()) ask(AccountDecision.ChangeKey, value)
+        else { attempted = false; onEdit(value) }
+    }
+    fun editAccess(id: String, secret: String) {
+        if (!enabled || !current()) return
+        if (id != access.ak && access.sk.isNotBlank()) {
+            ask(AccountDecision.ChangeId, id)
+        } else {
+            attempted = false
+            access.edit(apiKey, id, secret)
+            onEdit(apiKey)
         }
     }
-    StudioPanel(Modifier.testTag("voice-account-credentials-card")) {
-        Column(Modifier.padding(horizontal = 19.dp, vertical = 14.dp)) {
-            StudioCaption("音色名额同步", link = "访问密钥管理 ↗", onLink = {
-                if (enabled && current()) uri.openUri("https://console.volcengine.com/iam/keymanage/")
+    fun save() {
+        if (!canSave || !current()) return
+        if (!access.valid(apiKey)) {
+            attempted = true
+            expanded = if (apiKey.isBlank()) AccountGroup.Speech else AccountGroup.Access
+            return
+        }
+        focus.clearFocus()
+        onSave()
+    }
+    val c = assistantPreviewPalette()
+    val background = if (c.dark && MiuixTheme.colorScheme.background != Color.Black) Color(0xFF17151E)
+        else settingsPageBackground()
+    val title = "声音复刻账户"
+    app.daiyu.android.diagnostics.ObserveFrameContext("screen", title)
+    CompositionLocalProvider(LocalSettingsPageStyle provides true) {
+        BoxWithConstraints(Modifier.fillMaxSize().testTag("voice-account").background(background).safeDrawingPadding(),
+            contentAlignment = Alignment.TopCenter) {
+            val small = maxWidth < 370.dp
+            val gutter = if (small) 13.dp else 17.dp
+            Column(Modifier.widthIn(max = 512.dp + gutter * 2).fillMaxSize()) {
+                AccountToolbar(title, small, busy, canSave, ::back, ::save)
+                Column(Modifier.fillMaxSize().testTag("page:$title").verticalScroll(rememberScrollState())
+                    .padding(horizontal = gutter).padding(bottom = 26.dp)) {
+                    AccountModes(compact, small, enabled) {
+                        if (current() && compact != it) {
+                            focus.clearFocus()
+                            compact = it
+                            expanded = null
+                        }
+                    }
+                    fun toggle(group: AccountGroup) {
+                        if (!current()) return
+                        focus.clearFocus()
+                        expanded = if (expanded == group) null else group
+                    }
+                    // Recreate only the editors on a presentation change, never the credential draft.
+                    key(compact, decision, busy) {
+                        AccountCard(AccountGroup.Speech, small, compact, expanded, enabled, apiKey.isNotBlank(),
+                            changed = keyChanged, onToggle = { toggle(AccountGroup.Speech) }, onLink = {
+                                if (current()) uri.openUri("https://console.volcengine.com/speech/app")
+                            }) {
+                            AccountSecret("API Key", "填写 API Key", apiKey, enabled && keyEditable,
+                                small, keyChanged, missingKey, ::editKey)
+                            if (missingKey) SettingsNote("请填写 API Key。", error = true)
+                        }
+                        AccountCard(AccountGroup.Access, small, compact, expanded, enabled, pairFilled,
+                            changed = !access.empty, onToggle = { toggle(AccountGroup.Access) }, onLink = {
+                                if (current()) uri.openUri("https://console.volcengine.com/iam/keymanage/")
+                            }) {
+                            AccountSecret("AK", "Access Key ID", access.ak, enabled, small, access.ak.isNotBlank(),
+                                badPair && access.ak.isBlank()) { editAccess(it, access.sk) }
+                            Spacer(Modifier.height(11.dp))
+                            AccountSecret("SK", "Secret Access Key", access.sk, enabled, small, access.sk.isNotBlank(),
+                                badPair && access.sk.isBlank()) { editAccess(access.ak, it) }
+                            if (access.mismatched(apiKey)) SettingsNote("API Key 已变更。请清空两项后重新填写。", error = true)
+                            else if (badPair) SettingsNote("请同时填写 AK 和 SK，或将两项都留空。", error = true)
+                        }
+                    }
+                    notices()
+                }
+            }
+        }
+    }
+    decision?.let { action ->
+        val discard = action == AccountDecision.Discard
+        fun dismiss() { decision = null; replacement = "" }
+        DaiyuConfirmDialog(action.title, "", if (discard) "放弃" else "确认更改", destructive = true,
+            preview = true, showCloseButton = false, onDismiss = ::dismiss, onConfirm = {
+                if (decision == action && !busy) {
+                    val value = replacement
+                    dismiss()
+                    if (discard) onBack()
+                    else if (enabled && current()) {
+                        attempted = false
+                        if (action == AccountDecision.ChangeKey) {
+                            access.edit(apiKey, "", "")
+                            onEdit(value)
+                        } else {
+                            access.edit(apiKey, value, "")
+                            onEdit(apiKey)
+                        }
+                    }
+                }
             })
-            StudioLabel("AK  ·  Access Key ID")
-            SettingsTextField("AK", access.ak, {
-                if (enabled && current()) { access.edit(apiKey, id = it, secret = if (it == access.ak) access.sk else ""); onEdit(apiKey) }
-            }, hint = "AK · Access Key ID", password = true, enabled = enabled, compact = true, embedded = true)
-            StudioLabel("SK  ·  Secret Access Key")
-            SettingsTextField("SK", access.sk, {
-                if (enabled && current()) { access.edit(apiKey, secret = it); onEdit(apiKey) }
-            }, hint = "SK · Secret Access Key", password = true, enabled = enabled, compact = true, embedded = true)
-            if (mismatch) SettingsNote("API Key 已变更。请恢复原值，或清空两项后重新填写新账户的 AK 和 SK。", error = true)
-            else if (access.ak.isBlank() != access.sk.isBlank()) SettingsNote("请同时填写 AK 和 SK，或将两项都留空。", error = true)
-            else StudioHint(if (hasSavedAccess) "已配置 · 两项留空保留原密钥，更新时请同时填写。"
-                else "可选 · 同步名额需要 AK 和 SK，请在同步页选择与 API Key 相同的项目。")
+    }
+}
+
+@Composable
+private fun AccountToolbar(title: String, small: Boolean, busy: Boolean, canSave: Boolean,
+    onBack: () -> Unit, onSave: () -> Unit) {
+    val c = assistantPreviewPalette()
+    val ink = if (c.dark) c.text else Color(0xFF292932)
+    val accent = if (c.dark) c.accent else Color(0xFF71578D)
+    Row(Modifier.fillMaxWidth().heightIn(min = if (small) 58.dp else 62.dp).padding(horizontal = if (small) 9.dp else 13.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(46.dp).clip(CircleShape).clickable(enabled = !busy, role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center) { Icon(DaiyuIcons.Back, "返回", Modifier.size(26.dp), tint = ink) }
+        Text(title, Modifier.weight(1f), color = ink, fontSize = if (small) 17.sp else 18.sp,
+            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.size(46.dp).testTag("voice-account-save").clip(CircleShape)
+            .clickable(enabled = canSave && !busy, role = Role.Button, onClick = onSave),
+            contentAlignment = Alignment.Center) {
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "保存中" },
+                color = accent, strokeWidth = 2.dp)
+            else Icon(DaiyuIcons.Check, "保存", Modifier.size(22.dp),
+                tint = if (canSave) accent else if (c.dark) c.muted else Color(0xFFB3B2BE))
         }
     }
-    VoiceAccountSaveButton("保存账户", "voice-account-save", enabled && (keyEditable || !access.empty) && access.valid(apiKey)) {
-        if (enabled && current() && access.valid(apiKey)) onSave()
+}
+
+@Composable
+private fun AccountModes(compact: Boolean, small: Boolean, enabled: Boolean, select: (Boolean) -> Unit) {
+    val c = assistantPreviewPalette()
+    val surface = studioSurface()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = if (small) 1.dp else 4.dp, bottom = if (small) 15.dp else 18.dp),
+        contentAlignment = Alignment.Center) {
+        val width = minOf(maxWidth, if (small) 190.dp else 212.dp)
+        val half = (width - 6.dp) / 2
+        val offset by animateDpAsState(if (compact) 0.dp else half, label = "account-mode")
+        Box(Modifier.width(width).clip(RoundedCornerShape(15.dp))
+            .background(if (c.dark) c.fieldBackground else Color(0xFFEAEAF0)).padding(3.dp)) {
+            Box(Modifier.matchParentSize().offset(x = offset)) {
+                Spacer(Modifier.width(half).fillMaxHeight().background(surface, RoundedCornerShape(12.dp)))
+            }
+            Row(Modifier.fillMaxWidth().selectableGroup()) {
+                for (simple in listOf(true, false)) {
+                    val selected = compact == simple
+                    val tint = if (selected) { if (c.dark) c.accent else Color(0xFF70588D) } else c.toolbar
+                    Row(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(12.dp))
+                        .testTag(if (simple) "voice-account-compact" else "voice-account-form")
+                        .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { select(simple) }),
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (simple) Icons.Outlined.ViewAgenda else Icons.Outlined.Article, null, Modifier.size(16.dp), tint)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (simple) "精简" else "表单", color = tint, fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
     }
-    StudioPanel(Modifier.padding(top = 16.dp)) {
-        StudioItem("打开豆包控制台", icon = DaiyuIcons.Globe, onClick = {
-            if (enabled && current()) uri.openUri("https://console.volcengine.com/speech/app")
-        })
+}
+
+@Composable
+private fun AccountCard(group: AccountGroup, small: Boolean, compact: Boolean, expanded: AccountGroup?,
+    enabled: Boolean, filled: Boolean, changed: Boolean, onToggle: () -> Unit, onLink: () -> Unit,
+    fields: @Composable () -> Unit) {
+    val c = assistantPreviewPalette()
+    val api = group == AccountGroup.Speech
+    val accent = if (c.dark) c.accent else Color(0xFF755F8E)
+    val mark = if (api) { if (c.dark) c.accent else Color(0xFF8167A4) }
+        else if (c.dark) Color(0xFF98C3D8) else Color(0xFF547F94)
+    val inset = if (small) 15.dp else 19.dp
+    Column(Modifier.fillMaxWidth().padding(bottom = 15.dp)
+        .testTag(if (api) "voice-account-speech-card" else "voice-account-credentials-card")
+        .background(studioSurface(), RoundedCornerShape(if (small) 20.dp else 23.dp))
+        .padding(horizontal = inset).padding(top = if (small) 12.dp else 15.dp, bottom = if (compact) 3.dp else 18.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(if (small) 34.dp else 38.dp).background(
+                if (c.dark) mark.copy(alpha = .14f) else if (api) Color(0xFFEFEAFB) else Color(0xFFE6F3F7),
+                RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+                if (api) StudioBars(1, mark, Modifier.size(23.dp), 5)
+                else Icon(DaiyuIcons.Refresh, null, Modifier.size(22.dp), mark)
+            }
+            Spacer(Modifier.width(if (small) 8.dp else 11.dp))
+            Text(if (api) "制作与试听" else "音色名额同步", Modifier.weight(1f), color = c.text,
+                fontWeight = FontWeight.SemiBold, fontSize = if (small) 15.sp else 16.5.sp)
+            Row(Modifier.heightIn(min = 44.dp).clickable(enabled = enabled, role = Role.Button, onClick = onLink),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (api) "豆包控制台" else "密钥管理", color = accent, fontSize = if (small) 12.sp else 13.sp)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Outlined.NorthEast, null, Modifier.size(15.dp), accent)
+            }
+        }
+        Spacer(Modifier.height(if (small) 11.dp else 13.dp))
+        if (compact && expanded != group) {
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(if (c.dark) c.line else Color(0xFFEAEAF0)))
+            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).clickable(enabled = enabled, role = Role.Button, onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (api) "API Key" else "AK / SK", Modifier.widthIn(min = 65.dp), color = c.text,
+                    fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Spacer(Modifier.width(12.dp))
+                if (!api && filled && !changed) {
+                    Icon(Icons.Outlined.CheckCircle, null, Modifier.size(15.dp), if (c.dark) Color(0xFF7FD5B7) else Color(0xFF278569))
+                    Spacer(Modifier.width(5.dp))
+                }
+                val summary = when {
+                    changed && filled -> "已修改"
+                    changed -> if (api) "待填写" else "待补全"
+                    !filled -> "未配置"
+                    api -> "••••••••••"
+                    else -> "已配置"
+                }
+                Text(summary, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (!changed) c.toolbar else if (filled) accent else c.danger)
+                Text(if (filled) "更换" else "配置", color = accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Icon(DaiyuIcons.ChevronRight, null, Modifier.size(16.dp), accent)
+            }
+        } else {
+            fields()
+            if (compact) Row(Modifier.align(Alignment.End).heightIn(min = 44.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+                Text("收起", color = accent, fontSize = 13.sp)
+                Icon(DaiyuIcons.ChevronRight, null, Modifier.size(16.dp).rotate(-90f), accent)
+            }
+        }
     }
-    StudioHint("声音复刻账户独立保存，不会改动朗读或实时通话的账户。")
+}
+
+@Composable
+private fun AccountSecret(label: String, hint: String, value: String, enabled: Boolean, small: Boolean,
+    changed: Boolean, missing: Boolean, onChange: (String) -> Unit) {
+    val c = assistantPreviewPalette()
+    val colors = MiuixTheme.colorScheme
+    val fill = if (c.dark) colors.surfaceContainerHigh else Color(0xFFF6F6F9)
+    val shape = RoundedCornerShape(14.dp)
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(missing) { if (missing && enabled) focus.requestFocus() }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(fill, shape)
+        .border(1.dp, if (missing) colors.error else if (focused) c.accent else Color.Transparent, shape),
+        verticalAlignment = Alignment.CenterVertically) {
+        val width = if (label == "API Key") { if (small) 74.dp else 82.dp } else if (small) 45.dp else 52.dp
+        Text(label, Modifier.widthIn(min = width).padding(start = if (small) 12.dp else 15.dp, end = 6.dp),
+            color = if (missing) colors.error else if (changed) c.accent else c.text,
+            fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Spacer(Modifier.width(1.dp).height(17.dp).background(if (c.dark) c.line else Color(0xFFDCDCE5)))
+        Box(Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.hasFocus }) {
+            MiuixTheme(colors = colors.copy(surfaceContainerHigh = fill)) {
+                SettingsTextField(if (label == "API Key") "声音复刻 API Key" else label, value, onChange,
+                    hint = hint, password = true, enabled = enabled, compact = true, embedded = true)
+            }
+        }
+    }
 }
 
 internal const val DOUBAO_ACCESS_FAILURE = "账户保存未确认，请核对 AK／SK、项目访问权限及本机存储后重试。"

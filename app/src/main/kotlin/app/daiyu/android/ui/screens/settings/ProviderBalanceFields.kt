@@ -1,6 +1,9 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import app.daiyu.android.ui.haptics.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Column
 import app.daiyu.android.ui.icons.MoneyBag02
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,9 +46,9 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
     val configuration = runCatching { draft.providerBalanceConfiguration() }.getOrNull()
     val options = draft.balanceOption
     val test = testUi ?: rememberProviderBalanceTest(draft, enabled, testBalance)
-    val presets = listOf(BalanceOption.PRESET_CUSTOM, BalanceOption.PRESET_NEW_API,
-        BalanceOption.PRESET_SUB2API, BalanceOption.PRESET_DEEPSEEK)
-    val names = listOf("自定义", "NewAPI", "Sub2API", "DeepSeek")
+    val presets = listOf(BalanceOption.PRESET_NEW_API, BalanceOption.PRESET_SUB2API,
+        BalanceOption.PRESET_DEEPSEEK, BalanceOption.PRESET_CUSTOM)
+    val names = listOf("NewAPI", "Sub2API", "DeepSeek", "自定义")
     fun change(value: BalanceOption) {
         if (visit.get() && latestEnabled && latestDraft === draft && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             test.cancel()
@@ -53,32 +56,33 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        SettingsSwitchRow("余额查询", options.enabled, enabled = enabled, tag = "settings-switch:余额",
-            summary = "从提供商获取账户余额", leading = { ProviderOptionIcon(MoneyBag02) }) {
+        SettingsSwitchRow("启用余额查询", options.enabled, enabled = enabled, tag = "settings-switch:余额",
+            leading = { ProviderOptionIcon(MoneyBag02) }) {
             change(options.copy(enabled = it))
         }
         if (options.enabled) {
-            ProviderChoiceRow("预设模板", names.getOrElse(presets.indexOf(options.preset)) { "自定义" },
-                "provider-balance-preset", enabled, names, presets.map { "provider-balance-preset:$it" },
-                presets.indexOf(options.preset), fieldStyle = true) { change(BalanceOption.applyPreset(presets[it], options)) }
+            ProviderSegments(names, presets.map { "provider-balance-preset:$it" }, presets.indexOf(options.preset),
+                enabled, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("provider-balance-preset")) {
+                change(BalanceOption.applyPreset(presets[it], options))
+            }
             if (options.preset == BalanceOption.PRESET_NEW_API) {
-                ProviderFieldLabel("访问令牌")
                 SettingsTextField("访问令牌", options.accessToken, { change(options.copy(accessToken = it)) },
-                    hint = "输入访问令牌", password = true, enabled = enabled, compact = true, tag = "provider-balance-token")
+                    hint = "输入访问令牌", password = true, enabled = enabled, embedded = true, inlineLabel = true, compact = true, tag = "provider-balance-token")
             } else {
-                ProviderFieldLabel("余额 API 路径")
                 SettingsTextField("余额 API 路径", options.apiPath, { change(options.copy(apiPath = it)) },
-                    hint = "/user/balance", enabled = enabled, compact = true, tag = "provider-balance-path")
-                ProviderFieldLabel("结果 JSON 键")
+                    hint = "/user/balance", enabled = enabled, embedded = true, inlineLabel = true, compact = true, tag = "provider-balance-path")
+                androidx.compose.foundation.layout.Spacer(Modifier.heightIn(min = 10.dp))
                 SettingsTextField("结果 JSON 键", options.resultPath, { change(options.copy(resultPath = it)) },
-                    hint = "balance", enabled = enabled, compact = true, tag = "provider-balance-result")
+                    hint = "balance", enabled = enabled, embedded = true, inlineLabel = true, compact = true, tag = "provider-balance-result")
             }
             val valid = runCatching { requireNotNull(configuration).validateProviderBinding() }.isSuccess
-            ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
+            if (test.money == null) ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
                 enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start,
                 modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
             test.money?.let { money ->
                 Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
+                    .heightIn(min = 48.dp).clickable(enabled = enabled && testBalance != null && valid && !test.running,
+                        role = Role.Button, onClickLabel = "重新测试余额查询", onClick = test.start)
                     .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                     ProviderBalanceAmount(formatBalanceDisplay(money.amount.toPlainString()),
                         modifier = Modifier.testTag("provider-balance-test-amount"), iconSize = 16.dp,

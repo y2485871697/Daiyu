@@ -29,8 +29,11 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
                 }
             } }
             ui.waitForIdle()
+            node("provider-library-add").assertIsEnabled().performClick()
+            awaitUniqueTag("provider-library")
+            awaitVisualIdle()
             val tags = listOf("provider-add", "provider-add-anthropic", "provider-add-speech")
-            val titles = listOf("新增 OpenAi", "新增 Anthropic", "新增豆包语音")
+            val titles = listOf("OpenAI 及兼容接口", "Anthropic", "豆包语音")
             val summaries = listOf("支持 ChatGPT、DeepSeek、Kimi、GLM、Qwen 等", "支持 Anthropic Claude 官方或兼容 API",
                 "仅用于朗读，填写语音控制台 API Key，不是方舟聊天 Key。")
             var iconLeft: Float? = null
@@ -38,9 +41,10 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
             var iconHeight: Float? = null
             var textLeft: Float? = null
             tags.forEachIndexed { index, tag ->
-                reveal(tag, "模型提供商").scrollToVisible()
+                node(tag).scrollToVisible()
                 val icon = ui.onNodeWithTag("$tag-icon", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-                val title = ui.onNodeWithText(titles[index], useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val title = ui.onNode(hasText(titles[index]) and hasAnyAncestor(hasTestTag(tag)),
+                    useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 ui.onNodeWithText(summaries[index], useUnmergedTree = true).assertDoesNotExist()
                 if (index == 0) {
                     iconLeft = icon.left; iconWidth = icon.width; iconHeight = icon.height; textLeft = title.left
@@ -51,14 +55,16 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
                 assertEquals("title start dark=$dark font=$fontScale", checkNotNull(textLeft), title.left, 1f)
                 assertEquals(icon.width, icon.height, 1f)
                 val density = activity.resources.displayMetrics.density
-                assertEquals("24dp icon width", 24f * density, icon.width, 1f)
-                assertEquals("24dp icon height", 24f * density, icon.height, 1f)
+                assertEquals("38dp icon width", 38f * density, icon.width, 1f)
+                assertEquals("38dp icon height", 38f * density, icon.height, 1f)
                 val row = node(tag).fetchSemanticsNode().boundsInRoot
                 assertEquals(row.center.y, icon.center.y, 1f)
             }
             node("provider-add").assertHasClickAction()
             node("provider-add-anthropic").assertHasClickAction()
             node("provider-add-speech").assertHasClickAction()
+            androidx.test.espresso.Espresso.pressBack()
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-library").fetchSemanticsNodes().isEmpty() }
         }
         assertEquals(saved, fixture.controller.providers.snapshot())
         assertEquals(0, fixture.opens.get())
@@ -72,19 +78,21 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     fun testAddOpensInlineConfigurationAndOnlySaveRegisters() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add", "模型提供商").performClick()
-        node("page:认证方式").assertExists()
+        openProviderTemplate()
+        node("chat-selection-sheet").assertIsDisplayed()
+        node("page:认证方式").assertDoesNotExist()
         ui.onNodeWithText("OAuth 通过服务商网页登录；API Key 使用您手动配置的密钥。", useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("OpenAI 官方接口或兼容的第三方站点", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("使用 OpenAI Codex 登录", useUnmergedTree = true).assertIsDisplayed()
         node("provider-auth-oauth").assertHasClickAction()
-        reveal("provider-auth-api-key", "认证方式").performClick()
+        node("provider-auth-api-key").assertIsEnabled().performClick()
         awaitUniqueTag("page:添加提供商")
         node("prompt-input").assertDoesNotExist()
+        newProviderSave().assertIsEnabled()
         fillNew("API Key fixture")
-        reveal("settings-switch:启用", "添加提供商", lazyKey = "provider_enabled").assertIsOn()
+        reveal("settings-switch:启用", "添加提供商", lazyKey = "model_connection").assertIsOn()
         assertEquals(before, fixture.controller.providers.snapshot())
-        reveal("model-save", "添加提供商").performClick()
+        newProviderSave().assertIsEnabled().performClick()
         awaitUniqueTag("page:API Key fixture")
         val after = fixture.controller.providers.snapshot()
         val added = after.providers.single { it.name == "API Key fixture" }
@@ -97,18 +105,19 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         assertTrue(fixture.controller.providers.catalogSnapshot(editor).models.isEmpty())
         assertEquals(0, fixture.opens.get())
     }
-    fun testSavedProviderWithoutModelsCanBeDeletedFromItsConfigurationFooter() {
+    fun testSavedProviderWithoutModelsCanBeDeletedFromItsConfigurationTopBar() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add", "模型提供商").performClick()
-        reveal("provider-auth-api-key", "认证方式").performClick()
+        openProviderTemplate()
+        node("provider-auth-api-key").assertIsEnabled().performClick()
         awaitUniqueTag("page:添加提供商")
         node("provider-delete").assertDoesNotExist()
         fillNew("empty-catalog fixture")
-        reveal("model-save", "添加提供商").performClick()
+        newProviderSave().assertIsEnabled().performClick()
         awaitUniqueTag("page:empty-catalog fixture")
-        reveal("model-save", "empty-catalog fixture", "model_save").assertTextContains("保存配置")
-        reveal("provider-delete", "empty-catalog fixture", "provider_delete").performClick()
+        selectProviderTab("配置", "empty-catalog fixture")
+        providerSave("empty-catalog fixture").assertIsNotEnabled().assertContentDescriptionEquals("已保存")
+        providerDelete("empty-catalog fixture").assertIsEnabled().performClick()
         awaitUniqueTag("dialog-confirm")
         awaitNodeWindowFocus(node("dialog-confirm"))
         awaitVisualIdle()
@@ -125,15 +134,15 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     fun testPausedAddRetainsDraftWithoutRegisteringAndOldSaveStaysRevoked() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add", "模型提供商").performClick()
-        reveal("provider-auth-api-key", "认证方式").performClick()
+        openProviderTemplate()
+        node("provider-auth-api-key").assertIsEnabled().performClick()
         awaitUniqueTag("page:添加提供商")
         fillNew("retained unsaved provider")
-        val oldSave = reveal("model-save", "添加提供商").fetchSemanticsNode().config[RetainedModelSaveAction]
+        val oldSave = newProviderSave().assertIsEnabled().fetchSemanticsNode().config[RetainedModelSaveAction]
         repeat(2) {
             realPauseResume(activity, atPause = { oldSave() })
             awaitUniqueTag("page:添加提供商")
-            reveal("model-save", "添加提供商").assertIsEnabled()
+            newProviderSave().assertIsEnabled()
             mainThread { oldSave() }
             reveal("provider-name", "添加提供商").assertTextContains("retained unsaved provider")
             reveal("settings-field:Base URL", "添加提供商").assertTextContains("https://fixture.invalid/v1")
@@ -141,17 +150,17 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
             assertEquals(before, fixture.controller.providers.snapshot())
             assertEquals(0, fixture.opens.get())
         }
-        reveal("model-save", "添加提供商").performClick()
+        newProviderSave().assertIsEnabled().performClick()
         awaitUniqueTag("page:retained unsaved provider")
         assertEquals(before.providers.size + 1, fixture.controller.providers.snapshot().providers.size)
     }
     fun testAuthenticationAndNewModelTabRetainTheirPageAcrossPause() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add", "模型提供商").performClick()
+        openProviderTemplate()
         realPauseResume(activity)
-        awaitUniqueTag("page:认证方式")
-        reveal("provider-auth-api-key", "认证方式").performClick()
+        awaitUniqueTag("provider-auth-api-key")
+        node("provider-auth-api-key").assertIsEnabled().performClick()
         fillNew("tab draft")
         selectProviderTab("模型", "添加提供商")
         repeat(2) {
@@ -168,11 +177,11 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     fun testAnthropicAddUsesInlineNameAndKeepsProviderDisabled() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add-anthropic", "模型提供商").performClick()
+        openProviderTemplate("provider-add-anthropic")
         awaitUniqueTag("page:添加提供商")
         node("prompt-input").assertDoesNotExist()
         fillNew("Anthropic fixture")
-        reveal("settings-switch:启用", "添加提供商", lazyKey = "provider_enabled").assertIsOn().performClick().assertIsOff()
+        reveal("settings-switch:启用", "添加提供商", lazyKey = "model_connection").assertIsOn().performClick().assertIsOff()
         reveal("provider-cache-retention", "添加提供商", lazyKey = "provider_cache_retention")
             .assertIsEnabled().assertHasClickAction()
         reveal("settings-field:API Key", "添加提供商").assertIsDisplayed()
@@ -180,7 +189,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         node("provider-endpoint-select").assertDoesNotExist()
         node("settings-radio:Anthropic Messages").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot())
-        reveal("model-save", "添加提供商").performClick()
+        newProviderSave().assertIsEnabled().performClick()
         awaitUniqueTag("page:Anthropic fixture")
         val after = fixture.controller.providers.snapshot()
         val added = after.providers.single { it.name == "Anthropic fixture" }
@@ -188,6 +197,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         assertFalse(fixture.controller.providers.editing(fixture.controller.providers.editor(added.slotId)).settings.requestOptions.sessionGateway.enabled)
         assertEquals(app.daiyu.android.model.ProviderProtocol.MESSAGES,
             fixture.controller.providers.editing(fixture.controller.providers.editor(added.slotId)).settings.protocol)
+        selectProviderTab("配置", "Anthropic fixture")
         reveal("settings-field:API Key", "Anthropic fixture").assertIsDisplayed()
         node("settings-field:Anthropic 版本").assertDoesNotExist()
         node("provider-endpoint-select").assertDoesNotExist()
@@ -196,9 +206,13 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     }
     fun testDirectoryHasAddRowsAndCardsInsteadOfExpandedManagementForms() {
         openProviderManagement()
-        reveal("provider-add", "模型提供商").assertExists()
-        reveal("provider-add-anthropic", "模型提供商").assertExists()
-        reveal("provider-add-speech", "模型提供商").assertHasClickAction()
+        node("provider-library-add").assertIsEnabled().performClick()
+        awaitUniqueTag("provider-library")
+        for (tag in listOf("provider-add", "provider-add-anthropic", "provider-add-speech")) {
+            node(tag).assertHasClickAction()
+        }
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-library").fetchSemanticsNodes().isEmpty() }
         reveal("provider-open-primary", "模型提供商").assertExists()
         node("provider-enabled-primary").assertDoesNotExist()
         node("provider-refresh").assertDoesNotExist()
@@ -219,7 +233,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         val before = fixture.controller.providers.snapshot()
         val chatBefore = before.activeSlotId?.let { fixture.controller.providers.editing(fixture.controller.providers.editor(it)).settings }
         val voiceBefore = activity.getSharedPreferences("voice-credentials-v1", android.content.Context.MODE_PRIVATE).all.toMap()
-        reveal("provider-add-speech", "模型提供商").performClick()
+        openProviderTemplate("provider-add-speech")
         awaitUniqueTag("page:添加提供商")
         node("page:认证方式").assertDoesNotExist()
         reveal("provider-name", "添加提供商").assertTextContains("豆包语音")
@@ -229,7 +243,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("测试会合成“你好”，可能产生语音服务用量；不会播放或录音。", useUnmergedTree = true).assertDoesNotExist()
         reveal("model-connection-test", "添加提供商").assertIsEnabled().assertHasClickAction()
         assertEquals(before, fixture.controller.providers.snapshot())
-        reveal("model-save", "添加提供商").performClick()
+        newProviderSave().assertIsEnabled().performClick()
         awaitUniqueTag("page:豆包语音")
         val after = fixture.controller.providers.snapshot()
         val added = after.providers.single { it.name == "豆包语音" }
@@ -242,6 +256,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         assertFalse(saved.requestOptions.sessionGateway.enabled)
         assertTrue(saved.customHeaders.isEmpty)
         assertEquals("", saved.requestOptions.customBody)
+        selectProviderTab("配置", "豆包语音")
         node("provider-session-gateway").assertDoesNotExist()
         node("model-custom-headers").assertDoesNotExist()
         node("model-body-fields").assertDoesNotExist()
@@ -249,7 +264,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
             fixture.controller.providers.catalogSnapshot(editor).models.map { it.id })
         val originalIdentities = fixture.controller.providers.catalogSnapshot(editor).models.map { it.settings.localIdentity }
         reveal("settings-field:API Key", "豆包语音").performTextReplacement("synthetic-doubao-replacement-key")
-        reveal("model-save", "豆包语音").performClick()
+        providerSave("豆包语音").assertIsEnabled().performClick()
         awaitControl("replacement speech key saved") {
             fixture.controller.providers.editing(fixture.controller.providers.editor(added.slotId)).settings.apiKey == "synthetic-doubao-replacement-key"
         }
@@ -273,7 +288,7 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     fun testPausingUnsavedDoubaoProviderRetainsDraftWithoutRegistering() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add-speech", "模型提供商").performClick()
+        openProviderTemplate("provider-add-speech")
         awaitUniqueTag("page:添加提供商")
         reveal("settings-field:API Key", "添加提供商").performTextReplacement("must-not-persist")
         realPauseResume(activity, atPause = {})
@@ -281,8 +296,8 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
         reveal("settings-field:API Key", "添加提供商").assertTextContains("must-not-persist")
         assertEquals(before, fixture.controller.providers.snapshot())
         assertEquals(0, fixture.opens.get())
-        backToPage(activity, "page:模型提供商")
-        reveal("provider-add-speech", "模型提供商").performClick()
+        discardProviderChanges(activity)
+        openProviderTemplate("provider-add-speech")
         awaitUniqueTag("page:添加提供商")
         reveal("settings-field:API Key", "添加提供商").assertEditableText("")
         reveal("provider-name", "添加提供商").assertTextContains("豆包语音")
@@ -291,14 +306,14 @@ class ProviderAuthenticationChoiceActivityTest : WiredActivityTestCase() {
     fun testAnthropicCreationRemainsOnItsDirectEntryAfterPause() {
         openProviderManagement()
         val before = fixture.controller.providers.snapshot()
-        reveal("provider-add-anthropic", "模型提供商").performClick()
+        openProviderTemplate("provider-add-anthropic")
         fillNew("retained Anthropic")
         realPauseResume(activity)
         awaitUniqueTag("page:添加提供商")
         reveal("settings-field:API Key", "添加提供商").assertIsDisplayed()
         node("settings-field:Anthropic 版本").assertDoesNotExist()
         reveal("provider-name", "添加提供商").assertTextContains("retained Anthropic")
-        backToPage(activity, "page:模型提供商")
+        discardProviderChanges(activity)
         node("page:认证方式").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot())
         assertEquals(0, fixture.opens.get())

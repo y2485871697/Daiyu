@@ -34,7 +34,8 @@ class DeletionOriginalRedContractTest(unittest.TestCase):
             self.assertIn('destructiveColors().content', text, path)
             self.assertNotIn('colorScheme.errorContainer', text, path)
             self.assertNotIn('colorScheme.onErrorContainer', text, path)
-        for path in ('ui/screens/settings/ModelSettingsScreen.kt', 'ui/screens/settings/CatalogModelEditorDialog.kt',
+        self.assertIn('else destructiveColors().container', source('ui/screens/settings/ModelSettingsScreen.kt'))
+        for path in ('ui/screens/settings/CatalogModelEditorDialog.kt',
                      'ui/screens/settings/LocalCatalogModelsScreen.kt'):
             self.assertIn('deletionButtonColors()', source(path), path)
         self.assertIn('else destructiveColors().container', source('ui/screens/settings/ProviderDirectoryPage.kt'))

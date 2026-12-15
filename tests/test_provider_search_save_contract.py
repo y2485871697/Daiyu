@@ -80,14 +80,19 @@ class ProviderSearchSaveContractTest(unittest.TestCase):
         self.assertIn('fillMaxWidth()', helper)
         self.assertIn('textAlign = TextAlign.Center', helper)
         self.assertIn('testTag("model-save-error")', helper)
-        self.assertIn('ProviderFormError(errorText)', (UI / 'ModelSettingsScreen.kt').read_text())
+        self.assertIn('ProviderFormError(message)', (UI / 'ModelSettingsScreen.kt').read_text())
         catalog = (UI / 'ProviderCatalogSettingsScreen.kt').read_text()
         self.assertNotIn('errorText?.let { SettingsNote', catalog)
         shared = (UI / 'SettingsUiComponents.kt').read_text().split('internal fun SettingsNote(', 1)[1]
         self.assertNotIn('TextAlign.Center', shared.split('\n}', 1)[0])
         android = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ResponsesSearchSettingsActivityTest.kt').read_text()
-        self.assertIn('performTextReplacement(before.apiKey)\n        reveal("model-save", lazyKey = "model_save").assertIsDisplayed()\n        node("model-save-error").assertDoesNotExist()', android)
-        self.assertIn('awaitModelEditor()\n        reveal("model-save", lazyKey = "model_save").assertIsDisplayed()\n        node("model-save-error").assertDoesNotExist()', android)
+        after_restore = android.split('performTextReplacement(before.apiKey)', 1)[1].split('assertEquals(before, fixture.settings.load())', 1)[0]
+        self.assertIn('providerSave().assertIsNotEnabled()', after_restore)
+        models, config = after_restore.split('selectProviderTab("配置")', 1)
+        self.assertIn('selectProviderTab("模型")', models)
+        for tab in (models, config):
+            self.assertIn('node("model-save-error").assertDoesNotExist()', tab)
+        self.assertIn('awaitModelEditor()\n        providerSave().assertIsNotEnabled()\n        node("model-save-error").assertDoesNotExist()', android)
 
 
 

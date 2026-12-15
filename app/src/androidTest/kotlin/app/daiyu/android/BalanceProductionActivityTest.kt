@@ -127,17 +127,18 @@ class BalanceProductionActivityTest : WiredActivityTestCase() {
         val revision = runtime.state.value.revision
         val savedChat = fixture.settings.load()
         openModels()
-        reveal("provider-balance-preset", lazyKey = "provider_balance").performClick()
-        node("provider-balance-preset:new_api").performClick()
-        reveal("provider-balance-token", lazyKey = "provider_balance").performTextReplacement("unsaved-access-token")
+        openProviderAdvanced("provider-balance-open")
+        node("provider-balance-preset").assertHasNoClickAction()
+        node("provider-balance-preset:new_api").performClick().assertIsSelected()
+        node("provider-balance-token").scrollToVisible().performTextReplacement("unsaved-access-token")
         node("provider-balance-account").assertDoesNotExist()
         node("provider-balance-endpoint").assertDoesNotExist()
         node("provider-balance-key").assertDoesNotExist()
-        reveal("provider-balance-test").assertIsEnabled().performClick()
-        ui.waitUntil(5_000) {
-            ui.onAllNodes(hasText(formatBalanceDisplay("56.78")) and
-                hasAnyAncestor(hasTestTag("provider-balance-test-result"))).fetchSemanticsNodes().size == 1
-        }
+        node("provider-balance-test").scrollToVisible().assertIsEnabled().performClick()
+        awaitUniqueTag("provider-balance-test-result")
+        node("provider-balance-test-result").scrollToVisible().assertIsDisplayed()
+            .assertTextEquals(formatBalanceDisplay("56.78")).assertHasClickAction()
+        node("provider-balance-test").assertDoesNotExist()
         assertEquals(1, draftCalls.get())
         val seen = checkNotNull(draftConfiguration.get())
         assertEquals(ProviderRegistry.PRIMARY, seen.accountId)
@@ -145,6 +146,8 @@ class BalanceProductionActivityTest : WiredActivityTestCase() {
         assertEquals(savedChat.apiKey, seen.apiKey)
         assertEquals("unsaved-access-token", seen.resolvedToken())
         assertTrue(seen.customHeaders.isEmpty())
+        closeProviderAdvanced(apply = false)
+        providerSave().assertIsNotEnabled()
         assertEquals(savedBalance, runtime.store.configurationForEditing())
         assertEquals(revision, runtime.state.value.revision)
         assertEquals("CNY 12.34", runtime.state.value.project().balanceText)

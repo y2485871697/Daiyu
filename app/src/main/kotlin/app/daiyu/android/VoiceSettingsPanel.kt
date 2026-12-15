@@ -273,41 +273,40 @@ internal fun VoiceSettingsPanel(
             fun canConfigure() = current() && child == "DOUBAO_ACCOUNT" && !accountReadError &&
                 runtime.loadingState.value == ControllerVoiceRuntime.LoadState.LOADED &&
                 runtime.accountConfigurations.value["DOUBAO"] == null
-            VoicePersonalScaffold("声音复刻账户", { leavePage { child = "DOUBAO_VOICES"; notice = "" } }, !busy) {
-                item {
-                    DoubaoAccountForm(accountKeyDraft, access, hasSavedAccess = false,
-                        enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure(),
-                        current = { !busy && canConfigure() }, onEdit = { accountKeyDraft = it; notice = "" }, onSave = {
-                            if (canConfigure() && !busy && stopAudio()) {
-                                val value = VoiceConfiguration(engine = "DOUBAO", provider = "personal-doubao",
-                                    endpoint = "https://openspeech.bytedance.com", key = accountKeyDraft.trim(),
-                                    model = "seed-tts-2.0", voice = DoubaoVoices.DEFAULT_ID)
-                                busy = true; notice = ""
-                                scope.launch {
-                                    var failure = DOUBAO_ACCESS_FAILURE
-                                    try {
-                                        accessCheck = coroutineContext[kotlinx.coroutines.Job]
-                                        val saved = accounts.saveDoubaoAccess(value, access, "default", ::canConfigure)
-                                        accessCheck = null
-                                        failure = if (saved == null) "账户未保存，请检查密钥后重试。"
-                                            else "AK 和 SK 已加密保存，但 API Key 保存未确认，请返回核对。"
-                                        check(canConfigure())
-                                        runtime.saveAccount(value)
-                                        val updated = checkNotNull(runtime.accountConfigurations.value["DOUBAO"])
-                                        check(runtime.accountCurrent(updated) && updated.key == value.key)
-                                        if (current() && child == "DOUBAO_ACCOUNT") {
-                                            accountPage = updated; child = null; accountKeyDraft = ""
-                                        }
-                                    } catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (problem: Exception) {
-                                        if (alive.get() && child == "DOUBAO_ACCOUNT") notice = voiceAccountFailure(problem, failure)
-                                    } finally { accessCheck = null; busy = false }
+            DoubaoAccountForm(accountKeyDraft, access, savedKey = "", hasSavedAccess = false,
+                enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure(),
+                current = { !busy && canConfigure() }, busy = busy,
+                onBack = { leavePage { child = "DOUBAO_VOICES"; notice = "" } },
+                onEdit = { accountKeyDraft = it; notice = "" }, onSave = {
+                    if (canConfigure() && !busy && stopAudio()) {
+                        val value = VoiceConfiguration(engine = "DOUBAO", provider = "personal-doubao",
+                            endpoint = "https://openspeech.bytedance.com", key = accountKeyDraft.trim(),
+                            model = "seed-tts-2.0", voice = DoubaoVoices.DEFAULT_ID)
+                        busy = true; notice = ""
+                        scope.launch {
+                            var failure = DOUBAO_ACCESS_FAILURE
+                            try {
+                                accessCheck = coroutineContext[kotlinx.coroutines.Job]
+                                val saved = accounts.saveDoubaoAccess(value, access, "default", ::canConfigure)
+                                accessCheck = null
+                                failure = if (saved == null) "账户未保存，请检查密钥后重试。"
+                                    else "AK 和 SK 已加密保存，但 API Key 保存未确认，请返回核对。"
+                                check(canConfigure())
+                                runtime.saveAccount(value)
+                                val updated = checkNotNull(runtime.accountConfigurations.value["DOUBAO"])
+                                check(runtime.accountCurrent(updated) && updated.key == value.key)
+                                if (current() && child == "DOUBAO_ACCOUNT") {
+                                    accountPage = updated; child = null; accountKeyDraft = ""
                                 }
-                            }
-                        })
-                }
-                if (!busy && personalAccounts["DOUBAO"] != null) item { SettingsNote("账户已变化，请返回我的声音核对。") }
-                if (notice.isNotBlank()) item { SettingsNote(notice, error = true) }
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (problem: Exception) {
+                                if (alive.get() && child == "DOUBAO_ACCOUNT") notice = voiceAccountFailure(problem, failure)
+                            } finally { accessCheck = null; busy = false }
+                        }
+                    }
+                }) {
+                if (!busy && personalAccounts["DOUBAO"] != null) SettingsNote("账户已变化，请返回我的声音核对。")
+                if (notice.isNotBlank()) SettingsNote(notice, error = true)
             }
             return@PageBackStack
         }

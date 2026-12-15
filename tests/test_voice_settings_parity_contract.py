@@ -89,14 +89,16 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         editor = text.split('internal fun VoiceTextDialog(', 1)[1].split('\n@Composable', 1)[0]
         self.assertIn('MiuixDialogActions("保存", onCancel = onDismiss', editor)
 
-    def test_clone_account_uses_compact_secret_eye_and_explicit_theme_pill_save(self):
+    def test_clone_account_uses_secret_eye_and_explicit_toolbar_save(self):
         panel = source('VoiceSettingsPanel.kt')
         account = panel.split('if (child == "DOUBAO_ACCOUNT") {', 1)[1].split('val pageTitle =', 1)[0]
         form = source('DoubaoAccountForm.kt')
-        self.assertIn('SettingsTextField("声音复刻 API Key"', form)
-        self.assertIn('password = true, enabled = enabled && keyEditable, compact = true', form)
-        self.assertIn('VoiceAccountSaveButton("保存账户", "voice-account-save"', form)
-        self.assertIn('StudioItem("打开豆包控制台"', form)
+        self.assertIn('AccountSecret("API Key", "填写 API Key", apiKey, enabled && keyEditable', form)
+        self.assertIn('SettingsTextField(if (label == "API Key") "声音复刻 API Key" else label', form)
+        self.assertIn('password = true, enabled = enabled, compact = true, embedded = true', form)
+        self.assertIn('AccountToolbar(title, small, busy, canSave, ::back, ::save)', form)
+        self.assertIn('uri.openUri("https://console.volcengine.com/speech/app")', form)
+        self.assertIn('uri.openUri("https://console.volcengine.com/iam/keymanage/")', form)
         for required in ('DoubaoAccountForm(accountKeyDraft, access', 'onEdit = { accountKeyDraft = it;',
                          'enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure()',
                          'runtime.saveAccount(value)', 'key = accountKeyDraft.trim()',
@@ -105,6 +107,24 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertLess(account.index('accounts.saveDoubaoAccess('), account.index('runtime.saveAccount(value)'))
         self.assertNotIn('SettingsRow("保存账户"', account)
         self.assertNotIn('save(draft', account)
+
+    def test_account_modes_share_drafts_not_secret_visibility_or_storage(self):
+        form = source('DoubaoAccountForm.kt').split('internal const val DOUBAO_ACCESS_FAILURE', 1)[0]
+        for marker in ('var compact by remember { mutableStateOf(false) }', '"精简" else "表单"',
+                       'key(compact, decision, busy)', 'if (compact && expanded != group)',
+                       'expanded = if (expanded == group) null else group', '"收起"',
+                       'if (access.empty) hasSavedAccess && !keyChanged', 'keyChanged || !access.empty',
+                       'AccountSecret("AK", "Access Key ID", access.ak',
+                       'AccountSecret("SK", "Secret Access Key", access.sk',
+                       '"待补全"', '"已配置"', '"已修改"', '"未配置"',
+                       'AccountDecision.Discard', 'ask(AccountDecision.ChangeKey', 'ask(AccountDecision.ChangeId',
+                       'expanded = if (apiKey.isBlank()) AccountGroup.Speech else AccountGroup.Access'):
+            self.assertIn(marker, form)
+        for forbidden in ('rememberSaveable', 'preferences.', 'projects.list(', 'DEMO'):
+            self.assertNotIn(forbidden, form)
+        self.assertIn('else settingsPageBackground()', form)
+        self.assertIn('MiuixTheme.colorScheme.background != Color.Black', form)
+        self.assertIn('.background(studioSurface(), RoundedCornerShape(', form)
 
     def test_doubao_without_account_opens_browsing_home_and_only_then_requests_credentials(self):
         panel = source('VoiceSettingsPanel.kt')
@@ -143,9 +163,11 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('VoiceActionItem("IMPORT", "导入已有声音", DaiyuIcons.File)', menu)
         self.assertIn('if (page == "LIST")', leaf)
 
-    def test_saved_doubao_account_editor_uses_eye_pill_and_returns_real_new_snapshot(self):
+    def test_saved_doubao_account_editor_returns_real_new_snapshot(self):
         leaf = source('VoiceAccountPanel.kt')
-        account = leaf.split('if (page == "ACCOUNT") item', 1)[1].split('if (page == "SYNC")', 1)[0]
+        account = leaf.split('if (page == "ACCOUNT") {', 1)[1].split('return@PageBackStack', 1)[0]
+        self.assertIn('savedKey = frozenConfiguration.key, hasSavedAccess = hasAccess', account)
+        self.assertIn('keyEditable = onAccountKeyChange != null', account)
         self.assertIn('DoubaoAccountForm(accountKey, accessDraft', account)
         self.assertIn('onSave = ::saveAccount', account)
         self.assertLess(leaf.index('resources.saveDoubaoAccess('), leaf.index('checkNotNull(onAccountKeyChange).invoke(key)'))

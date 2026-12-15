@@ -19,16 +19,28 @@ class LocalModelSaveFeedbackContractTest(unittest.TestCase):
 
     def test_busy_visual_override_does_not_enable_controls(self):
         dialog = (MAIN / "ui/screens/settings/CatalogModelEditorDialog.kt").read_text()
-        for expected in ("saving: Boolean = false", "val interactive = enabled && !saving", "if (interactive) onDismiss()",
-                         "if (interactive && canSave && formValid) onSave(editedValue)",
-                         "confirmEnabled = interactive && canSave && formValid, cancelEnabled = interactive", "preserveEnabledColors = saving"):
+        for expected in ("saving: Boolean = false", "val interactive = enabled && !saving",
+                         "val dismissible = canDismiss && !saving", "dismissEnabled = dismissible", "val saveEnabled = interactive && canSave && changed && formValid",
+                         "if (saveEnabled && editedValue != null) onSave(editedValue)",
+                         "interactive && canDelete, saving", "dismissible, saving, Modifier.align(Alignment.CenterStart)",
+                         "saveEnabled, saving)"):
             self.assertIn(expected, dialog)
-        actions = (MAIN / "ui/components/MiuixDialogActions.kt").read_text()
-        self.assertIn("preserveEnabledColors: Boolean = false", actions)
-        for name in ("cancel", "confirm"):
-            for expected in (f"if ({name}Enabled)", f"enabled = {name}Enabled", f"disabledColor = {name}Colors.color",
-                             f"disabledTextColor = {name}Colors.textColor"):
-                self.assertIn(expected, actions)
+        action = dialog.split("private fun CatalogEditorAction(", 1)[1].split("private fun CatalogModelField(", 1)[0]
+        self.assertIn("semanticsClick { if (enabled) onClick(); enabled }", action)
+        self.assertIn(".clickable(enabled = enabled, role = Role.Button", action)
+        self.assertIn("tint = if (enabled || saving) tint", action)
+
+    def test_confirmations_preserve_draft_until_user_confirms(self):
+        dialog = (MAIN / "ui/screens/settings/CatalogModelEditorDialog.kt").read_text()
+        screen = (MAIN / "ui/screens/settings/LocalCatalogModelsScreen.kt").read_text()
+        self.assertLess(dialog.index("var value by remember(initial)"), dialog.index("if (confirmingDelete) return"))
+        self.assertIn("if (changed) discard = true else onDismiss()", dialog)
+        self.assertIn('DaiyuConfirmDialog("放弃本次编辑？"', dialog)
+        self.assertIn("onDismiss = { discard = false }", dialog)
+        self.assertIn("confirmingDelete = deleting != null", screen)
+        self.assertNotIn("editing = null; deleting = selection.copy()", screen)
+        self.assertIn("if (deleting === selection && current() && matches(selection)) submit(selection, null)", screen)
+        self.assertIn("if (deleting === selection) deleting = null", screen)
 
     def test_save_flag_is_owned_by_the_pending_request_and_released_on_pause(self):
         screen = (MAIN / "ui/screens/settings/LocalCatalogModelsScreen.kt").read_text()

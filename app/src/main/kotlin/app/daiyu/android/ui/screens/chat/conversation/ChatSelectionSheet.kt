@@ -46,6 +46,8 @@ internal fun ChatSelectionSheet(
     titleTextAlign: TextAlign = TextAlign.Center,
     automaticPopup: app.daiyu.android.diagnostics.PopupPerformanceCapture.Type? = null,
     titleEnd: @Composable RowScope.() -> Unit = {},
+    titleStart: @Composable RowScope.() -> Unit = {},
+    plainSurface: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = usagePalette()
@@ -57,13 +59,15 @@ internal fun ChatSelectionSheet(
             .then(if (height == null) Modifier.heightIn(max = available)
                 else Modifier.height(minOf(height, available)))
             .testTag("chat-selection-sheet").clip(shape).previewGlassBlur(shape, 28f, 1.3f)
-            .background(Brush.linearGradient(colors.sheet)).border(1.dp, colors.edge, shape)
+            .then(if (plainSurface && !app.daiyu.android.ui.app.LocalAppearanceDark.current) Modifier.background(Color.White)
+                else Modifier.background(Brush.linearGradient(colors.sheet)).border(1.dp, colors.edge, shape))
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .padding(start = 15.dp, end = 15.dp, top = 11.dp, bottom = 15.dp)) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp)
                 .size(29.dp, 3.dp).background(colors.toolbar.copy(alpha = .24f), CircleShape))
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)
                 .heightIn(min = if (showCloseButton) 40.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                titleStart()
                 Column(Modifier.weight(1f)) {
                     Text(title, modifier = Modifier.fillMaxWidth().padding(start = if (showCloseButton) 40.dp else 0.dp), color = colors.text, fontSize = titleFontSize, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, textAlign = titleTextAlign)
                     subtitle?.let { Text(it, color = colors.muted, fontSize = subtitleFontSize, lineHeight = 18.sp,

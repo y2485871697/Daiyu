@@ -48,7 +48,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
     fun testPausedQueuedSaveIsRejectedAndOnlyAnExplicitResumedSaveCanPersist() {
         val saved = fixture.settings.load(); setDraft("paused model save draft")
         openModels(); editModel("API Key", "resumed-explicit-model")
-        reveal("model-save").assertIsDisplayed().assertIsEnabled()
+        providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
             controlMain { save(); assertTrue(fixture.controller.dataBusy) }
@@ -62,7 +62,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         awaitModelEditor()
         reveal("settings-secret-visibility:API Key").performClick()
         modelField("API Key").assertEditableText("resumed-explicit-model")
-        reveal("model-save").performClick()
+        providerSave().assertIsEnabled().performClick()
         awaitControl("explicit save completed") { !fixture.controller.dataBusy }
         assertEquals(saved.copy(apiKey = "resumed-explicit-model"), fixture.settings.load())
         awaitModelEditor()
@@ -73,7 +73,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
     fun testRepeatedPauseWhileQueuedSaveDrainsRetainsDraftWithoutReauthorizingOldSave() {
         val saved = fixture.settings.load()
         openModels(); editModel("API Key", "twice-paused-model")
-        reveal("model-save").assertIsDisplayed().assertIsEnabled()
+        providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
             controlMain { save(); assertTrue(fixture.controller.dataBusy) }
@@ -88,7 +88,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         awaitModelEditor()
         reveal("settings-secret-visibility:API Key").performClick()
         modelField("API Key").assertEditableText("twice-paused-model")
-        reveal("model-save").performClick()
+        providerSave().assertIsEnabled().performClick()
         awaitControl("explicit save after two pauses") { !fixture.controller.dataBusy }
         assertEquals(saved.copy(apiKey = "twice-paused-model"), fixture.settings.load())
         awaitModelEditor()
@@ -103,7 +103,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
             realPauseResume(activity)
             node("page:主模型服务商").assertIsDisplayed()
             modelField("API Key").assertIsNotEnabled()
-            reveal("model-save").assertIsNotEnabled()
+            providerSave().assertIsNotEnabled()
             realPauseResume(activity, atPause = { release() })
         }
         assertEquals(saved, fixture.settings.load())
@@ -115,7 +115,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
     fun testLeavingPageRevokesAQueuedSaveWithoutChangingTheStoredConnection() {
         val saved = fixture.settings.load(); setDraft("departing model save draft")
         openModels(); editModel("API Key", "must-not-be-written")
-        reveal("model-save").assertIsDisplayed().assertIsEnabled()
+        providerSave().assertIsDisplayed().assertIsEnabled()
         val save = retainedClick(activity, "model-save")
         withHeldCatalog { release ->
             controlMain { save(); assertTrue(fixture.controller.dataBusy) }
@@ -138,7 +138,7 @@ class ModelSaveOwnerActivityTest : WiredActivityTestCase() {
         val changed = original.copy(model = "concurrent-saved-model")
         fixture.settings.save(changed)
         editModel("API Key", "stale-editor-model")
-        reveal("model-save").performClick()
+        providerSave().assertIsEnabled().performClick()
         awaitControl("stale save rejected") { !fixture.controller.dataBusy }
         assertEquals(changed, fixture.settings.load())
         awaitUniqueTag("provider-management")

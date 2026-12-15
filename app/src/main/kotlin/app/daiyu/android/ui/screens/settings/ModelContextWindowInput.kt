@@ -3,7 +3,9 @@ package app.daiyu.android.ui.screens.settings
 import java.math.BigDecimal
 
 internal enum class ModelContextWindowUnit(val decimalPlaces: Int) {
-    K(3), M(6);
+    K(3), M(6), Tokens(0);
+
+    val label: String get() = if (this == Tokens) "个" else name
 
     fun next() = if (this == K) M else K
 }
@@ -21,8 +23,8 @@ internal data class ModelContextWindowInput(val text: String, val unit: ModelCon
         return tokens.takeIf { it > 0 }?.toString()
     }
 
-    fun switchUnit(): ModelContextWindowInput {
-        val next = unit.next()
+    fun switchUnit(next: ModelContextWindowUnit = unit.next()): ModelContextWindowInput {
+        if (next == unit) return this
         val tokens = tokenText()?.toIntOrNull()
         return ModelContextWindowInput(tokens?.let { format(it, next) } ?: text, next)
     }

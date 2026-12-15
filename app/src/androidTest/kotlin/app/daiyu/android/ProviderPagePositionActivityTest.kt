@@ -65,13 +65,15 @@ class ProviderPagePositionActivityTest : WiredActivityTestCase() {
     fun testConfigurationPositionSurvivesBothPauseAndFullBackgrounding() {
         val saved = fixture.settings.load()
         val registry = fixture.controller.providers.snapshot()
-        openModels()
-        reveal("provider-delete", lazyKey = "provider_delete")
+        showScrollableProviderRoute()
+        reveal("provider-open-primary", "模型提供商").performClick()
+        awaitModelEditor()
+        reveal("provider-balance-open", lazyKey = "provider_balance")
         for (stop in listOf(false, true)) {
-            val before = position("model-save")
+            val before = position("provider-balance-open")
             assertTrue("the form was scrolled away from its first item", before.scroll > 1f)
             if (stop) backgroundAndResume() else realPauseResume(activity)
-            assertPositionWithoutScrolling("model-save", before)
+            assertPositionWithoutScrolling("provider-balance-open", before)
         }
         assertEquals(saved, fixture.settings.load())
         assertEquals(registry, fixture.controller.providers.snapshot())

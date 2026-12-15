@@ -47,12 +47,20 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
 
     def test_credentials_use_compact_trailing_eyes_and_clear_stale_secret(self):
         self.assertNotIn('SettingsTextField(', self.sync)
-        credentials = body(self.form, 'StudioPanel(Modifier.testTag("voice-account-credentials-card"))')
+        credentials = self.form.split('AccountCard(AccountGroup.Access,', 1)[1].split('notices()', 1)[0]
         for key in ('AK', 'SK'):
-            self.assertIn(f'SettingsTextField("{key}",', credentials)
-        self.assertEqual(2, credentials.count('password = true, enabled = enabled, compact = true'))
-        self.assertIn('id = it, secret = if (it == access.ak) access.sk else ""', credentials)
-        self.assertIn('access.edit(apiKey, secret = it)', credentials)
+            self.assertIn(f'AccountSecret("{key}",', credentials)
+        editor = body(self.form, 'private fun AccountSecret(')
+        self.assertIn('SettingsTextField(', editor)
+        self.assertIn('password = true, enabled = enabled, compact = true, embedded = true', editor)
+        self.assertIn('editAccess(it, access.sk)', credentials)
+        self.assertIn('editAccess(access.ak, it)', credentials)
+        edit = body(self.form, 'fun editAccess(')
+        self.assertIn('if (id != access.ak && access.sk.isNotBlank())', edit)
+        self.assertIn('ask(AccountDecision.ChangeId, id)', edit)
+        confirm = body(self.form, 'onConfirm =')
+        self.assertIn('access.edit(apiKey, value, "")', confirm)
+        self.assertIn('access.edit(apiKey, "", "")', confirm)
         self.assertIn('!mismatched(key) && ak.isBlank() == sk.isBlank()', self.form)
         self.assertIn('access.valid(apiKey)', self.form)
         self.assertNotIn('preferences.load(', self.form)
@@ -84,7 +92,10 @@ class VoiceSyncLayoutContractTest(unittest.TestCase):
     def test_save_fetches_every_time_before_encrypted_write_and_success(self):
         storage = body(self.form, 'suspend fun VoiceAccountResources.saveDoubaoAccess(')
         self.assertNotIn('VoiceAccountSaveButton', self.sync)
-        self.assertIn('VoiceAccountSaveButton("保存账户", "voice-account-save"', self.form)
+        save = body(self.form, 'fun save()')
+        self.assertLess(save.index('if (!canSave || !current()) return'), save.index('onSave()'))
+        self.assertLess(save.index('if (!access.valid(apiKey))'), save.index('onSave()'))
+        self.assertIn('onSave = ::saveAccount', self.panel)
         self.assertIn('if (draft.empty) return null', storage)
         markers = ['VoiceProjectCatalog.selectProject(projects.list(a, s), preferred)',
                    'currentCoroutineContext().ensureActive()', 'withContext(Dispatchers.IO)',

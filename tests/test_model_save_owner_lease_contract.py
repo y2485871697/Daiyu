@@ -21,7 +21,7 @@ class ModelSaveOwnerLeaseContractTest(unittest.TestCase):
         source = SOURCE.read_text()
         body = source.split('fun testPauseDuringRestoreReadKeepsDraftForNextResumedEditor()', 1)[1].split('fun testLeavingPage', 1)[0]
         for oracle in ['modelField("API Key").assertIsNotEnabled()',
-                       'reveal("model-save").assertIsNotEnabled()',
+                       'providerSave().assertIsNotEnabled()',
                        'realPauseResume(activity, atPause = { release() })',
                        'assertEquals(saved, fixture.settings.load())',
                        'modelField("API Key").assertEditableText("restore-read-paused-model")',

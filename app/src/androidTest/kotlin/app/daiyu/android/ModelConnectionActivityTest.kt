@@ -53,7 +53,7 @@ class ModelConnectionActivityTest : WiredActivityTestCase() {
             RemoteModelFetcher { url -> requests.incrementAndGet(); Connection(url, status, entered, release).also { last.set(it) } })
         return Triple(entered, release, last)
     }
-    private fun testConnection() = reveal("model-connection-test").performClick()
+    private fun testConnection() = reveal("model-connection-test", lazyKey = "model_connection").assertIsEnabled().performClick()
     private fun awaitStatus(text: String) {
         ui.waitUntil(5_000) { ui.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     }
@@ -77,6 +77,8 @@ class ModelConnectionActivityTest : WiredActivityTestCase() {
         assertEquals("Bearer unsaved-test-key", last.get().getRequestProperty("Authorization"))
         assertEquals(saved, fixture.settings.load()); assertEquals(catalog, fixture.settings.localModelCatalogSnapshot())
         assertEquals(before, fixture.database.exportBackup()); assertEquals(0, fixture.opens.get())
+        providerSave().assertIsEnabled()
+        discardProviderChanges(activity)
         backToChat(activity); assertDraft("connection test unsent")
     }
     fun testAuthenticationAndRateLimitShowOnlyConnectionFailure() {

@@ -48,7 +48,7 @@ class VoiceDisclosureButtonsContractTest(unittest.TestCase):
                 self.assertIn('AccountField(', content)
         self.assertEqual(1, self.panel.count('SettingsExpandableContent(manualId)'))
 
-    def test_all_save_entrypoints_share_theme_primary_pill(self):
+    def test_clone_account_uses_only_toolbar_check_and_keeps_shared_pill_intact(self):
         self.assertIn('internal fun VoiceAccountSaveButton(', self.components)
         button = self.components.split('internal fun VoiceAccountSaveButton(', 1)[1].split('\ninternal fun ', 1)[0]
         for token in ('assistantPreviewPalette()', 'color = colors.primary', 'textColor = colors.onPrimary',
@@ -57,7 +57,15 @@ class VoiceDisclosureButtonsContractTest(unittest.TestCase):
             self.assertIn(token, button)
         self.assertNotIn('Color(0x', button)
         form = (SRC / 'DoubaoAccountForm.kt').read_text()
-        self.assertEqual(1, form.count('VoiceAccountSaveButton("保存账户", "voice-account-save"'))
+        toolbar = block(form, 'private fun AccountToolbar(')
+        self.assertEqual(1, form.count('testTag("voice-account-save")'))
+        self.assertLess(toolbar.index('Text(title,'), toolbar.index('testTag("voice-account-save")'))
+        self.assertIn('Icon(DaiyuIcons.Check, "保存"', toolbar)
+        self.assertIn('enabled = canSave && !busy', toolbar)
+        self.assertIn('if (busy) CircularProgressIndicator(', toolbar)
+        for obsolete in ('VoiceAccountSaveButton(', 'Text("保存', 'TextButton(', '.background('):
+            self.assertNotIn(obsolete, toolbar)
+        self.assertNotIn('VoiceAccountSaveButton(', form)
         self.assertIn('DoubaoAccountForm(accountKey,', self.panel)
         self.assertIn('DoubaoAccountForm(accountKeyDraft,', (SRC / 'VoiceSettingsPanel.kt').read_text())
         self.assertNotIn('voice-sync-save', self.panel)

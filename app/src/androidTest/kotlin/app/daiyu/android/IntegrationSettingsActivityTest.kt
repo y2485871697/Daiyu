@@ -695,7 +695,7 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
                 if (save) {
                     selectProviderTab("配置")
                     editModel("API Key", "")
-                    reveal("model-save").performClick()
+                    providerSave().assertIsEnabled().performClick()
                 } else backToChat(activity)
             } finally { release.countDown() }
             finished(connection)
@@ -703,7 +703,11 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
             assertEquals(requestCountBefore + 1, catalogRequests.get())
             node("provider-model-selection").assertDoesNotExist()
             assertEquals(before, fixture.settings.load())
-            if (save) backToChat(activity)
+            if (save) {
+                providerSaveError()
+                discardProviderChanges(activity)
+                backToChat(activity)
+            }
         }
     }
     fun testCatalogEmptyAndFailurePreserveSettingsAndHideResponseDetails() {
@@ -719,17 +723,12 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
             backToChat(activity); assertEquals(before, fixture.settings.load())
         }
     }
-    private fun openRequestHeaders() {
-        val disclosure = reveal("model-custom-headers", lazyKey = "provider_headers")
-        if (ui.onAllNodesWithTag("model-header-add").fetchSemanticsNodes().isEmpty()) {
-            disclosure.assertIsEnabled().performClick()
-        }
-    }
-    private fun headerName() = reveal("model-header-name:0", lazyKey = "provider_headers")
-    private fun headerValue() = reveal("model-header-value:0", lazyKey = "provider_headers")
+    private fun openRequestHeaders() = openProviderAdvanced("model-custom-headers")
+    private fun headerName() = node("model-header-name:0").scrollToVisible()
+    private fun headerValue() = node("model-header-value:0").scrollToVisible()
     private fun addRequestHeader(name: String, value: String) {
         openRequestHeaders()
-        reveal("model-header-add", lazyKey = "provider_headers").assertIsEnabled().performClick()
+        node("model-header-add").scrollToVisible().assertIsEnabled().performClick()
         headerName().performTextReplacement(name)
         headerValue().performTextReplacement(value)
     }
@@ -737,20 +736,21 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         openRequestHeaders()
         headerName().assertEditableText(name)
         headerValue().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
-        reveal("settings-secret-visibility:值", lazyKey = "provider_headers").performClick()
+        node("settings-secret-visibility:值").scrollToVisible().performClick()
         headerValue().assertEditableText(value)
-        reveal("settings-secret-visibility:值", lazyKey = "provider_headers").performClick()
+        node("settings-secret-visibility:值").scrollToVisible().performClick()
         headerValue().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
     }
-    private fun assertRejectedProviderSave(message: String) {
-        saveModel()
-        reveal("model-save-error", lazyKey = "model_save").assertIsDisplayed().assertTextContains(message)
+    private fun assertRejectedHeader() {
+        providerApply().assertIsNotEnabled()
+        ui.onNodeWithText("请求头名称或值无效；认证与传输请求头由系统管理。").scrollToVisible().assertIsDisplayed()
     }
     fun testCustomRequestHeaderSaveReopenRejectsOwnedHeaderAndHidesUnsupportedTiers() {
         val before = fixture.settings.load()
         val expected = ProviderHeaders.parse("""{"x-regression":"fixture-header"}""")
         openModels()
         addRequestHeader("x-regression", "fixture-header")
+        closeProviderAdvanced(apply = true)
         saveModel()
         awaitControl("saved custom request header") { fixture.settings.load().customHeaders == expected }
         val saved = fixture.settings.load()
@@ -761,10 +761,11 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         openModels()
         assertRequestHeader("x-regression", "fixture-header")
         headerName().performTextReplacement("Authorization")
-        assertRejectedProviderSave("请求头名称或值无效；认证与传输请求头由系统管理。")
+        assertRejectedHeader()
         assertEquals(saved, fixture.settings.load())
         headerName().performTextReplacement("x-regression")
         headerValue().performTextReplacement("corrected-header")
+        closeProviderAdvanced(apply = true)
         saveModel()
         val corrected = ProviderHeaders.parse("""{"x-regression":"corrected-header"}""")
         awaitControl("saved corrected request header") { fixture.settings.load().customHeaders == corrected }
@@ -775,6 +776,7 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         activity = recreateActivity(activity)
         openModels()
         assertRequestHeader("x-regression", "corrected-header")
+        closeProviderAdvanced(apply = false)
         assertEquals(corrected, fixture.settings.load().customHeaders)
         backToChat(activity)
         assertEquals(0, fixture.opens.get())
@@ -838,15 +840,17 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         val authorization = "settings-switch:授权替换策略"
         reveal(authorization, lazyKey = "model_connection").assertIsOff()
         editModel("API Key", "replacement-key")
-        assertRejectedProviderSave("未保存，请检查输入和必要确认。")
+        saveModel()
+        providerSaveError().assertTextContains("未保存，请检查输入和必要确认。")
         assertEquals(before, prefs.all)
 
         reveal(authorization, lazyKey = "model_connection").performClick().assertIsOn()
         addRequestHeader("Authorization", "fixture-header")
-        assertRejectedProviderSave("请求头名称或值无效；认证与传输请求头由系统管理。")
+        assertRejectedHeader()
         assertEquals(before, prefs.all)
 
         headerName().performTextReplacement("x-regression")
+        closeProviderAdvanced(apply = true)
         saveModel()
         val expectedHeaders = ProviderHeaders.parse("""{"x-regression":"fixture-header"}""")
         awaitControl("authorized replacement committed") {
@@ -861,6 +865,7 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         node(authorization).assertDoesNotExist()
         assertModelSecret("replacement-key")
         assertRequestHeader("x-regression", "fixture-header")
+        closeProviderAdvanced(apply = false)
         backToChat(activity)
         assertEquals(0, fixture.opens.get())
     }

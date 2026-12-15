@@ -1,10 +1,24 @@
 package app.daiyu.android.ui.screens.settings
 
-import app.daiyu.android.ui.app.DaiyuPalette
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
-import app.daiyu.android.ui.haptics.combinedClickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -12,55 +26,42 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import app.daiyu.android.ui.components.subagent.conversationAgentColors
-import androidx.compose.ui.unit.sp
-import app.daiyu.android.ui.app.LocalAppearanceDark
-import app.daiyu.android.ui.app.resolveAppearanceActions
-import app.daiyu.android.ui.components.deletionButtonColors
-import app.daiyu.android.ui.layout.FloatingPageActionsLayout
-import app.daiyu.android.ui.layout.WidePageContent
-import app.daiyu.android.ui.layout.horizontalCutoutPadding
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import app.daiyu.android.ui.haptics.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.ScrollBehavior
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.LazyListScope
-import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.model.catalog.CatalogLocalEditResult
 import app.daiyu.android.model.catalog.CatalogModelEdit
-import app.daiyu.android.model.catalog.SavedCatalogModel
-import app.daiyu.android.ui.icons.DaiyuIcon
-import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.model.catalog.CatalogModelSelection
+import app.daiyu.android.model.catalog.SavedCatalogModel
 import app.daiyu.android.model.catalog.SavedModelCatalogPersistence
 import app.daiyu.android.model.catalog.SavedModelCatalogSnapshot
 import app.daiyu.android.model.catalog.selectionIndex
+import app.daiyu.android.ui.app.DaiyuPalette
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
 import app.daiyu.android.ui.components.DaiyuTextInputDialog
+import app.daiyu.android.ui.components.deletionButtonColors
+import app.daiyu.android.ui.components.subagent.conversationAgentColors
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.combinedClickable
+import app.daiyu.android.ui.haptics.miuix.TextButton
+import app.daiyu.android.ui.icons.DaiyuIcon
+import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.layout.FloatingPageActionsLayout
+import app.daiyu.android.ui.layout.WidePageContent
+import app.daiyu.android.ui.layout.horizontalCutoutPadding
+import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import app.daiyu.android.ui.haptics.miuix.TextButton
-import java.util.concurrent.atomic.AtomicBoolean
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal class LocalCatalogModelActions<T>(
     val currentModelId: String,
@@ -221,6 +222,7 @@ internal fun <T> LocalCatalogModelsScreen(
             if (current() && request === token && !token.get()) {
                 request = null; savingEditor = false
                 if (result == CatalogLocalEditResult.APPLIED) {
+                    if (selection == null && actions.providerLayout) query = ""
                     editing = null; adding = null; notice = "模型已保存"; reload()
                 } else {
                     notice = "模型未保存，请重试；草稿已保留。"
@@ -257,20 +259,24 @@ internal fun <T> LocalCatalogModelsScreen(
     } }
     BackHandler(previewEnabled = backPreviewEnabled && selectedIds == null) { back() }
     val editorEnabled = enabled && resumed && request == null && !catalog.refreshing && !catalog.failed
+    // A failed refresh must not trap the user inside a read-only draft.
+    val editorDismissible = resumed && request == null
     val addVisit = adding
-    if (addVisit != null) CatalogModelEditorDialog(CatalogModelEdit("", "自定义模型"), isNew = true,
-        enabled = editorEnabled, canSave = !editorStale && editingEnabled, errorText = notice, saving = savingEditor,
+    if (addVisit != null) CatalogModelEditorDialog(CatalogModelEdit("", ""), isNew = true,
+        enabled = editorEnabled, canSave = !editorStale && editingEnabled, canDismiss = editorDismissible,
+        errorText = notice, saving = savingEditor,
         nativeSearchSupported = actions.nativeSearchSupported,
         onSave = { if (adding === addVisit) saveForm(it, null) }, onDismiss = { if (request == null && adding === addVisit) adding = null })
     editing?.let { selection ->
         val form = actions.form
         if (form != null) CatalogModelEditorDialog(form(selection.record), isNew = false,
-            enabled = editorEnabled, canSave = !editorStale && editingEnabled, errorText = notice, saving = savingEditor,
-        nativeSearchSupported = actions.nativeSearchSupported,
-            canDelete = !editorStale,
-            onDelete = { if (editing === selection && current() && currentEnabled && request == null && matches(selection)) { editing = null; deleting = selection.copy() } },
-            onSave = { if (editing === selection) saveForm(it, selection) },
-            onDismiss = { if (request == null && editing === selection) editing = null })
+            enabled = editorEnabled, canSave = !editorStale && editingEnabled, canDismiss = editorDismissible,
+            errorText = notice, saving = savingEditor,
+            nativeSearchSupported = actions.nativeSearchSupported,
+            canDelete = !editorStale, confirmingDelete = deleting != null,
+            onDelete = { if (editing === selection && deleting == null && current() && currentEnabled && request == null && matches(selection)) { deleting = selection.copy() } },
+            onSave = { if (editing === selection && deleting == null) saveForm(it, selection) },
+            onDismiss = { if (request == null && deleting == null && editing === selection) editing = null })
         else DaiyuTextInputDialog("编辑模型名称", selection.record.displayName, "仅更改显示名称，API模型ID保持不变", "保存",
             onConfirm = { name ->
                 if (editing === selection && current() && matches(selection)) {
@@ -297,16 +303,48 @@ internal fun <T> LocalCatalogModelsScreen(
     fun changeSelection(value: Set<String>) {
         if (selectionCurrent() && currentEnabled && request == null && selectedIds === selection) selectedIds = value
     }
+    val provider = actions.providerLayout
+    val visibleModels = remember(snapshot, query) {
+        val filter = query.trim()
+        snapshot?.models.orEmpty().filter {
+            filter.isEmpty() || it.id.contains(filter, true) || it.displayName.contains(filter, true)
+        }
+    }
+    val visibleIds: Set<String> = remember(visibleModels, selection != null) {
+        if (selection == null) emptySet() else visibleModels.mapTo(mutableSetOf()) { it.id }
+    }
+    val allSelected = selection != null && visibleIds.isNotEmpty() && selection.containsAll(visibleIds)
+    val cancelSelection = { if (selectionCurrent() && selectedIds === selection) { selectedIds = null; deletingSelected = null } }
+    val selectionBar: (@Composable () -> Unit)? = if (!provider || selection == null) null else {
+        {
+            CatalogSelectionBar(selection.size, editorEnabled, editorEnabled && visibleIds.isNotEmpty(),
+                allSelected, cancelSelection) {
+                changeSelection(if (allSelected) selection - visibleIds else selection + visibleIds)
+            }
+        }
+    }
+    fun startSelection() {
+        if (editing == null && adding == null && deleting == null && deletingSelected == null) {
+            changeSelection(emptySet())
+        }
+    }
     FloatingPageActionsLayout(Modifier.fillMaxSize().background(settingsPageBackground()), content = { bottomSpacerMinHeight ->
         SettingsScaffoldPage(pageTitle, onBack = back, modifier = Modifier.fillMaxSize(),
+            alternateTopBar = selectionBar,
+            actions = {
+                if (provider && actions.deleteSelected != null && selection == null) {
+                    val manageable = editorEnabled && !snapshot?.models.isNullOrEmpty()
+                    Text("管理", fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                        color = if (manageable) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.testTag("local-model-manage").clickable(enabled = manageable,
+                            role = Role.Button, onClick = ::startSelection).padding(horizontal = 14.dp, vertical = 13.dp))
+                }
+            },
             bottomSpacerMinHeight = bottomSpacerMinHeight,
             // The short loading list must not clamp the retained model position to its first rows.
             listState = if (snapshot == null) loadingListState else listState,
             scrollBehavior = if (snapshot == null) loadingScrollBehavior else scrollBehavior) {
-            headerContent()
-            val visibleModels = snapshot?.models.orEmpty().filter {
-                query.isBlank() || it.id.contains(query.trim(), true) || it.displayName.contains(query.trim(), true)
-            }
+            if (selectionBar == null) headerContent()
             item("catalog-state") {
                 val add = if (actions.add != null && editorEnabled && editingEnabled && selection == null && loaded && snapshot != null)
                     ({ notice = null; editorStale = false; addingBase = snapshot; adding = Any() }) else null
@@ -324,51 +362,51 @@ internal fun <T> LocalCatalogModelsScreen(
                     onClick = { notice = null; reload() }, modifier = Modifier.testTag("local-model-refresh"))
                 val ready = loaded && !catalog.failed
                 val count = snapshot?.models?.size ?: 0
-                if (count > 0 || query.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) {
+                if (provider || count > 0 || query.isNotEmpty()) Box(Modifier.padding(
+                    top = if (!provider) 8.dp else if (selection == null) 13.dp else 0.dp,
+                    bottom = if (provider) 13.dp else 0.dp)) {
                     ProviderSearch(query, { query = it }, "搜索模型名称或 ID", "local-model-search")
                 }
-                val titleStyle = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                val titleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                val accent = conversationAgentColors().onSoft
-                if (selection == null) {
-                    Row(Modifier.fillMaxWidth().padding(end = 22.dp), verticalAlignment = Alignment.Bottom) {
-                        Column(Modifier.weight(1f)) {
-                            SettingsSectionTitle(if (loaded && !catalog.failed) "模型数量 · $count" else "模型列表")
+                if (!provider) {
+                    val titleStyle = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    val titleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    val accent = conversationAgentColors().onSoft
+                    if (selection == null) {
+                        Row(Modifier.fillMaxWidth().padding(end = 22.dp), verticalAlignment = Alignment.Bottom) {
+                            Column(Modifier.weight(1f)) {
+                                SettingsSectionTitle(if (loaded && !catalog.failed) "模型数量 · $count" else "模型列表")
+                            }
+                            if (ready && count > 0 && actions.deleteSelected != null) {
+                                Text("管理", style = titleStyle, color = if (editorEnabled) accent else titleColor,
+                                    modifier = Modifier.testTag("local-model-manage")
+                                        .clickable(enabled = editorEnabled, role = Role.Button) {
+                                            startSelection()
+                                        }.sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentSize(Alignment.BottomEnd).padding(bottom = 9.dp))
+                            }
                         }
-                        if (ready && count > 0 && actions.deleteSelected != null) {
-                            Text("管理", style = titleStyle, color = if (editorEnabled) accent else titleColor,
-                                modifier = Modifier.testTag("local-model-manage")
-                                    .clickable(enabled = editorEnabled, role = Role.Button) {
-                                        if (editing == null && adding == null && deleting == null && deletingSelected == null) {
-                                            changeSelection(emptySet())
-                                        }
-                                    }.sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentSize(Alignment.BottomEnd).padding(bottom = 9.dp))
+                    } else {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                            .heightIn(min = 48.dp)) {
+                            Text("已选择 ${selection.size} 个", style = titleStyle,
+                                color = titleColor, modifier = Modifier.weight(1f).alignByBaseline()
+                                    .testTag("local-model-count-title").padding(vertical = 8.dp))
+                            Text(if (allSelected) "取消全选" else "全选", style = titleStyle,
+                                color = accent.copy(alpha = if (editorEnabled && visibleIds.isNotEmpty()) 1f else .38f),
+                                modifier = Modifier.alignByBaseline().testTag("local-model-select-all")
+                                    .clickable(enabled = editorEnabled && visibleIds.isNotEmpty(), role = Role.Button,
+                                        onClick = { changeSelection(if (allSelected) selection - visibleIds else selection + visibleIds) })
+                                    .padding(vertical = 8.dp))
+                            Text("反选", style = titleStyle,
+                                color = accent.copy(alpha = if (editorEnabled && visibleIds.isNotEmpty()) 1f else .38f),
+                                modifier = Modifier.alignByBaseline().padding(start = 12.dp).testTag("local-model-invert-selection")
+                                    .clickable(enabled = editorEnabled && visibleIds.isNotEmpty(), role = Role.Button,
+                                        onClick = { changeSelection((selection - visibleIds) + (visibleIds - selection)) })
+                                    .padding(vertical = 8.dp))
                         }
-                    }
-                } else {
-                    val visibleIds = visibleModels.map { it.id }.toSet()
-                    val allSelected = visibleIds.isNotEmpty() && selection.containsAll(visibleIds)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)
-                        .heightIn(min = 48.dp)) {
-                        Text("已选择 ${selection.size} 个", style = titleStyle,
-                            color = titleColor, modifier = Modifier.weight(1f).alignByBaseline()
-                                .testTag("local-model-count-title").padding(vertical = 8.dp))
-                        Text(if (allSelected) "取消全选" else "全选", style = titleStyle,
-                            color = accent.copy(alpha = if (editorEnabled && visibleIds.isNotEmpty()) 1f else .38f),
-                            modifier = Modifier.alignByBaseline().testTag("local-model-select-all")
-                                .clickable(enabled = editorEnabled && visibleIds.isNotEmpty(), role = Role.Button,
-                                    onClick = { changeSelection(if (allSelected) selection - visibleIds else selection + visibleIds) })
-                                .padding(vertical = 8.dp))
-                        Text("反选", style = titleStyle,
-                            color = accent.copy(alpha = if (editorEnabled && visibleIds.isNotEmpty()) 1f else .38f),
-                            modifier = Modifier.alignByBaseline().padding(start = 12.dp).testTag("local-model-invert-selection")
-                                .clickable(enabled = editorEnabled && visibleIds.isNotEmpty(), role = Role.Button,
-                                    onClick = { changeSelection((selection - visibleIds) + (visibleIds - selection)) })
-                                .padding(vertical = 8.dp))
                     }
                 }
-                if (loaded && !catalog.failed && snapshot?.models.isNullOrEmpty()) ProviderModelEmptyState("还没有模型，请从远端拉取或添加自定义模型")
-                else if (ready && visibleModels.isEmpty()) ProviderModelEmptyState("没有匹配的模型，请更换关键词", filtering = true)
+                if (loaded && !catalog.failed && snapshot?.models.isNullOrEmpty()) ProviderModelEmptyState(if (provider) "暂无模型" else "还没有模型，请从远端拉取或添加自定义模型")
+                else if (ready && visibleModels.isEmpty()) ProviderModelEmptyState("未找到匹配的模型", filtering = true) { query = "" }
             }
             visibleModels.forEachIndexed { index, model ->
                 item("local-model:${model.id}") {
@@ -380,23 +418,24 @@ internal fun <T> LocalCatalogModelsScreen(
                             notice = null; editorStale = false; editing = ticket.copy()
                         }
                     }
-                    ProviderGroupItem(first = index == 0, last = index == visibleModels.lastIndex,
+                    val checked = selection?.contains(model.id) == true
+                    CatalogModelGroupItem(provider, first = index == 0, last = index == visibleModels.lastIndex, checked = checked,
                         modifier = Modifier.testTag("local-model:${model.id}").semantics {
                             if (selection != null) {
                                 role = Role.Checkbox
                                 toggleableState = if (model.id in selection) ToggleableState.On else ToggleableState.Off
                             }
-                        }.combinedClickable(enabled = editorEnabled && actions.deleteSelected != null,
+                        }.combinedClickable(enabled = editorEnabled && (provider || actions.deleteSelected != null),
                             onClick = {
                                 if (selection != null) changeSelection(
                                     if (model.id in selection) selection - model.id else selection + model.id)
                                 else if (actions.providerLayout) openEditor()
                             },
-                            onLongClickLabel = "选择模型", onLongClick = {
+                            onLongClickLabel = "选择模型", onLongClick = if (actions.deleteSelected == null) null else ({
                                 if (selectionCurrent() && currentEnabled && request == null && selectedIds == null && editing == null && adding == null && deleting == null && deletingSelected == null && ticket != null && matches(ticket)) {
                                     notice = null; selectedIds = setOf(model.id)
                                 }
-                            })) {
+                            }))) {
                         val form = actions.form?.invoke(model)
                         val selected = model.id == actions.currentModelId
                         val palette = conversationAgentColors()
@@ -427,35 +466,45 @@ internal fun <T> LocalCatalogModelsScreen(
                                     }
                                 }
                             } else {
-                                Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp, top = 13.dp, bottom = 13.dp)
+                                // The artwork is only a visual hint, never a capability override.
+                                val image = model.id.contains("image", ignoreCase = true)
+                                Spacer(Modifier.width(15.dp))
+                                CatalogModelSymbol(if (image) DaiyuIcons.Image else DaiyuIcons.Model, teal = image)
+                                Column(Modifier.weight(1f).padding(start = 11.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
                                     .testTag("local-model-text:${model.id}")) {
+                                    val caption = model.displayName.trim().ifBlank { model.id }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(model.displayName, modifier = Modifier.weight(1f, fill = false),
-                                            fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(caption, modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
+                                            fontSize = 15.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         if (selected) CurrentBadge()
                                     }
-                                    Text(model.id, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    if (caption != model.id) Text(model.id, fontSize = 12.sp, lineHeight = 17.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                 }
                                 val context = form?.contextWindow?.toIntOrNull()
-                                Text(modelContextWindowLabel(context).removeSuffix(" 上下文"), fontSize = 12.sp,
+                                if (context != null) Text(modelContextWindowLabel(context).removeSuffix(" 上下文"), fontSize = 12.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
-                            Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.padding(end = if (provider) 2.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (selection != null) {
-                                    val checked = model.id in selection
                                     val colors = MiuixTheme.colorScheme
-                                    Box(Modifier.padding(horizontal = 12.dp).size(24.dp).clip(CircleShape)
+                                    val marker = if (provider) Modifier.size(22.dp).clip(CircleShape)
+                                        .border(1.6.dp, if (checked) DaiyuPalette.selectionAccent else colors.onSurfaceVariantSummary, CircleShape)
+                                        .background(if (checked) DaiyuPalette.selectionAccent else Color.Transparent)
+                                    else Modifier.size(24.dp).clip(CircleShape)
                                         .background(if (checked) DaiyuPalette.selectionAccent else colors.surfaceVariant)
-                                        .testTag("local-model-selection:${model.id}"), contentAlignment = Alignment.Center) {
-                                        if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
+                                    Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                                        Box(marker.testTag("local-model-selection:${model.id}"), contentAlignment = Alignment.Center) {
+                                            if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 18.dp)
+                                        }
                                     }
                                 } else {
                                     if (selected && !actions.providerLayout) DaiyuIcon(DaiyuIcons.Check, "当前模型", tint = DaiyuPalette.selectionAccent)
                                     Box(Modifier.size(48.dp).clip(CircleShape).testTag("local-model-rename:${model.id}")
                                         .clickable(enabled = editorEnabled) { openEditor() }, contentAlignment = Alignment.Center) {
-                                        DaiyuIcon(Icons.Rounded.Tune, "模型设置", size = 20.dp, tint = palette.onSoft,
-                                            modifier = Modifier.background(palette.soft, CircleShape).padding(8.dp))
+                                        DaiyuIcon(Icons.Rounded.Tune, "模型设置", size = 20.dp,
+                                            tint = if (provider) MiuixTheme.colorScheme.onSurfaceVariantSummary else palette.onSoft,
+                                            modifier = if (provider) Modifier else Modifier.background(palette.soft, CircleShape).padding(8.dp))
                                     }
                                 }
                             }
@@ -467,25 +516,37 @@ internal fun <T> LocalCatalogModelsScreen(
     }) {
         if (selection != null) WidePageContent(fillHeight = false) { sidePadding ->
             Row(Modifier.fillMaxWidth().horizontalCutoutPadding().padding(horizontal = sidePadding)
-                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("local-model-selection-actions"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val accents = resolveAppearanceActions(LocalAppearanceDark.current)
-                val cancelSelection = { if (selectionCurrent() && selectedIds === selection) { selectedIds = null; deletingSelected = null } }
+                .then(if (provider) Modifier.background(settingsCardColor(), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) else Modifier)
+                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)
+                .testTag("local-model-selection-actions"), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 val deleteSelection = {
-                    if (selectionCurrent() && currentEnabled && request == null && selectedIds === selection) {
+                    if (selectionCurrent() && currentEnabled && request == null && selectedIds === selection && selection.isNotEmpty()) {
                         val tickets = selection.mapNotNull(selectionIndex::get)
                         if (tickets.size == selection.size && tickets.all(::matches)) deletingSelected = tickets
                     }
                 }
-                TextButton(text = "取消", enabled = editorEnabled,
-                    onClick = cancelSelection,
-                    colors = ButtonDefaults.textButtonColors(color = accents.secondaryContainer.compositeOver(settingsPageBackground()), textColor = accents.onSecondary),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("local-model-cancel-selection")
-                        .semantics { this[RetainedListSelectionAction] = cancelSelection })
-                TextButton(text = "删除", enabled = editorEnabled && selection.isNotEmpty(),
-                    onClick = deleteSelection, colors = deletionButtonColors(),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("local-model-delete-selected")
-                        .semantics { this[RetainedListSelectionAction] = deleteSelection })
+                if (provider) {
+                    CatalogSelectionAction("反选", Icons.Rounded.SelectAll, "local-model-invert-selection",
+                        MiuixTheme.colorScheme.primary, editorEnabled && visibleIds.isNotEmpty()) {
+                        changeSelection((selection - visibleIds) + (visibleIds - selection))
+                    }
+                    Spacer(Modifier.size(1.dp, 19.dp).background(modelDividerColor()))
+                    CatalogSelectionAction("删除", DaiyuIcons.Delete, "local-model-delete-selected",
+                        if (LocalAppearanceDark.current) Color(0xFFFF99A3) else deletionButtonColors().color,
+                        editorEnabled && selection.isNotEmpty(), deleteSelection)
+                } else {
+                    val accents = resolveAppearanceActions(LocalAppearanceDark.current)
+                    TextButton(text = "取消", enabled = editorEnabled,
+                        onClick = cancelSelection,
+                        colors = ButtonDefaults.textButtonColors(color = accents.secondaryContainer.compositeOver(settingsPageBackground()), textColor = accents.onSecondary),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("local-model-cancel-selection")
+                            .semantics { this[RetainedListSelectionAction] = cancelSelection })
+                    TextButton(text = "删除", enabled = editorEnabled && selection.isNotEmpty(),
+                        onClick = deleteSelection, colors = deletionButtonColors(),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("local-model-delete-selected")
+                            .semantics { this[RetainedListSelectionAction] = deleteSelection })
+                }
             }
         }
     }

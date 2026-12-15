@@ -80,11 +80,12 @@ internal fun ConversationDrawerControls(
     LaunchedEffect(lifecycleState) {
         if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) menu = null
     }
-    val palette = conversationPanePreviewPalette()
-    val sortTint = if (sortByLastOutput || reverse) palette.accent else palette.muted
+    val sorted = sortByLastOutput || reverse
+    // 深色沿用两个入口共用的排序强调色。
+    val filterActive = if (conversationPanePreviewPalette().dark) sorted else running || completed
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        DrawerControlButton("筛选", DrawerControlIcons.Filter, "filter", sortTint,
-            { if (canOpen()) menu = if (menu == "filter") null else "filter" }) { anchorBounds ->
+        DrawerControlButton("筛选", DrawerControlIcons.Filter, "filter", active = filterActive,
+            onClick = { if (canOpen()) menu = if (menu == "filter") null else "filter" }) { anchorBounds ->
             DrawerControlsMenu(menu == "filter", { menu = null }, "filter", anchorBounds) {
                 DrawerControlChoice("正在运行", running, "running", checkbox = true) { onRunningChange(!running) }
                 DrawerControlChoice("已完成", completed, "completed", checkbox = true) { onCompletedChange(!completed) }
@@ -99,8 +100,8 @@ internal fun ConversationDrawerControls(
                         .heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 10.dp))
             }
         }
-        DrawerControlButton("排序", DrawerControlIcons.Sort, "sort", sortTint,
-            { if (canOpen()) menu = if (menu == "sort") null else "sort" }) { anchorBounds ->
+        DrawerControlButton("排序", DrawerControlIcons.Sort, "sort", active = sorted,
+            onClick = { if (canOpen()) menu = if (menu == "sort") null else "sort" }) { anchorBounds ->
             DrawerControlsMenu(menu == "sort", { menu = null }, "sort", anchorBounds) {
                 DrawerControlChoice("按日期", !sortByLastOutput, "date") { onSortChange(false) }
                 DrawerControlChoice("按最后输出", sortByLastOutput, "last-output") { onSortChange(true) }
@@ -117,16 +118,24 @@ private fun DrawerControlButton(
     title: String,
     icon: ImageVector,
     tag: String,
-    tint: Color,
+    active: Boolean,
     onClick: () -> Unit,
     menu: @Composable (Rect?) -> Unit,
 ) {
     val scale = conversationPanePreviewScale()
+    val colors = conversationPanePreviewPalette()
+    val highlighted = !colors.dark && active
+    val tint = when {
+        colors.dark && active -> colors.accent
+        highlighted -> colors.selectionContent
+        else -> colors.secondary
+    }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     Box {
         Row(Modifier.testTag("drawer-$tag-button")
             .onGloballyPositioned { anchorBounds = it.boundsInRoot() }
             .clip(RoundedCornerShape(10.dp))
+            .background(if (highlighted) colors.selectionContainer else Color.Transparent)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .heightIn(min = 38.dp * scale).padding(horizontal = 6.dp * scale),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp * scale)) {

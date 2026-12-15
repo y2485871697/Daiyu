@@ -417,8 +417,22 @@ internal fun VoiceAccountPanel(
         else -> null
     }) {
         BackHandler { back() }
+        if (page == "ACCOUNT") {
+            DoubaoAccountForm(accountKey, accessDraft, savedKey = frozenConfiguration.key, hasSavedAccess = hasAccess,
+                enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current(),
+                current = { current() && !busy && page == "ACCOUNT" }, keyEditable = onAccountKeyChange != null,
+                busy = busy, onBack = ::back,
+                onEdit = { accountKey = it; confirmation = null; feedback = feedback.clear() },
+                onSave = ::saveAccount) {
+                if (accessUnreadable) SettingsNote("本机账户资料或控制面凭据不可读；请重新填写 AK 和 SK 后保存。", error = true)
+                if (lifecycleState == Lifecycle.State.RESUMED && !latestConfigurationCurrent()) SettingsNote("配置已变化，请退出后重新打开。", error = true)
+                if (notice.isNotBlank()) SettingsNote(notice)
+                previewState.error?.let { SettingsNote(it, error = true) }
+            }
+            return@PageBackStack
+        }
         val title = when (page) {
-            "SYNC" -> "同步音色名额"; "ACCOUNT" -> "声音复刻账户"
+            "SYNC" -> "同步音色名额"
             "IMPORT" -> "导入已有声音"; "CREATE" -> "用录音制作声音"; else -> "豆包语音"
         }
         key(page, if (page == "CREATE") step else 0) {
@@ -472,14 +486,6 @@ internal fun VoiceAccountPanel(
                 }
             }
             if (page == "CREATE") item { StudioSteps(step) }
-            if (page == "ACCOUNT") item {
-                if (accessUnreadable) SettingsNote("本机账户资料或控制面凭据不可读；请重新填写 AK 和 SK 后保存。", error = true)
-                DoubaoAccountForm(accountKey, accessDraft, hasSavedAccess = hasAccess && accountKey.trim() == frozenConfiguration.key,
-                    enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current(),
-                    current = { current() && !busy && page == "ACCOUNT" }, keyEditable = onAccountKeyChange != null,
-                    onEdit = { accountKey = it; confirmation = null; feedback = feedback.clear() },
-                    onSave = ::saveAccount)
-            }
             if (page == "SYNC") {
                 val slots = quota
                 item { StudioPanel(Modifier.testTag("voice-sync-project-card")) {

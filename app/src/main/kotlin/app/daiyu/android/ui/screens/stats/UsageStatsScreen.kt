@@ -1,74 +1,92 @@
 package app.daiyu.android.ui.screens.stats
 
-import app.daiyu.android.ui.screens.settings.providerTabColors
-import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
-import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import app.daiyu.android.ui.haptics.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.key
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material3.Icon
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import app.daiyu.android.ui.haptics.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text as StyledText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.R
@@ -80,8 +98,17 @@ import app.daiyu.android.data.repository.formatStatCount
 import app.daiyu.android.data.repository.formatTokenCount
 import app.daiyu.android.data.repository.heatmapAlpha
 import app.daiyu.android.data.repository.heatmapQuartiles
+import app.daiyu.android.data.repository.tokenSumAvailable
+import app.daiyu.android.ui.components.UsageAction
+import app.daiyu.android.ui.components.UsageBody as Text
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.selectable
+import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import app.daiyu.android.ui.screens.settings.SettingsScaffoldPage
-import app.daiyu.android.ui.haptics.TouchHaptics
+import app.daiyu.android.ui.screens.settings.providerTabColors
+import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
+import app.daiyu.android.ui.screens.settings.settingsPageBackground
+import app.daiyu.android.ui.screens.stats.StatsUsageSurface as Card
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -91,19 +118,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import app.daiyu.android.ui.components.UsageSurface as Card
-import app.daiyu.android.ui.components.UsageAction
-import app.daiyu.android.ui.components.UsageMetric
-import app.daiyu.android.ui.components.usageCardSurface
-import app.daiyu.android.ui.components.usagePalette
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import app.daiyu.android.ui.components.UsageBody as Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class UsageStatsTab { Overview, Models }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UsageStatsScreen(
     onBack: () -> Unit,
@@ -114,6 +133,10 @@ internal fun UsageStatsScreen(
     var selectedTab by remember { mutableStateOf(UsageStatsTab.Overview) }
     var loadFailed by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableStateOf(0) }
+
+    val overviewList = rememberLazyListState()
+    val modelsList = rememberLazyListState()
+    val listState = if (selectedTab == UsageStatsTab.Models) modelsList else overviewList
 
     LaunchedEffect(loadAttempt) {
         loadFailed = false
@@ -139,6 +162,7 @@ internal fun UsageStatsScreen(
     SettingsScaffoldPage(
         title = stringResource(R.string.stats_page_title),
         compactTitle = true,
+        listState = listState,
         onBack = onBack,
         modifier = Modifier.testTag("usage-stats-screen"),
     ) {
@@ -149,13 +173,18 @@ internal fun UsageStatsScreen(
             }
         }
         if (loadFailed) return@SettingsScaffoldPage
-        item(key = "tabs") {
+        stickyHeader(key = "tabs") {
             UsageStatsTabs(
                 selected = selectedTab,
                 onSelect = { selectedTab = it },
                 modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp),
+                    // Lazy headers pin at the window edge, above the scaffold's top inset.
+                    .offset {
+                        val header = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "tabs" }
+                        IntOffset(0, -(header?.offset ?: 0))
+                    }
+                    .background(settingsPageBackground())
+                    .padding(start = 29.dp, end = 29.dp, top = 3.dp, bottom = 16.dp),
             )
         }
         if (stats.isLoading) {
@@ -173,15 +202,11 @@ internal fun UsageStatsScreen(
             modelContent?.invoke(this)
         } else {
             item(key = "heatmap") {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).testTag("usage-heatmap")) {
+                Card(modifier = Modifier.padding(horizontal = statsInset()).padding(bottom = 13.dp).testTag("usage-heatmap")) {
                     Column(
-                        modifier = Modifier.padding(7.dp),
+                        modifier = Modifier.padding(statsInset()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.stats_page_heatmap_title),
-                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                        )
                         ChatHeatmap(conversationsPerDay = stats.conversationsPerDay, available = stats.heatmapAvailable)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -191,15 +216,15 @@ internal fun UsageStatsScreen(
                             Text(
                                 text = stringResource(R.string.stats_page_heatmap_less),
                                 fontSize = 12.sp,
-                                color = usagePalette().muted,
+                                color = statsColors().muted,
                             )
                             listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { alpha ->
-                                HeatmapCell(alpha = alpha, sizeDp = 10)
+                                HeatmapCell(alpha = alpha, sizeDp = 11)
                             }
                             Text(
                                 text = stringResource(R.string.stats_page_heatmap_more),
                                 fontSize = 12.sp,
-                                color = usagePalette().muted,
+                                color = statsColors().muted,
                             )
                         }
                     }
@@ -208,7 +233,7 @@ internal fun UsageStatsScreen(
             item(key = "grid") {
                 StatsGrid(
                     stats = stats,
-                    modifier = Modifier.padding(horizontal = 12.dp).testTag("usage-overview-grid"),
+                    modifier = Modifier.padding(horizontal = statsInset()).testTag("usage-overview-grid"),
                 )
             }
         }
@@ -221,59 +246,58 @@ private fun UsageStatsTabs(
     onSelect: (UsageStatsTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        UsageTabButton(
-            label = stringResource(R.string.stats_tab_overview),
-            selected = selected == UsageStatsTab.Overview,
-            onClick = { onSelect(UsageStatsTab.Overview) },
-        )
-        UsageTabButton(
-            label = stringResource(R.string.stats_tab_models),
-            selected = selected == UsageStatsTab.Models,
-            onClick = { onSelect(UsageStatsTab.Models) },
-        )
+    val dark = statsColors().dark
+    val track = if (dark) providerTabColors(false).color else Color(0xFFE8E8EF)
+    val thumb = if (dark) providerTabColors(true).color else Color.White
+    val position by animateFloatAsState(
+        if (selected == UsageStatsTab.Models) 1f else 0f,
+        tween(230, easing = CubicBezierEasing(.2f, .72f, .36f, 1f)), label = "usage-tab-slider",
+    )
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.widthIn(max = 310.dp).fillMaxWidth().background(track, RoundedCornerShape(16.dp))) {
+            Box(Modifier.matchParentSize().padding(3.dp)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(.5f)
+                    .graphicsLayer { translationX = direction * size.width * position }
+                    .shadow(if (dark) 0.dp else 2.dp, RoundedCornerShape(13.dp))
+                    .background(thumb, RoundedCornerShape(13.dp)))
+            }
+            Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                UsageTabButton(stringResource(R.string.stats_tab_overview), Icons.Rounded.Forum,
+                    selected == UsageStatsTab.Overview) { onSelect(UsageStatsTab.Overview) }
+                UsageTabButton(stringResource(R.string.stats_tab_models), Icons.Rounded.ViewInAr,
+                    selected == UsageStatsTab.Models) { onSelect(UsageStatsTab.Models) }
+            }
+        }
     }
 }
 
 @Composable
 private fun RowScope.UsageTabButton(
     label: String,
+    icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val view = LocalView.current
-    val buttonColors = providerTabColors(selected)
-    Box(
-        modifier = Modifier
-            .weight(1f)
-            .heightIn(min = 44.dp)
-            .testTag("usage-tab:$label")
-            .clip(RoundedCornerShape(12.dp))
-            .background(buttonColors.color)
-            .selectable(
-                selected = selected,
-                role = Role.Tab,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                TouchHaptics.click(view)
-                onClick()
-            }
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
+    val colors = statsColors()
+    val tint = when {
+        colors.dark -> providerTabColors(selected).textColor
+        selected -> colors.accent
+        else -> Color(0xFF5B5A68)
+    }
+    Row(
+        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("usage-tab:$label")
+            .selectable(selected = selected, role = Role.Tab,
+                interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-            color = buttonColors.textColor,
-        )
+        Icon(icon, null, Modifier.size(17.dp), tint = tint)
+        Text(label, color = tint, fontSize = 14.sp, textAlign = TextAlign.Center,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
     }
 }
-
 
 @Composable
 private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
@@ -283,20 +307,46 @@ private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
         onClick = onClick,
     )
 
+private data class ProviderSummary(val firstModel: Int, val total: Long?)
+
+private class ModelReport(val filtered: ModelUsageSnapshot, val tokens: UsageTokenMetrics) {
+    // Use the same filtered order for the chart, model dots and grouped lazy rows.
+    val segments = filtered.shares(tokens.total)
+    val amounts = filtered.models.map { if (it.totalAvailable) it.totalTokens else null }
+    val summaries = buildList {
+        var offset = 0
+        for (provider in filtered.providers) {
+            val end = offset + provider.models.size
+            val values = amounts.subList(offset, end)
+            val total = if (values.none { it == null } && values.tokenSumAvailable { it ?: 0L })
+                values.sumOf { it ?: 0L } else null
+            add(ProviderSummary(offset, total))
+            offset = end
+        }
+    }
+}
+
+@Composable
+private fun ModelShareBar(report: ModelReport) {
+    val total = report.tokens.total?.takeIf { it > 0L } ?: return
+    ModelShareScrubber(report.segments, total)
+}
+
 @Composable
 private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Unit {
     val usage = stats.modelUsage
+    var filterExpanded by remember { mutableStateOf(false) }
     var expandedModels by remember { mutableStateOf(emptySet<String>()) }
     var startBound by remember { mutableStateOf(UsageTimeBound()) }
     var endBound by remember { mutableStateOf(UsageTimeBound()) }
     var selectedPreset by remember { mutableStateOf<UsageFilterPreset?>(null) }
     val projectionKey = remember(usage, stats.tokenAccountingAvailable, startBound, endBound) { Any() }
     val projection = key(projectionKey) {
-        val prepared by produceState<Pair<ModelUsageSnapshot, UsageTokenMetrics>?>(null,
+        val prepared by produceState<ModelReport?>(null,
             usage, stats.tokenAccountingAvailable, startBound, endBound) {
             value = withContext(Dispatchers.Default) {
                 val filtered = usage.filtered(startBound.toMillis(endOfBound = false), endBound.toMillis(endOfBound = true))
-                filtered to stats.modelTokens(filtered)
+                ModelReport(filtered, stats.modelTokens(filtered))
             }
         }
         prepared
@@ -305,13 +355,14 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
         item(key = "model-usage-filter") {
             Box(Modifier.testTag("usage-model-pane")) {
                 ModelUsageFilterCard(start = startBound, end = endBound,
-                    preferred = selectedPreset,
+                    preferred = selectedPreset, expanded = filterExpanded,
+                    onExpand = { filterExpanded = !filterExpanded },
                     onChange = { from, to, preset ->
                         startBound = from
                         endBound = to
                         selectedPreset = preset
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp))
+                    modifier = Modifier.padding(horizontal = statsInset()).padding(bottom = 13.dp))
             }
         }
         val current = projection
@@ -322,39 +373,54 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
                 }
             }
         } else {
-            val (filtered, tokens) = current
+            val filtered = current.filtered
+            val tokens = current.tokens
             item(key = "model-usage-total") {
-                Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).testTag("usage-model-total")) {
-                    Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(stringResource(R.string.stats_model_total_title),
-                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium))
+                Card(Modifier.padding(horizontal = statsInset()).padding(bottom = 13.dp).testTag("usage-model-total")) {
+                    val colors = statsColors()
+                    Column(Modifier.padding(statsInset()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val totalLabel = stringResource(R.string.stats_page_token_total)
+                        Row(Modifier.fillMaxWidth().testTag("usage-model-metric:$totalLabel"),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.stats_model_total_title), color = colors.text,
+                                modifier = Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(formatStatsTokens(tokens.total), color = colors.total,
+                                fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        ModelShareBar(current)
                         UsageTokenRows(tokens, showInclusiveInput = true)
                     }
                 }
             }
             if (filtered.providers.isEmpty() && (startBound.isSet || endBound.isSet)) {
                 item(key = "model-usage-empty") {
-                    Text(text = stringResource(R.string.stats_model_filter_empty),
-                        style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp), color = usagePalette().muted,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    Card(Modifier.padding(horizontal = statsInset())) {
+                        Text(stringResource(R.string.stats_model_filter_empty), color = statsColors().muted,
+                            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(28.dp))
+                    }
                 }
             }
-            filtered.providers.forEach { provider ->
+            filtered.providers.forEachIndexed { providerIndex, provider ->
+                val summary = current.summaries[providerIndex]
                 item(key = "usage-provider:${provider.id}") {
                     ModelUsageGroupPart(first = true, last = provider.models.isEmpty()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = provider.name, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                modifier = Modifier.weight(1f))
+                            StatsTile(Icons.Rounded.Dns, if (providerIndex % 2 == 0) StatsTone.Purple else StatsTone.Teal)
+                            StyledText(provider.name, color = statsColors().text, modifier = Modifier.weight(1f),
+                                fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(formatStatsTokens(summary.total), color = statsColors().muted, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
                 itemsIndexed(provider.models, key = { _, model -> "usage-model:${provider.id}/${model.id}" }) { index, model ->
                     val id = "${provider.id}/${model.id}"
                     ModelUsageGroupPart(first = false, last = index == provider.models.lastIndex) {
-                        ModelUsageRow(model = model, expanded = id in expandedModels, onToggle = {
-                            expandedModels = if (id in expandedModels) expandedModels - id else expandedModels + id
-                        })
+                        ModelUsageRow(model = model, tint = statsColors().modelTint(summary.firstModel + index),
+                            expanded = id in expandedModels, onToggle = {
+                                expandedModels = if (id in expandedModels) expandedModels - id else expandedModels + id
+                            })
                     }
                 }
             }
@@ -364,9 +430,9 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
 
 @Composable
 private fun ModelUsageGroupPart(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
-    Column(Modifier.padding(horizontal = 12.dp).padding(bottom = if (last) 12.dp else 0.dp)
-        .fillMaxWidth().usageCardSurface(first = first, last = last)
-        .padding(horizontal = 9.dp).padding(top = if (first) 17.dp else 0.dp, bottom = if (last) 17.dp else 0.dp)) {
+    Column(Modifier.padding(horizontal = statsInset()).padding(bottom = if (last) 13.dp else 0.dp)
+        .fillMaxWidth().statsSurface(first = first, last = last)
+        .padding(horizontal = statsInset()).padding(bottom = if (last) 4.dp else 0.dp)) {
         content()
     }
 }
@@ -378,11 +444,12 @@ private fun ModelUsageFilterCard(
     start: UsageTimeBound,
     end: UsageTimeBound,
     preferred: UsageFilterPreset?,
+    expanded: Boolean,
+    onExpand: () -> Unit,
     onChange: (UsageTimeBound, UsageTimeBound, UsageFilterPreset?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = usagePalette()
-    var expanded by remember { mutableStateOf(false) }
+    val colors = statsColors()
     var pickerSide by remember { mutableStateOf<UsageBoundSide?>(null) }
     val today = LocalDate.now()
     val selected = remember(start, end, preferred, today) {
@@ -397,17 +464,17 @@ private fun ModelUsageFilterCard(
         else -> listOf(start, end).joinToString(" – ") { formatUsageDate(it.date) ?: "…" }
     }
     Card(modifier.testTag("usage-model-filter")) {
-        Column(Modifier.padding(horizontal = 10.dp)) {
+        Column(Modifier.padding(horizontal = statsInset(), vertical = 5.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().clickableNoRipple { expanded = !expanded }
+                modifier = Modifier.fillMaxWidth().clickableNoRipple(onExpand)
                     .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(19.dp), tint = colors.accent)
                 Spacer(Modifier.width(7.dp))
-                Text(stringResource(R.string.stats_model_filter_title), fontSize = 15.sp,
+                Text(stringResource(R.string.stats_model_filter_title), color = colors.text, fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold)
-                Text(summary, color = colors.toolbar, fontSize = 12.sp, textAlign = TextAlign.End,
+                Text(summary, color = if (colors.dark) colors.toolbar else colors.accent, fontSize = 13.sp, textAlign = TextAlign.End,
                     modifier = Modifier.weight(1f).padding(horizontal = 5.dp))
                 if (expanded && filtered) {
                     Text(stringResource(R.string.stats_model_filter_clear), fontSize = 12.sp,
@@ -419,17 +486,19 @@ private fun ModelUsageFilterCard(
                     modifier = Modifier.size(18.dp).settingsDisclosureRotation(expanded))
             }
             AnimatedVisibility(visible = expanded) {
-                Column(Modifier.padding(top = 4.dp, bottom = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    UsageFilterPresetRow(selected) { preset ->
-                        val (from, to) = usageFilterPresetRange(preset, LocalDate.now())
-                        onChange(UsageTimeBound.from(from), UsageTimeBound.from(to), preset)
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatsDivider()
+                    UsageFilterPresetRow(selected, filtered) { preset ->
+                        if (preset == null) onChange(UsageTimeBound(), UsageTimeBound(), null)
+                        else {
+                            val (from, to) = usageFilterPresetRange(preset, LocalDate.now())
+                            onChange(UsageTimeBound.from(from), UsageTimeBound.from(to), preset)
+                        }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         UsageBoundChip(stringResource(R.string.stats_model_filter_start), start, Modifier.weight(1f)) {
                             pickerSide = UsageBoundSide.Start
                         }
-                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(22.dp), tint = colors.muted)
                         UsageBoundChip(stringResource(R.string.stats_model_filter_end), end, Modifier.weight(1f)) {
                             pickerSide = UsageBoundSide.End
                         }
@@ -457,31 +526,26 @@ private fun UsageFilterPreset.label(): Int = when (this) {
 }
 
 @Composable
-private fun UsageFilterPresetRow(selected: UsageFilterPreset?, onSelect: (UsageFilterPreset) -> Unit) {
-    val colors = usagePalette()
-    val presets = UsageFilterPreset.entries
-    val scroll = rememberScrollState()
-    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    // Only scroll when large text would otherwise truncate a label.
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-        .background(colors.bubble).padding(4.dp)) {
-        val width = maxOf(maxWidth / presets.size, 48.dp * scale)
-        val height = 38.dp * scale
-        Box(Modifier.horizontalScroll(scroll)) {
-            if (selected != null) {
-                val index by animateFloatAsState(selected.ordinal.toFloat(), tween(230), label = "usage-preset")
-                Box(Modifier.offset { IntOffset((width.roundToPx() * index).roundToInt(), 0) }
-                    .size(width, height).background(colors.primary, RoundedCornerShape(12.dp)))
-            }
-            Row(Modifier.selectableGroup()) {
+private fun UsageFilterPresetRow(
+    selected: UsageFilterPreset?,
+    filtered: Boolean,
+    onSelect: (UsageFilterPreset?) -> Unit,
+) {
+    val colors = statsColors()
+    val rows = remember { (listOf<UsageFilterPreset?>(null) + UsageFilterPreset.entries).chunked(3) }
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        rows.forEach { presets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 presets.forEach { preset ->
-                    val active = selected == preset
-                    Box(Modifier.size(width, height).selectable(selected = active, role = Role.RadioButton,
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                        onClick = { onSelect(preset) }), contentAlignment = Alignment.Center) {
-                        Text(stringResource(preset.label()), fontSize = 13.sp,
+                    val active = if (preset == null) !filtered else selected == preset
+                    Box(Modifier.weight(1f).heightIn(min = 38.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (active) colors.primary else colors.bubble)
+                        .selectable(selected = active, role = Role.RadioButton,
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            onClick = { onSelect(preset) }).padding(5.dp), contentAlignment = Alignment.Center) {
+                        Text(stringResource(preset?.label() ?: R.string.stats_model_filter_all), fontSize = 13.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) colors.onPrimary else colors.toolbar, maxLines = 1)
+                            color = if (active) colors.onPrimary else colors.toolbar, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -491,15 +555,17 @@ private fun UsageFilterPresetRow(selected: UsageFilterPreset?, onSelect: (UsageF
 
 @Composable
 private fun UsageBoundChip(label: String, bound: UsageTimeBound, modifier: Modifier, onClick: () -> Unit) {
-    val colors = usagePalette()
+    val colors = statsColors()
     Column(modifier.clip(RoundedCornerShape(12.dp)).clickableNoRipple(onClick)
         .heightIn(min = 50.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
         Text(label, color = colors.toolbar, fontSize = 12.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(colors.bubble, RoundedCornerShape(10.dp))
+            .padding(horizontal = 5.dp, vertical = 9.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically) {
             Text(formatUsageDate(bound.date) ?: stringResource(R.string.stats_model_filter_datetime_placeholder),
                 modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium,
-                fontSize = 15.sp, textAlign = TextAlign.Center, color = if (bound.isSet) colors.text else colors.muted)
+                fontSize = 13.sp, textAlign = TextAlign.Center, color = if (bound.isSet) colors.text else colors.muted)
             Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = colors.accent)
         }
     }
@@ -517,38 +583,35 @@ internal fun usageDayCount(start: LocalDate, end: LocalDate): String {
 @Composable
 private fun ModelUsageRow(
     model: ModelUsageModelUi,
+    tint: Color,
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
-    val view = LocalView.current
+    val colors = statsColors()
     Column {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickableNoRipple {
-                    TouchHaptics.click(view)
-                    onToggle()
-                }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 53.dp).clickableNoRipple(onToggle)
+                .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = model.displayName,
-                style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-                modifier = Modifier.weight(1f),
-            )
-            androidx.compose.material3.Icon(
+            Box(Modifier.size(8.dp).background(tint, CircleShape))
+            StyledText(model.displayName, color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 7.dp))
+            Text(formatStatsTokens(model.totalTokens.takeIf { model.totalAvailable }),
+                color = colors.toolbar, fontWeight = FontWeight.Medium)
+            Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
                 modifier = Modifier
                     .padding(start = 6.dp)
                     .size(18.dp).settingsDisclosureRotation(expanded),
-                tint = usagePalette().muted,
+                tint = colors.muted,
             )
         }
         AnimatedVisibility(visible = expanded) {
             Column(
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                modifier = Modifier.padding(bottom = 12.dp).background(colors.bubble, RoundedCornerShape(15.dp))
+                    .padding(13.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 UsageTokenRows(remember(model) { model.metrics }, showInclusiveInput = false)
@@ -574,7 +637,8 @@ private fun ModelUsageRow(
 }
 
 @Composable
-private fun ModelMetricRow(label: String, value: String) {
+private fun ModelMetricRow(label: String, value: String, highlight: Boolean = false) {
+    val colors = statsColors()
     Row(
         modifier = Modifier.fillMaxWidth().testTag("usage-model-metric:$label"),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -582,12 +646,14 @@ private fun ModelMetricRow(label: String, value: String) {
     ) {
         Text(
             text = label,
-            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-            color = usagePalette().muted,
+            modifier = Modifier.weight(1f).padding(end = 4.dp),
+            style = TextStyle(fontSize = 13.sp, lineHeight = 19.sp),
+            color = colors.muted,
         )
         Text(
             text = value,
-            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+            color = if (highlight && !colors.dark) colors.accent else colors.text,
+            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
         )
     }
 }
@@ -599,7 +665,7 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
         .with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
         .minusWeeks(52)
     val numWeeks = 53
-    val (q1, q2, q3) = heatmapQuartiles(conversationsPerDay.values)
+    val (q1, q2, q3) = remember(conversationsPerDay) { heatmapQuartiles(conversationsPerDay.values) }
     val cellSize = 11.dp
     val cellSpacing = 2.dp
     val monthLabelHeight = 14.dp
@@ -613,8 +679,23 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
         "",
     )
     val scrollState = rememberScrollState(initial = Int.MAX_VALUE)
-    val colors = usagePalette()
+    val colors = statsColors()
     val unavailableDescription = stringResource(R.string.stats_page_heatmap_unavailable)
+    var picked by remember(today, available) { mutableStateOf<LocalDate?>(null) }
+    fun pick(date: LocalDate) {
+        if (available && !date.isAfter(today)) picked = if (picked == date) null else date
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.stats_page_heatmap_title), modifier = Modifier.weight(1f),
+            color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        picked?.let { date ->
+            Row(Modifier.testTag("usage-heatmap-picked").clickableNoRipple { picked = null }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("${formatUsageDate(date)} · ${conversationsPerDay[date] ?: 0}", color = colors.accent, fontSize = 12.sp)
+                Icon(Icons.Rounded.Close, null, Modifier.padding(start = 3.dp).size(14.dp), tint = colors.accent)
+            }
+        }
+    }
 
     Row(
         modifier = Modifier.testTag("usage-heatmap-grid").semantics {
@@ -674,7 +755,18 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(cellSpacing)) {
+            // One hit target for the grid; don't expand 371 tiny tap areas into adjacent days.
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Row(Modifier.pointerInput(today, available, rtl) {
+                if (!available) return@pointerInput
+                val pitch = cellSize.roundToPx() + cellSpacing.roundToPx()
+                detectTapGestures { point ->
+                    val x = if (rtl) size.width - point.x else point.x
+                    val week = (x / pitch).toInt()
+                    val day = (point.y / pitch).toInt()
+                    if (week in 0 until numWeeks && day in 0..6) pick(startSunday.plusDays((week * 7 + day).toLong()))
+                }
+            }, horizontalArrangement = Arrangement.spacedBy(cellSpacing)) {
                 for (weekIdx in 0 until numWeeks) {
                     Column(verticalArrangement = Arrangement.spacedBy(cellSpacing)) {
                         for (dow in 0..6) {
@@ -685,7 +777,14 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
                                 alpha = heatmapAlpha(count, q1, q2, q3, isFuture),
                                 sizeDp = cellSize.value.toInt(),
                                 unknown = !available && !isFuture,
-                                modifier = Modifier.testTag("usage-heatmap-cell:$date"),
+                                picked = picked == date,
+                                modifier = Modifier.testTag("usage-heatmap-cell:$date").semantics {
+                                    if (available && !isFuture) {
+                                        contentDescription = "$date · $count"
+                                        selected = picked == date
+                                        onClick { pick(date); true }
+                                    }
+                                },
                             )
                         }
                     }
@@ -700,12 +799,20 @@ private fun HeatmapCell(
     alpha: Float,
     sizeDp: Int,
     unknown: Boolean = false,
+    picked: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val colors = usagePalette()
+    val colors = statsColors()
     val color = when {
         unknown -> colors.heatmapEmpty
         alpha < 0f -> colors.bubble.copy(alpha = 0.3f)
+        !colors.dark -> when (alpha) {
+            0f -> Color(0xFFE8E8F0)
+            .25f -> Color(0xFFD1BFEB)
+            .5f -> Color(0xFFAD8AD6)
+            .75f -> Color(0xFF8157B2)
+            else -> Color(0xFF54337E)
+        }
         alpha == 0f -> colors.heatmapEmpty
         else -> colors.accent.copy(alpha = alpha)
     }
@@ -714,19 +821,21 @@ private fun HeatmapCell(
             .size(sizeDp.dp)
             .clip(RoundedCornerShape(2.dp))
             .background(color)
+            .then(if (picked) Modifier.border(1.5.dp, colors.text, RoundedCornerShape(2.dp)) else Modifier)
             .then(if (unknown) Modifier.border(0.5.dp, colors.line, RoundedCornerShape(2.dp)) else Modifier),
     )
 }
 
 @Composable
 private fun UsageTokenRows(tokens: UsageTokenMetrics, showInclusiveInput: Boolean) {
-    ModelMetricRow(stringResource(R.string.stats_page_token_total), formatStatsTokens(tokens.total))
+    if (!showInclusiveInput) ModelMetricRow(stringResource(R.string.stats_page_token_total), formatStatsTokens(tokens.total))
     if (showInclusiveInput) ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
     ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), tokens.freshInputText())
     ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatStatsTokens(tokens.output))
     ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.reportedCached))
     ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.reportedCreation))
-    ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate), tokens.cacheHitRateText())
+    if (showInclusiveInput) StatsDivider()
+    ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate), tokens.cacheHitRateText(), highlight = showInclusiveInput)
 }
 
 private fun UsageTokenMetrics.freshInputText(): String {
@@ -746,16 +855,17 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
     val currentTokens = stats.currentAccountingTokens
     fun scoped(current: Long?, lifetime: Long?): String = if (currentTokens == null) formatStatsTokens(lifetime)
         else formatCurrentLifetime(formatStatsTokens(current), formatStatsTokens(lifetime))
+    val gap = if (LocalConfiguration.current.screenWidthDp <= 370) 9.dp else 11.dp
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
         ) {
             StatCard(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 icon = Icons.Rounded.Forum,
                 label = stringResource(R.string.stats_page_total_conversations),
                 value = formatCurrentLifetime(
@@ -764,8 +874,9 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
                 ),
             )
             StatCard(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 icon = Icons.Rounded.ChatBubbleOutline,
+                tone = StatsTone.Teal,
                 label = stringResource(R.string.stats_page_total_messages),
                 value = if (stats.messagesPending) "…" else formatCurrentLifetime(
                     current = if (stats.currentDataAvailable) formatStatCount(stats.currentMessages.toLong()) else "0",
@@ -774,20 +885,20 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
             )
         }
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,
-            stringResource(R.string.stats_page_token_total), scoped(currentTokens?.total, tokens.total))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatCard(Modifier.weight(1f), Icons.Rounded.Keyboard, "输入（含缓存）", scoped(currentTokens?.input, tokens.input))
-            StatCard(Modifier.weight(1f), Icons.AutoMirrored.Rounded.Notes,
-                stringResource(R.string.stats_page_output_tokens), scoped(currentTokens?.output, tokens.output))
+            stringResource(R.string.stats_page_token_total), scoped(currentTokens?.total, tokens.total), total = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
+            StatCard(Modifier.weight(1f).fillMaxHeight(), Icons.Rounded.Keyboard, "输入（含缓存）", scoped(currentTokens?.input, tokens.input), StatsTone.Blue)
+            StatCard(Modifier.weight(1f).fillMaxHeight(), Icons.AutoMirrored.Rounded.Notes,
+                stringResource(R.string.stats_page_output_tokens), scoped(currentTokens?.output, tokens.output), StatsTone.Rose)
         }
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Keyboard,
             stringResource(R.string.stats_page_fresh_input_tokens),
             if (currentTokens == null) tokens.freshInputText()
-            else formatCurrentLifetime(currentTokens.freshInputText(), tokens.freshInputText()))
+            else formatCurrentLifetime(currentTokens.freshInputText(), tokens.freshInputText()), StatsTone.Blue)
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Bolt,
-            stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.reportedCached, tokens.reportedCached))
-        StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,
-            stringResource(R.string.stats_page_cache_creation_tokens), scoped(currentTokens?.reportedCreation, tokens.reportedCreation))
+            stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.reportedCached, tokens.reportedCached), StatsTone.Amber)
+        StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Edit,
+            stringResource(R.string.stats_page_cache_creation_tokens), scoped(currentTokens?.reportedCreation, tokens.reportedCreation), StatsTone.Teal)
         StatCard(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             icon = Icons.Rounded.RocketLaunch,
@@ -808,27 +919,47 @@ private fun StatCard(
     icon: ImageVector,
     label: String,
     value: String,
+    tone: StatsTone = StatsTone.Purple,
+    total: Boolean = false,
 ) {
-    Card(modifier = modifier.testTag("usage-stat:$label")) {
-        Column(
-            modifier = Modifier.padding(7.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            androidx.compose.material3.Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = usagePalette().toolbar,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = value,
-                style = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
-            )
-            Text(
-                text = label,
-                style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
-                color = usagePalette().muted,
-            )
+    val colors = statsColors()
+    val compact = LocalConfiguration.current.screenWidthDp <= 370
+    val size = when {
+        total -> if (compact) 18.sp else 20.sp
+        compact -> 15.sp
+        else -> 17.sp
+    }
+    val number = buildAnnotatedString {
+        append(value.substringBefore(" / "))
+        if (" / " in value) {
+            withStyle(SpanStyle(color = if (colors.dark) colors.text else Color(0xFF595568),
+                fontSize = size * .86f, fontWeight = FontWeight.Medium)) {
+                append(" / ")
+                append(value.substringAfter(" / "))
+            }
+        }
+    }
+    Card(modifier = modifier.testTag("usage-stat:$label"), total = total) {
+        val padding = if (compact) 12.dp else 14.dp
+        if (total) {
+            Row(Modifier.fillMaxWidth().padding(padding), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatsTile(icon, tone)
+                Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
+                StyledText(number, modifier = Modifier.weight(1f), color = colors.total, textAlign = TextAlign.End,
+                    fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.SemiBold)
+            }
+        } else {
+            Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
+                    StatsTile(icon, tone)
+                    Text(label, color = colors.muted, fontSize = if (compact) 12.sp else 13.sp,
+                        fontWeight = FontWeight.Medium)
+                }
+                StyledText(number, color = colors.text, fontSize = size, lineHeight = size * 1.32f,
+                    fontWeight = FontWeight.SemiBold, letterSpacing = (-.35).sp)
+            }
         }
     }
 }

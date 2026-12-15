@@ -72,7 +72,8 @@ class ProviderBrandCardsTest(unittest.TestCase):
         self.assertIn('size(38.dp).background(settingsCardColor(), CircleShape)', page)
 
     def test_provider_switches_share_the_parent_settings_colors(self):
-        for name in ('ProviderDirectoryPage.kt', 'ProviderDetailComponents.kt', 'SettingsUiComponents.kt'):
+        self.assertIn('SettingsSwitchRow("启用提供商"', (UI / 'ModelSettingsScreen.kt').read_text())
+        for name in ('ProviderDirectoryPage.kt', 'SettingsUiComponents.kt'):
             self.assertIn('colors = settingsRowSwitchColors()', (UI / name).read_text())
         theme = (UI / 'ProviderSettingsTheme.kt').read_text()
         self.assertLess(theme.index('val switches = settingsRowSwitchColors()'), theme.index('MiuixTheme(colors = colors)'))

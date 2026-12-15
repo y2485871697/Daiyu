@@ -1,6 +1,15 @@
 package app.daiyu.android
 
 import android.content.Intent
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.settings.ProviderManagementRoute
 import android.os.Bundle
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -815,8 +824,64 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
             field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         }
     }
+    // Provider actions live outside the scrolling page. Never scroll to find them: doing
+    // so masks position regressions and can target a different form during navigation.
+    protected fun providerSave(title: String = "主模型服务商"): SemanticsNodeInteraction {
+        dismissIme()
+        awaitUniqueTag("page-topbar:$title")
+        return node("model-save").assertIsDisplayed().assert(hasAnyAncestor(hasTestTag("page-topbar:$title")))
+            .assert(SemanticsMatcher.keyIsDefined(app.daiyu.android.ui.screens.settings.RetainedModelSaveAction))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+    }
+    protected fun newProviderSave(title: String = "添加提供商") =
+        providerSave(title).assertContentDescriptionEquals("保存并管理模型")
+
+    protected fun providerDelete(title: String = "主模型服务商") = node("provider-delete")
+        .assert(hasAnyAncestor(hasTestTag("page-topbar:$title"))).assertIsDisplayed()
+        .assertContentDescriptionEquals("删除提供商").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+
+    protected fun providerSaveError(): SemanticsNodeInteraction {
+        awaitUniqueTag("model-save-error")
+        return node("model-save-error").assertIsDisplayed().assert(!hasAnyAncestor(hasScrollAction()))
+    }
+
+    protected fun openProviderTemplate(tag: String = "provider-add") {
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("provider-library-add") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        node("provider-library-add").performClick()
+        awaitUniqueTag(tag)
+        node(tag).assertIsEnabled().performClick()
+        if (tag == "provider-add") awaitUniqueTag("provider-auth-api-key")
+    }
+
+    protected fun discardProviderChanges(activity: MainActivity) {
+        dismissIme()
+        mainThread { activity.onBackPressedDispatcher.onBackPressed() }
+        awaitUniqueTag("dialog-confirm")
+        ui.onNodeWithText("放弃未保存的配置？").assertExists()
+        node("dialog-confirm").assertIsEnabled().performClick()
+        awaitUniqueTag("provider-management")
+    }
+
+    protected fun openProviderAdvanced(tag: String, title: String = "模型设置") {
+        reveal(tag, title).assertIsEnabled().performClick()
+        awaitUniqueTag("provider-advanced-apply")
+        awaitVisualIdle()
+    }
+    protected fun providerApply() = node("provider-advanced-apply").assertIsDisplayed()
+        .assertContentDescriptionEquals("应用").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+
+    protected fun closeProviderAdvanced(apply: Boolean) {
+        dismissIme()
+        val action = if (apply) providerApply() else ui.onNode(hasContentDescription("取消") and hasClickAction() and
+            hasAnyAncestor(hasTestTag("chat-selection-sheet")))
+        action.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text)).assertIsDisplayed().assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-advanced-apply").fetchSemanticsNodes().isEmpty() }
+    }
+
     protected fun saveModel() {
-        reveal("model-save", lazyKey = "model_save").performClick()
+        providerSave().assertIsEnabled().assertContentDescriptionEquals("保存配置").performClick()
         awaitControl("model settings completion") {
             !(instrumentation.targetContext.applicationContext as ChatApplication).controller.dataBusy
         }
@@ -841,11 +906,15 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
     }
     protected fun chooseProviderProtocol(label: String) {
         reveal("provider-endpoint-select").performClick()
-        node("settings-radio:$label").assertIsEnabled().performClick()
+        node("settings-radio:$label").assertIsEnabled().performClick().assertIsSelected()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-endpoint-select-menu").fetchSemanticsNodes().isEmpty() }
     }
     protected fun assertProviderProtocol(label: String) {
         reveal("provider-endpoint-select").performClick()
-        node("settings-radio:$label").assertIsSelected().performClick()
+        node("settings-radio:$label").assertIsSelected()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("provider-endpoint-select-menu").fetchSemanticsNodes().isEmpty() }
     }
     protected fun openModels() {
         openProviderManagement()
@@ -968,7 +1037,7 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
     // Retain host capabilities or app-owned semantics, not ClickableNode wrappers.
     // Capture before navigation; never refetch a replacement callback after a visit changes.
     protected fun retainedClick(activity: MainActivity, tag: String): () -> Unit {
-        if (tag == "model-save") reveal(tag) else node(tag).assertExists()
+        if (tag == "model-save") providerSave().assertIsEnabled() else node(tag).assertExists()
         return when (tag) {
             "platform-action-confirm" -> {
                 val action = checkNotNull(node(tag).fetchSemanticsNode()
@@ -1336,6 +1405,21 @@ abstract class WiredActivityTestCase(motionDurationScale: MotionDurationScale? =
     protected var activity: MainActivity
         get() = checkNotNull(activityRef)
         set(value) { activityRef = value }
+
+    // Both position tests require a genuinely scrolled list, even on tall devices.
+    protected fun showScrollableProviderRoute() {
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), false) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.heightIn(max = 480.dp)) {
+                        ProviderManagementRoute(fixture.controller, { true }, {}, engineeringUi = true)
+                    }
+                }
+            }
+        } }
+        awaitUniqueTag("provider-management")
+    }
+
     internal open fun createFixture() = RunControlFixture(instrumentation.targetContext)
     override fun setUp() {
         super.setUp()

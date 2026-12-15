@@ -71,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
@@ -450,22 +451,20 @@ private fun ConversationPanePanel(
     val scale = conversationPanePreviewScale()
     val density = LocalDensity.current
     val safeTop = with(density) { WindowInsets.safeDrawing.getTop(density).toDp() }
-    Surface(
-        modifier = modifier
-            .width(width).testTag("conversation-drawer")
-            .fillMaxHeight()
-            .dropShadow(drawerShape, Shadow(radius = 32.dp, offset = DpOffset(8.dp, 0.dp),
-                color = if (colors.dark) Color(0x55000000) else Color(0x16372444)))
-            .graphicsLayer { clip = true; shape = drawerShape }
-            .then(if (backdrop != null) Modifier.textureBlur(backdrop = backdrop, shape = drawerShape,
+    val paneBackground = if (!colors.dark) {
+        Modifier.background(colors.fallbackSurface)
+    } else {
+        val glass = if (backdrop != null) {
+            Modifier.textureBlur(backdrop = backdrop, shape = drawerShape,
                 blurRadius = 28f * scale, colors = BlurColors(blendColors = emptyList(), saturation = 1.3f))
-                else Modifier.background(colors.fallbackSurface))
+        } else Modifier.background(colors.fallbackSurface)
+        glass
             .drawWithCache {
                 // CSS linear-gradient(145deg), including its explicit 62% stop.
                 val length = size.width * .573576f + size.height * .819152f
                 val delta = Offset(length * .573576f / 2, length * .819152f / 2)
                 val center = Offset(size.width / 2, size.height / 2)
-                val brush = Brush.linearGradient(0f to colors.gradient[0], .62f to colors.gradient[1], 1f to colors.gradient[2],
+                val brush = Brush.linearGradient(0f to colors.glassGradient[0], .62f to colors.glassGradient[1], 1f to colors.glassGradient[2],
                     start = center - delta, end = center + delta)
                 onDrawBehind { drawRect(brush) }
             }
@@ -476,10 +475,19 @@ private fun ConversationPanePanel(
                 onDrawWithContent {
                     drawContent()
                     clipRect(left = 1.dp.toPx()) {
-                        drawOutline(border, colors.border, style = Stroke(stroke))
+                        drawOutline(border, colors.glassBorder, style = Stroke(stroke))
                     }
                 }
-            },
+            }
+    }
+    Surface(
+        modifier = modifier
+            .width(width).testTag("conversation-drawer")
+            .fillMaxHeight()
+            .dropShadow(drawerShape, Shadow(radius = 32.dp, offset = DpOffset(8.dp, 0.dp),
+                color = if (colors.dark) Color(0x55000000) else Color(0x0C252039)))
+            .graphicsLayer { clip = true; shape = drawerShape }
+            .then(paneBackground),
         shape = drawerShape,
         color = Color.Transparent,
         contentColor = colors.text,
@@ -641,7 +649,7 @@ private fun PaneSearchRow(
     val searchFocusEnabled = enableSearchFocus()
     val textStyle = MiuixTheme.textStyles.body2.merge(
         TextStyle(
-            color = conversationPanePreviewPalette().text,
+            color = colors.text,
             fontSize = (14f * s).sp,
             lineHeight = 20.sp,
         ),
@@ -650,6 +658,8 @@ private fun PaneSearchRow(
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
     var searchActive by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+    val highlightSearch = !colors.dark && searchFocused
     LaunchedEffect(searchFocusEnabled) {
         if (!searchFocusEnabled) {
             searchActive = false
@@ -666,8 +676,8 @@ private fun PaneSearchRow(
             .heightIn(min = 44.dp * s)
             .testTag("drawer-search")
             .clip(RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
-            .background(colors.action)
-            .border(1.dp, colors.actionBorder, RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
+            .background(if (highlightSearch) colors.surface else colors.search)
+            .border(1.dp, if (highlightSearch) colors.accent else colors.actionBorder, RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
             .clickable(
                 enabled = searchFocusEnabled && !searchActive,
                 interactionSource = remember { MutableInteractionSource() },
@@ -685,7 +695,7 @@ private fun PaneSearchRow(
             imageVector = ConversationPanePreviewIcons.Search,
             contentDescription = null,
             modifier = Modifier.size(DrawerMetrics.SearchIconSize).testTag("drawer-search-icon"),
-            tint = colors.muted,
+            tint = if (highlightSearch) colors.accent else colors.muted,
         )
         Box(modifier = Modifier.weight(1f)) {
             if (query.isEmpty()) {
@@ -702,11 +712,12 @@ private fun PaneSearchRow(
                 modifier = Modifier.managedInput()
                     .fillMaxWidth()
                     .testTag("drawer-search-input")
+                    .onFocusChanged { searchFocused = it.isFocused }
                     .focusRequester(searchFocusRequester)
                     .focusProperties { canFocus = searchFocusEnabled && searchActive },
                 singleLine = true,
                 textStyle = textStyle,
-                cursorBrush = imeCursorBrush(conversationPanePreviewPalette().accent))
+                cursorBrush = imeCursorBrush(colors.accent))
         }
     }
 }
@@ -731,6 +742,7 @@ private fun PaneDrawerActions(
             tag = "drawer-manage",
             label = if (managing) "完成管理" else stringResource(R.string.drawer_manage_chats),
             icon = ConversationPanePreviewIcons.History,
+            active = managing,
             onClick = onOpenManageChats,
         )
     }
@@ -741,20 +753,23 @@ private fun DrawerActionRow(
     tag: String,
     label: String,
     icon: ImageVector,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
     val colors = conversationPanePreviewPalette()
+    val highlighted = active && !colors.dark
     val s = conversationPanePreviewScale()
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp * s).testTag(tag)
-        .clip(RoundedCornerShape(13.dp * s)).background(colors.action)
+        .clip(RoundedCornerShape(13.dp * s))
+        .background(if (highlighted) colors.selectionContainer else colors.action)
         .border(1.dp, colors.actionBorder, RoundedCornerShape(13.dp * s))
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
             TouchHaptics.click(view); onClick()
         }.padding(1.dp).padding(horizontal = 12.dp * s, vertical = 10.dp * s),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp * s)) {
-        Icon(icon, null, Modifier.size(20.dp * s).testTag("$tag-icon"), tint = colors.toolbar)
-        Text(label, modifier = Modifier.weight(1f), color = colors.accent,
+        Icon(icon, null, Modifier.size(20.dp * s).testTag("$tag-icon"), tint = colors.actionIcon)
+        Text(label, modifier = Modifier.weight(1f), color = if (highlighted) colors.selectionContent else colors.actionText,
             fontSize = (14f * s).sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
     }
 }
@@ -848,6 +863,7 @@ private fun PaneFolderBar(
                 label = stringResource(R.string.drawer_new_folder),
                 selected = false,
                 icon = ConversationPanePreviewIcons.FolderAdd,
+                create = true,
                 onClick = { createFolder = true },
             )
         }
@@ -909,19 +925,21 @@ private fun DrawerChip(
     label: String,
     selected: Boolean,
     icon: ImageVector?,
+    create: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
     val s = conversationPanePreviewScale()
-    val background = if (selected) {
-        conversationPanePreviewPalette().folder
-    } else {
-        conversationPanePreviewPalette().folderIdle
+    val colors = conversationPanePreviewPalette()
+    val background = when {
+        selected -> colors.folder
+        create && !colors.dark -> Color.Transparent
+        else -> colors.folderIdle
     }
-    val contentColor = if (selected) {
-        conversationPanePreviewPalette().folderText
-    } else {
-        conversationPanePreviewPalette().toolbar
+    val contentColor = when {
+        selected -> colors.folderText
+        create -> colors.folderCreate
+        else -> colors.folderIdleText
     }
     val view = LocalView.current
     Row(
@@ -930,7 +948,7 @@ private fun DrawerChip(
             .heightIn(min = 36.dp * s)
             .clip(RoundedCornerShape(18.dp * s))
             .background(background)
-            .border(1.dp, if (selected) conversationPanePreviewPalette().folderBorder else Color.Transparent, RoundedCornerShape(18.dp * s))
+            .border(1.dp, if (selected) colors.folderBorder else Color.Transparent, RoundedCornerShape(18.dp * s))
             .pointerInput(onClick, onLongClick) {
                 detectTapGestures(
                     onTap = {
@@ -955,7 +973,7 @@ private fun DrawerChip(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp * s).testTag("$tag-icon"),
-                tint = contentColor,
+                tint = if (selected || create) contentColor else colors.folderIdleIcon,
             )
         }
         Text(
@@ -1020,6 +1038,8 @@ private fun ConversationTextRow(
     var actionMenuAnchor by remember(conversation.id) { mutableStateOf<Rect?>(null) }
     val view = LocalView.current
     val rowSelected = if (managing) checked else selected
+    val colors = conversationPanePreviewPalette()
+    val highlighted = if (colors.dark) selected else rowSelected
 
     Box(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -1027,14 +1047,8 @@ private fun ConversationTextRow(
                 .fillMaxWidth()
                 .heightIn(min = DrawerMetrics.RowMinHeight)
                 .clip(RoundedCornerShape(DrawerMetrics.RowCornerRadius))
-                .background(
-                    if (selected) {
-                        conversationPanePreviewPalette().selectionContainer
-                    } else {
-                        Color.Transparent
-                    },
-                )
-                .border(1.dp, if (selected) conversationPanePreviewPalette().selectionBorder else Color.Transparent,
+                .background(if (highlighted) colors.selectionContainer else Color.Transparent)
+                .border(1.dp, if (highlighted) colors.selectionBorder else Color.Transparent,
                     RoundedCornerShape(DrawerMetrics.RowCornerRadius))
                 .testTag("drawer-conversation:${conversation.id}")
                 .onGloballyPositioned { rowCoordinates = it }
@@ -1080,16 +1094,16 @@ private fun ConversationTextRow(
         ) {
             if (managing) {
                 Box(Modifier.padding(end = 8.dp).size(13.dp).clip(RoundedCornerShape(4.dp))
-                    .background(if (checked) conversationPanePreviewPalette().accent else Color.Transparent)
-                    .border(1.dp, if (checked) conversationPanePreviewPalette().accent else conversationPanePreviewPalette().line, RoundedCornerShape(4.dp))
+                    .background(if (checked) colors.accent else Color.Transparent)
+                    .border(1.dp, if (checked) colors.accent else colors.line, RoundedCornerShape(4.dp))
                     .testTag("drawer-select:${conversation.id}"),
                     contentAlignment = Alignment.Center) {
-                    if (checked) Box(Modifier.size(5.dp).background(conversationPanePreviewPalette().surface, RoundedCornerShape(1.dp)))
+                    if (checked) Box(Modifier.size(5.dp).background(colors.surface, RoundedCornerShape(1.dp)))
                 }
             }
             Text(
                 text = conversation.title.ifBlank { conversation.preview },
-                color = if (selected) conversationPanePreviewPalette().selectionContent else conversationPanePreviewPalette().text,
+                color = if (highlighted) colors.selectionContent else colors.text,
                 fontSize = (14f * conversationPanePreviewScale()).sp,
                 lineHeight = (20f * conversationPanePreviewScale()).sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -1106,9 +1120,9 @@ private fun ConversationTextRow(
                         .clip(CircleShape)
                         .then(
                             if (conversation.isActiveRun) {
-                                Modifier.background(conversationPanePreviewPalette().accent)
+                                Modifier.background(colors.accent)
                             } else {
-                                Modifier.border(1.dp, conversationPanePreviewPalette().accent, CircleShape)
+                                Modifier.border(1.dp, colors.accent, CircleShape)
                             },
                         ),
                 )
@@ -1120,7 +1134,7 @@ private fun ConversationTextRow(
                     modifier = Modifier.padding(
                         start = DrawerMetrics.ActiveDotGap,
                     ).size(11.dp * conversationPanePreviewScale()).testTag("drawer-pin:${conversation.id}"),
-                    tint = conversationPanePreviewPalette().accent.copy(alpha = .8f),
+                    tint = colors.pin,
                 )
             }
         }
@@ -1238,7 +1252,7 @@ private fun EmptyConversations(isSearching: Boolean) {
         text = stringResource(
             if (isSearching) R.string.conversation_no_results else R.string.conversation_empty,
         ),
-        color = conversationPanePreviewPalette().muted,
+        color = conversationPanePreviewPalette().secondary,
         fontSize = (13f * conversationPanePreviewScale()).sp,
         lineHeight = 18.sp,
         textAlign = TextAlign.Center,

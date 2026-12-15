@@ -56,20 +56,50 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
         }
         ui.waitForIdle()
     }
+    private fun field(tag: String) = node(tag).scrollToVisible().assertIsDisplayed()
     private fun edit(tag: String, value: String) {
-        reveal(tag, title).performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString(value))) }
+        field(tag).performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString(value))) }
         ui.waitForIdle()
     }
+    private fun start() {
+        field("provider-balance-test").assertIsEnabled().performClick()
+        ui.waitForIdle()
+    }
+    private fun retry(fake: Fake) {
+        val previous = fake.last
+        val count = fake.requests.size
+        ui.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text) and
+            hasAnyAncestor(hasTestTag("provider-balance-test-amount")),
+            useUnmergedTree = true).assertIsDisplayed().performTouchInput { click() }
+        ui.waitForIdle()
+        assertEquals(count + 1, fake.requests.size)
+        assertSame(previous.draft, fake.last.draft)
+        field("provider-balance-test").assertIsNotEnabled()
+        noReceipt()
+    }
     private fun preset(id: String) {
-        reveal("provider-balance-preset", title).performClick()
-        node("provider-balance-preset:$id").performClick(); ui.waitForIdle()
+        val row = field("provider-balance-preset").assertHasNoClickAction().fetchSemanticsNode().boundsInRoot
+        val ids = listOf("new_api", "sub2api", "deepseek", "custom")
+        var right = row.left
+        for (key in ids) {
+            val bounds = node("provider-balance-preset:$key").assertIsDisplayed().assertHasClickAction()
+                .assert(hasAnyAncestor(hasTestTag("provider-balance-preset"))).fetchSemanticsNode().boundsInRoot
+            assertEquals(row.center.y, bounds.center.y, 1f)
+            assertTrue("non-overlapping preset $key", bounds.left >= right - 1f && bounds.right <= row.right + 1f)
+            right = bounds.right
+        }
+        node("provider-balance-preset:$id").performClick()
+        ui.waitForIdle()
+        for (key in ids) {
+            val choice = node("provider-balance-preset:$key")
+            if (key == id) choice.assertIsSelected() else choice.assertIsNotSelected()
+        }
         for (description in listOf("自行填写接口路径和 JSON 结果键",
             "请求 /api/user/self，并用 data.quota / 500000 换算额度", "填入 /usage 和 remaining，可以再改",
             "填入 /user/balance 和 balance_infos[0].total_balance，可以再改")) {
             ui.onNodeWithText(description, useUnmergedTree = true).assertDoesNotExist()
         }
     }
-    private fun start() { reveal("provider-balance-test", title).assertIsEnabled().performClick(); ui.waitForIdle() }
     private fun deliver(request: Request, result: BalanceResult = success) {
         mainThread { request.deliver(result) }; ui.waitForIdle()
     }
@@ -80,15 +110,15 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
     }
     private fun awaitAmount(raw: String) {
         val expected = formatBalanceDisplay(raw)
-        ui.mainClock.advanceTimeByFrame()
-        ui.waitUntil(5_000) {
-            ui.onAllNodes(hasText(expected) and hasAnyAncestor(hasTestTag("provider-balance-test-result")))
-                .fetchSemanticsNodes().size == 1
-        }
-        reveal("provider-balance-test-result", title).assertIsDisplayed()
-        val container = node("provider-balance-test-result").fetchSemanticsNode().boundsInRoot
-        val amount = node("provider-balance-test-amount").fetchSemanticsNode().boundsInRoot
+        awaitUniqueTag("provider-balance-test-result")
+        val result = field("provider-balance-test-result").assertHasClickAction().assertIsEnabled().assertTextEquals(expected)
+        node("provider-balance-test").assertDoesNotExist()
+        ui.onNodeWithText("测试余额查询", useUnmergedTree = true).assertDoesNotExist()
+        val container = result.fetchSemanticsNode().boundsInRoot
+        val amount = ui.onNodeWithTag("provider-balance-test-amount", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals(container.center.x, amount.center.x, 1f)
+        assertEquals(container.center.y, amount.center.y, 1f)
         ui.onAllNodesWithText("余额测试成功", substring = true).assertCountEquals(0)
         ui.onAllNodesWithText("仅本次测试", substring = true).assertCountEquals(0)
     }
@@ -109,47 +139,60 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
             val fake = Fake(); show(fake, dark)
             reveal("settings-switch:启用", title).assertIsOn().performClick()
             assertFalse(draft.providerEnabled)
-            reveal("settings-switch:余额", title).assertIsOff().performClick()
-            reveal("provider-balance-test", title).assertIsNotEnabled()
+            val original = draft
+            openProviderAdvanced("provider-balance-open", title)
+            field("settings-switch:余额").assertIsOff().performClick()
+            field("provider-balance-test").assertIsNotEnabled()
             node("provider-balance-token").assertDoesNotExist()
             node("provider-balance-token-clear").assertDoesNotExist()
             preset("sub2api")
             node("provider-balance-token").assertDoesNotExist()
-            assertEquals("/usage", draft.balanceOption.apiPath); assertEquals("remaining", draft.balanceOption.resultPath)
+            field("provider-balance-path").assertEditableText("/usage")
+            field("provider-balance-result").assertEditableText("remaining")
             preset("deepseek")
             node("provider-balance-token").assertDoesNotExist()
-            assertEquals("/user/balance", draft.balanceOption.apiPath)
-            assertEquals("balance_infos[0].total_balance", draft.balanceOption.resultPath)
+            field("provider-balance-path").assertEditableText("/user/balance")
+            field("provider-balance-result").assertEditableText("balance_infos[0].total_balance")
             preset("custom"); edit("provider-balance-path", "/my/balance")
-            assertEquals("/my/balance", draft.balanceOption.apiPath)
+            field("provider-balance-path").assertEditableText("/my/balance")
             node("provider-balance-token").assertDoesNotExist()
             node("provider-balance-token-clear").assertDoesNotExist()
-            preset("new_api"); edit("provider-balance-token", "independent-token")
-            ui.onAllNodesWithText("从 NewAPI 的个人安全设置获取", substring = true).assertCountEquals(0)
-            node("provider-balance-token-clear").assertDoesNotExist()
-            reveal("provider-balance-test", title).assertIsNotEnabled()
+            preset("new_api"); edit("provider-balance-token", "discard-token")
+            field("provider-balance-test").assertIsNotEnabled()
+            providerApply().assertIsNotEnabled()
+            closeProviderAdvanced(apply = false)
+            assertSame(original, draft)
             mainThread { draft = draft.copy(endpoint = "https://provider.invalid/v1", apiKey = "provider-key") }
             ui.waitForIdle()
-            node("provider-balance-account").assertDoesNotExist()
-            node("provider-balance-endpoint").assertDoesNotExist()
-            node("provider-balance-key").assertDoesNotExist()
-            node("provider-balance-currency").assertDoesNotExist()
             val before = draft
+            openProviderAdvanced("provider-balance-open", title)
+            field("settings-switch:余额").assertIsOff().performClick()
+            preset("new_api"); edit("provider-balance-token", "independent-token")
+            ui.onAllNodesWithText("从 NewAPI 的个人安全设置获取", substring = true).assertCountEquals(0)
+            for (suffix in listOf("token-clear", "account", "endpoint", "key", "currency")) {
+                node("provider-balance-$suffix").assertDoesNotExist()
+            }
+            providerApply().assertIsEnabled()
             start()
-            assertEquals(1, fake.requests.size); assertSame(before, fake.last.draft)
+            assertEquals(1, fake.requests.size)
+            assertSame(before, draft)
+            assertEquals(before.copy(balanceOption = fake.last.draft.balanceOption), fake.last.draft)
+
             val config = checkNotNull(fake.last.draft.providerBalanceConfiguration())
             assertEquals("balance-preview", config.accountId); assertEquals("https://provider.invalid/v1", config.endpoint)
             assertEquals("provider-key", config.apiKey); assertEquals("independent-token", config.resolvedToken())
             assertTrue(config.customHeaders.isEmpty())
-            reveal("provider-balance-test", title).assertIsNotEnabled()
+            field("provider-balance-test").assertIsNotEnabled()
             deliver(fake.last)
             awaitAmount("12.34")
-            start(); deliver(fake.last, BalanceResult.Failed(BalanceFailure.AUTHORIZATION))
+            retry(fake); deliver(fake.last, BalanceResult.Failed(BalanceFailure.AUTHORIZATION))
             awaitReceipt("余额查询未授权；请检查独立密钥（仅本次测试，未保存）")
             node("provider-balance-test-result").assertDoesNotExist()
             assertSame(before, draft)
-            reveal("settings-switch:余额", title).performClick()
+            field("settings-switch:余额").performClick()
             node("provider-balance-test").assertDoesNotExist()
+            closeProviderAdvanced(apply = true)
+            assertFalse(draft.balanceOption.enabled)
             assertEquals(saved, fixture.settings.load()); assertEquals(registry, fixture.controller.providers.snapshot())
             assertEquals(0, fixture.opens.get())
         }
@@ -158,8 +201,9 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
     fun testCustomBalanceHasOnlyPathAndResultFieldsAndNoTechnicalWarning() {
         val fake = Fake()
         show(fake, initial = validDraft())
-        reveal("provider-balance-path", title).assertEditableText("/balance")
-        reveal("provider-balance-result", title).assertEditableText("balance")
+        openProviderAdvanced("provider-balance-open", title)
+        field("provider-balance-path").assertEditableText("/balance")
+        field("provider-balance-result").assertEditableText("balance")
         node("provider-balance-token").assertDoesNotExist()
         node("provider-balance-token-clear").assertDoesNotExist()
         ui.onAllNodesWithText("RFC6901", substring = true).assertCountEquals(0)
@@ -175,14 +219,17 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
 
     fun testEditingOrDisablingBalanceCancelsReceiptsWithoutSaving() {
         val saved = fixture.settings.load(); val fake = Fake(); show(fake, initial = validDraft())
+        openProviderAdvanced("provider-balance-open", title)
         start(); val old = fake.last
         edit("provider-balance-path", "/changed-balance")
         assertTrue(old.cancelled()); deliver(old); noReceipt()
         start(); val disabled = fake.last
-        reveal("settings-switch:余额", title).performClick(); ui.waitForIdle()
-        assertFalse(checkNotNull(draft.providerBalanceConfiguration()).queryEnabled)
+        field("settings-switch:余额").performClick(); ui.waitForIdle()
+        assertTrue(checkNotNull(draft.providerBalanceConfiguration()).queryEnabled)
         assertTrue(disabled.cancelled()); deliver(disabled); noReceipt()
         node("provider-balance-test").assertDoesNotExist()
+        closeProviderAdvanced(apply = true)
+        assertFalse(checkNotNull(draft.providerBalanceConfiguration()).queryEnabled)
         assertEquals(saved, fixture.settings.load()); assertEquals(0, fixture.opens.get())
     }
 
@@ -191,9 +238,10 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
         val registry = fixture.controller.providers.snapshot()
         for (dark in listOf(false, true)) {
             val fake = Fake(); show(fake, dark, validDraft())
+            openProviderAdvanced("provider-balance-open", title)
             val before = draft
             for (raw in listOf("0", "12", "12.3", "14.123608", "-12.345", "123456789.5")) {
-                start()
+                if (fake.requests.isEmpty()) start() else retry(fake)
                 node("provider-balance-test-result").assertDoesNotExist()
                 val money = BalanceMoney(raw.toBigDecimal(), "USD")
                 deliver(fake.last, BalanceResult.Available(money, 1234L))
@@ -201,13 +249,15 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
                 assertEquals(raw.toBigDecimal(), money.amount)
                 assertSame(before, draft)
             }
-            start(); noReceipt()
+            retry(fake); noReceipt()
             deliver(fake.last, BalanceResult.Unknown)
             awaitReceipt("余额未知；可手动查询或由宿主轮询刷新（仅本次测试，未保存）")
             node("provider-balance-test-result").assertDoesNotExist()
             start(); deliver(fake.last); awaitAmount("12.34")
             edit("provider-balance-path", "/next-balance")
             noReceipt()
+            closeProviderAdvanced(apply = false)
+            assertSame(before, draft)
         }
         assertEquals(saved, fixture.settings.load())
         assertEquals(registry, fixture.controller.providers.snapshot())

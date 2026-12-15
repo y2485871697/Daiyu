@@ -30,20 +30,18 @@ import app.daiyu.android.ui.haptics.miuix.TextButton
 import app.daiyu.android.ui.layout.FloatingPageActionsLayout
 
 class FloatingPageActionsActivityTest : WiredActivityTestCase() {
-    fun testProviderSaveFloatsOverListAndMatchesConnectionEdges() {
+    fun testProviderSaveInTopBarStaysPinnedAndListClearsBottom() {
         for (dark in listOf(false, true)) {
             val name = if (dark) "" else "提供商"
             val draft = ModelSettingsDraftUi(providerName = name)
-            var background = Color.Unspecified
             var saves = 0
             mainThread { activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT),
                     applyInterfaceScale = false) {
                     ProviderSettingsTheme {
-                        background = settingsPageBackground()
                         ModelSettingsScreen(draft, {}, { saves++ }, {}, {},
                             modifier = Modifier.testTag("provider-save-host"), providerName = name,
-                            headerContent = { item { Spacer(Modifier.height(440.dp)) } },
+                            headerContent = { item { Spacer(Modifier.height(1100.dp)) } },
                             testConnection = { _, _, _ -> false }, showCatalog = false)
                     }
                 }
@@ -51,29 +49,19 @@ class FloatingPageActionsActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("model-save")
             awaitVisualIdle()
             val page = node("page:模型设置")
-            val save = node("model-save").assertIsDisplayed()
-                .assertTextContains(if (dark) "保存并管理模型" else "保存配置")
+            val save = providerSave("模型设置").assertIsEnabled()
+                .assertContentDescriptionEquals(if (dark) "保存并管理模型" else "保存配置")
             val initial = save.fetchSemanticsNode().boundsInRoot
-            assertTrue("List continues behind save", page.fetchSemanticsNode().boundsInRoot.bottom >= initial.bottom)
+            val bar = node("page-topbar:模型设置").fetchSemanticsNode().boundsInRoot
+            assertTrue("save is in the top bar", bar.contains(initial.center))
             page.performScrollToKey("bottom_spacer")
             awaitVisualIdle()
-            val pinned = save.fetchSemanticsNode().boundsInRoot
-            val test = node("model-connection-test").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val pinned = save.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             assertEquals("save stays pinned", initial.top, pinned.top, 1f)
-            assertEquals("start inset", test.left, pinned.left, 1f)
-            assertEquals("end inset", test.right, pinned.right, 1f)
+            assertEquals(initial.left, pinned.left, 1f)
             val last = node("provider-balance-open").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue("last row clears save: $last vs $pinned", last.bottom <= pinned.top)
-            val host = node("provider-save-host")
-            val bounds = host.fetchSemanticsNode().boundsInRoot
-            val pixels = captureScreenNode(host).toPixelMap()
-            val y = (pinned.center.y - bounds.top).toInt()
-            for (x in listOf((pinned.left - bounds.left) / 2, (pinned.right - bounds.left + pixels.width) / 2)) {
-                val edge = pixels[x.toInt(), y]
-                assertTrue("no footer strip: $edge vs $background", maxOf(
-                    kotlin.math.abs(edge.red - background.red), kotlin.math.abs(edge.green - background.green),
-                    kotlin.math.abs(edge.blue - background.blue)) < .02f)
-            }
+            assertTrue("last row is below top actions", last.top >= pinned.bottom)
+            assertTrue("last row clears the viewport edge", last.bottom <= page.fetchSemanticsNode().boundsInRoot.bottom)
             save.performTouchInput { click(center) }
             ui.runOnIdle { assertEquals(1, saves) }
         }

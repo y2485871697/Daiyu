@@ -213,9 +213,11 @@ internal fun SettingsTextField(
     secretLabel: String = "密钥",
     compact: Boolean = false,
     embedded: Boolean = false,
+    inlineLabel: Boolean = false,
     onBlur: (() -> Unit)? = null,
 ) {
-    val container = daiyuInputContainerColor()
+    val container = if (inlineLabel && !app.daiyu.android.ui.app.LocalAppearanceDark.current)
+        settingsPageBackground() else daiyuInputContainerColor()
     val placeholder = hint.ifEmpty { if (compact || embedded) label else "" }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var secretVisible by remember(password) { mutableStateOf(false) }
@@ -321,6 +323,7 @@ internal fun SettingsTextField(
             .padding(start = if (embedded) 12.dp else 16.dp,
                 end = if (password) 0.dp else if (embedded) 12.dp else 16.dp)
             .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (inlineLabel) ProviderInlineLabel(label)
             Box(Modifier.weight(1f)) { field() }
             if (password) visibilityButton()
         }

@@ -14,8 +14,8 @@ import app.daiyu.android.model.oauth.CodexOAuthProtocol
 class ProviderOAuthCreationActivityTest : WiredActivityTestCase() {
     private fun openOAuthDraft() {
         openProviderManagement()
-        reveal("provider-add", "模型提供商").performClick()
-        reveal("provider-auth-oauth", "认证方式").performClick()
+        openProviderTemplate()
+        node("provider-auth-oauth").assertIsEnabled().performClick()
         awaitUniqueTag("page:新建提供商")
     }
     private fun awaitLoginButton(text: String, hits: AtomicInteger) {
@@ -58,7 +58,7 @@ class ProviderOAuthCreationActivityTest : WiredActivityTestCase() {
         node("model-body-fields").assertDoesNotExist()
         node("settings-radio:配置").assertDoesNotExist()
         reveal("provider-oauth-login", "新建提供商").assertIsDisplayed().assertIsEnabled()
-        reveal("model-save", "新建提供商", "model_save").assertTextContains("创建").assertIsNotEnabled()
+        newProviderSave("新建提供商").assertIsNotEnabled()
         assertEquals(before, fixture.controller.providers.snapshot())
         assertEquals(0, fixture.opens.get())
     }
@@ -77,9 +77,8 @@ class ProviderOAuthCreationActivityTest : WiredActivityTestCase() {
         realPauseResume(activity)
         reveal("provider-name", "新建提供商").assertEditableText("Edited Codex")
         ui.onNodeWithText("OAuth 登录已取消或页面已变化，请重试。").assertDoesNotExist()
-        reveal("model-save", "新建提供商", "model_save").assertIsNotEnabled()
-        mainThread { activity.onBackPressedDispatcher.onBackPressed() }
-        awaitUniqueTag("page:认证方式")
+        newProviderSave("新建提供商").assertIsNotEnabled()
+        discardProviderChanges(activity)
         ui.onNodeWithText("OAuth 登录已取消或页面已变化，请重试。").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot())
         assertEquals(0, fixture.opens.get())
@@ -99,7 +98,7 @@ class ProviderOAuthCreationActivityTest : WiredActivityTestCase() {
         reveal("provider-name", "新建提供商").assertEditableText("Created Codex")
         reveal("provider-oauth-login", "新建提供商").assertTextEquals("重新登录 OpenAI")
         assertEquals(before, fixture.controller.providers.snapshot())
-        reveal("model-save", "新建提供商", "model_save").assertIsEnabled()
+        newProviderSave("新建提供商").assertIsEnabled()
         ui.onAllNodesWithText("余额").assertCountEquals(0)
         node("provider-session-gateway").assertDoesNotExist()
         node("model-body-fields").assertDoesNotExist()

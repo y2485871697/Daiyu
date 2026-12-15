@@ -80,6 +80,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     configurationContent: @Composable (ProviderConfigurationForm) -> Unit = { it.Content() },
     configurationSavePending: Boolean = false,
     configurationSaveSucceeded: Boolean = false,
+    configurationHasChanges: Boolean = true,
     configurationEnabled: Boolean = enabled,
     providerDeleteEnabled: Boolean = enabled,
     canPruneCatalog: () -> Boolean = { true },
@@ -182,16 +183,6 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 onBack = onBack, pageTitle = pageTitle, managementEndpoint = draft.endpoint,
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
-                    // The outgoing configuration list already owns its identity row.
-                    if (providerName != null) item(key = "provider_enabled") {
-                        ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, draft.oauth != null,
-                            draft.providerEnabled, providerDeleteEnabled && !state.saving && selectedModelIds.value == null) {
-                            if (ownerCurrent() && !configurationSavePending && !state.saving) {
-                                session.invalidate(); selectedModelIds.value = null; modelTab = false
-                                onDraftChange(draft.copy(providerEnabled = it))
-                            }
-                        }
-                    }
                     tabs()
                     item {
                         state.status?.let { SettingsNote(it) }
@@ -224,7 +215,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
             enabled = configurationEnabled && !state.saving,
             deleteEnabled = providerDeleteEnabled && !state.saving,
             savePending = configurationSavePending,
-            saveSucceeded = configurationSaveSucceeded,
+            saveSucceeded = configurationSaveSucceeded, hasChanges = configurationHasChanges,
             // Deliberately no legacy clickable remote result list: that list changes the active draft.
         ))
         state.selection?.let { selection ->

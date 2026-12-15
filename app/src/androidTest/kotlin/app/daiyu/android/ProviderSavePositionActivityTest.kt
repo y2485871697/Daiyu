@@ -7,9 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.semantics.SemanticsActions
 import app.daiyu.android.ui.screens.settings.ModelSettingsDraftUi
 import app.daiyu.android.ui.screens.settings.ModelSettingsScreen
 import app.daiyu.android.ui.screens.settings.RetainedModelSaveAction
@@ -19,22 +17,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.screens.settings.ProviderManagementRoute
 import app.daiyu.android.ui.screens.settings.RetainedProviderConfigurationForm
 
 /** Real route/controller/store; no model or balance network request is made. */
 class ProviderSavePositionActivityTest : WiredActivityTestCase() {
     internal override fun createFixture(): RunControlFixture = super.createFixture().also {
         it.settings.modelCatalogSnapshot()
-    }
-
-    private fun showProviders() {
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(), false) {
-                ProviderManagementRoute(fixture.controller, { true }, {}, engineeringUi = true)
-            }
-        } }
-        awaitUniqueTag("provider-management")
     }
 
     private fun form(): Pair<Any, LazyListState> = ui.onNode(
@@ -44,52 +32,68 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
     private fun awaitSavedForm(title: String) {
         awaitUniqueTag("page:$title")
         ui.waitUntil(5_000) {
-            ui.onAllNodesWithTag("model-save").fetchSemanticsNodes().singleOrNull()?.config
-                ?.contains(SemanticsProperties.Disabled) == false && !fixture.controller.dataBusy
+            ui.onAllNodes(hasTestTag("model-save") and hasContentDescription("已保存") and !isEnabled())
+                .fetchSemanticsNodes().size == 1 && !fixture.controller.dataBusy
         }
         awaitVisualIdle()
+        val save = providerSave(title).assertIsNotEnabled().fetchSemanticsNode().boundsInRoot
+        providerDelete(title).assertIsEnabled()
+        val check = ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertIsDisplayed()
+            .assertContentDescriptionEquals("已保存").assert(hasAnyAncestor(hasTestTag("model-save")))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+        ui.onNodeWithText("已保存", useUnmergedTree = true).assertDoesNotExist()
+        val status = check.fetchSemanticsNode().boundsInRoot
+        assertEquals(save.center.x, status.center.x, 1f)
+        assertEquals(save.center.y, status.center.y, 1f)
+        val pixels = captureScreenNode(check).toPixelMap()
+        assertTrue("green saved check", (0 until pixels.height).any { y ->
+            (0 until pixels.width).any { x ->
+                val color = pixels[x, y]
+                kotlin.math.abs(color.red - 52f / 255) < .03f && kotlin.math.abs(color.green - 178f / 255) < .03f &&
+                    kotlin.math.abs(color.blue - 51f / 255) < .03f
+            }
+        })
     }
 
-    private fun saveAtBottom(title: String, savedTitle: String = title) {
-        reveal("model-save", title, lazyKey = "model_save").assertIsEnabled()
+    private fun saveAtBottom(title: String, savedTitle: String) {
+        val registration = title == "添加提供商"
+        reveal("provider-balance-open", title, lazyKey = "provider_balance").assertIsDisplayed()
+        val save = if (registration) newProviderSave() else providerSave(title).assertContentDescriptionEquals("保存配置")
         val before = form()
         val position = ui.runOnIdle {
             before.second.firstVisibleItemIndex to before.second.firstVisibleItemScrollOffset
         }
-        assertTrue("test must save away from the top", position.first > 0)
-        node("model-save").performClick()
+        assertTrue("test must save away from the top", position.first > 0 || position.second > 0)
+        save.assertIsEnabled().performClick()
+        if (registration) {
+            // Registration opens the models tab. The configuration composition is disposed,
+            // but its list owner and offset must survive the round trip.
+            awaitUniqueTag("page:$savedTitle")
+            awaitUniqueTag("local-model-add")
+            node("settings-radio:模型").assertIsSelected()
+            ui.waitUntil(5_000) {
+                ui.onAllNodes(hasTestTag("local-model-add") and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithText("请先在配置页保存 Base URL 和 API Key，再添加或拉取模型。").assertDoesNotExist()
+            node("settings-radio:配置").performClick()
+        }
         awaitSavedForm(savedTitle)
         val after = form()
-        assertSame("save must not reconstruct the form", before.first, after.first)
+        if (!registration) assertSame("save must not reconstruct the form", before.first, after.first)
         assertSame("save must keep the scroll owner", before.second, after.second)
         ui.runOnIdle {
             assertEquals(position.first, after.second.firstVisibleItemIndex)
             assertEquals(position.second, after.second.firstVisibleItemScrollOffset)
         }
-        node("model-save").assertIsDisplayed()
+        node("provider-balance-open").assertIsDisplayed()
         ui.onNodeWithText("正在读取提供商详情").assertDoesNotExist()
-    }
-
-    private fun assertSavedFeedback(title: String) {
-        reveal("provider-delete", title, lazyKey = "provider_delete")
-        val feedback = node("model-save-status").assertTextEquals("已保存").assertIsDisplayed()
-        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        feedback.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertEquals(androidx.compose.ui.graphics.Color(0xFF34B233), layouts.single().layoutInput.style.color)
-        assertEquals(androidx.compose.ui.text.style.TextAlign.Center, layouts.single().layoutInput.style.textAlign)
-        val save = node("model-save").fetchSemanticsNode().boundsInRoot
-        val status = feedback.fetchSemanticsNode().boundsInRoot
-        val delete = node("provider-delete").fetchSemanticsNode().boundsInRoot
-        assertTrue("feedback is below save", save.bottom <= status.top)
-        assertTrue("feedback is above delete", status.bottom <= delete.top)
-        assertEquals(save.center.x, status.center.x, 1f)
     }
 
     fun testFirstRegistrationAndFollowingEditSaveKeepOneFormAndBottomPosition() {
         val previous = fixture.controller.providers.snapshot()
-        showProviders()
-        reveal("provider-add", "模型提供商").performClick()
-        reveal("provider-auth-api-key", "认证方式").performClick()
+        showScrollableProviderRoute()
+        openProviderTemplate()
+        node("provider-auth-api-key").assertIsEnabled().performClick()
         awaitUniqueTag("page:添加提供商")
         reveal("provider-name", "添加提供商").performTextReplacement("Position provider")
         reveal("settings-field:Base URL", "添加提供商").performTextReplacement("https://position.invalid")
@@ -105,15 +109,6 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         val catalog = fixture.controller.providers.withEditor(editor) { it.localModelCatalogSnapshot() }
         assertNotNull("the first save must initialize the catalog without a test-side migration", catalog)
         assertTrue(checkNotNull(catalog).models.isEmpty())
-        reveal("settings-radio:模型", "Position provider", lazyKey = "provider-tabs").performClick()
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithTag("local-model-add").fetchSemanticsNodes().singleOrNull()?.config
-                ?.contains(SemanticsProperties.Disabled) == false
-        }
-        node("local-model-add").assertIsEnabled()
-        ui.onNodeWithText("请先在配置页保存 Base URL 和 API Key，再添加或拉取模型。").assertDoesNotExist()
-        node("settings-radio:配置").performClick()
-        assertSavedFeedback("Position provider")
 
         reveal("provider-name", "Position provider").performTextReplacement("Renamed position provider")
         saveAtBottom("Position provider", "Renamed position provider")
@@ -127,8 +122,8 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
 
         reveal("provider-name", "Renamed position provider").performTextReplacement("Third position name")
         node("provider-name").assertTextContains("Third position name")
-        reveal("model-save", "Renamed position provider", lazyKey = "model_save")
-        node("model-save-status").assertDoesNotExist()
+        providerSave("Renamed position provider").assertIsEnabled().assertContentDescriptionEquals("保存配置")
+        ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertDoesNotExist()
         saveAtBottom("Renamed position provider", "Third position name")
         assertEquals("Third position name", fixture.controller.providers.snapshot().providers.single { it.slotId == slot }.name)
 
@@ -141,8 +136,8 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         awaitModelEditor()
         assertNotSame(first.first, form().first)
         assertNotSame(first.second, form().second)
-        reveal("model-save", previous.providers.single { it.slotId == other }.name, lazyKey = "model_save")
-        node("model-save-status").assertDoesNotExist()
+        providerSave(previous.providers.single { it.slotId == other }.name).assertIsNotEnabled()
+        ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertDoesNotExist()
         assertEquals(0, fixture.opens.get())
     }
 
@@ -151,29 +146,45 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         val slot = snapshot.providers.first().slotId
         val before = fixture.settings.load()
         val catalog = fixture.settings.localModelCatalogSnapshot()
-        showProviders()
+        showScrollableProviderRoute()
         reveal("provider-open-$slot", "模型提供商").performClick()
         awaitModelEditor()
         val title = snapshot.providers.first().name
-        saveAtBottom(title)
+        val toggle = reveal("settings-switch:启用", title, lazyKey = "model_connection").assertIsOn()
+        val list = form().second
+        val center = toggle.fetchSemanticsNode().boundsInRoot.center.y - node("page:$title").fetchSemanticsNode().boundsInRoot.top
+        ui.runOnIdle {
+            val layout = list.layoutInfo
+            val connection = layout.visibleItemsInfo.single { it.key == "model_connection" }
+            val top = connection.offset - layout.viewportStartOffset
+            assertTrue("enable switch belongs to the connection item", center >= top && center <= top + connection.size)
+        }
+        providerSave(title).assertIsNotEnabled().assertContentDescriptionEquals("保存配置").performTouchInput { click() }
+        ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(snapshot, fixture.controller.providers.snapshot())
         assertEquals(before, fixture.settings.load())
         assertEquals(catalog?.providerIdentity, fixture.settings.localModelCatalogSnapshot()?.providerIdentity)
         assertEquals(catalog?.models, fixture.settings.localModelCatalogSnapshot()?.models)
 
-        reveal("provider-name", title).performTextReplacement("After unchanged save")
-        node("provider-name").assertTextContains("After unchanged save")
-        saveAtBottom(title, "After unchanged save")
-        reveal("provider-name", "After unchanged save").performTextReplacement("After renamed save")
+        reveal("provider-name", title).performTextReplacement("First rename")
+        node("provider-name").assertTextContains("First rename")
+        saveAtBottom(title, "First rename")
+        reveal("provider-name", "First rename").performTextReplacement("After renamed save")
         node("provider-name").assertTextContains("After renamed save")
-        saveAtBottom("After unchanged save", "After renamed save")
+        saveAtBottom("First rename", "After renamed save")
         assertEquals("After renamed save", fixture.controller.providers.snapshot().providers.single { it.slotId == slot }.name)
         val currentTitle = "After renamed save"
         reveal("settings-field:API Key", currentTitle).performTextReplacement("")
-        reveal("model-save", currentTitle, lazyKey = "model_save")
+        providerSave(currentTitle).assertIsEnabled()
         val failedForm = form()
         node("model-save").performClick()
-        reveal("model-save-error", currentTitle, lazyKey = "model_save").assertIsDisplayed()
-        node("model-save-status").assertDoesNotExist()
+        val error = providerSaveError().assertTextEquals("未保存，请检查输入和必要确认。")
+        val bottom = error.fetchSemanticsNode().boundsInRoot
+        node("page:$currentTitle").performScrollToKey("bottom_spacer")
+        awaitVisualIdle()
+        assertEquals("error stays pinned while the list scrolls", bottom, error.assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        providerSave(currentTitle).assertIsEnabled()
+        ui.onNodeWithTag("model-save-status", useUnmergedTree = true).assertDoesNotExist()
         assertSame(failedForm.first, form().first)
         assertSame(failedForm.second, form().second)
         assertEquals(before, fixture.settings.load())
@@ -198,7 +209,7 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         } }
         awaitUniqueTag("provider-name")
         val staleIdentity = currentIdentity
-        val staleSubmit = reveal("model-save", "Equal provider", lazyKey = "model_save")
+        val staleSubmit = providerSave("Equal provider")
             .fetchSemanticsNode().config[RetainedModelSaveAction]
         val replacement = original.copy()
         assertEquals(original, replacement)
@@ -211,26 +222,24 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         assertEquals("an old equal draft cannot submit", 0, saves)
         reveal("provider-name", "Equal provider").performTextReplacement("Equal draft is editable")
         node("provider-name").assertTextContains("Equal draft is editable")
-        reveal("model-save", "Equal provider", lazyKey = "model_save").performClick()
+        providerSave("Equal provider").performClick()
         assertEquals(1, saves)
     }
 
-    fun testBlockedSaveKeepsButtonColorsAndRejectsTouchAndStaleActions() {
+    fun testBlockedSaveKeepsTopBarAndRejectsTouchAndStaleActions() {
         val snapshot = fixture.controller.providers.snapshot()
         val slot = snapshot.providers.first().slotId
         val title = snapshot.providers.first().name
-        showProviders()
+        showScrollableProviderRoute()
         reveal("provider-open-$slot", "模型提供商").performClick()
         awaitModelEditor()
-        reveal("model-save", title, lazyKey = "model_save")
+        providerSave(title).assertIsNotEnabled()
+        reveal("settings-field:API Key", title).performTextReplacement("blocked-save-key")
+        val save = providerSave(title).assertIsEnabled().fetchSemanticsNode()
         val host = ui.onNode(SemanticsMatcher.keyIsDefined(RetainedProviderConfigurationForm), useUnmergedTree = true)
         val bounds = host.fetchSemanticsNode().boundsInRoot
-        val buttonBounds = node("model-save").fetchSemanticsNode().boundsInRoot
-        val sample = Offset(buttonBounds.left - bounds.left + buttonBounds.width * .2f,
-            buttonBounds.top - bounds.top + buttonBounds.height * .5f)
-        val before = captureScreenNode(host).toPixelMap()
-        val expected = before[sample.x.toInt(), sample.y.toInt()]
-        val staleSave = node("model-save").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val sample = save.boundsInRoot.center - bounds.topLeft
+        val staleSave = save.config[RetainedModelSaveAction]
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val executor = Executors.newSingleThreadExecutor()
@@ -248,11 +257,8 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
             ui.waitForIdle()
             host.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Disabled))
             ui.onNodeWithTag("model-save").assertDoesNotExist()
-            val pending = captureScreenNode(host).toPixelMap()
-            val actual = pending[sample.x.toInt(), sample.y.toInt()]
-            assertEquals("save keeps the normal red channel", expected.red, actual.red, .02f)
-            assertEquals("save keeps the normal green channel", expected.green, actual.green, .02f)
-            assertEquals("save keeps the normal blue channel", expected.blue, actual.blue, .02f)
+            host.assertContentDescriptionEquals("正在保存配置")
+            assertEquals(bounds, host.fetchSemanticsNode().boundsInRoot)
             host.performTouchInput { click(sample) }
             mainThread { staleSave(); staleSave() }
             assertFalse(fixture.controller.providerConfigurationAvailable())
@@ -261,7 +267,7 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
             held.get(5, TimeUnit.SECONDS)
             awaitSavedForm(title)
             ui.onNodeWithTag("model-save-error").assertDoesNotExist()
-            assertSavedFeedback(title)
+            assertEquals("blocked-save-key", fixture.settings.load().apiKey)
             reveal("provider-name", title).performTextReplacement("Editable after blocked save")
             node("provider-name").assertTextContains("Editable after blocked save")
             assertEquals(0, fixture.opens.get())

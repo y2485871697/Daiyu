@@ -498,17 +498,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
                 } }
             }
-            if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, {
-                item("provider_enabled") {
-                    ProviderDetailIdentity(draft.providerName.orEmpty(), draft.endpoint, draft.protocol, newProvider.speechOnly,
-                        newProvider.oauthOnly, draft.providerEnabled, configurationEnabled) { checked ->
-                        if (current(p) && creating === newProvider && configurationEnabled && newProvider.draft === draft) {
-                            newProvider.draft = draft.copy(providerEnabled = checked); modelTab = false
-                        }
-                    }
-                }
-                tabs()
-            }, "请先在配置页保存提供商配置，再添加或拉取模型。",
+            if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs, "请先在配置页保存提供商配置，再添加或拉取模型。",
                 onConfigure = { modelTab = false }, listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
             else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
                 newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null
@@ -770,7 +760,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 } else configurationContent(ProviderConfigurationForm(draft, change, save, {}, { back() },
                     modifier = connectionModifier, headerContent = tabs, showCatalog = false,
                     pageTitle = detailTitle, providerName = d.name, enabled = configurationEnabled, deleteEnabled = enabled, savePending = configurationSavePending,
-                    saveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),
+                    hasChanges = dirty, saveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),
                     engineeringUi = engineeringUi, testConnection = connection,
                     credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
                     headersUnavailable = d.editing.headersUnavailable,
@@ -800,7 +790,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 testConnection = connection, localModelActions = actions, testBalance = balanceTest,
                 onDelete = delete, pageUi = d.pageUi, modelScrollBehavior = modelScrollBehavior,
                 configurationContent = configurationContent, configurationSavePending = configurationSavePending,
-                configurationSaveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),
+                configurationHasChanges = dirty, configurationSaveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),
                 speechOnly = app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(d.editing.settings.endpoint))
         } else if (loading) {
             SettingsScaffoldPage("模型提供商", { back() }) { item { SettingsNote("正在读取提供商详情") } }

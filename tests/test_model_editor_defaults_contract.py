@@ -17,7 +17,7 @@ class ModelEditorDefaultsContractTest(unittest.TestCase):
         self.assertNotIn("支持推理", switches)
         self.assertNotIn("copy(reasoning =", switches)
         self.assertEqual(3, switches.count("SettingsSwitchRow("))
-        self.assertIn('SettingsSwitchRow("支持视觉", value.vision, interactive)', switches)
+        self.assertIn('SettingsSwitchRow("支持视觉", value.vision, interactive,', switches)
         self.assertIn('SettingsSwitchRow("搜索工具", value.searchTools, interactive,', switches)
         self.assertIn('accessory = if (!showNativeSearch) null else', switches)
         self.assertIn('testTag("catalog-model-search-expand")', switches)
@@ -33,6 +33,34 @@ class ModelEditorDefaultsContractTest(unittest.TestCase):
         self.assertIn('val preferNativeSearch: Boolean = true', edit)
         row = (MAIN / "ui/screens/settings/SettingsUiComponents.kt").read_text().split("internal fun SettingsRow(", 1)[1]
         self.assertIn("verticalAlignment = Alignment.CenterVertically", row.split("internal fun SettingsSwitchRow", 1)[0])
+
+    def test_v3_header_is_fixed_above_the_form_and_has_no_footer_buttons(self):
+        source = (MAIN / "ui/screens/settings/CatalogModelEditorDialog.kt").read_text()
+        header, body = source.split('testTag("catalog-model-editor")', 1)
+        self.assertIn('testTag("catalog-model-actions")', header)
+        self.assertIn('DaiyuIcons.Close, "取消", "dialog-cancel"', header)
+        self.assertIn('Modifier.align(Alignment.CenterStart)', header)
+        self.assertIn('Row(Modifier.align(Alignment.CenterEnd))', header)
+        self.assertIn('if (!isNew) CatalogEditorAction(DaiyuIcons.Delete, "删除模型"', header)
+        self.assertLess(header.index('DaiyuIcons.Delete'), header.index('DaiyuIcons.Check, "保存", "dialog-confirm"'))
+        self.assertNotIn('MiuixDialogActions(', source)
+        self.assertNotIn('TextButton("删除模型"', body)
+        self.assertIn('verticalScroll(rememberScrollState())', header)
+        self.assertIn('if (dark) colors.surfaceContainerHigh else Color(0xFFF6F6F9)', header)
+        self.assertIn('.background(settingsCardColor())', header)
+
+    def test_inline_fields_lock_existing_id_and_convert_units_without_rounding(self):
+        source = (MAIN / "ui/screens/settings/CatalogModelEditorDialog.kt").read_text()
+        for token in ('"使用模型 ID"', '"填写模型 ID"', '"自动"', 'title = "模型 ID", readOnly = !isNew',
+                      'if (isNew) value.id.trim() else initial.id', 'displayName = value.displayName.trim().ifBlank { id }',
+                      'readOnly = readOnly', 'Icons.Outlined.Lock', 'Text(title,', 'CatalogFieldDivider()',
+                      'contextInput.tokenText()', 'contextInput.switchUnit(it)', 'ModelContextWindowUnit.entries',
+                      'editedValue.validate()', 'DaiyuIcons.Image', 'DaiyuIcons.Search'):
+            self.assertIn(token, source)
+        units = (MAIN / "ui/screens/settings/ModelContextWindowInput.kt").read_text()
+        self.assertIn('K(3), M(6), Tokens(0)', units)
+        self.assertIn('number.movePointRight(unit.decimalPlaces).intValueExact()', units)
+        self.assertIn('tokens?.let { format(it, next) } ?: text', units)
 
     def test_new_edits_start_enabled_and_old_edits_resolve_saved_defaults(self):
         source = (MAIN / "model/catalog/CatalogModelEdit.kt").read_text()

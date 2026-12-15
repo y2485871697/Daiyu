@@ -50,7 +50,13 @@ import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.OptionSelectionItem
-import app.daiyu.android.ui.components.deletionButtonColors
+import app.daiyu.android.ui.app.destructiveColors
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.material.IconButton
+import app.daiyu.android.ui.icons.DaiyuIcon
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.semantics.Role
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.haptics.miuix.TextButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -149,6 +155,7 @@ internal fun ModelSettingsScreen(
     onOAuthLogin: (() -> Unit)? = null,
     oauthLoginRunning: Boolean = false,
     saveSucceeded: Boolean = false,
+    hasChanges: Boolean = true,
     deleteEnabled: Boolean = enabled,
 ) {
     val oauthOnly = draft.oauth != null || onOAuthLogin != null
@@ -178,33 +185,63 @@ internal fun ModelSettingsScreen(
     val showSaveSuccess = providerName != null && saveSucceeded && !LocalProviderConfigurationSavePending.current &&
         fieldsSaveError == null && errorText.isNullOrBlank()
     var advanced by remember(draft) { mutableStateOf<String?>(null) }
-    val actionInsets = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+    val canSave = enabled && hasChanges && (!oauthOnly || draft.oauth != null) && !LocalProviderConfigurationSavePending.current
+    val canDelete = enabled && deleteEnabled && !LocalProviderConfigurationSavePending.current
     FloatingPageActionsLayout(modifier.imePadding().fillMaxSize().background(settingsPageBackground()),
         content = { bottomSpacerMinHeight ->
-        // With the keyboard up, keep the focused field's bring-into-view viewport above Save.
+        // With the keyboard up, keep the focused field's bring-into-view viewport above any error feedback.
         val editingWithIme = providerName != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val reserved = if (editingWithIme) bottomSpacerMinHeight else 0.dp
         SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
             modifier = Modifier.fillMaxSize().padding(bottom = reserved), listState = listState,
-            bottomSpacerMinHeight = bottomSpacerMinHeight - reserved) {
-            if (providerName != null) item(key = "provider_enabled") {
-                ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
-                    draft.providerEnabled, enabled && (onDelete == null || deleteEnabled)) { changeDraft(draft.copy(providerEnabled = it)) }
-            }
+            bottomSpacerMinHeight = bottomSpacerMinHeight - reserved, actions = {
+                if (providerName != null) {
+                    if (onDelete != null) IconButton(enabled = canDelete, modifier = Modifier.testTag("provider-delete"), onClick = {
+                        if (latestEnabled && latestDeleteEnabled && latestDraft === draft) {
+                            connection.cancel(); balance.cancel(); onDelete()
+                        }
+                    }) {
+                        DaiyuIcon(DaiyuIcons.Delete, "删除提供商", size = 22.dp,
+                            tint = if (!canDelete) MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
+                                else if (LocalAppearanceDark.current) Color(0xffff99a3) else destructiveColors().container)
+                    }
+                    IconButton(onClick = submit, enabled = canSave, modifier = Modifier.testTag("model-save")
+                        .semantics { this[RetainedModelSaveAction] = submit }) {
+                        if (showSaveSuccess) {
+                            DaiyuIcon(DaiyuIcons.Check, "已保存", Modifier.testTag("model-save-status"),
+                                tint = Color(0xFF34B233), size = 23.dp)
+                        } else DaiyuIcon(DaiyuIcons.Check, if (providerName.isEmpty()) "保存并管理模型" else "保存配置",
+                            tint = if (canSave) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f),
+                            size = 23.dp)
+                    }
+                }
+            }) {
             headerContent()
             item(key = "model_connection") {
                 if (providerName == null) SettingsSectionTitle("连接配置")
                 SettingsCard {
                     if (providerName != null) {
-                        ProviderFieldLabel("提供商名称")
+                        ProviderCardHeader("基础配置", DaiyuIcons.Provider) {
+                            if (testConnection != null) {
+                                val active = enabled && !connection.running
+                                Row(Modifier.testTag("model-connection-test").heightIn(min = 48.dp)
+                                    .clickable(enabled = active, role = Role.Button, onClick = connection.start),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    val tint = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    DaiyuIcon(DaiyuIcons.Lightning, null, tint = tint, size = 17.dp)
+                                    Text(if (connection.running) "正在测试连接" else "测试连接",
+                                        style = MiuixTheme.textStyles.body2, color = tint)
+                                }
+                            }
+                        }
                         SettingsTextField("名称", draft.providerName ?: providerName,
                             { changeDraft(draft.copy(providerName = it)) }, hint = "例如：工作账号",
-                            enabled = enabled, compact = true, tag = "provider-name")
+                            enabled = enabled, compact = true, inlineLabel = true, tag = "provider-name")
                     }
-                    ProviderFieldLabel("Base URL")
+                    if (providerName == null) ProviderFieldLabel("Base URL")
                     SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) },
-                        hint = "https://example.com", enabled = enabled && !speechOnly && !oauthOnly, compact = true)
-                    if (!oauthOnly) ProviderFieldLabel("API Key")
+                        hint = "https://example.com", enabled = enabled && !speechOnly && !oauthOnly, compact = true, inlineLabel = providerName != null)
+                    if (providerName == null && !oauthOnly) ProviderFieldLabel("API Key")
                     if (onOAuthLogin != null) {
                         TextButton(text = if (oauthLoginRunning) "正在登录" else if (draft.oauth == null) "使用 OpenAI 登录" else "重新登录 OpenAI",
                             enabled = enabled && !oauthLoginRunning,
@@ -215,12 +252,11 @@ internal fun ModelSettingsScreen(
                         if (draft.oauth != null) SettingsNote("已登录 OpenAI Codex")
                     } else if (!oauthOnly) SettingsTextField("API Key", draft.apiKey, { key ->
                         changeDraft(draft.copy(apiKey = key))
-                    }, hint = "输入 API Key", password = true, enabled = enabled, compact = true)
+                    }, hint = "输入 API Key", password = true, enabled = enabled, compact = true, inlineLabel = providerName != null)
                     if (!speechOnly && !oauthOnly) ProviderProtocolFields(draft, enabled, changeDraft)
                     if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && !speechOnly && !oauthOnly) {
-                        ProviderFieldLabel("Gemini 模型 ID")
                         SettingsTextField("Gemini 模型 ID", draft.model, { changeDraft(draft.copy(model = it)) },
-                            hint = "填写服务支持的模型 ID", enabled = enabled, compact = true)
+                            hint = "填写服务支持的模型 ID", enabled = enabled, compact = true, inlineLabel = true)
                     }
                     if (credentialUnavailable) SettingsNote("密钥失效，请重输", error = true)
                     if (draft.savedProtocol == ProviderProtocol.UNKNOWN) SettingsNote("协议无效，请重选", error = true)
@@ -232,13 +268,14 @@ internal fun ModelSettingsScreen(
                             changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    if (providerName != null) {
+                        SettingsSwitchRow("启用提供商", draft.providerEnabled, tag = "settings-switch:启用",
+                            enabled = enabled && (onDelete == null || deleteEnabled)) {
+                            changeDraft(draft.copy(providerEnabled = it))
+                        }
+                    } else Spacer(Modifier.height(8.dp))
                     if (testConnection != null) {
-                        if (providerName != null) {
-                            ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
-                                enabled = enabled && !connection.running, onClick = connection.start,
-                                modifier = actionInsets.testTag("model-connection-test"))
-                        } else {
+                        if (providerName == null) {
                             TextButton(text = if (connection.running) "正在测试连接" else "测试连接",
                                 enabled = enabled && !connection.running, onClick = connection.start,
                                 modifier = Modifier.testTag("model-connection-test").fillMaxWidth().padding(12.dp))
@@ -273,8 +310,9 @@ internal fun ModelSettingsScreen(
             }
             val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly
             if (!speechOnly) item(key = "provider_headers") {
-                if (providerName == null) SettingsSectionTitle("自定义请求头") else SettingsSectionTitle("高级配置")
+                if (providerName == null) SettingsSectionTitle("自定义请求头") else Spacer(Modifier.height(10.dp))
                 ProviderGroupItem(first = true, last = !groupBalance) {
+                    if (providerName != null) ProviderCardHeader("高级配置", DaiyuIcons.Settings)
                     if (providerName == null) ProviderHeadersEditor(draft, enabled, changeDraft)
                     else SettingsRow("自定义请求头", if (enabled) ({ advanced = "自定义请求头" }) else null,
                         leading = { ProviderOptionIcon(DaiyuIcons.Terminal) }, tag = "model-custom-headers",
@@ -340,14 +378,6 @@ internal fun ModelSettingsScreen(
                 }
             }
             }
-            if (onDelete != null) item(key = "provider_delete") {
-                ProviderActionButton(text = "删除提供商", enabled = enabled && deleteEnabled, onClick = {
-                    if (latestEnabled && latestDeleteEnabled && latestDraft === draft) {
-                        connection.cancel(); balance.cancel(); onDelete()
-                    }
-                }, colors = deletionButtonColors(),
-                    modifier = Modifier.testTag("provider-delete").padding(horizontal = 28.dp, vertical = 12.dp))
-            }
             if (providerName == null) item(key = "model_save") {
                 val error = fieldsSaveError ?: errorText
                 if (!error.isNullOrBlank()) SettingsNote(error, error = true)
@@ -364,31 +394,12 @@ internal fun ModelSettingsScreen(
             }
         }
     }) {
-        if (providerName != null) WidePageContent(fillHeight = false) { sidePadding ->
-            // Mirror the list's safe area, wide-screen gutters and SettingsCard's outer inset.
+        val message = fieldsSaveError ?: errorText
+        if (providerName != null && !message.isNullOrBlank()) WidePageContent(fillHeight = false) { sidePadding ->
             Column(Modifier.fillMaxWidth().horizontalCutoutPadding().navigationBarsPadding()
-                .padding(horizontal = sidePadding).padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                val fieldError = fieldsSaveError
-                if (showSaveSuccess || fieldError != null || !errorText.isNullOrBlank()) {
-                    Column(Modifier.padding(horizontal = 12.dp)
-                        .background(settingsPageBackground(), RoundedCornerShape(14.dp))) {
-                        if (showSaveSuccess) {
-                            Text("已保存", style = MiuixTheme.textStyles.body2, color = Color(0xFF34B233),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.testTag("model-save-status").padding(horizontal = 16.dp, vertical = 8.dp))
-                        }
-                        if (fieldError != null) ProviderFormError(fieldError)
-                        else if (!errorText.isNullOrBlank()) ProviderFormError(errorText)
-                    }
-                }
-                val saveModifier = actionInsets.testTag("model-save").semantics { this[RetainedModelSaveAction] = submit }
-                ProviderActionButton(
-                    text = if (providerName.isEmpty()) "保存并管理模型" else "保存配置",
-                    onClick = submit,
-                    enabled = enabled && (!oauthOnly || draft.oauth != null),
-                    modifier = saveModifier,
-                )
+                .padding(horizontal = sidePadding).padding(horizontal = 16.dp)
+                .background(settingsPageBackground(), RoundedCornerShape(14.dp))) {
+                ProviderFormError(message)
             }
         }
     }
@@ -402,15 +413,21 @@ internal fun ModelSettingsScreen(
             }.isFailure -> "请检查余额查询设置和连接地址"
             else -> null
         }
-        ChatSelectionSheet(title, { advanced = null }, showCloseButton = false, footer = {
-            TextButton("取消", onClick = { advanced = null }, modifier = Modifier.weight(1f))
-            TextButton("应用", enabled = enabled && issue == null, colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
+        ChatSelectionSheet(title, { advanced = null }, showCloseButton = false, plainSurface = true,
+            titleStart = {
+                IconButton(onClick = { advanced = null }) {
+                    DaiyuIcon(DaiyuIcons.Close, "取消", size = 22.dp, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }, titleEnd = {
+                IconButton(enabled = enabled && issue == null, onClick = {
                     if (latestEnabled && latestDraft === draft && advanced == title) {
                         advanced = null
                         changeDraft(temporary)
                     }
-                }, modifier = Modifier.weight(1f).testTag("provider-advanced-apply"))
+                }, modifier = Modifier.testTag("provider-advanced-apply")) {
+                    DaiyuIcon(DaiyuIcons.Check, "应用", size = 23.dp,
+                        tint = if (enabled && issue == null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f))
+                }
         }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (headers) ProviderInlineFields(temporary, enabled, headers = true, inSheet = true) { temporary = it }

@@ -218,6 +218,52 @@ class ContextToolDefinitionStabilityTest {
         denied(execute(tools(a, archive = b.archive), "context_archive_page", "{\"offset\":100}"))
     }
 
+    @Test fun liveSummaryReadsOnlyTheAcceptedPrefixOfItsHostRunBeforePublication() {
+        val a = seed(); val b = seed()
+        val run = RunId("active-run")
+        val bound = tools(a, run, archive = null) // Tool catalog predates the compaction.
+        val name = "read_compacted_history"
+        val user = Message(MessageId("new-user"), a.owner, run, "user",
+            listOf(MessageBlock.Text("input", "current input")), RunStatus.COMPLETED)
+        val first = MessageBlock.Text("first", "archived part")
+        val last = MessageBlock.Text("last", "retained part")
+        val replyId = MessageId("running-reply")
+        val reply = Message(replyId, a.owner, run, "assistant", listOf(first, last), RunStatus.RUNNING,
+            historySegments = listOf(first, last).map { MessageHistorySegment(replyId, "assistant", listOf(it)) })
+        val archive = "live-archive"
+        val summary = user.copy(id = MessageId("summary-$archive"), runId = RunId("summary-$archive"),
+            blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(SummaryCheckpoint.forReplay("facts", archive)))))
+        database.send(user, reply)
+        val tail = MessageHistory.expand(listOf(reply)).last().copy(status = RunStatus.COMPLETED)
+        val checkpoint = RunCheckpoint(reply, listOf(summary, tail), ExecutionPhase.TOOL_EXECUTING,
+            owner = "active-owner", revision = 1, context = RunContextCheckpoint(compactions = 1,
+                summaries = listOf(RequestCheckpoint("summary-request", "attempt", "active-owner", RequestOperation.NEXT))))
+        runtime.commitCheckpoint(checkpoint)
+        val args = JSONObject().put("archive_id", archive).put("limit", 1)
+        val page = execute(bound, name, args.toString())
+        assertTrue(page.toString(), page.getBoolean("ok"))
+        assertEquals(10, page.getInt("total"))
+        assertEquals(1, page.getInt("next_offset"))
+        assertEquals(1, page.getJSONArray("messages").length())
+        val end = execute(bound, name, args.put("archive_id", "context-checkpoint:$archive").put("offset", 9).toString())
+        assertTrue(end.isNull("next_offset"))
+        assertTrue(end.getJSONArray("messages").toString().contains("archived part"))
+        assertFalse(end.toString().contains("retained part"))
+        assertNull(service.archiveOwner(archive))
+        assertEquals(a.archive, execute(tools(a, run), "context_archive_page").getString("archive_id"))
+        denied(execute(tools(a), name, args.toString()))
+        denied(execute(tools(b, run), name, args.toString()))
+        denied(execute(tools(a, run), "context_archive_page", args.toString()))
+        denied(registry.forModel(ContextRegistryScope(a.owner)).execute(name, args))
+        denied(registry.forModel(ContextRegistryScope(a.owner, authorizedRuns = emptySet())).forRun(run).execute(name, args))
+        denied(execute(bound, name, JSONObject().put("archive_id", "missing").toString()))
+        runtime.commitCheckpoint(checkpoint.copy(revision = 2, history = listOf(summary, tail.copy(blocks = listOf(first)))))
+        denied(execute(bound, name, args.toString()))
+        runtime.commitCheckpoint(checkpoint.copy(revision = 3, phase = ExecutionPhase.TERMINAL,
+            message = reply.copy(status = RunStatus.COMPLETED)))
+        denied(execute(bound, name, args.toString())) // No publisher on this test runtime; never use a stale checkpoint.
+    }
+
     @Test fun optionalIdsDoNotAcceptNullWrongTypesEmptyIdsOrForgedAuthority() {
         val a = seed()
         val bound = tools(a)

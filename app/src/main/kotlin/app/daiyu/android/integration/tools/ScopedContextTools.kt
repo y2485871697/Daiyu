@@ -11,7 +11,7 @@ internal object ScopedContextTools {
     fun create(registry: ContextRegistry, scope: ContextRegistryScope,
         runId: RunId, preparedArchiveId: String?): List<RegisteredTool> {
         val conversationId = scope.conversationId
-        val adapter = registry.forModel(scope)
+        val adapter = registry.forModel(scope).forRun(runId)
         val schemas = adapter.schemas
         return (0 until schemas.length()).mapNotNull { index ->
             val source = schemas.getJSONObject(index)

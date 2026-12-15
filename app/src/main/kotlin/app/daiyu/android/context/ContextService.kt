@@ -13,6 +13,8 @@ import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.SQLiteText
+import app.daiyu.android.storage.SQLiteRuntimeStore
+import app.daiyu.android.domain.runtime.RunCheckpoint
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.*
 import org.json.JSONArray
@@ -418,17 +420,29 @@ class ContextService internal constructor(private val store: ConversationDatabas
     internal fun publishRunArchive(db: SQLiteDatabase, checkpoint: app.daiyu.android.domain.runtime.RunCheckpoint) {
         if ((checkpoint.context?.compactions ?: 0) == 0) return
         check(db === store.writableDatabase && db.inTransaction())
+        val accepted = acceptedRunArchive(db, checkpoint, null) ?: return
+        insertSummary(db, checkpoint.message.conversationId, accepted.id, accepted.body,
+            SummaryReference.LOGICAL, accepted.prefix.size, ContextRevision.digest(accepted.prefix))
+    }
+
+    private data class RunArchive(val id: String, val body: String, val prefix: List<Message>)
+
+    /** Same cut and replay validation for live reads and terminal publication. */
+    private fun acceptedRunArchive(db: SQLiteDatabase, checkpoint: RunCheckpoint, requested: String?): RunArchive? {
         val effective = checkpoint.history
         val summaryIndex = effective.takeWhile { it.role == "system" }.size
-        val summary = effective.getOrNull(summaryIndex) ?: return
+        val summary = effective.getOrNull(summaryIndex) ?: return null
         if (summary.role != Message.USER_ROLE || !summary.id.value.startsWith("summary-") ||
             summary.blocks.size != 1 || summary.historySegments.isNotEmpty() || summary.protocolItems.isNotEmpty() ||
-            summary.status != RunStatus.COMPLETED || summary.error != null || summary.conversationId != checkpoint.message.conversationId) return
-        val block = summary.blocks.single() as? MessageBlock.Text ?: return
-        if (block.itemId != "summary") return
+            summary.status != RunStatus.COMPLETED || summary.error != null || summary.conversationId != checkpoint.message.conversationId) return null
+        val block = summary.blocks.single() as? MessageBlock.Text ?: return null
+        if (block.itemId != "summary") return null
         val wrapped = block.text
-        val text = SummaryCheckpoint.unframe(wrapped) ?: return
-        val original = read(db, checkpoint.message.conversationId)
+        val text = SummaryCheckpoint.unframe(wrapped) ?: return null
+        val archive = summary.id.value.removePrefix("summary-")
+        if (requested != null && (archive != requested || summary.runId.value != summary.id.value ||
+                SummaryCheckpoint.forReplay(text, archive) != text)) return null
+        val original = readHistory(db, checkpoint.message.conversationId, null)
         val logical = MessageHistory.expand(original)
         val tail = effective.drop(summaryIndex + 1)
         val cut = logical.size - tail.size
@@ -436,11 +450,27 @@ class ContextService internal constructor(private val store: ConversationDatabas
             message.copy(status = RunStatus.COMPLETED, error = null, reportedReasoning = emptyList()))).single()
         // A stopped partial batch may not be a replayable suffix; it leaves the prior archive intact.
         if (tail.isEmpty() || cut <= 0 || !TokenTailCompression.isSafeCut(logical, cut) ||
-            logical.drop(cut).map(::normalized) != tail.map(::normalized)) return
-        val archive = summary.id.value.removePrefix("summary-")
-        insertSummary(db, summary.conversationId, archive, SummaryCheckpoint.body(text, archive),
-            SummaryReference.LOGICAL, cut, ContextRevision.digest(logical.take(cut)))
+            logical.drop(cut).map(::normalized) != tail.map(::normalized)) return null
+        return RunArchive(archive, SummaryCheckpoint.body(text, archive), logical.take(cut))
     }
+
+    /** A live reference is not an active archive. Never publish it or expose the retained tail,
+     * even when the cut falls inside the assistant message currently being written. */
+    internal fun runningArchivePage(owner: ConversationId, run: RunId, id: String, offset: Int, limit: Int): ArchivePage =
+        transactions.run { db ->
+            require(offset >= 0 && limit in 1..200 && id.isNotBlank() && !id.startsWith("tool-prune-"))
+            val messageId = db.rawQuery("""SELECT m.id FROM messages m JOIN runtime_checkpoints r
+                ON r.message_id=m.id AND r.conversation_id=m.conversation_id AND r.run_id=m.run_id
+                WHERE m.conversation_id=? AND m.run_id=? AND m.role='assistant' AND m.status='RUNNING'
+                AND r.phase='TOOL_EXECUTING' LIMIT 2""", arrayOf(owner.value, run.value)).use { cursor ->
+                require(cursor.count == 1 && cursor.moveToFirst())
+                cursor.getString(0)
+            }
+            val checkpoint = requireNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, messageId))
+            require((checkpoint.context?.compactions ?: 0) > 0)
+            val accepted = requireNotNull(acceptedRunArchive(db, checkpoint, id))
+            archiveSlice(accepted.prefix, offset, limit, emptyMap())
+        }
 
     private fun insertSummary(db: SQLiteDatabase, id: ConversationId, archive: String, summary: String,
         reference: SummaryReference, count: Int, revision: String) {
@@ -516,12 +546,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 }
             }
         }
-        val messages = document.inlineMessages()
+        return archiveSlice(document.inlineMessages(), offset, limit, document.videoSidecars)
+    }
+
+    private fun archiveSlice(messages: List<Message>, offset: Int, limit: Int, sidecars: Map<String, String>): ArchivePage {
         val start = offset.coerceAtMost(messages.size)
         val limitExclusive = (start.toLong() + limit).coerceAtMost(messages.size.toLong()).toInt()
         val page = messages.subList(start, limitExclusive).toList(); val end = start + page.size
         return ArchivePage(page, if (end < messages.size) end else null, messages.size,
-            document.videoSidecars.filterKeys { key -> page.any { it.id.value == key } })
+            sidecars.filterKeys { key -> page.any { it.id.value == key } })
     }
     /** Production branch: authorization is repeated in T1 and after the last T2 write. */
     internal fun branchWithStatic(id: ConversationId, through: MessageId?,

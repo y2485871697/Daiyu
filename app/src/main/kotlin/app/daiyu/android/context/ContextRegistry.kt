@@ -46,9 +46,11 @@ class ContextRegistry(private val service: ContextService) {
     /** The sole production/model seam: freeze host authorization before handing tools to a model. */
     fun forModel(scope: ContextRegistryScope): ModelAdapter = ModelAdapter(this, scope)
 
-    class ModelAdapter internal constructor(private val registry: ContextRegistry, private val scope: ContextRegistryScope) {
+    class ModelAdapter internal constructor(private val registry: ContextRegistry, private val scope: ContextRegistryScope,
+        private val hostRun: RunId? = null) {
+        internal fun forRun(run: RunId) = ModelAdapter(registry, scope, run)
         val schemas: JSONArray get() = registry.schemas
-        fun execute(name: String, arguments: JSONObject): JSONObject = registry.executeScoped(name, arguments, scope)
+        fun execute(name: String, arguments: JSONObject): JSONObject = registry.executeScoped(name, arguments, scope, hostRun)
     }
 
     val schemas: JSONArray get() = JSONArray().apply {
@@ -75,26 +77,34 @@ class ContextRegistry(private val service: ContextService) {
     /** Explicit non-model compatibility entry. Never expose this method to a model dispatcher. */
     fun executeLocal(name: String, arguments: JSONObject): JSONObject = executeScoped(name, arguments, null)
 
-    private fun executeScoped(name: String, arguments: JSONObject, scope: ContextRegistryScope?): JSONObject = try {
-        service.readQuery { executeQuery(name, arguments, scope) }
+    private fun executeScoped(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId? = null): JSONObject = try {
+        service.readQuery { executeQuery(name, arguments, scope, hostRun) }
     } catch (_: Exception) { JSONObject().put("ok", false).put("error", "invalid_arguments_or_archive_unavailable") }
 
-    private fun executeQuery(name: String, arguments: JSONObject, scope: ContextRegistryScope?): JSONObject {
+    private fun executeQuery(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId?): JSONObject {
         if (scope != null) require(service.isUsageOwner(scope.conversationId.value))
         return when (name) {
             "context_archive_page", "read_compacted_history" -> {
                 require(arguments.keys().asSequence().all { it in setOf("archive_id", "offset", "limit", "fragment_offset") })
                 val id = text(arguments, "archive_id").removePrefix("context-checkpoint:")
-                val owner = if (scope != null) {
-                    val persistedOwner = service.archiveOwner(id) ?: error("档案不可用")
-                    require(scope.allowsArchive(persistedOwner))
-                    persistedOwner
-                } else null
                 val offset = number(arguments, "offset", 0)
-                val limit = number(arguments, "limit", 50)
+                val limit = number(arguments, "limit", 50).also { require(it in 1..200) }
                 val fragmentOffset = number(arguments, "fragment_offset", 0)
                 require(scope != null || fragmentOffset == 0)
-                val page = service.archivePage(id, offset, if (fragmentOffset > 0 && limit in 1..200) 1 else limit, owner)
+                val pageSize = if (fragmentOffset > 0) 1 else limit
+                val persistedOwner = if (scope == null) null else service.archiveOwner(id)
+                val page = when {
+                    scope == null -> service.archivePage(id, offset, pageSize)
+                    persistedOwner != null -> {
+                        require(scope.allowsArchive(persistedOwner))
+                        service.archivePage(id, offset, pageSize, persistedOwner)
+                    }
+                    else -> {
+                        // Only the host's current run can resolve a not-yet-published summary.
+                        require(name == "read_compacted_history" && hostRun != null && scope.allowsArchive(scope.conversationId))
+                        service.runningArchivePage(scope.conversationId, hostRun, id, offset, pageSize)
+                    }
+                }
                 if (scope != null) return ModelArchivePage.encode(id, offset, fragmentOffset, page)
                 JSONObject().put("ok", true).put("archive_id", id).put("total", page.total)
                     .put("next_offset", page.nextOffset ?: JSONObject.NULL)

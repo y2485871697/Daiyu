@@ -273,6 +273,10 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         val generation = frame.generation
         val size = frame.size
         JankDiagnostics.section("daiyu.back-preview=freeze-start") {
+            // The undispatched prefix can synchronously create a hardware bitmap.
+            // Time the launch only, not suspended work or later completion callbacks.
+            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+            val startedNs = if (trace.active) System.nanoTime() else null
             val capture = synchronousTrace("daiyu.back.capture-launch", sourceToken) {
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     val wall = BackPerformance.beginCapture(sourceToken)
@@ -307,6 +311,9 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
                     }
                 }
             }
+            if (startedNs != null) trace.sample("back_preview_launch",
+                "start_ns" to startedNs, "elapsed_ns" to (System.nanoTime() - startedNs),
+                "complete_at_return" to capture.isCompleted)
             frame.capture = capture
             frame.captures.add(capture)
             capture.invokeOnCompletion {

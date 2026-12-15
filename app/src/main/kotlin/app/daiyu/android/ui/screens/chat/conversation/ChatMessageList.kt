@@ -3297,6 +3297,23 @@ internal fun assistantActionSlotAppended(previous: List<MarkdownTypingSource>, n
     markdownTypingAppends(previous, next) &&
         next.sumOf { it.text.length.toLong() } > previous.sumOf { it.text.length.toLong() }
 
+// A live suffix can republish equal prefix sections as new objects. Reuse only a
+// fully equal, already held receipt for comparisons, never for rendering. A mixed
+// set of receipts must still check each channel against the current section.
+internal inline fun sectionReceiptSources(
+    sections: List<AssistantWorkflowContent>, prior: (Int) -> AssistantWorkflowContent?,
+): List<AssistantWorkflowContent> {
+    var matched: MutableList<AssistantWorkflowContent>? = null
+    sections.forEachIndexed { index, section ->
+        val previous = prior(index)
+        if (previous != null && previous !== section && previous == section) {
+            val result = matched ?: sections.toMutableList().also { matched = it }
+            result[index] = previous
+        }
+    }
+    return matched ?: sections
+}
+
 @Composable
 internal fun AssistantTurn(
     turn: ChatTurnUi.Assistant,
@@ -3353,10 +3370,11 @@ internal fun AssistantTurn(
     }
     // Subscribe during composition. A child may publish its final receipt without ever
     // invalidating this parent otherwise, leaving Pause up until unrelated UI activity.
-    val allReady = sections.indices.all { ready[it] == sections[it] }
-    val allDisplayed = sections.indices.all { displayed[it] == sections[it] }
-    val allSettled = sections.indices.all { settled[it] == sections[it] }
-    val allDrawn = sections.indices.all { drawn[it] == sections[it] }
+    val receiptSources = sectionReceiptSources(sections) { ready[it] ?: displayed[it] ?: settled[it] ?: drawn[it] }
+    val allReady = sections.indices.all { ready[it] == receiptSources[it] }
+    val allDisplayed = sections.indices.all { displayed[it] == receiptSources[it] }
+    val allSettled = sections.indices.all { settled[it] == receiptSources[it] }
+    val allDrawn = sections.indices.all { drawn[it] == receiptSources[it] }
     val allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }
     SideEffect {
         onContentReady(allReady)
@@ -3401,7 +3419,8 @@ internal fun AssistantTurn(
                                 cleanupUnconfirmed = last && turn.cleanupUnconfirmed)
                         }
                         fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
-                            if (value) receipts[index] = section else receipts.remove(index)
+                            if (!value) receipts.remove(index)
+                            else if (receipts[index] !== receiptSources[index]) receipts[index] = receiptSources[index]
                         }
                         AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
                             onVisibleAdvance,

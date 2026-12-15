@@ -69,10 +69,15 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
 
     def test_child_receipt_alone_invalidates_section_and_reconnect_aggregates(self):
         for name, expected in (
-            ('ChatMessageList.kt', 'sections.indices.all { drawn[it] == sections[it] }'),
+            ('ChatMessageList.kt', 'sections.indices.all { drawn[it] == receiptSources[it] }'),
             ('ReconnectedAssistantTurn.kt', 'parts.parts.all { terminalDrawn[it.turn.listKey] == it }'),
         ):
             text = (CHAT / name).read_text()
+            if name == 'ChatMessageList.kt':
+                self.assertIn('previous !== section && previous == section', text)
+                self.assertIn('val receiptSources = sectionReceiptSources(sections)', text)
+                self.assertIn('sourceWorkflow = section', text)
+                self.assertIn('receipts[index] !== receiptSources[index]', text)
             start = text.index('    val allReady =')
             effect = text.index('    SideEffect {', start)
             aggregated = text[start:effect]

@@ -28,6 +28,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [30])
 class AssistantWorkflowCompositionTest {
+    @Test fun equalPrefixSharesOnlyReceiptChecksAndChangedToolDetailsInvalidateThem() {
+        var visits = 0
+        fun source(detail: String): AssistantWorkflowContent {
+            val tool = MessageContentUi.Tool(WorkStepUi("same", "name", detail, WorkStepState.OK))
+            val steps = object : AbstractList<MessageContentUi>() {
+                override val size = 1
+                override fun get(index: Int): MessageContentUi { visits++; return tool }
+            }
+            return AssistantWorkflowContent(null, steps, emptyList())
+        }
+        val old = source("one")
+        val duplicate = source("one")
+        val changed = source("two")
+        val live = listOf(duplicate, changed)
+        val targets = sectionReceiptSources(live) { old }
+        assertSame(old, targets[0])
+        assertSame(duplicate, live[0])
+        assertSame(changed, targets[1])
+        assertNotEquals(old, targets[1])
+        val before = visits
+        repeat(4) { assertEquals(old, targets[0]) }
+        assertEquals(before, visits)
+        assertSame(live, sectionReceiptSources(live) { null })
+        assertSame(live, sectionReceiptSources(live) { live[it] })
+        assertEquals(before, visits)
+    }
+
     @Test fun onlyLivePlainTextBodiesCanUseTheEditorVisualEdge() {
         val thought = ReportedReasoning("r1", "first summary", 0L, 1L, blockOffset = 0)
         val plain = ChatTurnUi.Assistant("plain", finalText = "正文", status = RunStatus.RUNNING, isStreaming = true)

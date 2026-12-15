@@ -73,12 +73,7 @@ internal object MediaCapabilityLookup {
                     val port = app.daiyu.android.model.usage.UsageRecorder.wrap(ModelFactory.create(snapshot, instructions),
                         snapshot, inferConversation = false)
                     val session = port.open(listOf(question), emptyList<ToolDefinition>())
-                    val result = readOnce(session, trace)
-                    ensureActive()
-                    phase = Code.LOOKUP_SEARCH
-                    val answer = Answer()
-                    answer.read(snapshot.protocol, result)
-                    answer.validated(host, model, video, settings) { phase = it }
+                    readResult(session, snapshot, host, model, video, settings) { phase = it }
                 }
             } ?: throw MediaLookupFailure("生成能力查询超时", Code.LOOKUP_TIMEOUT)
         } catch (cancelled: CancellationException) {
@@ -103,6 +98,16 @@ internal object MediaCapabilityLookup {
             }
             throw MediaLookupFailure(hint, code)
         }
+    }
+
+    internal suspend fun readResult(session: ModelSession, snapshot: ProviderSnapshot, host: String,
+        model: String, video: Boolean, settings: ModelSettings, stage: (Code) -> Unit): String {
+        val result = readOnce(session, snapshot.requestOptions.lookupTrace)
+        currentCoroutineContext().ensureActive()
+        stage(Code.LOOKUP_SEARCH)
+        val answer = Answer()
+        answer.read(snapshot.protocol, result)
+        return answer.validated(host, model, video, settings, stage)
     }
 
     internal fun textSnapshot(settings: ModelSettings, effort: ReasoningEffort): ProviderSnapshot {
@@ -228,7 +233,7 @@ internal object MediaCapabilityLookup {
             if (protocol != ProviderProtocol.GEMINI && receipt.completed.isEmpty()) {
                 if ((receipt.trace?.running ?: 0) > 0)
                     throw MediaLookupFailure("收到搜索开始事件，但缺少完成回执", Code.LOOKUP_NO_COMPLETION)
-                throw MediaLookupFailure("未收到原生搜索事件，请更换查询模型", Code.LOOKUP_NO_EVENT)
+                throw MediaLookupFailure("查询接口未返回原生搜索事件，请换用支持联网搜索的模型", Code.LOOKUP_NO_EVENT)
             }
             when (protocol) {
                 ProviderProtocol.RESPONSES -> rows.forEach { row ->
@@ -288,7 +293,9 @@ internal object MediaCapabilityLookup {
             stage(Code.LOOKUP_JSON)
             val root = MessagesRequest.jsonObject(text.toString(), 3, rejectDuplicateKeys = true)
             stage(Code.LOOKUP_SOURCE)
-            val url = root.opt("source") as? String ?: throw MediaLookupFailure(NO_SOURCE)
+            if (root.length() == 0) throw MediaLookupFailure("搜索未找到有官方依据的参数组合")
+            val url = (root.opt("source") as? String)?.takeIf { it.isNotBlank() }
+                ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
             val title = sources[url] ?: throw MediaLookupFailure("返回的来源链接与搜索回执不一致")
             if (!matchesSource(url, host) || sensitive(url, settings))
                 throw MediaLookupFailure("来源链接未通过生成接口的可信校验")

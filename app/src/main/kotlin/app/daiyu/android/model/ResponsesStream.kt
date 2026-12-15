@@ -24,10 +24,12 @@ internal object ResponsesStream {
         State().read(reader, cancelled, sink)
 
     fun readBuffered(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
-        summaryRequest: Boolean = false, imageOutput: ResponsesImageOutput? = null): List<String> {
+        summaryRequest: Boolean = false, imageOutput: ResponsesImageOutput? = null,
+        lookupSources: Boolean = false): List<String> {
         var deliveryFailure: Exception? = null
         try {
-            return State(bufferDeltas = !summaryRequest, summaryRequest = summaryRequest, imageOutput = imageOutput).read(reader, cancelled, { event ->
+            return State(bufferDeltas = !summaryRequest, summaryRequest = summaryRequest, imageOutput = imageOutput,
+                lookupSources = lookupSources).read(reader, cancelled, { event ->
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             })
         } catch (failure: org.json.JSONException) {
@@ -51,7 +53,8 @@ internal object ResponsesStream {
 
     /** Working deltas are bounded; only an accepted batch advances the resumable cursor. */
     class State(private val bufferDeltas: Boolean = false, private val nanoTime: () -> Long = System::nanoTime,
-        private val summaryRequest: Boolean = false, private val imageOutput: ResponsesImageOutput? = null) {
+        private val summaryRequest: Boolean = false, private val imageOutput: ResponsesImageOutput? = null,
+        private val lookupSources: Boolean = false) {
         var responseId: String? = null
             private set
         var acknowledgedSequence: Long? = null
@@ -529,7 +532,9 @@ internal object ResponsesStream {
                                 checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
                             }
                             checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
-                            ResponsesSearchProtocol.validateItem(out.getJSONObject(i), trace?.lookupTrace)
+                            if (lookupSources && item.opt("type") == "message") {
+                                ResponsesSearchProtocol.projectLookupMessage(item, trace?.lookupTrace)
+                            } else ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
                     val confirmed=linkedMapOf<String,ToolInvocation>()
@@ -612,7 +617,7 @@ internal object ResponsesStream {
                         searchItem(item)
                         finalText[i]?.let { (id, full) ->
                             pendingText.remove(id)
-                            val displayed = ResponsesSearchProtocol.displayText(item, full)
+                            val displayed = if (lookupSources) full else ResponsesSearchProtocol.displayText(item, full)
                             checkProtocol(displayed.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                             sink(ModelEvent.TextFinal(displayIds[i] ?: id, displayed))
                         }

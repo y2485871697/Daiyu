@@ -2,6 +2,9 @@ package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.model.generation.MediaCapabilityLookup
+import app.daiyu.android.model.generation.MediaLookupFailure
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -41,6 +44,63 @@ class ResponsesWebSearchTest {
         override fun getResponseCode() = 200
         override fun getContentType() = "text/event-stream"
         fun body() = JSONObject(sent.toString("UTF-8"))
+    }
+
+    private val lookupSource = "https://docs.example.org/video/guide"
+    private fun lookupMessage(link: String = lookupSource, source: String = lookupSource): JSONObject {
+        // Same field counts as the failing receipt; extension names are deliberately synthetic.
+        val annotation = citation(link).apply {
+            remove("start_index"); remove("end_index")
+            put("extension_a", 123); put("extension_b", "discard"); put("extension_c", true)
+        }
+        val answer = JSONObject().put("source", source).put("options", JSONArray().put(JSONObject()
+            .put("ratio", "1:1").put("resolution", "720p").put("duration", 5)))
+        return message(annotation).apply { getJSONArray("content").getJSONObject(0).put("text", answer.toString()) }
+    }
+
+    private fun lookupResult(vararg items: JSONObject): String = runBlocking {
+        val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
+        val connection = Connection(wire(*items))
+        val session = ResponsesModel(isolated) { connection }.open(listOf(user()), emptyList<ToolDefinition>())
+        MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), "api.example.org", "fixture-video",
+            true, isolated) {}
+    }
+
+    @Test fun lookupOnlyProjectsUrlEvidenceWithoutDisplayOffsetsOrExtensions() {
+        val item = lookupMessage()
+        reject { ResponsesSearchProtocol.validateItem(item) }
+        val events = mutableListOf<ModelEvent>()
+        val raw = ResponsesStream.readBuffered(wire(search(), item).reader().buffered(), { false }, events::add,
+            lookupSources = true)
+        val part = JSONObject(raw.last()).getJSONArray("content").getJSONObject(0)
+        val evidence = part.getJSONArray("annotations").getJSONObject(0)
+        assertEquals(setOf("type", "url", "title"), evidence.keys().asSequence().toSet())
+        assertEquals(part.getString("text"), events.filterIsInstance<ModelEvent.TextFinal>().single().text)
+        assertFalse(raw.last().contains("discard"))
+        val result = JSONObject(lookupResult(search(), item))
+        assertEquals(lookupSource, result.getString("source"))
+        assertEquals(5, result.getJSONArray("options").getJSONObject(0).getInt("duration"))
+    }
+
+    @Test fun lookupStillRequiresSearchAndMatchingTrustedEvidence() {
+        fun refusal(vararg items: JSONObject): String {
+            val problem = runCatching { lookupResult(*items) }.exceptionOrNull()
+            assertTrue(problem.toString(), problem is MediaLookupFailure)
+            return problem?.message.orEmpty()
+        }
+        assertTrue(refusal(lookupMessage()).contains("搜索事件"))
+        assertTrue(refusal(search(), lookupMessage(source = lookupSource + "-different")).contains("不一致"))
+        val other = "https://other.org/video/guide"
+        assertTrue(refusal(search(), lookupMessage(other, other)).contains("可信校验"))
+        val noSource = lookupMessage()
+        val part = noSource.getJSONArray("content").getJSONObject(0)
+        part.put("text", "{}")
+        assertTrue(refusal(search(), noSource).contains("未找到"))
+        part.put("text", "{\"options\":[]}")
+        assertTrue(refusal(search(), noSource).contains("source"))
+        part.getJSONArray("annotations").getJSONObject(0).put("type", "other")
+        assertTrue(refusal(search(), noSource).contains("没有可核对"))
+        reject { ResponsesSearchProtocol.projectLookupMessage(lookupMessage("javascript:bad"), null) }
     }
 
     @Test fun voiceTextOnlyRetainsSelectedModelsNativeSearchSwitch() {

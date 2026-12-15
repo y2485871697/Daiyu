@@ -545,7 +545,10 @@ class ResponsesModel internal constructor(
                         decoder = ResponsesStream.State(bufferDeltas = true, imageOutput = imageOutput)
                     val items = if (backgroundResume != null) decoder.read(reader, cancelled::get,
                         prefix = ownItems.toList(), acknowledgedSink = requireNotNull(deliverAcknowledged))
-                    else try { ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput) }
+                    else try {
+                        ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput,
+                            lookupSources = settings.requestOptions.lookupSources)
+                    }
                     catch (limit: ResponsesStream.OutputLimitReached) {
                         eventBuffer.flush()
                         if (hostedImage) throw limit

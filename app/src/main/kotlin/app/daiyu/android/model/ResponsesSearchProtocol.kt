@@ -112,6 +112,40 @@ internal object ResponsesSearchProtocol {
         lookup?.check = null
     }
 
+    /** One-shot parameter lookups consume plain JSON, not rich text or replayable chat history.
+     * Keep only typed URL evidence. Provider-specific display offsets and decoration aren't evidence.
+     * The caller still requires a completed native search and an exact, trusted source match. */
+    fun projectLookupMessage(item: JSONObject, lookup: LookupSearchTrace?) {
+        lookup?.check = Check.CONTENT
+        require(item.opt("type") == "message")
+        val content = item.opt("content") as? JSONArray ?: invalid()
+        repeat(content.length()) { index ->
+            lookup?.check = Check.CONTENT
+            val part = content.opt(index) as? JSONObject ?: invalid()
+            require(part.opt("type") == "output_text")
+            lookup?.check = Check.TEXT
+            require(part.opt("text") is String)
+            if (!part.has("annotations")) return@repeat
+            lookup?.check = Check.ANNOTATIONS
+            val annotations = part.opt("annotations") as? JSONArray ?: invalid()
+            require(annotations.length() <= MAX_CITATIONS)
+            val links = JSONArray()
+            for (i in 0 until annotations.length()) {
+                lookup?.check = Check.CITATION_FIELDS
+                val citation = annotations.optJSONObject(i) ?: invalid()
+                if (citation.opt("type") != "url_citation") continue
+                lookup?.check = Check.CITATION_URL
+                val link = text(citation, "url", MAX_URL)
+                url(link) // Validate, but preserve the exact URL for matching against the answer.
+                lookup?.check = Check.CITATION_TITLE
+                val title = optionalText(citation, "title", MAX_TITLE).orEmpty()
+                links.put(JSONObject().put("type", "url_citation").put("url", link).put("title", title))
+            }
+            part.put("annotations", links)
+        }
+        lookup?.check = null
+    }
+
     fun validateTextPart(part: JSONObject) = validateTextPart(part, null)
 
     private fun validateTextPart(part: JSONObject, lookup: LookupSearchTrace?) {

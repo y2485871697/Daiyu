@@ -165,3 +165,30 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('invalidate(', motion)
         first = trace.split('fun firstDraw(', 1)[1].split('fun observeWindowSubmission(', 1)[0]
         self.assertIn('if (closed.get()) return false', first)
+
+    def test_recorded_switch_retains_changes_inside_one_log_interval(self):
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
+        self.assertIn('if (skipLog && !captureGeometry) return', motion)
+        self.assertLess(motion.index('val details = describe()'), motion.index('if (skipLog) return'))
+        self.assertIn('geometrySamples < GEOMETRY_SAMPLES && ChatGeometryTrace.active', trace)
+        self.assertIn('const val GEOMETRY_SAMPLES = 96', trace)
+        ordered = ['previousGeometry == fields.asList()', 'previousGeometry = fields.asList()',
+                   'geometrySamples++', 'ChatGeometryTrace.sample("sidebar_switch_draw"']
+        self.assertEqual([motion.index(s) for s in ordered], sorted(motion.index(s) for s in ordered))
+        messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        draw = messages.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
+        capture = draw.split('if (captureGeometry)', 1)[1].split('"first=${listState', 1)[0]
+        for key in ('history_prefix', 'anchor_offset_px', 'tail_offset_px', 'paint_window_y_px',
+                    'inner_scroll_px', 'correction_posted', 'restore_sum_px', 'follow_sum_px', 'running'):
+            self.assertIn('"' + key + '" to ', capture)
+        for private in (' to currentTailKey', ' to reply?.id', ' to reply?.text', ' to item.key', ' to tail.followDiagnostic'):
+            self.assertNotIn(private, capture)
+
+    def test_switch_draws_have_independent_retention_export_and_clear(self):
+        log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('sidebarSwitchFileBytes = minOf(maxFileBytes, 128L * 1024)', log)
+        self.assertIn('row.optString("event") == "sidebar_switch_draw")\n'
+                      '                                        writeRow(bytes, "sidebar-switch", sidebarSwitchFileBytes)', log)
+        self.assertIn('.put("sidebar_switch_draws", exportRows("sidebar-switch", sidebarSwitchFileBytes))', log)
+        self.assertIn('"sidebar-switch"', log.split('fun clear() =', 1)[1].split('fun export()', 1)[0])

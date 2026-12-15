@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-internal typealias SidebarSwitchListDrawObserver = (() -> String) -> Unit
+internal typealias SidebarSwitchListDrawObserver = (SidebarSwitchTrace.() -> String) -> Unit
 
 /** Per-selection timer. The worker checks a main-queue pulse even if no frame or ANR is reported. */
 internal class SidebarSwitchTrace(private val owner: String, private val mount: Long) {
@@ -33,6 +33,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     private var nextMotionAt = 0L
     private var motionSamples = 0
     private var lastMotion: String? = null
+    private var drawOrdinal = 0
+    private var geometrySamples = 0
+    private var previousGeometry: List<Pair<String, Any?>>? = null
+    internal val captureGeometry: Boolean get() = geometrySamples < GEOMETRY_SAMPLES && ChatGeometryTrace.active
     private var stackSamples = 0 // worker only
     private var nextSampleAt = started
     private val pulse = Runnable { pendingPulse = NO_PULSE }
@@ -93,20 +97,35 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     /** Starts in the authorized list draw, before the host acknowledges that same frame. */
-    fun listDraw(drawnOwner: String?, generation: Long, describe: () -> String) {
-        if (drawnOwner != owner || shownGeneration != generation || motionSamples >= MOTION_SAMPLES) return
+    fun listDraw(drawnOwner: String?, generation: Long, describe: SidebarSwitchTrace.() -> String) {
+        if (drawnOwner != owner || shownGeneration != generation) return
         val now = SystemClock.uptimeMillis()
         if (motionUntil == 0L) {
             if (closed.get()) return
             motionUntil = now + MOTION_WINDOW_MS
         }
-        if (now > motionUntil || now < nextMotionAt) return
-        nextMotionAt = now + MOTION_INTERVAL_MS
+        if (now > motionUntil) return
+        // Keep logcat throttled, but a down-and-back excursion can fit entirely inside 32 ms.
+        val skipLog = motionSamples >= MOTION_SAMPLES || now < nextMotionAt
+        if (skipLog && !captureGeometry) return
+        drawOrdinal++
         val details = describe()
+        if (skipLog) return
+        nextMotionAt = now + MOTION_INTERVAL_MS
         if (details == lastMotion) return
         lastMotion = details
         motionSamples++
         log("list_draw_geometry", details)
+    }
+
+    // Called only inside the admitted draw, under Snapshot.withoutReadObservation. Compare
+    // adjacent draws only: A -> B -> A must retain both the excursion and the return.
+    internal fun recordSwitchGeometry(vararg fields: Pair<String, Any?>) {
+        if (!captureGeometry || previousGeometry == fields.asList()) return
+        previousGeometry = fields.asList()
+        geometrySamples++
+        ChatGeometryTrace.sample("sidebar_switch_draw", "switch" to token, "draw" to drawOrdinal,
+            "sample" to geometrySamples, "since_click_ms" to (SystemClock.uptimeMillis() - started), *fields)
     }
 
     fun firstDraw(drawnOwner: String?, generation: Long, sidebarOpen: Boolean): Boolean {
@@ -188,6 +207,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         const val MOTION_WINDOW_MS = 1_200L
         const val MOTION_INTERVAL_MS = 32L
         const val MOTION_SAMPLES = 24
+        const val GEOMETRY_SAMPLES = 96
         val nextToken = AtomicLong()
         val worker = ScheduledThreadPoolExecutor(1) { action -> Thread(action, "daiyu-chat-switch") }.apply {
             removeOnCancelPolicy = true

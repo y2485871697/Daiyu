@@ -2861,6 +2861,30 @@ private fun ChatMessageListContent(
                             val tail = currentNestedTail
                             val last = layout.visibleItemsInfo.lastOrNull { it.index == currentTailIndex && it.key == currentTailKey }
                             val overflow = last?.let { it.offset + it.size + layout.afterContentPadding - layout.viewportEndOffset }
+                            if (captureGeometry) {
+                                val viewport = tail.viewportCoordinates?.takeIf { it.isAttached }
+                                val reply = currentTailKey?.let { currentAssistants[it] }
+                                // Keep layout and painted positions separate: an inner scroll or a moved
+                                // viewport can shift the reply even when the lazy-list anchor is unchanged.
+                                recordSwitchGeometry(
+                                    "rows" to rows, "total" to layout.totalItemsCount, "history_prefix" to currentHistoryPrefix,
+                                    "anchor_index" to listState.firstVisibleItemIndex, "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
+                                    "list_top_px" to listTop, "height_px" to layout.viewportSize.height,
+                                    "top_pad_px" to layout.beforeContentPadding, "bottom_pad_px" to layout.afterContentPadding,
+                                    "occlusion_px" to currentOcclusionPx, "clearance_px" to currentFollowClearancePx,
+                                    "pending_settled" to pendingSettled, "pending_running" to pendingRunning,
+                                    "tail_owner" to tail.diagnosticOwner, "tail_index" to currentTailIndex,
+                                    "tail_offset_px" to last?.offset, "tail_size_px" to last?.size, "overflow_px" to overflow,
+                                    "content_px" to tail.contentHeight, "bounded" to tail.bounded,
+                                    "viewport_offset_px" to tail.viewportOffset, "inner_scroll_px" to tail.scrollOffset,
+                                    "paint_window_y_px" to viewport?.let { it.positionInWindow().y - tail.scrollOffset },
+                                    "running" to (reply?.status == RunStatus.RUNNING), "streaming" to reply?.isStreaming,
+                                    "projected" to reply?.let(::projectionReady), "revealed" to reply?.let(::revealSettled),
+                                    "landing_pending" to sidebarLandingPending, "follow" to followBottom, "can_follow" to canFollowBottom(),
+                                    "correction_posted" to clearanceLayout.correctionPosted, "restore_sum_px" to clearanceLayout.tracedRestorePx,
+                                    "follow_sum_px" to clearanceLayout.tracedFollowPx, "dragging" to currentDragging,
+                                    "scrolling" to listState.isScrollInProgress, "gesture" to touchEpoch)
+                            }
                             "first=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} " +
                                 "rows=$rows total=${layout.totalItemsCount} top=$listTop viewport=${layout.viewportSize.height} " +
                                 "bottomPad=${layout.afterContentPadding} occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx " +

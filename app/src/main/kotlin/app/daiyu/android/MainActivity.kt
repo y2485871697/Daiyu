@@ -2899,7 +2899,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val reportSwitchListDraw: SidebarSwitchListDrawObserver = remember(switchDrawOwner, pageGeneration) {
-                                { describe ->
+                                SidebarSwitchListDrawObserver { describe ->
                                     androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                                         if (sidebarVisible && retainedPage == "chat") {
                                             sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)

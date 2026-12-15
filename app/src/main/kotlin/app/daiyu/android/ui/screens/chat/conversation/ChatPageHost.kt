@@ -160,7 +160,7 @@ internal fun ChatPageHost(
             // change on lifecycle events, and a paused or covered visit must not report.
             val listDraw: SidebarSwitchListDrawObserver? = if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null
                 else remember<SidebarSwitchListDrawObserver>(lifecycleState, onSidebarSwitchListDraw) {
-                    { describe ->
+                    SidebarSwitchListDrawObserver { describe ->
                         if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)
                     }
                 }

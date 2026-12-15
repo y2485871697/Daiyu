@@ -160,7 +160,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
         for guard in ('drawnOwner != owner', 'shownGeneration != generation', 'motionSamples >= MOTION_SAMPLES',
                       'now > motionUntil', 'now < nextMotionAt'):
-            self.assertLess(motion.index(guard), motion.index('val details = describe()'))
+            self.assertLess(motion.index(guard), motion.index('val details = describe(this)'))
         self.assertLess(motion.index('details == lastMotion'), motion.index('log("list_draw_geometry", details)'))
         self.assertNotIn('invalidate(', motion)
         first = trace.split('fun firstDraw(', 1)[1].split('fun observeWindowSubmission(', 1)[0]
@@ -169,8 +169,9 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
     def test_recorded_switch_retains_changes_inside_one_log_interval(self):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
         motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
+        self.assertIn('operator fun invoke(): String = invoke(null)', trace)
         self.assertIn('if (skipLog && !captureGeometry) return', motion)
-        self.assertLess(motion.index('val details = describe()'), motion.index('if (skipLog) return'))
+        self.assertLess(motion.index('val details = describe(this)'), motion.index('if (skipLog) return'))
         self.assertIn('geometrySamples < GEOMETRY_SAMPLES && ChatGeometryTrace.active', trace)
         self.assertIn('const val GEOMETRY_SAMPLES = 96', trace)
         ordered = ['previousGeometry == fields.asList()', 'previousGeometry = fields.asList()',
@@ -178,7 +179,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertEqual([motion.index(s) for s in ordered], sorted(motion.index(s) for s in ordered))
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         draw = messages.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
-        capture = draw.split('if (captureGeometry)', 1)[1].split('"first=${listState', 1)[0]
+        capture = draw.split('if (switchTrace?.captureGeometry == true)', 1)[1].split('"first=${listState', 1)[0]
         for key in ('history_prefix', 'anchor_offset_px', 'tail_offset_px', 'paint_window_y_px',
                     'inner_scroll_px', 'correction_posted', 'restore_sum_px', 'follow_sum_px', 'running'):
             self.assertIn('"' + key + '" to ', capture)

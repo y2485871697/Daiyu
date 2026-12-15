@@ -2842,7 +2842,7 @@ private fun ChatMessageListContent(
                             (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
                             chatView.post { sidebarLandingPending = false }
                         }
-                        switchListDraw?.invoke {
+                        switchListDraw?.invoke { switchTrace ->
                             val layout = listState.layoutInfo
                             var pendingSettled = 0
                             var pendingRunning = 0
@@ -2861,12 +2861,12 @@ private fun ChatMessageListContent(
                             val tail = currentNestedTail
                             val last = layout.visibleItemsInfo.lastOrNull { it.index == currentTailIndex && it.key == currentTailKey }
                             val overflow = last?.let { it.offset + it.size + layout.afterContentPadding - layout.viewportEndOffset }
-                            if (captureGeometry) {
+                            if (switchTrace?.captureGeometry == true) {
                                 val viewport = tail.viewportCoordinates?.takeIf { it.isAttached }
                                 val reply = currentTailKey?.let { currentAssistants[it] }
                                 // Keep layout and painted positions separate: an inner scroll or a moved
                                 // viewport can shift the reply even when the lazy-list anchor is unchanged.
-                                recordSwitchGeometry(
+                                switchTrace.recordSwitchGeometry(
                                     "rows" to rows, "total" to layout.totalItemsCount, "history_prefix" to currentHistoryPrefix,
                                     "anchor_index" to listState.firstVisibleItemIndex, "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
                                     "list_top_px" to listTop, "height_px" to layout.viewportSize.height,

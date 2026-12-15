@@ -11,7 +11,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-internal typealias SidebarSwitchListDrawObserver = (SidebarSwitchTrace.() -> String) -> Unit
+internal fun interface SidebarSwitchListDrawObserver {
+    operator fun invoke(describe: SidebarSwitchDescription)
+}
+
+internal fun interface SidebarSwitchDescription {
+    operator fun invoke(trace: SidebarSwitchTrace?): String
+    // Passive observers can still read the layout without a selection or a recording sink.
+    operator fun invoke(): String = invoke(null)
+}
 
 /** Per-selection timer. The worker checks a main-queue pulse even if no frame or ANR is reported. */
 internal class SidebarSwitchTrace(private val owner: String, private val mount: Long) {
@@ -97,7 +105,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     /** Starts in the authorized list draw, before the host acknowledges that same frame. */
-    fun listDraw(drawnOwner: String?, generation: Long, describe: SidebarSwitchTrace.() -> String) {
+    fun listDraw(drawnOwner: String?, generation: Long, describe: SidebarSwitchDescription) {
         if (drawnOwner != owner || shownGeneration != generation) return
         val now = SystemClock.uptimeMillis()
         if (motionUntil == 0L) {
@@ -109,7 +117,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         val skipLog = motionSamples >= MOTION_SAMPLES || now < nextMotionAt
         if (skipLog && !captureGeometry) return
         drawOrdinal++
-        val details = describe()
+        val details = describe(this)
         if (skipLog) return
         nextMotionAt = now + MOTION_INTERVAL_MS
         if (details == lastMotion) return

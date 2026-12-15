@@ -22,7 +22,11 @@ import androidx.compose.ui.Modifier
 import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -41,6 +45,7 @@ import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
 import top.yukonga.miuix.kmp.basic.Text
+import kotlin.math.roundToInt
 
 internal data class ChatModelProviderUi(
     val id: String,
@@ -74,6 +79,11 @@ internal fun ChatModelPicker(
     var query by remember { mutableStateOf("") }
     var expanded by remember(state.providerId) { mutableStateOf<String?>(state.providerId) }
     var searchCollapsed by remember(query) { mutableStateOf(emptySet<String>()) }
+    // Only user toggles animate. Keep the clock outside lazy items so scrolling or
+    // bottom backfill cannot restart it. A reversal reuses the current fraction.
+    val motions = remember(query, state.providerId) {
+        mutableStateMapOf<String, PickerGroupMotion>()
+    }
     val colors = usagePalette()
     val selectedBackground = colors.selectionContainer
     val search = query.trim()
@@ -87,6 +97,33 @@ internal fun ChatModelPicker(
                 provider.name.contains(search, true) || it.apiModelId.contains(search, true) || it.displayName.contains(search, true)
             }
             if (models.isEmpty()) null else provider.copy(models = models)
+        }
+    }
+    fun isOpen(id: String) = if (search.isNotEmpty()) id !in searchCollapsed else expanded == id
+    fun toggle(id: String) {
+        val open = isOpen(id)
+        motions.getOrPut(id) { PickerGroupMotion(open) }
+        if (search.isNotEmpty()) {
+            searchCollapsed = if (open) searchCollapsed + id else searchCollapsed - id
+        } else {
+            expanded?.takeIf { it != id }?.let { previous ->
+                // When switching to a later provider, it is the tail of the old
+                // group that is still on screen. Preserve those keys as anchors.
+                motions.getOrPut(previous) {
+                    PickerGroupMotion(true, fromEnd = groups.indexOfFirst { it.id == previous } <
+                        groups.indexOfFirst { it.id == id })
+                }
+            }
+            expanded = if (open) null else id
+        }
+    }
+    motions.forEach { (id, motion) ->
+        key(id) {
+            val open = isOpen(id)
+            LaunchedEffect(motion, open) {
+                motion.fraction.animateTo(if (open) 1f else 0f, tween(220))
+                motions.remove(id)
+            }
         }
     }
     val canSelect = state.enabled && !state.loading && !state.switching
@@ -127,15 +164,15 @@ internal fun ChatModelPicker(
                             }
                         }
                         groups.forEach { provider ->
-                            val open = if (search.isNotEmpty()) provider.id !in searchCollapsed else expanded == provider.id
+                            val open = isOpen(provider.id)
+                            val motion = motions[provider.id]
+                            val showRows = open || motion != null
                             val surface = Color.White.copy(alpha = if (colors.dark) .012f else .14f)
                             item(key = "heading:${provider.id}") {
-                                Row(Modifier.animateItem(fadeInSpec = null, placementSpec = tween(220), fadeOutSpec = null)
-                                    .testTag("chat-model-provider:${provider.id}").fillMaxWidth()
-                                    .pickerGroupSurface(top = true, bottom = !open, surface = surface, line = colors.line)
+                                Row(Modifier.testTag("chat-model-provider:${provider.id}").fillMaxWidth()
+                                    .pickerGroupSurface(top = true, bottom = !showRows, surface = surface, line = colors.line)
                                     .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                        if (search.isNotEmpty()) searchCollapsed = if (open) searchCollapsed + provider.id else searchCollapsed - provider.id
-                                        else expanded = if (open) null else provider.id
+                                        toggle(provider.id)
                                     }
                                     .semantics { heading(); stateDescription = if (open) "已展开" else "已折叠" }
                                     .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
@@ -156,16 +193,25 @@ internal fun ChatModelPicker(
                                     Icon(DaiyuIcons.ChevronRight, null, Modifier.testTag("chat-model-provider-expand:${provider.id}").size(18.dp).settingsDisclosureRotation(open), tint = colors.muted)
                                 }
                             }
-                            if (open) itemsIndexed(provider.models, key = { _, model -> "model:${provider.id}:${model.id}" }) { index, model ->
+                            // A 500dp sheet fits fewer than ten 56dp rows. Never let
+                            // zero-height animation frames compose the whole catalog.
+                            val rows = when {
+                                motion == null -> provider.models
+                                motion.fromEnd -> provider.models.takeLast(10)
+                                else -> provider.models.take(10)
+                            }
+                            if (showRows) itemsIndexed(rows, key = { _, model -> "model:${provider.id}:${model.id}" }) { index, model ->
                                 val selected = provider.id == state.providerId && model.id == state.current
                                 val tag = if (provider.id == state.providerId) "chat-model-option:${model.id}"
                                     else "chat-model-option:${provider.id}:${model.id}"
-                                Box(Modifier.animateItem(fadeInSpec = tween(220), placementSpec = tween(220), fadeOutSpec = null).fillMaxWidth()
-                                    .pickerGroupSurface(top = false, bottom = index == provider.models.lastIndex, surface = surface, line = colors.line)
-                                    .padding(start = 4.dp, end = 4.dp, bottom = if (index == provider.models.lastIndex) 4.dp else 2.dp)) {
+                                Box(Modifier.fillMaxWidth()
+                                    .then(if (open) Modifier else Modifier.clearAndSetSemantics {})
+                                    .pickerGroupSurface(top = false, bottom = index == rows.lastIndex, surface = surface, line = colors.line)
+                                    .pickerRowExtent(motion)
+                                    .padding(start = 4.dp, end = 4.dp, bottom = if (index == rows.lastIndex) 4.dp else 2.dp)) {
                                     Row(Modifier.testTag(tag).fillMaxWidth().alpha(if (visuallyEnabled) 1f else .45f)
                                         .clip(RoundedCornerShape(12.dp)).background(when { selected -> selectedBackground; colors.dark -> colors.background; else -> Color.Transparent })
-                                        .selectable(selected = selected, enabled = canSelect, role = Role.RadioButton,
+                                        .selectable(selected = selected, enabled = canSelect && open, role = Role.RadioButton,
                                             interactionSource = remember { MutableInteractionSource() }, indication = null,
                                             onClick = {
                                                 if (provider.id == state.providerId) onSelect(model.id)
@@ -194,7 +240,7 @@ internal fun ChatModelPicker(
                                 }
                             }
                             item(key = "gap:${provider.id}") {
-                                Spacer(Modifier.animateItem(fadeInSpec = null, placementSpec = tween(220), fadeOutSpec = null).height(12.dp))
+                                Spacer(Modifier.height(12.dp))
                             }
                         }
                     }
@@ -209,3 +255,17 @@ internal fun ChatModelPicker(
     }
 }
 
+private class PickerGroupMotion(open: Boolean, val fromEnd: Boolean = false) {
+    val fraction = Animatable(if (open) 1f else 0f)
+}
+
+// Change the measured height, not placement offsets: LazyColumn can then fill
+// from above at the scroll limit without moving headers through one another.
+private fun Modifier.pickerRowExtent(motion: PickerGroupMotion?): Modifier {
+    if (motion == null) return this
+    return graphicsLayer { clip = true; alpha = motion.fraction.value }.layout { measurable, constraints ->
+        val row = measurable.measure(constraints)
+        val height = (row.height * motion.fraction.value).roundToInt()
+        layout(row.width, height) { row.placeRelative(0, (height - row.height) / 2) }
+    }
+}

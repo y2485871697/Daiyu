@@ -32,7 +32,9 @@ import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
 
-class ChatModelPickerLayoutTest : WiredActivityTestCase() {
+class ChatModelPickerLayoutTest : WiredActivityTestCase(object : androidx.compose.ui.MotionDurationScale {
+    override val scaleFactor = 1f
+}) {
     private var contentDensity = 1f
     private val selected = mutableListOf<Pair<String, String>>()
     private val models = listOf(ModelCatalogEntryUi("same", "Display name"), ModelCatalogEntryUi("next"))
@@ -229,6 +231,55 @@ class ChatModelPickerLayoutTest : WiredActivityTestCase() {
         search("next")
         node("chat-model-option:next").performClick()
         assertEquals("a" to "next", selected.last())
+    }
+
+    fun testBottomCollapseBackfillsContinuouslyAndCanReverse() {
+        val preceding = List(8) { ChatModelProviderUi("p$it", "Provider $it", models) }
+        show(state.copy(providers = preceding + state.providers.first()))
+        awaitDialogEnter(node("chat-selection-sheet"))
+        node("chat-model-list").performScrollToKey("gap:a")
+        awaitVisualIdle()
+        fun header(id: String) = node("chat-model-provider:$id").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun checkGap(): Float {
+            val last = header("a")
+            val prior = header("p7")
+            assertEquals("backfilled headers must stay separated", 12f * contentDensity, last.top - prior.bottom, 1.5f)
+            return last.top
+        }
+        val initial = checkGap()
+        val bottom = node("chat-model-list").fetchSemanticsNode().boundsInRoot.bottom
+        val closed = bottom - 12f * contentDensity - header("a").height
+        val toggle = node("chat-model-provider:a")
+        ui.mainClock.autoAdvance = false
+        try {
+            toggle.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            ui.mainClock.advanceTimeBy(96)
+            val middle = checkGap()
+            assertTrue("expected partial collapse: $initial < $middle < $closed", middle > initial + 1 && middle < closed - 1)
+            node("chat-model-option:same").assertDoesNotExist()
+            toggle.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue("reversal must not jump to fully open", checkGap() > initial + 1)
+            ui.mainClock.advanceTimeBy(300)
+            node("chat-model-option:same").assertIsEnabled()
+            // Re-anchor at the bottom after reopening, just like a user scrolling down.
+            node("chat-model-list").performScrollToKey("gap:a")
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(initial, checkGap(), 1.5f)
+            toggle.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            var lastTop = initial
+            repeat(9) {
+                ui.mainClock.advanceTimeBy(32)
+                val top = checkGap()
+                assertTrue("collapse moved backwards", top >= lastTop - 1)
+                lastTop = top
+            }
+            assertEquals(closed, lastTop, 1.5f)
+            node("chat-model-option:same").assertDoesNotExist()
+            assertTrue(selected.isEmpty())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     fun testLongCatalogRemainsLazyAndRunningStateDisablesSelection() {

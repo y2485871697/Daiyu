@@ -499,6 +499,51 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
     }
 
+    fun testLargeNeighborDefersWholeTurnWithoutSkippingToEarlierSmallRows() {
+        val (_, second) = prepareConversations()
+        seedOlderHistory(second, 0)
+        seedToolHistory(second)
+        seedOlderHistory(second, 1)
+        seedOlderHistory(second, 2)
+        val db = fixture.database
+        val first = db.initialChatDisplay(second.id)
+        assertEquals(listOf("older-user-1", "older-answer-1", "older-user-2", "older-answer-2"),
+            first.rows.map { it.second.id.value })
+        assertEquals(4, first.deferredRows)
+        assertEquals(db.messages(second.id).map { it.second.id }, db.displayMessages(second.id).rows.map { it.second.id })
+    }
+
+    fun testTimelineOnlyRetryKeepsPreparedSidebarMessagesAndReceipts() {
+        val (_, second) = prepareConversations()
+        seedOlderHistory(second)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val receipts = java.util.concurrent.atomic.AtomicInteger()
+        val reader = activity.paneConversationReader
+        val receiptReader = activity.toolReceiptReader
+        mainThread {
+            activity.paneConversationReader = { id -> reads.incrementAndGet(); reader(id) }
+            activity.toolReceiptReader = { messages, window ->
+                val result = receiptReader(messages, window)
+                // Force a version change after timelineHistory, before first publication.
+                if (window?.rows?.lastOrNull()?.second?.conversationId == second.id && receipts.incrementAndGet() == 1)
+                    app.daiyu.android.timeline.ChatTimelineStore.revision.incrementAndGet()
+                result
+            }
+        }
+        try {
+            click(second)
+            assertSelected(second, "draft-1")
+            awaitControl("timeline retry drained") { pendingSelection() == null }
+            assertEquals(1, reads.get())
+            assertEquals(1, receipts.get())
+            mainThread {
+                assertEquals("older answer", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().single().finalText)
+            }
+        } finally {
+            mainThread { activity.paneConversationReader = reader; activity.toolReceiptReader = receiptReader }
+        }
+    }
+
     fun testSidebarSwitchDrawsRecentPageWhileArchiveIndexIsBlocked() {
         val (_, second, third) = prepareConversations()
         repeat(6) { seedOlderHistory(second, it) }

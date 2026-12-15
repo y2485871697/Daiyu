@@ -7615,6 +7615,7 @@ class MainActivity : ComponentActivity() {
             val started = android.os.SystemClock.elapsedRealtime()
             var published = false
             var revisionRetries = 0
+            var timelineRetry: Pair<PaneRevision, PaneConversationSnapshot>? = null
             var phase = "read"
             if (initial) logChatRestore("read")
             try {
@@ -7624,12 +7625,23 @@ class MainActivity : ComponentActivity() {
                     switchTrace?.stage("read", attempt)
                     val revision = currentPaneRevision()
                     val timestamps = appearance.messageTimestampsEnabled
+                    val reuse = timelineRetry?.takeIf { it.first == revision }?.second
+                    timelineRetry = null
                     val snapshot = withContext(Dispatchers.IO) {
+                        if (reuse != null) {
+                            phase = "prepare"
+                            switchTrace?.stage("timeline_refresh_begin", attempt)
+                            val version = controller.timelineVersion
+                            val entries = readPaneTimeline(reuse)
+                            coroutineContext.ensureActive()
+                            switchTrace?.stage("timeline_refresh_ready", attempt)
+                            return@withContext reuse.copy(timeline = entries, timelineRevision = version)
+                        }
                         switchTrace?.stage("recent_read_begin", attempt)
                         val readSnapshot = read(id) ?: return@withContext null
                         trace(HC.HISTORY_HIT_RECENT_READY, (readSnapshot.display?.rows?.size ?: readSnapshot.messages.size).toLong())
                         switchTrace?.stage("recent_read", attempt,
-                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
+                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size} deferred=${readSnapshot.display?.deferredRows ?: 0}")
                         phase = "prepare"
                         if (initial && revisionRetries == 0) logChatRestore("prepare",
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
@@ -7692,6 +7704,11 @@ class MainActivity : ComponentActivity() {
                         break
                     }
                     if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {
+                        // Timeline versions also advance for other conversations. Only
+                        // reuse this request's prepared window, never a search index or
+                        // a snapshot whose data/title/active owners no longer match.
+                        if (sidebarSwitch && snapshot.display != null && snapshot.indexedHistory == null)
+                            timelineRetry = revision to snapshot
                         switchTrace?.stage("revision_retry", attempt, "reason=timeline")
                         trace(HC.HISTORY_HIT_TIMELINE_RETRY, (revisionRetries + 1).toLong())
                         if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=timelineRevision")
@@ -7851,6 +7868,13 @@ class MainActivity : ComponentActivity() {
         return ImageChatHost.QueuedThumbnails(images, videos)
     }
 
+    private fun readPaneTimeline(snapshot: PaneConversationSnapshot) = try {
+        val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
+            ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
+        controller.timelineHistory(snapshot.conversation.id, anchors)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch (_: Exception) { null }
+
     private suspend fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
         prepare: (String, PaneConversationSnapshot, () -> Unit) -> app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache,
         receiptData: Long, includeThumbnails: Boolean = false, onStage: ((String) -> Unit)? = null,
@@ -7881,12 +7905,7 @@ class MainActivity : ComponentActivity() {
         val mediaJob = if (parallel) async(Dispatchers.IO) { thumbnails() } else null
         onStage?.invoke("timeline_begin")
         val timelineRevision = controller.timelineVersion
-        val timeline = try {
-            val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
-                ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
-            controller.timelineHistory(snapshot.conversation.id, anchors)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
+        val timeline = readPaneTimeline(snapshot)
         checkActive()
         onStage?.invoke("markdown_begin")
         try {

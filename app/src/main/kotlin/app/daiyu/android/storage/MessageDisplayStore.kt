@@ -11,6 +11,10 @@ import org.json.JSONObject
 
 /** Disposable display projection. SQL triggers invalidate it even for import/direct SQL writers. */
 internal object MessageDisplayStore {
+    // Extra turns are speculative. The latest answered run and its trailing users
+    // retain the full page budget even if that run alone is large.
+    private const val NEIGHBOR_BYTES = 256L * 1024
+
     fun install(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS message_display(message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,payload TEXT NOT NULL)")
         db.execSQL("CREATE TRIGGER IF NOT EXISTS message_display_update BEFORE UPDATE ON messages BEGIN DELETE FROM message_display WHERE message_id=OLD.id OR message_id=NEW.id; END")
@@ -23,7 +27,10 @@ internal object MessageDisplayStore {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
-        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
+        // CAST to BLOB can materialize large columns. Size only the candidate tail
+        // on first entry, not all 50 rows used to locate run boundaries.
+        val bytesSql = if (latestRunOnly) "0" else ChatHistoryPayload.DISPLAY_BYTES_SQL
+        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${bytesSql} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Metadata(c.getLong(0), c.getString(1), c.getString(2),
                 c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.let { if (newer) it else it.asReversed() }
@@ -31,15 +38,30 @@ internal object MessageDisplayStore {
         // Keep the newest answered run and every later user row, not the entire page for an unanswered tail.
         val inScope = if (!latestRunOnly) metadata else {
             val assistant = metadata.indexOfLast { it.role == Message.ASSISTANT_ROLE }
-            if (assistant < 0) metadata else {
+            if (assistant < 0) metadata.withDisplaySizes(db) else {
                 val run = metadata[assistant].run
                 var first = assistant
                 while (first > 0 && metadata[first - 1].run == run) first--
-                // Include nearby turns on the first draw, without dropping an unanswered tail
-                // or splitting the run that straddles the expanded boundary.
+                val requiredStart = first
                 first = minOf(first, (metadata.size - minimumTailRows).coerceAtLeast(0))
                 while (first > 0 && metadata[first - 1].run == metadata[first].run) first--
-                metadata.subList(first, metadata.size)
+                val candidates = metadata.subList(first, metadata.size)
+                val sized = candidates.withDisplaySizes(db)
+                // Admit contiguous whole turns from newest to oldest. Never skip a
+                // heavy turn to show an older one, or charge the mandatory tail twice.
+                var start = requiredStart - first
+                var extra = NEIGHBOR_BYTES
+                while (start > 0) {
+                    var previous = start
+                    val priorRun = sized[start - 1].run
+                    while (previous > 0 && sized[previous - 1].run == priorRun) {
+                        previous--
+                        extra -= sized[previous].bytes
+                    }
+                    if (extra < 0) break
+                    start = previous
+                }
+                sized.subList(start, sized.size)
             }
         }
         var remaining = ChatHistoryPayload.pageBudget
@@ -154,6 +176,16 @@ internal object MessageDisplayStore {
 
     private data class Metadata(val seq: Long, val id: String, val run: String, val role: String,
         val status: String, val time: Long?, val hasError: Boolean, val cached: Boolean, val bytes: Long)
+
+    private fun List<Metadata>.withDisplaySizes(db: SQLiteDatabase): List<Metadata> {
+        if (isEmpty()) return this
+        val placeholders = joinToString(",") { "?" }
+        val bytes = db.rawQuery("SELECT id,${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE id IN ($placeholders)",
+            map { it.id }.toTypedArray()).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
+        }
+        return map { it.copy(bytes = bytes.getValue(it.id)) }
+    }
 
     private fun hasCandidate(role: String, blocks: JSONArray): Boolean = role == Message.ASSISTANT_ROLE &&
         (0 until blocks.length()).any { index -> blocks.getJSONObject(index).let {

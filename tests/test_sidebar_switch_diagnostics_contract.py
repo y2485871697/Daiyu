@@ -40,7 +40,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('await() ?:', prepare)
         events = ['if (parallel) async(Dispatchers.Default) { toolCards() }',
                   'if (parallel) async(Dispatchers.IO) { thumbnails() }',
-                  'onStage?.invoke("timeline_begin")', 'controller.timelineHistory(',
+                  'onStage?.invoke("timeline_begin")', 'readPaneTimeline(snapshot)',
                   'onStage?.invoke("markdown_begin")', 'prepareRestoredMarkdown(',
                   'onStage?.invoke("tool_receipts_begin")', 'toolReceiptReader(',
                   'onStage?.invoke("model_selection_begin")', 'controller.conversationModelEditing(',
@@ -49,6 +49,22 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
                   'preparedThumbnails = preparedThumbnails,']
         offsets = [prepare.index(event) for event in events]
         self.assertEqual(sorted(offsets), offsets)
+
+    def test_timeline_retry_reuses_only_same_revision_and_skips_other_preparation(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]
+        self.assertIn('timelineRetry?.takeIf { it.first == revision }?.second', switch)
+        self.assertIn('if (sidebarSwitch && snapshot.display != null && snapshot.indexedHistory == null)', switch)
+        retry = switch.split('if (reuse != null) {', 1)[1].split('stage("recent_read_begin"', 1)[0]
+        self.assertNotIn('read(id)', retry)
+        self.assertNotIn('preparePaneSnapshot(', retry)
+        stages = ['stage("timeline_refresh_begin"', 'val version = controller.timelineVersion',
+                  'val entries = readPaneTimeline(reuse)', 'stage("timeline_refresh_ready"',
+                  'return@withContext reuse.copy(timeline = entries, timelineRevision = version)']
+        offsets = [retry.index(stage) for stage in stages]
+        self.assertEqual(sorted(offsets), offsets)
+        reader = switch.split('private fun readPaneTimeline(', 1)[1].split('private suspend fun preparePaneSnapshot(', 1)[0]
+        self.assertIn('controller.timelineHistory(snapshot.conversation.id, anchors)', reader)
 
     def test_projection_readiness_is_bounded_and_can_follow_the_first_draw(self):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()

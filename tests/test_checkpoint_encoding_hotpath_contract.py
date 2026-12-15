@@ -10,6 +10,24 @@ APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 
 
 class CheckpointEncodingHotpathContract(unittest.TestCase):
+    def test_blocks_proof_checks_exact_utf8_and_does_not_replace_message_validation(self):
+        reuse = (APP / 'storage/CommitMessageDecodeReuse.kt').read_text()
+        sql = re.search(r'"(SELECT CAST\(blocks AS BLOB\)=CAST\(\? AS BLOB\) FROM messages WHERE id=\?)"', reuse)[1]
+        with sqlite3.connect(':memory:') as db:
+            self.addCleanup(db.close)
+            db.execute('CREATE TABLE messages(id TEXT PRIMARY KEY,blocks TEXT)')
+            raw = '中🙂' * 120000 + 'Aa  '
+            db.execute('INSERT INTO messages VALUES(?,?)', ('m', raw))
+            for candidate in (raw, raw.rstrip(), raw.replace('Aa', 'BB'), raw + ' '):
+                self.assertEqual(int(candidate == raw), db.execute(sql, (candidate, 'm')).fetchone()[0])
+            db.execute("UPDATE messages SET blocks=CAST(X'FF' AS TEXT)")
+            self.assertEqual(0, db.execute(sql, ('\ufffd', 'm')).fetchone()[0])
+        database = (APP / 'storage/ConversationDatabase.kt').read_text()
+        self.assertIn('decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks"))', database)
+        self.assertIn('decodeReuse.read(columns, ::decodeColumns, ::validateRead)', database)
+        self.assertIn('if (stable) checkpointBuffers?.takeRetired(size + padding) else null',
+                      (APP / 'storage/CheckpointJsonWriter.kt').read_text())
+
     def test_message_row_append_wal_with_unchanged_protocol_and_history(self):
         # Compare only the message row on a file-backed WAL; Kotlin tests cover the binding path.
         source = (APP / 'storage/ConversationDatabase.kt').read_text()
@@ -124,7 +142,7 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         utf8 = writer.split('fun writeUtf8(root: JSONObject, maxBytes: Int)', 1)[1].split('private fun appendValue', 1)[0]
         self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', utf8)
-        self.assertIn('val result = ByteArray(size + padding)', utf8)
+        self.assertIn('val result = recycled ?: ByteArray(size + padding)', utf8)
         self.assertIn('minOf(maxBytes - size,', utf8)
         self.assertIn('check(offset == size)', utf8)
         self.assertIn('writer.writeRunningUtf8(CheckpointStringPool.pack(root, writer, limit), limit)', (APP / 'storage/RunCheckpointCodec.kt').read_text())

@@ -27,7 +27,7 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)', stored)
 
     def test_utf8_writer_is_reused_but_cleared_at_failure_terminal_and_close(self):
-        self.assertIn('private val checkpointJsonWriter = CheckpointJsonWriter()', self.source)
+        self.assertIn('private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)', self.source)
         self.assertRegex(self.commit, r'RunCheckpointCodec\.encodeUtf8\(checkpoint, checkpointJsonWriter,\s*'
                          r'historyReceipts = messageDecodeReuse\.historyReceipts\)')
         self.assertLess(self.commit.index('try {'), self.commit.index('RunCheckpointCodec.encodeUtf8('))

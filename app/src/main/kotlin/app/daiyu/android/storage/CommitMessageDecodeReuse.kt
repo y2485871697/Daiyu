@@ -46,6 +46,29 @@ internal class CommitMessageDecodeReuse(
     internal val retainedCharacters: Long get() = characters
     internal val retainedEntries: Int get() = entries.size
 
+    internal var blocksHits = 0L
+        private set
+
+    // Borrow the raw string already charged to the decoded entry. Never add it to the
+    // independent text cache: a growing reply must not evict stable protocol/history.
+    internal fun verifiedBlocks(db: SQLiteDatabase, id: String): String? {
+        check(!closed && db.inTransaction())
+        val candidate = entries.firstOrNull { it.columns.messageId == id }?.columns?.blocks ?: return null
+        if (candidate.length < 64 * 1024) return null
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT CAST(blocks AS BLOB)=CAST(? AS BLOB) FROM messages WHERE id=?").use {
+                it.bindString(1, candidate)
+                it.bindString(2, id)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (!same) return null
+        blocksHits++
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.BLOCKS_VERIFIED,
+            size = candidate.length.toLong())
+        return candidate
+    }
+
     internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>)
 
     internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {

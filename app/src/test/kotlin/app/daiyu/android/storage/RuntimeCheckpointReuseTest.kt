@@ -17,6 +17,54 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun onlyRetiredPayloadCanBeOverwrittenAndPaddingIsReset() {
+        val cache = RuntimeCheckpointReuse()
+        val writer = CheckpointJsonWriter(checkpointBuffers = cache)
+        val limit = 1024 * 1024
+        fun root(length: Int, fill: String) = org.json.JSONObject().put("body", fill.repeat(length))
+        val first = writer.writeRunningUtf8(root(601000, "x"), limit)
+        cache.committed(checkpoint(), "process", first)
+        val second = writer.writeRunningUtf8(root(601000, "y"), limit)
+        assertNotSame(first, second)
+        cache.committed(checkpoint(2), "process", second)
+        val next = root(600000, "z")
+        val third = writer.writeRunningUtf8(next, limit)
+        assertSame(first, third)
+        assertTrue(writer.reusedPayload)
+        assertArrayEquals(CheckpointJsonWriter().writeRunningUtf8(next, limit), third)
+        assertSame(second, cache.expectedPayload("m"))
+        assertArrayEquals(CheckpointJsonWriter().writeRunningUtf8(root(601000, "y"), limit), second)
+        assertNull(cache.takeRetired(first.size))
+        cache.committed(checkpoint(3), "process", third)
+        assertNull(cache.takeRetired(third.size + 1))
+        assertNull(cache.takeRetired(third.size))
+        cache.committed(checkpoint(4), "process", second)
+        cache.clear()
+        assertNull(cache.takeRetired(third.size))
+    }
+
+    @Test fun retiredBuffersNeverDisplaceProofsOrAliasAnotherRun() {
+        val n = 512 * 1024
+        val one = ByteArray(n)
+        val two = ByteArray(n)
+        val cache = RuntimeCheckpointReuse(3 * n)
+        cache.committed(runFor("a"), "process", one)
+        cache.committed(runFor("b"), "process", one)
+        cache.committed(runFor("a"), "process", two)
+        assertNull(cache.takeRetired(n))
+        assertSame(one, cache.expectedPayload("b"))
+        cache.committed(runFor("a"), "process", two)
+        assertNull(cache.takeRetired(n))
+        cache.committed(runFor("a"), "process", ByteArray(n))
+        cache.committed(runFor("a").copy(phase = ExecutionPhase.TERMINAL), "process", two)
+        assertNull(cache.takeRetired(n))
+        val tight = RuntimeCheckpointReuse(n)
+        tight.committed(checkpoint(), "process", one)
+        tight.committed(checkpoint(2), "process", two)
+        assertNull(tight.takeRetired(n))
+        assertSame(two, tight.expectedPayload("m"))
+    }
+
     @Test fun aThousandCommittedAppendsReuseOnlyTheProvenPreviousFacts() {
         val cache = RuntimeCheckpointReuse()
         var previous = checkpoint()

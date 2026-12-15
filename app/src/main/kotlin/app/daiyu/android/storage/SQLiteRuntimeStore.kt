@@ -25,7 +25,7 @@ internal class SQLiteRuntimeStore private constructor(
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
     private val checkpointReuse = RuntimeCheckpointReuse()
-    private val checkpointJsonWriter = CheckpointJsonWriter()
+    private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
     private val messageDecodeReuse = CommitMessageDecodeReuse()
     // Terminal cleanup can run on the UI thread. It must not queue behind unrelated
     // checkpoint I/O. Only touch the in-memory maps under this lock, never call back
@@ -167,6 +167,10 @@ internal class SQLiteRuntimeStore private constructor(
             val encoded = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                     historyReceipts = messageDecodeReuse.historyReceipts)
+            }
+            if (checkpointJsonWriter.reusedPayload) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
+                    RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = encoded.size.toLong())
             }
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, encoded.size.toLong()) {
             transactions.run { db ->

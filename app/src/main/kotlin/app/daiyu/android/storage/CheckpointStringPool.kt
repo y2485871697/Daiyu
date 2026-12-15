@@ -28,8 +28,10 @@ internal object CheckpointStringPool {
         counts.forEach { (text, count) -> if (count > 1) { indices[text] = strings.length(); strings.put(text) } }
         if (indices.isEmpty()) return root
         val references = JSONArray()
-        fun replace(value: Any?, path: List<Any>, depth: Int): Any? {
-            require(depth <= MAX_DEPTH)
+        // Reuse the traversal stack. JSONArray copies the path only for actual references.
+        val path = ArrayList<Any>(MAX_DEPTH)
+        fun replace(value: Any?): Any? {
+            require(path.size <= MAX_DEPTH)
             when (value) {
                 is String -> indices[value]?.let { index ->
                     require(references.length() < MAX_ITEMS)
@@ -37,13 +39,19 @@ internal object CheckpointStringPool {
                     return JSONObject.NULL
                 }
                 is JSONObject -> value.keys().asSequence().toList().forEach { key ->
-                    value.put(key, replace(value.get(key), path + key, depth + 1))
+                    path.add(key)
+                    value.put(key, replace(value.get(key)))
+                    path.removeAt(path.lastIndex)
                 }
-                is JSONArray -> for (i in 0 until value.length()) value.put(i, replace(value.get(i), path + i, depth + 1))
+                is JSONArray -> for (i in 0 until value.length()) {
+                    path.add(i)
+                    value.put(i, replace(value.get(i)))
+                    path.removeAt(path.lastIndex)
+                }
             }
             return value
         }
-        replace(root, emptyList(), 0)
+        replace(root)
         return JSONObject().put("checkpoint_storage", 1).put("payload", root)
             .put("strings", strings).put("references", references)
     }

@@ -57,6 +57,29 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
+    @Test fun largeBlocksReuseRequiresExactFreshBytesEvenForEqualLengthChanges() {
+        val prefix = "x".repeat(SQLiteText.CHUNK_BYTES) + "🙂中文"
+        fun row(tail: String) = assistant.copy(blocks = listOf(MessageBlock.Text("body", prefix + tail)))
+        val first = row("Aa")
+        database.save(first)
+        transaction { db, reuse ->
+            assertEquals(first, database.runtimeMessage(db, assistant, reuse))
+            val charge = reuse.retainedCharacters
+            assertEquals(0L, reuse.blocksHits)
+            assertEquals(first, database.runtimeMessage(db, assistant, reuse))
+            assertEquals(1L, reuse.blocksHits)
+            assertEquals(charge, reuse.retainedCharacters)
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'Aa','BB') WHERE id='assistant'")
+            assertEquals(row("BB"), database.runtimeMessage(db, assistant, reuse))
+            assertEquals(1L, reuse.blocksHits)
+            assertEquals(row("BB"), database.runtimeMessage(db, assistant, reuse))
+            assertEquals(2L, reuse.blocksHits)
+            reuse.clear()
+            assertNull(reuse.verifiedBlocks(db, assistant.id.value))
+            assertEquals(0L, reuse.retainedCharacters)
+        }
+    }
+
     @Test fun identicalLaterRevisionSkipsOnlyMessageUpdateAndStillCommitsCheckpoint() {
         val db = database.writableDatabase
         db.execSQL("CREATE TABLE update_audit(n INTEGER)")

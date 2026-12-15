@@ -64,7 +64,7 @@ class StreamingFreezeContract(unittest.TestCase):
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         encode = writer.split('fun writeJsonUtf8(root: Any, maxBytes: Int)', 1)[1].split('fun measureUtf8', 1)[0]
         self.assertLess(encode.index('val size = measureUtf8(root, maxBytes)'),
-                        encode.index('val result = ByteArray(size + padding)'))
+                        encode.index('val result = recycled ?: ByteArray(size + padding)'))
         measure = writer.split('fun measureUtf8(root: Any, maxBytes: Int)', 1)[1].split('private fun appendUtf8', 1)[0]
         self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', measure)
         self.assertIn('appendUtf8(root, countOnly = true)', measure)

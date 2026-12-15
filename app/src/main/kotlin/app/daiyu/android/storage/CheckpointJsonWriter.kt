@@ -12,11 +12,14 @@ internal class CheckpointJsonWriter(
     private val maxRetainedChars: Int = 4 * 1024 * 1024,
     private val minCacheChars: Int = 1024,
     private val retainUtf8Fragments: Boolean = true,
+    private val checkpointBuffers: RuntimeCheckpointReuse? = null,
 ) {
     init {
         require(maxEntries >= 0 && maxRetainedChars >= 0 && minCacheChars >= 1)
     }
 
+    internal var reusedPayload = false
+        private set
     private val quoted = LinkedHashMap<String, String>(16, 0.75f, true)
     internal val cachedEntryCount: Int get() = quoted.size
     // UTF-16 characters in BOTH retained sources and complete quoted fragments.
@@ -40,6 +43,7 @@ internal class CheckpointJsonWriter(
         private set
 
     fun clear() {
+        reusedPayload = false
         utf8Strings.clear()
         retainedUtf8Bytes = 0
         utf8StringQuoteCalls = 0
@@ -86,7 +90,11 @@ internal class CheckpointJsonWriter(
             else -> 1
         }
         val padding = minOf(maxBytes - size, (bucket - size % bucket) % bucket)
-        val result = ByteArray(size + padding)
+        // Only the store's running snapshot may borrow an exact-size retired array.
+        // Every byte is overwritten, including padding when the new JSON is shorter.
+        val recycled = if (stable) checkpointBuffers?.takeRetired(size + padding) else null
+        reusedPayload = recycled != null
+        val result = recycled ?: ByteArray(size + padding)
         var offset = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->
             utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
@@ -141,7 +149,20 @@ internal class CheckpointJsonWriter(
     private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false,
         stable: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
         fun token(text: String) {
-            val bytes = text.toByteArray(Charsets.UTF_8)
+            // Structural tokens occur for every field in both sizing and writing passes.
+            val bytes = when (text) {
+                "\"" -> QUOTE
+                ":" -> COLON
+                "," -> COMMA
+                "{" -> OBJECT_START
+                "}" -> OBJECT_END
+                "[" -> ARRAY_START
+                "]" -> ARRAY_END
+                "null" -> NULL_LITERAL
+                "true" -> TRUE_LITERAL
+                "false" -> FALSE_LITERAL
+                else -> text.toByteArray(Charsets.UTF_8)
+            }
             emit(bytes, 0, bytes.size)
         }
         fun string(source: String) {
@@ -306,6 +327,16 @@ internal class CheckpointJsonWriter(
         internal const val COLUMN_MIN_BYTES = 64 * 1024
         internal const val COLUMN_BUCKET = 4096
         private val EMPTY_BYTES = ByteArray(0)
+        private val QUOTE = "\"".toByteArray()
+        private val COLON = ":".toByteArray()
+        private val COMMA = ",".toByteArray()
+        private val OBJECT_START = "{".toByteArray()
+        private val OBJECT_END = "}".toByteArray()
+        private val ARRAY_START = "[".toByteArray()
+        private val ARRAY_END = "]".toByteArray()
+        private val NULL_LITERAL = "null".toByteArray()
+        private val TRUE_LITERAL = "true".toByteArray()
+        private val FALSE_LITERAL = "false".toByteArray()
         private const val HEX = "0123456789abcdef"
         private val ESCAPE_SLASH = JSONObject.quote("/") == "\"\\/\""
         private val ESCAPE_EXTRA_UNICODE = JSONObject.quote("\u0080") == "\"\\u0080\""

@@ -609,6 +609,54 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         } finally { release.countDown(); mainThread { activity.paneDisplayWindowReader = reader } }
     }
 
+    fun testEqualExpansionKeepsMountedToolPresentations() {
+        val (_, second) = prepareConversations()
+        repeat(6) { seedOlderHistory(second, it) }
+        seedToolHistory(second)
+        val reader = activity.paneDisplayWindowReader
+        val preparer = activity.panePresentationPreparer
+        val reread = java.util.concurrent.atomic.AtomicReference<app.daiyu.android.storage.MessageDisplayWindow>()
+        val builds = java.util.concurrent.atomic.AtomicInteger()
+        val builtOnMain = AtomicBoolean()
+        mainThread {
+            activity.paneDisplayWindowReader = { id ->
+                // Simulate a byte-limited second read: equal rows, independently decoded blocks.
+                val full = reader(id)
+                full.copy(rows = full.rows.takeLast(12), deferredRows = 2).also { reread.set(it) }
+            }
+            activity.panePresentationPreparer = { id, snapshot, checkActive ->
+                val cache = ToolPresentationCache({ name, args, result ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) builtOnMain.set(true)
+                    builds.incrementAndGet()
+                    ToolCardPresentations.present(name, args, result)
+                }, maxEntries = 1)
+                prepareHistoryPresentations(id, emptyList(), snapshot.display, cache, checkActive)
+            }
+        }
+        try {
+            click(second)
+            assertSelected(second, "draft-1")
+            awaitControl("equal expansion drained") { pendingSelection() == null }
+            mainThread {
+                val mounted = checkNotNull(displayWindow())
+                val decoded = checkNotNull(reread.get())
+                assertEquals(mounted, decoded)
+                assertNotSame(mounted.rows.last().second.blocks.first(), decoded.rows.last().second.blocks.first())
+                assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
+                assertFalse(builtOnMain.get())
+                assertEquals(4, builds.get())
+                MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(activity)
+            }
+            awaitControl("authority after equal expansion") { displayWindow() == null }
+            mainThread { assertEquals(14, chatState().turns.size) }
+        } finally {
+            mainThread {
+                activity.paneDisplayWindowReader = reader
+                activity.panePresentationPreparer = preparer
+            }
+        }
+    }
+
     fun testCancelledOlderPreparationCannotReplaceNewSelection() {
         val (_, second, third) = prepareConversations()
         repeat(6) { seedOlderHistory(second, it) }

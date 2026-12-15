@@ -7739,6 +7739,10 @@ class MainActivity : ComponentActivity() {
                             val context = coroutineContext
                             val window = paneDisplayWindowReader(snapshot.conversation.id)
                             context.ensureActive()
+                            // The payload budget can cap both reads at the same tail. Compose keeps
+                            // the old value on equality; replacing only its identity-keyed tool cache
+                            // would force mapDisplay to parse those results again on the main thread.
+                            if (window == firstWindow) return@withContext null
                             preparePaneSnapshot(id, snapshot.copy(display = window, presentations = null), prepare, revision.data) {
                                 context.ensureActive()
                             }

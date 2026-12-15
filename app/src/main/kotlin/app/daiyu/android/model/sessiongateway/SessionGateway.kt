@@ -10,6 +10,9 @@ import java.util.UUID
 data class SessionGatewayContext(val conversationId: ConversationId,
     val messageReferences: app.daiyu.android.references.MessageReferenceReader? = null,
     val publishReplyImage: ((ByteArray) -> String)? = null,
+    val outputImageSize: String? = null,
+    val outputImageRatio: String? = null,
+    val outputImageTier: String? = null,
     val screenImageReader: ((callId: String, receipt: String) -> ByteArray?)? = null) {
     /** No trusted project identity is currently available. Do not synthesize one from the app name. */
     val project: String? get() = null

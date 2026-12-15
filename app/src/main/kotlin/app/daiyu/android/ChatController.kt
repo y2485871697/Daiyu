@@ -402,7 +402,7 @@ class ChatController internal constructor(private val application:Application,
 
     /** One pending composer submission, including the time before a preparation token exists.
      * Access under the controller monitor; installation transfers to exactly this run. */
-    internal class ComposerSendPause {
+    internal class ComposerSendPause(val output: MediaSelection? = null) {
         val draft = ComposerSuccessorDraft()
         internal var requested = false
         internal var installedOwner: Message? = null
@@ -2189,7 +2189,7 @@ class ChatController internal constructor(private val application:Application,
         val config=it.asModelSettings()
         messageImages.wrap(model(config), ProviderSnapshot.capture(config))
     }
-    private fun readSavedChildProviderModel(slotId: String, localModelIdentity: String): ModelSettings {
+    internal fun readSavedChildProviderModel(slotId: String, localModelIdentity: String): ModelSettings {
         check(Looper.myLooper() != Looper.getMainLooper())
         val editor = providers.editor(slotId)
         return providers.withEditor(editor) { store ->
@@ -4486,6 +4486,13 @@ class ChatController internal constructor(private val application:Application,
         val config=try {(mcpPreparation?.provider?.asModelSettings() ?: terminalJobPreparation?.provider?.asModelSettings() ?: terminalPreparation?.provider?.asModelSettings() ?: browserPreparation?.provider?.asModelSettings() ?: frozenProvider.settings).also {it.validate()}} catch (_:CredentialUnavailableException) {
             localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
         } catch (_:Exception) {localProblem("请在模型设置里配置Responses地址、模型与密钥");notifyChanged();return null}
+        val mediaOutput = token.composerSendPause?.output
+        if (token.composerSendPause != null && !voiceConversation && actionRevision == null) {
+            val actual = MediaTarget.from(frozenProvider.editor.slotId, config, imageAttempt != null || videoAttempt?.request?.images != null)
+            if (actual != mediaOutput?.target) {
+                localProblem("生成模型或输入已变化，请重新确认参数"); notifyChanged(); return null
+            }
+        }
         val provider=try {
             val selected=mcpPreparation?.provider ?: terminalJobPreparation?.provider ?: terminalPreparation?.provider ?: browserPreparation?.provider ?: imageAttempt?.provider ?: synchronized(this) {imageProvider.takeIf { imageProviderConfiguration == frozenProvider }}
             if(imageAttempt!=null) require(selected?.asModelSettings()==config) {"stale_image_provider"}
@@ -4543,7 +4550,7 @@ class ChatController internal constructor(private val application:Application,
             // Budget the exact confirmed GUI model input in the ORIGINAL preparation, including
             // compression trigger and final admission. Only this projection enters Runner; user,
             // draft CAS and database.send stay unchanged. No re-observe or second resource owner.
-            val modelUser = if (gui == null) user else app.daiyu.android.gui.GuiConfirmedModelPort.project(
+            val modelUser = if (gui == null) mediaOutput?.project(user) ?: user else app.daiyu.android.gui.GuiConfirmedModelPort.project(
                 user, checkNotNull(gui.delivery))
             val pending = if (reuseStoredUser) emptyList() else listOf(modelUser)
             val frozen = coordinator.freeze(conversationId,pending,token.cancellation, summaryUsage = summary.usagePort,
@@ -4737,7 +4744,7 @@ class ChatController internal constructor(private val application:Application,
         // The context was prepared before the new original was frozen. Carry the exact
         // committed video blocks into the first Runner checkpoint and all model opens.
         val runHistory = if (videoPrepared == null) preparedContext.messages else
-            preparedContext.messages.map { if (it.id == user.id && it.conversationId == user.conversationId) user else it }
+            preparedContext.messages.map { if (it.id == user.id && it.conversationId == user.conversationId) mediaOutput?.project(user) ?: user else it }
         // PreparedSendContext includes the pending model user; the physical history is for CAS, not replay.
         val imageHistory = if (videoPlan != null) emptyList() else preparedContext.messages
         val imageCandidate = preparedContext.frozen.pendingMessages.singleOrNull()
@@ -4767,6 +4774,9 @@ class ChatController internal constructor(private val application:Application,
             ContextService.read(database.readableDatabase, conversationId)
         }
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
+            outputImageSize = mediaOutput?.takeUnless { it.target.video }?.option?.size,
+            outputImageRatio = mediaOutput?.takeUnless { it.target.video }?.option?.ratio,
+            outputImageTier = mediaOutput?.takeUnless { it.target.video }?.option?.resolution?.takeIf { it.endsWith("K") },
             publishReplyImage = { bytes ->
                 val owner = app.daiyu.android.domain.MessageImageOwner(conversationId.value, assistant.id.value)
                 app.daiyu.android.media.ReplyImageCache(application.cacheDir).store(owner, bytes) { isRunUnfenced(assistant) }

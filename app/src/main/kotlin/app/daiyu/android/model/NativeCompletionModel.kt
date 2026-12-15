@@ -120,6 +120,12 @@ class NativeCompletionModel internal constructor(
             }
             var request = settings.requestOptions.apply(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
                 settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools))
+            if (settings.protocol == ProviderProtocol.GEMINI) sessionContext?.outputImageRatio?.let { ratio ->
+                val config = request.optJSONObject("generationConfig") ?: org.json.JSONObject().also { request.put("generationConfig", it) }
+                val image = config.optJSONObject("imageConfig") ?: org.json.JSONObject().also { config.put("imageConfig", it) }
+                image.put("aspectRatio", ratio)
+                sessionContext.outputImageTier?.let { image.put("imageSize", it) }
+            }
             request.remove("daiyu_image_config")
             request.remove("daiyu_media_reasoning")
             val screenInput = ScreenToolImageInput.prepare(request, rows, settings, imageInputSupported,

@@ -377,11 +377,15 @@ class ResponsesModel internal constructor(
             val directImage = videoPlan == null && settings.oauth == null && !summaryRequest &&
                 app.daiyu.android.model.generation.ImageGenerationModels.dedicated(
                     wireModel, request.optJSONObject("daiyu_image_config") != null)
+            if (settings.requestOptions.lookupSources && settings.requestOptions.nativeSearchRequested) {
+                request.optJSONArray("include")?.put("web_search_call.action.sources")
+            }
             if (directImage) request.remove("include")
             hostedImage = directImage && !settings.requestOptions.voiceTextOnly && !settings.requestOptions.codex &&
                 ResponsesImageOutput.applies(wireModel)
             val imageOutput = if (hostedImage) {
                 ResponsesImageOutput.configure(request)
+                sessionContext?.outputImageSize?.let { size -> request.getJSONArray("tools").getJSONObject(0).put("size", size) }
                 ResponsesImageOutput(sessionContext?.publishReplyImage)
             } else null
             request.remove("daiyu_image_config")

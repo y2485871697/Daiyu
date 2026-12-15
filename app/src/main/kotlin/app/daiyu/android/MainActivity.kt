@@ -1848,8 +1848,8 @@ class MainActivity : ComponentActivity() {
     private var pendingTextSend by mutableStateOf<PendingTextSend?>(null)
     private class PendingComposerMedia(val editor: ChatController.TextSendOwner, val text: String,
         val imageSession: ImageChatHost.Session, val slots: ComposerMediaSlots, val appendTo: Message?,
-        val data: Long, var preview: ChatSubmissionPreview) {
-        val pauseControl = if (appendTo == null) ChatController.ComposerSendPause() else null
+        val data: Long, var preview: ChatSubmissionPreview, output: app.daiyu.android.model.generation.MediaSelection?) {
+        val pauseControl = if (appendTo == null) ChatController.ComposerSendPause(output) else null
         val successor = pauseControl?.draft ?: ComposerSuccessorDraft()
         var videoRequest: VideoDraftRequest? = null
         var imageUserId: String? = null
@@ -2591,7 +2591,7 @@ class MainActivity : ComponentActivity() {
     private var automaticCompressionRevision = 0L
     private var confirmedModelLabel by mutableStateOf("模型")
     private var confirmedReasoningModel by mutableStateOf("")
-    private var confirmedGptSpeed: ChatGptSpeedSelection? = null
+    private var confirmedGptSpeed by mutableStateOf<ChatGptSpeedSelection?>(null)
     private var gptSpeedSaveOwner: ModelSettingsSaveOwner? = null
     private var contextModelRevision by mutableStateOf(0L)
     private var contextReceiptRevision by mutableStateOf(0L)
@@ -2876,7 +2876,9 @@ class MainActivity : ComponentActivity() {
                                                 else chatState.composer.supplementAvailable))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
                                 automaticCompression, automaticCompressionPending)
-                            val pageActions = chatActions(completionReadAction())
+                            val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
+                                pageState.conversationKey, editorGeneration, images.items.isNotEmpty())
+                            val pageActions = chatActions(completionReadAction(), mediaParameters)
                             val pageGeneration = editorGeneration
                             val switchDrawOwner = pageState.conversationKey
                             val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
@@ -2932,7 +2934,7 @@ class MainActivity : ComponentActivity() {
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,
                                 content = remember(
-                                    chatPageState, pageState, pageCompression, pageActions, pageGeneration,
+                                    chatPageState, pageState, pageCompression, pageActions, pageGeneration, mediaParameters,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
@@ -2944,7 +2946,7 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxSize()) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
-                                    DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), turnExtras = { turn ->
+                                    DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters, turnExtras = { turn ->
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }
@@ -3802,7 +3804,7 @@ class MainActivity : ComponentActivity() {
         controller.isAppearanceLightNavigationBars = lightBars
     }
 
-    @Composable private fun chatActions(onVisibleCompleted: (Set<String>) -> Unit): ChatScreenActions {
+    @Composable private fun chatActions(onVisibleCompleted: (Set<String>) -> Unit, mediaParameters: MediaParameterState?): ChatScreenActions {
         val visibleConversation = selected?.id?.takeIf { completionPageReadable() }
         SideEffect {
             if (voiceForeground && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
@@ -3813,7 +3815,7 @@ class MainActivity : ComponentActivity() {
         val state = chatState
         val turns = state.turns
         val renderedRevealTurns = remember(TurnSnapshotKey(turns)) { indexRevealTurns(turns) }
-        return buildChatActions(onVisibleCompleted, renderedRevealTurns)
+        return buildChatActions(onVisibleCompleted, renderedRevealTurns, mediaParameters)
     }
 
     private fun indexRevealTurns(turns: List<ChatTurnUi>) =
@@ -3822,6 +3824,7 @@ class MainActivity : ComponentActivity() {
     internal fun buildChatActions(
         onVisibleCompleted: (Set<String>) -> Unit,
         renderedRevealTurns: Map<String, ChatTurnUi.Assistant> = indexRevealTurns(chatState.turns),
+        mediaParameters: MediaParameterState? = null,
     ): ChatScreenActions {
         val dictationProjection = currentDictationProjection()
         val renderedOwner = controlOwner
@@ -4415,6 +4418,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return@send
             }
+            val output = mediaParameters?.let { if (it.ready) it.confirmed else return@send }
             if (editorMatches() && terminalEditor == null && !mcpPreparing && mcpApproval == null && text == draft && pendingTextSend == null && !shizukuWritesBlocked) guard {
             invalidateEditorVoice()
             dictationHost.invalidate()
@@ -4424,8 +4428,8 @@ class MainActivity : ComponentActivity() {
             if (pendingComposerMedia != null) return@guard
             if (imageHost.hasAttachments || videoHost.state.items.isNotEmpty()) {
                 stopCascadeVoice()
-                startComposerMedia(text)
-            } else if (videoComposerControls?.blocked != true && !imageHost.busy && !videoSending) sendDraft(text)
+                startComposerMedia(text, output = output)
+            } else if (videoComposerControls?.blocked != true && !imageHost.busy && !videoSending) sendDraft(text, output = output)
         } },
         onCancelQueuedSupplement = { id ->
             if (currentChat()) guard {
@@ -8323,7 +8327,7 @@ class MainActivity : ComponentActivity() {
         toast("正在压缩上下文")
         return true
     }
-    private fun sendDraft(text: String, universal: UniversalSend? = null) {
+    private fun sendDraft(text: String, universal: UniversalSend? = null, output: app.daiyu.android.model.generation.MediaSelection? = null) {
         if (compressionSendBlocked()) {
             universal?.result?.invoke(VoiceControlReceipt.Rejected(universal.turn.requestId)); return
         }
@@ -8333,7 +8337,7 @@ class MainActivity : ComponentActivity() {
         val owner = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
         // Changes have already persisted this exact draft; the send transaction will compare it again.
         val pending = PendingTextSend(owner, text, ChatController.TextSendTicket(
-            if (universal == null) ChatController.ComposerSendPause() else null))
+            if (universal == null) ChatController.ComposerSendPause(output) else null))
         if (universal != null) {
             check(universal.expected == owner)
             universalTickets[pending.ticket] = universal
@@ -8578,7 +8582,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startComposerMedia(text: String, appendTo: Message? = null): Boolean {
+    private fun startComposerMedia(text: String, appendTo: Message? = null, output: app.daiyu.android.model.generation.MediaSelection? = null): Boolean {
         val session = imageHost.session
         val images = session.attachments.state.value
         val videos = videoHost.state
@@ -8587,7 +8591,7 @@ class MainActivity : ComponentActivity() {
         val key = java.util.UUID.randomUUID().toString()
         val pending = PendingComposerMedia(composerMediaOwner(), text, session, ComposerMediaSlots(images, videos),
             appendTo, controller.dataRevision, ChatSubmissionPreview(key, text,
-                draftMedia = if (appendTo == null) draftMediaTiles(key, images, videos) else emptyList()))
+                draftMedia = if (appendTo == null) draftMediaTiles(key, images, videos) else emptyList()), output)
         pendingComposerMedia = pending
         // A supplement owns only the composer until the runner admits it at a request boundary.
         if (appendTo == null) {

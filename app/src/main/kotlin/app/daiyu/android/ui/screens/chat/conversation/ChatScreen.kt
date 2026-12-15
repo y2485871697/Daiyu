@@ -285,6 +285,7 @@ internal fun DaiyuChatScreen(
     suppliedUserMessageEntrance: UserMessageEntranceMotion? = null,
     presentationRetention: ChatReplyPresentationRetention? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
+    mediaParameters: MediaParameterState? = null,
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
@@ -595,7 +596,7 @@ internal fun DaiyuChatScreen(
                     onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset, messageBackdrop = messageBackdrop)
             }
         }, composer = { backdrop ->
-            ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
+            ChatComposer(composer, composerActions, mediaParameters = mediaParameters, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
                     composerBounds = it.boundsInRoot()
                     callCoordinates.composer = it

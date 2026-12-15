@@ -1,0 +1,96 @@
+package app.daiyu.android.model.generation
+
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.model.ReasoningRequestPolicy
+import app.daiyu.android.storage.ModelSettings
+import java.net.URI
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** No key, prompt, private endpoint path or custom body in the cache or lookup prompt. */
+internal data class MediaTarget(val model: String, val host: String, val protocol: String,
+    val video: Boolean, val hasImage: Boolean, val cacheKey: String) {
+    companion object {
+        fun from(slot: String, settings: ModelSettings, hasImage: Boolean): MediaTarget? {
+            val options = settings.requestOptions
+            val model = runCatching { ReasoningRequestPolicy.requestModel(settings.model, options) }.getOrNull() ?: return null
+            val configured = options.customBody.takeIf { it.contains("daiyu_") }?.let {
+                runCatching { JSONObject(it) }.getOrNull()
+            }
+            val video = VideoGenerationModels.matches(model.substringAfterLast('/')) ||
+                configured?.optJSONObject("daiyu_media_reasoning")?.has("video_generation") == true
+            if (!video && !ImageGenerationModels.dedicated(model, configured?.has("daiyu_image_config") == true)) return null
+            val host = runCatching { URI(settings.endpoint).host }.getOrNull().orEmpty()
+            val protocol = settings.protocol.wireName
+            val key = listOf("v1", slot, settings.endpoint, settings.responsesPath, model, protocol,
+                video.toString(), hasImage.toString(), options.customBody).joinToString("\u0000")
+            val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+            return MediaTarget(model, host, protocol, video, hasImage, digest)
+        }
+    }
+}
+
+internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null, val size: String? = null) {
+    val summary get() = listOfNotNull(ratio, resolution, duration?.let { "${it} 秒" }).joinToString(" · ")
+    fun encode(): JSONObject = JSONObject().put("ratio", ratio).put("resolution", resolution).apply {
+        duration?.let { put("duration", it) }; size?.let { put("size", it) }
+    }
+    companion object {
+        private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
+        private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?[kK]|[1-9][0-9]{1,4}[pP]")
+        fun read(row: JSONObject, video: Boolean): MediaOption {
+            val ratio = row.getString("ratio")
+            require(ratio.matches(Regex("[1-9][0-9]{0,3}:[1-9][0-9]{0,3}")))
+            val (w,h) = ratio.split(':').map(String::toDouble)
+            require(w/h in 0.1..10.0)
+            val res = row.getString("resolution").replace('×','x')
+            val size = if (row.isNull("size")) res.takeIf(pixels::matches) else row.getString("size").replace('×','x')
+            if (size != null) {
+                require(pixels.matches(size))
+                val (x,y) = size.split('x').map(String::toDouble)
+                require(x*y <= 128_000_000 && kotlin.math.abs(x/y*h/w - 1) < 0.025)
+            }
+            require(tier.matches(res) || res == size)
+            val duration = if (row.isNull("duration")) null else row.get("duration").let {
+                require(video && it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 1..120)
+                it.toInt()
+            }
+            require(video == (duration != null))
+            return MediaOption(ratio, res.replace('P','p').replace('k','K'), duration, size)
+        }
+    }
+}
+
+internal data class MediaCapabilities(val source: String, val options: List<MediaOption>) {
+    fun encode(): String = JSONObject().put("source",source).put("options", JSONArray().also { a ->
+        options.forEach { a.put(it.encode()) }
+    }).toString()
+    companion object {
+        fun parse(raw: String, video: Boolean): MediaCapabilities {
+            require(raw.length <= 32768)
+            val obj = JSONObject(raw)
+            val source = obj.getString("source")
+            require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
+            val rows = obj.getJSONArray("options")
+            require(rows.length() in 1..120)
+            val options = List(rows.length()) { MediaOption.read(rows.getJSONObject(it),video) }.distinct()
+            require(options.distinctBy { it.summary }.size == options.size)
+            return MediaCapabilities(source, options)
+        }
+    }
+}
+
+/** Frozen alongside the existing send ticket. Only the pending model input sees the instruction. */
+internal data class MediaSelection(val target: MediaTarget, val option: MediaOption) {
+    fun project(message: Message): Message {
+        val instruction = "本次生成要求：画幅 ${option.ratio}，分辨率 ${option.resolution}" +
+            (option.duration?.let { "，时长 $it 秒" } ?: "") + (option.size?.takeUnless { it == option.resolution }?.let { "，尺寸 $it" } ?: "") + "。"
+        val index = message.blocks.indexOfLast { it is MessageBlock.Text }
+        if (index == -1) return message.copy(blocks = message.blocks + MessageBlock.Text("media-output",instruction))
+        return message.copy(blocks = message.blocks.mapIndexed { i, block ->
+            if (i == index && block is MessageBlock.Text) block.copy(text = block.text + "\n\n" + instruction) else block
+        })
+    }
+}

@@ -1,0 +1,294 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.daiyu.android.ChatController
+import app.daiyu.android.ChatGptSpeedSelection
+import app.daiyu.android.model.generation.*
+import app.daiyu.android.ui.app.resolveAppearanceActions
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerDialog
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjector
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerUiState
+import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
+import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.icons.ChatPreviewIcons
+import app.daiyu.android.ui.icons.DaiyuIcons
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import top.yukonga.miuix.kmp.basic.Text
+
+/** Request selection is visit-local. Only the supported combinations and previous choice survive. */
+@Stable
+internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
+    private val scope: CoroutineScope, context: Context) {
+    private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
+    private val key = target.cacheKey
+    var catalog by mutableStateOf<SubAgentModelPickerUiState?>(null)
+    var agent by mutableStateOf<SubAgentModelOptionUi?>(null)
+    var caps by mutableStateOf<MediaCapabilities?>(null)
+    var loading by mutableStateOf(true)
+    var querying by mutableStateOf(false)
+    var expanded by mutableStateOf(false)
+    var picker by mutableStateOf(false)
+    var source by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var prior by mutableStateOf<MediaOption?>(null)
+    var confirmed by mutableStateOf<MediaSelection?>(null)
+    var ratio by mutableStateOf<String?>(null)
+    var resolution by mutableStateOf<String?>(null)
+    var duration by mutableStateOf<Int?>(null)
+    private var job: Job? = null
+    val ready get() = confirmed != null && !expanded && !querying
+    val choice get() = caps?.options?.singleOrNull { it.ratio == ratio && it.resolution == resolution && it.duration == duration }
+    val title get() = if (target.video) "视频" else "图片"
+
+    suspend fun load() {
+        try {
+            val (cached, previous) = withContext(Dispatchers.IO) {
+                runCatching { prefs.getString(key, null)?.let { MediaCapabilities.parse(it, target.video) } }.getOrNull() to
+                    runCatching { prefs.getString("last:$key", null)?.let { MediaOption.read(JSONObject(it), target.video) } }.getOrNull()
+            }
+            caps = cached
+            prior = previous?.takeIf { it in cached?.options.orEmpty() }
+            refreshPicker()
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { error = "读取模型失败，请重新选择" }
+        finally { loading = false }
+    }
+
+    private suspend fun refreshPicker() {
+        val result = withContext(Dispatchers.IO) {
+            val providers = controller.savedSubAgentProviders().map { p -> p.copy(models = p.models.filter {
+                !it.supportsImageGeneration && !it.supportsVideoGeneration && !it.supportsSpeechSynthesis
+            }) }
+            SubAgentModelPickerProjector.project(providers, prefs.getString("provider", null), prefs.getString("model", null))
+        }
+        catalog = result
+        agent = result.selectedModel
+    }
+    fun pick() {
+        if (querying || loading) return
+        scope.launch {
+            loading = true
+            try { refreshPicker(); picker = true }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { error = "读取查询模型失败" }
+            finally { loading = false }
+        }
+    }
+    fun select(provider: String, id: String) {
+        val selected = catalog?.providerGroups?.singleOrNull { it.providerId == provider }?.models?.singleOrNull { it.id == id } ?: return
+        picker = false; agent = selected; error = null
+        prefs.edit().putString("provider", provider).putString("model", id).apply()
+    }
+    fun lookup() {
+        if (loading || querying) return
+        val lookup = agent ?: return pick()
+        val providerName = catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
+        source = false; expanded = false; error = null; querying = true
+        job = scope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) {
+                    val settings = controller.readSavedChildProviderModel(lookup.providerId, lookup.id)
+                    check(settings.model == lookup.apiModelId)
+                    val raw = MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
+                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol)
+                    MediaCapabilities.parse(raw, target.video)
+                }
+                ensureActive()
+                val last = prior?.takeIf { it in data.options }
+                prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
+                caps = data; prior = last; clear(); expanded = true
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (failure: MediaLookupFailure) { error = failure.message }
+            catch (_: Exception) { error = "未能核对参数，请检查查询模型后重试" }
+            finally { querying = false }
+        }
+    }
+    fun cancel() { job?.cancel() }
+    fun clear() { confirmed = null; ratio = null; resolution = null; duration = null }
+    fun confirm(option: MediaOption) {
+        if (querying || option !in caps?.options.orEmpty()) return
+        ratio = option.ratio; resolution = option.resolution; duration = option.duration
+        confirmed = MediaSelection(target, option); prior = option; expanded = false
+        prefs.edit().putString("last:$key", option.encode().toString()).apply()
+    }
+}
+
+@Composable
+internal fun rememberMediaParameters(controller: ChatController, model: ChatGptSpeedSelection?,
+    owner: String?, visit: Long, hasImage: Boolean): MediaParameterState? {
+    val target = remember(model, hasImage) { model?.let { MediaTarget.from(it.editor.slotId, it.editing.settings, hasImage) } } ?: return null
+    return key(target, owner, visit) {
+        val app = LocalContext.current.applicationContext
+        val scope = rememberCoroutineScope()
+        val state = remember { MediaParameterState(target, controller, scope, app) }
+        LaunchedEffect(state) { state.load() }
+        state
+    }
+}
+
+@Composable
+internal fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifier: Modifier = Modifier) {
+    val colors = usagePalette()
+    val action = resolveAppearanceActions(colors.dark)
+    val focus = LocalFocusManager.current
+    val shape = RoundedCornerShape(21.dp)
+    val caps = s.caps
+    val showing = caps != null && s.expanded
+    BackHandler(enabled && showing && !s.source && !s.picker) { s.expanded = false }
+    if (showing) LaunchedEffect(s) { focus.clearFocus() }
+    Column(modifier.fillMaxWidth().padding(horizontal = 2.dp).padding(bottom = 8.dp)
+        .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
+        .border(1.dp, colors.line, shape).testTag("media-parameter-float")) {
+        if (!showing || caps == null) {
+            val busy = s.querying
+            val selected = s.confirmed?.option
+            val label = when {
+                busy -> "${s.agent?.displayName.orEmpty()} 查询中"
+                s.loading -> "读取生成参数"
+                s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
+                selected != null -> selected.summary
+                caps != null -> "选择生成参数"
+                else -> "查找${s.title}参数"
+            }
+            val subtitle = when {
+                busy -> "核对支持的参数组合"
+                s.error != null -> s.error.orEmpty()
+                selected != null -> "点击修改本次设置"
+                caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
+                s.agent == null -> "请先选择查询模型"
+                else -> "首次查询 · 可能计费"
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled && !busy && !s.loading) {
+                    if (caps == null) s.lookup() else s.expanded = true
+                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(36.dp).background(action.primary, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+                        if (busy) CircularProgressIndicator(Modifier.size(19.dp), color = action.onPrimary, strokeWidth = 2.dp)
+                        else Icon(if (selected != null) DaiyuIcons.Check else ChatPreviewIcons.Search, null,
+                            Modifier.size(20.dp), tint = action.onPrimary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(label, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, color = colors.toolbar, fontSize = 11.sp, lineHeight = 16.sp, maxLines = if (s.error == null) 1 else 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (busy || caps != null) {
+                    Text(if (busy) "取消" else "来源", color = colors.selectionContent, fontSize = 13.sp,
+                        modifier = Modifier.clickable(enabled) { if (busy) s.cancel() else s.source = true }.padding(10.dp))
+                } else {
+                    Box(Modifier.width(1.dp).height(30.dp).background(colors.line))
+                    Row(Modifier.widthIn(max = 122.dp).clickable(enabled && !s.loading) { s.pick() }.padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f, fill = false)) {
+                            Text("查询模型", color = colors.muted, fontSize = 11.sp, lineHeight = 16.sp)
+                            Text(s.agent?.displayName ?: "选择模型", color = colors.selectionContent, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(ChatPreviewIcons.Chevron, null, Modifier.size(16.dp), tint = colors.selectionContent)
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 9.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("生成参数", fontWeight = FontWeight.SemiBold, color = colors.text, fontSize = 16.sp)
+                Text("已记住 ›", Modifier.padding(start = 9.dp).clip(RoundedCornerShape(12.dp)).background(colors.bubble)
+                    .clickable(enabled) { s.source = true }.padding(horizontal = 9.dp, vertical = 5.dp), color = colors.selectionContent, fontSize = 11.sp)
+                Spacer(Modifier.weight(1f))
+                Text("清空", Modifier.clickable(enabled) { s.clear() }.padding(9.dp), color = colors.selectionContent, fontSize = 12.sp)
+                Box(Modifier.size(38.dp).clickable(enabled) { s.expanded = false }, contentAlignment = Alignment.Center) {
+                    Icon(ChatPreviewIcons.Chevron, "收起参数", Modifier.size(20.dp), tint = colors.toolbar)
+                }
+            }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+                val rows = caps.options
+                MediaOptions("画面比例", rows.map { it.ratio }.distinct(), s.ratio, true, enabled, { r -> rows.any {
+                    it.ratio == r && (s.resolution == null || s.resolution == it.resolution) && (s.duration == null || s.duration == it.duration)
+                } }) { s.confirmed = null; s.ratio = it }
+                MediaOptions("分辨率", rows.map { it.resolution }.distinct(), s.resolution, false, enabled, { r -> rows.any {
+                    it.resolution == r && (s.ratio == null || s.ratio == it.ratio) && (s.duration == null || s.duration == it.duration)
+                } }) { s.confirmed = null; s.resolution = it }
+                if (s.target.video) MediaOptions("视频时长", rows.mapNotNull { it.duration }.distinct().sorted().map { "$it 秒" },
+                    s.duration?.let { "$it 秒" }, false, enabled, { d -> rows.any {
+                        "${it.duration} 秒" == d && (s.ratio == null || s.ratio == it.ratio) && (s.resolution == null || s.resolution == it.resolution)
+                    } }) { s.confirmed = null; s.duration = it?.substringBefore(' ')?.toIntOrNull() }
+            }
+            val choice = s.choice
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                s.prior?.let { last -> Text("沿用上次", Modifier.clickable(enabled) { s.confirm(last) }.padding(end = 14.dp, top = 10.dp, bottom = 10.dp), color = colors.selectionContent, fontSize = 13.sp) }
+                Box(Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(if (choice != null) action.primary else colors.bubble)
+                    .clickable(enabled && choice != null) { choice?.let { s.confirm(it) } }.testTag("media-parameter-confirm"), contentAlignment = Alignment.Center) {
+                    Text("确认参数", color = if (choice != null) action.onPrimary else colors.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+    if (enabled && s.picker) s.catalog?.let { models ->
+        SubAgentModelPickerDialog(models.copy(selectedModel = s.agent), true, { s.picker = false }, s::select, "选择查询模型")
+    }
+    if (enabled && s.source && caps != null) ChatSelectionSheet("参数来源", { s.source = false }, showCloseButton = false) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
+            Text(caps.source, fontSize = 13.sp, color = colors.toolbar)
+            Text("${caps.options.size} 种文档组合，非生成实测。查询仅发送模型名、域名、协议和生成方式。", color = colors.toolbar, fontSize = 13.sp)
+            Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().clickable { s.source = false; s.pick() }.padding(vertical = 10.dp), color = colors.selectionContent)
+            Text("重新查找参数（可能计费）", Modifier.fillMaxWidth().clickable { s.source = false; s.lookup() }.padding(vertical = 10.dp), color = colors.selectionContent)
+        }
+    }
+}
+
+@Composable
+private fun MediaOptions(label: String, values: List<String>, current: String?, ratios: Boolean, enabled: Boolean,
+    available: (String) -> Boolean, select: (String?) -> Unit) {
+    val colors = usagePalette()
+    val action = resolveAppearanceActions(colors.dark)
+    Text(label, color = colors.text, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 5.dp))
+    val scroll = values.size > (if (ratios) 5 else if (values.any { it.length >= 8 }) 2 else 4)
+    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        values.forEach { value ->
+            val active = current == value
+            val allowed = available(value)
+            val ink = when { active -> action.onPrimary; !allowed -> colors.muted.copy(alpha = .55f); else -> colors.toolbar }
+            Column((if (scroll) Modifier.widthIn(min = if (ratios) 58.dp else 76.dp) else Modifier.weight(1f))
+                .heightIn(min = if (ratios) 60.dp else 39.dp).clip(RoundedCornerShape(13.dp))
+                .background(if (active) action.primary else if (allowed) colors.bubble else colors.card)
+                .semantics { selected = active }.clickable(enabled && allowed) { select(value.takeUnless { active }) }
+                .padding(horizontal = 5.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (ratios) {
+                    val (w,h) = value.split(':').map(String::toFloat)
+                    val scale = 23f / maxOf(w,h)
+                    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size((w*scale).dp, (h*scale).dp).border(1.5.dp, ink, RoundedCornerShape(3.dp)))
+                    }
+                }
+                Text(value, color = ink, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}

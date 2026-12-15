@@ -18,6 +18,8 @@ data class ProviderRequestOptions(
     /** Run-only policy; never persisted into the model configuration. */
     internal val voiceTextOnly: Boolean = false,
     val preferNativeSearch: Boolean = true,
+    /** Only for the isolated parameter lookup, never read from a saved model. */
+    internal val lookupSources: Boolean = false,
 ) {
     // Keep the legacy storage key while the UI uses the model-level search-tools master.
     val searchToolsEnabled: Boolean get() = openAiWebSearchEnabled

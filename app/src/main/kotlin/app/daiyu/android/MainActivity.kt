@@ -2261,6 +2261,7 @@ class MainActivity : ComponentActivity() {
     private var gatewayReplacementAuthorized by mutableStateOf(false)
     private var gatewayReloadPending by mutableStateOf(false)
     private var chatModelPicker by mutableStateOf<ChatModelPickerState?>(null)
+    private val chatModelPickerVisible by derivedStateOf(structuralEqualityPolicy()) { chatModelPicker != null }
     private var chatModelProviderEditor: ProviderEditorSlot? = null
     private var chatModelSettings: ModelSettings? = null
     private data class ChatModelProviderChoice(val editor: ProviderEditorSlot, val settings: ModelSettings?,
@@ -2947,7 +2948,7 @@ class MainActivity : ComponentActivity() {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
                                     DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters,
-                                        modelPickerVisible = chatModelPicker != null, turnExtras = { turn ->
+                                        modelPickerVisible = { chatModelPickerVisible }, turnExtras = { turn ->
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }
@@ -3597,27 +3598,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                chatModelPicker?.let { picker ->
-                    val lease = ordinaryDialogLease
-                    val owner = chatModelOwner
-                    val session = chatModelSession
-                    val dismiss = { if (dialogActionsCurrent(lease) && chatModelOwner === owner) dismissChatModels() }
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        app.daiyu.android.ui.components.LocalPreviewOverlayWindow provides voiceCallModelPicker) {
-                    ChatModelPicker(picker,
-                        onSelect = { id ->
-                            if (session != null && dialogActionsCurrent(lease) && picker.enabled && !picker.loading && !picker.switching) {
-                                session.selectionFor(id)?.let { selectChatModel(it, owner, session) }
-                            }
-                        },
-                        onSelectOtherProvider = { providerId, id ->
-                            if (session != null && dialogActionsCurrent(lease) && picker.enabled && !picker.loading && !picker.switching) {
-                                session.selectionFor(providerId, id)?.let { selectChatModel(it, owner, session, providerId) }
-                            }
-                        },
-                        onDismiss = dismiss)
-                    }
-                }
+                ChatModelPickerSurface()
                 composerShortcutPick?.let { pick ->
                     val lease = ordinaryDialogLease
                     app.daiyu.android.ui.screens.chat.conversation.ComposerShortcutPicker(
@@ -3771,6 +3752,31 @@ class MainActivity : ComponentActivity() {
         // External VIEW/import confirmations belong to the original Activity instance.
         if (state == null) offerOpenedBackup(intent)
         consumeOpenedAttachments()
+    }
+
+    // Keep catalog and selection changes local to this restart scope, not the page host.
+    @Composable private fun ChatModelPickerSurface() {
+        chatModelPicker?.let { picker ->
+            val lease = ordinaryDialogLease
+            val owner = chatModelOwner
+            val session = chatModelSession
+            val dismiss = { if (dialogActionsCurrent(lease) && chatModelOwner === owner) dismissChatModels() }
+            androidx.compose.runtime.CompositionLocalProvider(
+                app.daiyu.android.ui.components.LocalPreviewOverlayWindow provides voiceCallModelPicker) {
+                ChatModelPicker(picker,
+                    onSelect = { id ->
+                        if (session != null && dialogActionsCurrent(lease) && picker.enabled && !picker.loading && !picker.switching) {
+                            session.selectionFor(id)?.let { selectChatModel(it, owner, session) }
+                        }
+                    },
+                    onSelectOtherProvider = { providerId, id ->
+                        if (session != null && dialogActionsCurrent(lease) && picker.enabled && !picker.loading && !picker.switching) {
+                            session.selectionFor(providerId, id)?.let { selectChatModel(it, owner, session, providerId) }
+                        }
+                    },
+                    onDismiss = dismiss)
+            }
+        }
     }
 
     @Composable private fun ChatThinkingPickerSurface() {

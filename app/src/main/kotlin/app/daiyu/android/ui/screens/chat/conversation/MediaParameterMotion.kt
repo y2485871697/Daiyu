@@ -87,10 +87,12 @@ internal class MediaParameterMotion {
 /** Keep one visual owner through rapid A -> B -> C switches; cancel the previous animation,
  * not the latest selection. No subcomposition or frame clock in ordinary text conversations. */
 @Composable
-internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, pickerVisible: Boolean, enabled: Boolean): (@Composable () -> Unit)? {
+internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, isPickerVisible: () -> Boolean, enabled: Boolean): (@Composable () -> Unit)? {
     val motion = remember(owner) { MediaParameterMotion() }
     val panel = motion.shown
     if (panel == null && target == null) return null
+    // Text chats do not need to observe the picker, even on open/close.
+    val pickerVisible = isPickerVisible()
     // DialogMotionProvider dismisses the model picker only after both sheet and scrim animate out.
     // Keep rendering the old owner while covered. A re-open cancels any in-flight handoff.
     LaunchedEffect(motion, target, pickerVisible) {

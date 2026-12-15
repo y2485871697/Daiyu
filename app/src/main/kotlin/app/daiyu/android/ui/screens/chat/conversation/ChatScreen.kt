@@ -286,7 +286,7 @@ internal fun DaiyuChatScreen(
     presentationRetention: ChatReplyPresentationRetention? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     mediaParameters: MediaParameterState? = null,
-    modelPickerVisible: Boolean = false,
+    modelPickerVisible: () -> Boolean = { false },
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive

@@ -4,6 +4,7 @@ import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
 import app.daiyu.android.ui.components.GroupedPickerSearch
 import app.daiyu.android.ui.components.GroupedPickerEmptyState
 import app.daiyu.android.ui.components.pickerGroupSurface
+import app.daiyu.android.ui.components.rememberSheetPastRise
 
 import androidx.compose.foundation.background
 import app.daiyu.android.ui.haptics.clickable
@@ -98,6 +99,27 @@ internal fun ChatModelPicker(
     showStatusMessages: Boolean = true,
     onClearSelection: (() -> Unit)? = null,
 ) {
+    ChatSelectionSheet(height = 500.dp, title = title, showCloseButton = false, onDismiss = onDismiss,
+        automaticPopup = app.daiyu.android.diagnostics.PopupPerformanceCapture.Type.MODEL_PICKER) {
+        // Read the catalog immediately, but keep the first empty loading view while the sheet
+        // travels. Never replace a populated picker on a subsequent reload or during exit.
+        val initialLoading = remember {
+            state.takeIf { it.loading && it.providers.isEmpty() && it.models.isEmpty() && onClearSelection == null }
+        }
+        val displayed = if (initialLoading != null && !rememberSheetPastRise()) initialLoading else state
+        ChatModelPickerContent(displayed, onSelect, onSelectOtherProvider, modifier, showStatusMessages, onClearSelection)
+    }
+}
+
+@Composable
+private fun ChatModelPickerContent(
+    state: ChatModelPickerState,
+    onSelect: (String) -> Unit,
+    onSelectOtherProvider: (String, String) -> Unit,
+    modifier: Modifier,
+    showStatusMessages: Boolean,
+    onClearSelection: (() -> Unit)?,
+) {
     var query by remember { mutableStateOf("") }
     var expanded by remember(state.providerId) { mutableStateOf<String?>(state.providerId) }
     var searchCollapsed by remember(query) { mutableStateOf(emptySet<String>()) }
@@ -110,7 +132,11 @@ internal fun ChatModelPicker(
     val selectedBackground = colors.selectionContainer
     val search = query.trim()
     val listState = rememberLazyListState()
-    LaunchedEffect(search) { listState.scrollToItem(0) }
+    LaunchedEffect(search) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
     val providers = remember(state.providers, state.models, state.providerId, state.includeSpeech) {
         state.visibleProviders()
     }
@@ -158,114 +184,111 @@ internal fun ChatModelPicker(
         showStatusMessages && !state.loading && !state.includeSpeech -> "暂无可选模型"
         else -> null
     }
-    ChatSelectionSheet(height = 500.dp, title = title, showCloseButton = false, onDismiss = onDismiss,
-        automaticPopup = app.daiyu.android.diagnostics.PopupPerformanceCapture.Type.MODEL_PICKER) {
-        Box(modifier.fillMaxSize()) {
-            Column(Modifier.testTag("chat-model-picker").semantics {
-                stateDescription = if (state.loading) "正在读取模型目录" else "模型目录读取完成"
-            }.fillMaxSize()) {
-                GroupedPickerSearch(query, { query = it }, "搜索模型 / 供应商", "搜索模型或供应商",
-                    Modifier.testTag("chat-model-search"))
-                Spacer(Modifier.height(16.dp))
-                if (showStatusMessages && status != null && hasListContent) Text(status, color = colors.muted, fontSize = 13.sp, lineHeight = 20.sp,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
-                Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content")) {
-                    LazyColumn(Modifier.testTag("chat-model-list").fillMaxSize().padding(end = 2.dp),
-                        state = listState) {
-                        if (onClearSelection != null && search.isEmpty()) item(key = "clear-selection") {
-                            Row(Modifier.testTag("chat-model-clear").fillMaxWidth().heightIn(min = 48.dp)
-                                .clickable(enabled = canSelect, role = Role.Button,
-                                    interactionSource = remember { MutableInteractionSource() }, indication = null,
-                                    onClick = onClearSelection).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                Text("无", color = colors.muted, fontSize = 14.sp, lineHeight = 22.sp)
+    Box(modifier.fillMaxSize()) {
+        Column(Modifier.testTag("chat-model-picker").semantics {
+            stateDescription = if (state.loading) "正在读取模型目录" else "模型目录读取完成"
+        }.fillMaxSize()) {
+            GroupedPickerSearch(query, { query = it }, "搜索模型 / 供应商", "搜索模型或供应商",
+                Modifier.testTag("chat-model-search"))
+            Spacer(Modifier.height(16.dp))
+            if (showStatusMessages && status != null && hasListContent) Text(status, color = colors.muted, fontSize = 13.sp, lineHeight = 20.sp,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
+            Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content")) {
+                if (!state.loading || hasListContent) LazyColumn(Modifier.testTag("chat-model-list").fillMaxSize().padding(end = 2.dp),
+                    state = listState) {
+                    if (onClearSelection != null && search.isEmpty()) item(key = "clear-selection") {
+                        Row(Modifier.testTag("chat-model-clear").fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(enabled = canSelect, role = Role.Button,
+                                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                onClick = onClearSelection).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text("无", color = colors.muted, fontSize = 14.sp, lineHeight = 22.sp)
+                        }
+                    }
+                    groups.forEach { provider ->
+                        val open = isOpen(provider.id)
+                        val motion = motions[provider.id]
+                        val showRows = open || motion != null
+                        val surface = Color.White.copy(alpha = if (colors.dark) .012f else .14f)
+                        item(key = "heading:${provider.id}") {
+                            Row(Modifier.testTag("chat-model-provider:${provider.id}").fillMaxWidth()
+                                .pickerGroupSurface(top = true, bottom = !showRows, surface = surface, line = colors.line)
+                                .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    toggle(provider.id)
+                                }
+                                .semantics { heading(); stateDescription = if (open) "已展开" else "已折叠" }
+                                .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("chat-model-provider-name:${provider.id}"))
+                                    Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
+                                        lineHeight = 18.sp, maxLines = 1,
+                                        modifier = Modifier.testTag("chat-model-count:${provider.id}"))
+                                }
+                                modelPickerProviderBalance(provider)?.let { balance ->
+                                    ProviderBalanceIndicator(state = balance,
+                                        modifier = Modifier.testTag("chat-model-provider-balance:${provider.id}"),
+                                        textStyle = TextStyle(fontSize = 12.sp, lineHeight = 18.sp))
+                                }
+                                Icon(DaiyuIcons.ChevronRight, null, Modifier.testTag("chat-model-provider-expand:${provider.id}").size(18.dp).settingsDisclosureRotation(open), tint = colors.muted)
                             }
                         }
-                        groups.forEach { provider ->
-                            val open = isOpen(provider.id)
-                            val motion = motions[provider.id]
-                            val showRows = open || motion != null
-                            val surface = Color.White.copy(alpha = if (colors.dark) .012f else .14f)
-                            item(key = "heading:${provider.id}") {
-                                Row(Modifier.testTag("chat-model-provider:${provider.id}").fillMaxWidth()
-                                    .pickerGroupSurface(top = true, bottom = !showRows, surface = surface, line = colors.line)
-                                    .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                        toggle(provider.id)
-                                    }
-                                    .semantics { heading(); stateDescription = if (open) "已展开" else "已折叠" }
-                                    .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                        // A 500dp sheet fits fewer than ten 56dp rows. Never let
+                        // zero-height animation frames compose the whole catalog.
+                        val rows = when {
+                            motion == null -> provider.models
+                            motion.fromEnd -> provider.models.takeLast(10)
+                            else -> provider.models.take(10)
+                        }
+                        if (showRows) itemsIndexed(rows, key = { _, model -> "model:${provider.id}:${model.id}" }) { index, model ->
+                            val selected = provider.id == state.providerId && model.id == state.current
+                            val tag = if (provider.id == state.providerId) "chat-model-option:${model.id}"
+                                else "chat-model-option:${provider.id}:${model.id}"
+                            Box(Modifier.fillMaxWidth()
+                                .then(if (open) Modifier else Modifier.clearAndSetSemantics {})
+                                .pickerGroupSurface(top = false, bottom = index == rows.lastIndex, surface = surface, line = colors.line)
+                                .pickerRowExtent(motion)
+                                .padding(start = 4.dp, end = 4.dp, bottom = if (index == rows.lastIndex) 4.dp else 2.dp)) {
+                                Row(Modifier.testTag(tag).fillMaxWidth().alpha(if (visuallyEnabled) 1f else .45f)
+                                    .clip(RoundedCornerShape(12.dp)).background(when { selected -> selectedBackground; colors.dark -> colors.background; else -> Color.Transparent })
+                                    .selectable(selected = selected, enabled = canSelect && open, role = Role.RadioButton,
+                                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                        onClick = {
+                                            if (provider.id == state.providerId) onSelect(model.id)
+                                            else onSelectOtherProvider(provider.id, model.id)
+                                        })
+                                    .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
-                                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.testTag("chat-model-provider-name:${provider.id}"))
-                                        Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
-                                            lineHeight = 18.sp, maxLines = 1,
-                                            modifier = Modifier.testTag("chat-model-count:${provider.id}"))
+                                    ModelBrandIcon(model.apiModelId, Modifier.size(22.dp).testTag("chat-model-brand:${provider.id}:${model.id}"),
+                                        displayName = model.displayName, tint = colors.accent, providerName = provider.name)
+                                    Column(Modifier.weight(1f).modelNameOpticalAlignment()) {
+                                        Text(model.displayName, color = if (selected) colors.selectionContent else colors.text,
+                                            fontSize = 16.sp, lineHeight = 24.sp,
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("chat-model-name:${provider.id}:${model.id}"))
+                                        if (model.displayName != model.apiModelId) Text(model.apiModelId, color = colors.muted,
+                                            fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 3.dp).testTag("chat-model-id:${provider.id}:${model.id}"))
                                     }
-                                    modelPickerProviderBalance(provider)?.let { balance ->
-                                        ProviderBalanceIndicator(state = balance,
-                                            modifier = Modifier.testTag("chat-model-provider-balance:${provider.id}"),
-                                            textStyle = TextStyle(fontSize = 12.sp, lineHeight = 18.sp))
-                                    }
-                                    Icon(DaiyuIcons.ChevronRight, null, Modifier.testTag("chat-model-provider-expand:${provider.id}").size(18.dp).settingsDisclosureRotation(open), tint = colors.muted)
-                                }
-                            }
-                            // A 500dp sheet fits fewer than ten 56dp rows. Never let
-                            // zero-height animation frames compose the whole catalog.
-                            val rows = when {
-                                motion == null -> provider.models
-                                motion.fromEnd -> provider.models.takeLast(10)
-                                else -> provider.models.take(10)
-                            }
-                            if (showRows) itemsIndexed(rows, key = { _, model -> "model:${provider.id}:${model.id}" }) { index, model ->
-                                val selected = provider.id == state.providerId && model.id == state.current
-                                val tag = if (provider.id == state.providerId) "chat-model-option:${model.id}"
-                                    else "chat-model-option:${provider.id}:${model.id}"
-                                Box(Modifier.fillMaxWidth()
-                                    .then(if (open) Modifier else Modifier.clearAndSetSemantics {})
-                                    .pickerGroupSurface(top = false, bottom = index == rows.lastIndex, surface = surface, line = colors.line)
-                                    .pickerRowExtent(motion)
-                                    .padding(start = 4.dp, end = 4.dp, bottom = if (index == rows.lastIndex) 4.dp else 2.dp)) {
-                                    Row(Modifier.testTag(tag).fillMaxWidth().alpha(if (visuallyEnabled) 1f else .45f)
-                                        .clip(RoundedCornerShape(12.dp)).background(when { selected -> selectedBackground; colors.dark -> colors.background; else -> Color.Transparent })
-                                        .selectable(selected = selected, enabled = canSelect && open, role = Role.RadioButton,
-                                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                                            onClick = {
-                                                if (provider.id == state.providerId) onSelect(model.id)
-                                                else onSelectOtherProvider(provider.id, model.id)
-                                            })
-                                        .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        ModelBrandIcon(model.apiModelId, Modifier.size(22.dp).testTag("chat-model-brand:${provider.id}:${model.id}"),
-                                            displayName = model.displayName, tint = colors.accent, providerName = provider.name)
-                                        Column(Modifier.weight(1f).modelNameOpticalAlignment()) {
-                                            Text(model.displayName, color = if (selected) colors.selectionContent else colors.text,
-                                                fontSize = 16.sp, lineHeight = 24.sp,
-                                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.testTag("chat-model-name:${provider.id}:${model.id}"))
-                                            if (model.displayName != model.apiModelId) Text(model.apiModelId, color = colors.muted,
-                                                fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(top = 3.dp).testTag("chat-model-id:${provider.id}:${model.id}"))
-                                        }
-                                        Box(Modifier.size(22.dp).testTag("chat-model-indicator:${provider.id}:${model.id}").clip(CircleShape)
-                                            .background(if (selected) colors.accent else Color.Transparent), contentAlignment = Alignment.Center) {
-                                            if (selected) Icon(DaiyuIcons.Check, "当前模型", Modifier.size(14.dp),
-                                                tint = if (colors.dark) Color(0xFF211735) else Color.White)
-                                        }
+                                    Box(Modifier.size(22.dp).testTag("chat-model-indicator:${provider.id}:${model.id}").clip(CircleShape)
+                                        .background(if (selected) colors.accent else Color.Transparent), contentAlignment = Alignment.Center) {
+                                        if (selected) Icon(DaiyuIcons.Check, "当前模型", Modifier.size(14.dp),
+                                            tint = if (colors.dark) Color(0xFF211735) else Color.White)
                                     }
                                 }
-                            }
-                            item(key = "gap:${provider.id}") {
-                                Spacer(Modifier.height(12.dp))
                             }
                         }
+                        item(key = "gap:${provider.id}") {
+                            Spacer(Modifier.height(12.dp))
+                        }
                     }
-                    emptyMessage?.let {
-                        GroupedPickerEmptyState(it, Modifier.matchParentSize().testTag("chat-model-empty"),
-                            fontSize = if (showStatusMessages && status != null) 13.sp else 14.sp,
-                            lineHeight = if (showStatusMessages && status != null) 20.sp else 22.sp)
-                    }
+                }
+                emptyMessage?.let {
+                    GroupedPickerEmptyState(it, Modifier.matchParentSize().testTag("chat-model-empty"),
+                        fontSize = if (showStatusMessages && status != null) 13.sp else 14.sp,
+                        lineHeight = if (showStatusMessages && status != null) 20.sp else 22.sp)
                 }
             }
         }

@@ -76,6 +76,7 @@ internal object PopupPerformance {
 internal fun popupCompositionRoot(name: String): Boolean =
     name.startsWith("app.daiyu.android.ui.screens.assistants.AssistantPickerDialog (") ||
     name.startsWith("app.daiyu.android.ui.screens.chat.conversation.ChatModelPicker (") ||
+    name.startsWith("app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerContent (") ||
     name.startsWith("app.daiyu.android.ui.components.PreviewDialog (") ||
     name.startsWith("app.daiyu.android.ui.screens.chat.conversation.ChatMessageList (") ||
     name.startsWith("app.daiyu.android.ui.screens.chat.conversation.DaiyuChatScreen (")

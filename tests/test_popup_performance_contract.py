@@ -33,6 +33,33 @@ class PopupPerformanceContract(unittest.TestCase):
         self.assertLess(sampler.index('rootName?.invoke(name)'), sampler.index('if (calls == callBudget'))
         self.assertIn('const val MAX_CALLS = 4096', sampler)
 
+    def test_text_chats_do_not_subscribe_to_catalog_or_sheet_visibility(self):
+        activity = (APP / 'MainActivity.kt').read_text()
+        host, surface = activity.split('@Composable private fun ChatModelPickerSurface()', 1)
+        self.assertIn('ChatModelPickerSurface()', host)
+        self.assertNotIn('chatModelPicker?.let { picker ->', host)
+        self.assertIn('chatModelPicker?.let { picker ->', surface)
+        self.assertIn('modelPickerVisible = { chatModelPickerVisible }', host)
+        self.assertIn('derivedStateOf(structuralEqualityPolicy()) { chatModelPicker != null }', host)
+        layer = (APP / 'ui/screens/chat/conversation/MediaParameterMotion.kt').read_text()
+        self.assertLess(layer.index('if (panel == null && target == null) return null'),
+                        layer.index('val pickerVisible = isPickerVisible()'))
+        self.assertIn('LaunchedEffect(motion, target, pickerVisible)', layer)
+
+    def test_first_empty_catalog_is_gated_once_by_sheet_motion_not_a_timer(self):
+        picker = (APP / 'ui/screens/chat/conversation/ChatModelPicker.kt').read_text()
+        self.assertIn('val initialLoading = remember {', picker)
+        self.assertIn('it.loading && it.providers.isEmpty() && it.models.isEmpty() && onClearSelection == null', picker)
+        self.assertIn('if (initialLoading != null && !rememberSheetPastRise()) initialLoading else state', picker)
+        self.assertIn('if (!state.loading || hasListContent) LazyColumn(', picker)
+        motion = (APP / 'ui/components/DialogMotion.kt').read_text()
+        gate = motion.split('fun rememberSheetPastRise()', 1)[1].split('\n}', 1)[0]
+        self.assertIn('LocalBottomSheetMotion.current ?: return true', gate)
+        self.assertIn('snapshotFlow { motion.dismissSource == null && motion.progress.value >=', gate)
+        self.assertLess(gate.index('.first { it }'), gate.index('ready = true'))
+        self.assertNotIn('delay(', gate)
+        self.assertIn('ChatModelPickerContent (', (APP / 'diagnostics/PopupPerformance.kt').read_text())
+
     def test_only_fixed_selector_calls_opt_into_the_shared_dialog(self):
         for path, kind in (
             ('ui/screens/assistants/AssistantPickerDialogs.kt', 'ASSISTANT_PICKER'),

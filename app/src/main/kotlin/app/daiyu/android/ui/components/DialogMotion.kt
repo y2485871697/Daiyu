@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -81,6 +82,19 @@ internal class BottomSheetMotion {
 }
 
 private val LocalBottomSheetMotion = staticCompositionLocalOf<BottomSheetMotion?> { null }
+
+/** One-way per window. Observe the real spring without recomposing content on every frame. */
+@Composable
+internal fun rememberSheetPastRise(): Boolean {
+    val motion = LocalBottomSheetMotion.current ?: return true
+    var ready by remember(motion) { mutableStateOf(false) }
+    LaunchedEffect(motion) {
+        // Skip the long spring tail, but never mount deferred content during an interrupted exit.
+        snapshotFlow { motion.dismissSource == null && motion.progress.value >= .98f }.first { it }
+        ready = true
+    }
+    return ready
+}
 
 /** Bind inside the owning sheet so only its window exits before a closing action runs. */
 @Composable

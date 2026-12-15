@@ -408,6 +408,10 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                         rows.forEach { row ->
                             try {
                                 val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
+                                if (row.optString("kind") == "html_open_work") {
+                                    writeRow(bytes, "delivery-html-work", deliveryHtmlFileBytes)
+                                    return@forEach
+                                }
                                 try { writeRow(bytes, "frames", maxFileBytes) }
                                 catch (_: Exception) { writeFailures.incrementAndGet() }
                                 // Keep terminal ownership changes with the sparse motion evidence. Streaming
@@ -499,7 +503,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
         previousTailDraw = null
-        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "draft-delete", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
+        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "draft-delete", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -562,6 +566,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("draft_delete", exportRows("draft-delete", draftDeleteFileBytes))
                 .put("chat_tail_shift", exportRows("chat-tail-shift", tailShiftFileBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
+                .put("delivery_html_work", exportRows("delivery-html-work", deliveryHtmlFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))
                 .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)

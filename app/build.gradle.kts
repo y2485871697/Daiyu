@@ -182,6 +182,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.navigationevent:navigationevent-compose:1.1.2")
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.webkit:webkit:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Match the Compose 1.9 runtime used by Material3 1.4; keep instrumentation APIs pinned.

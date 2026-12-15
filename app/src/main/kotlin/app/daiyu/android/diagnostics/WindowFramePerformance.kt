@@ -59,9 +59,10 @@ internal class WindowFramePerformance private constructor(
     @Volatile private var scrollPhase = BackPerformanceRecorder.Scroll.IDLE
     private val textTiming = ScrollTextTiming()
     private val scrollStacks = ScrollStackSamples()
+    private val htmlOpen = HtmlOpenEvidence()
     private val looperProbe = MainLooperProbe { row -> log.captureEpoch()?.let { epoch ->
         scrollStacks.observe(epoch, row)
-        log.append(epoch, row)
+        htmlOpen.append(log, epoch, row)
     } }
     internal fun scroll(phase: BackPerformanceRecorder.Scroll) {
         val old = scrollPhase
@@ -151,7 +152,7 @@ internal class WindowFramePerformance private constructor(
             row.put("app_version", app.daiyu.android.BuildConfig.VERSION_NAME)
             row.put("version_code", app.daiyu.android.BuildConfig.VERSION_CODE)
             row.put("budget_source", if (Build.VERSION.SDK_INT >= 31) "deadline_or_observed_refresh_period" else "observed_refresh_period")
-            log.append(epoch, row)
+            htmlOpen.append(log, epoch, row)
         }, navigationSamples = scrollStacks.takeIf { kind == "main" })
         @Volatile var refreshHz = refreshRate(window)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
@@ -274,6 +275,7 @@ internal class WindowFramePerformance private constructor(
     }
 
     private fun queueGeometry(epoch: Long, row: org.json.JSONObject) {
+        if (row.optString("event") == "delivery_html_preview") htmlOpen.mark(epoch, row)
         if (geometryEpoch != epoch) flushGeometry()
         geometryEpoch = epoch
         if (geometryRows.isEmpty()) geometryScheduler.postDelayed(geometryFlush, 32L)

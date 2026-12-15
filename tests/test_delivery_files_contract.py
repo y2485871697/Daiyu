@@ -386,6 +386,47 @@ class DeliveryFilesContract(unittest.TestCase):
         for sensitive in ('document', 'file.', 'owner', 'markup', 'description', 'url', 'exception'):
             self.assertNotIn(sensitive, traces.lower())
 
+    def test_preview_waits_for_async_engine_without_reusing_webviews_or_opening_hidden_content(self):
+        folder = SRC / 'ui/screens/browser'
+        startup = (folder / 'DeliveryWebViewStartup.kt').read_text()
+        browser = (folder / 'DeliveryHtmlBrowser.kt').read_text()
+        for token in ('WebViewCompat.startUpWebView(app,', 'Dispatchers.IO.asExecutor()',
+                      'context.applicationContext', 'withTimeoutOrNull(', 'pending === request',
+                      'override fun onError(', 'request.complete(false)', 'request.complete(true)'):
+            self.assertIn(token, startup)
+        for token in ('WebView(context)', 'loadDataWithBaseURL(', 'document.', 'activity.', 'BrowserUiPool'):
+            self.assertNotIn(token, startup)
+        order = ['if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) key(revision)',
+                 'DeliveryWebViewStartup.ready', 'if (!ready && !failed)', 'LaunchedEffect(attempt)',
+                 'DeliveryWebViewStartup.awaitReady(app)', '"engine_ready"', '"engine_start_failed"',
+                 'if (failed || !ready)', 'else AndroidView(', 'createPreviewView(context, attempt).apply',
+                 'blockNetworkLoads = true', 'loadDataWithBaseURL(', 'it.destroy()']
+        positions = [browser.index(token) for token in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_html_open_pairs_existing_samples_with_overlapping_main_and_sheet_frames(self):
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        window = (SRC / 'diagnostics/WindowFramePerformance.kt').read_text()
+        probe = (SRC / 'diagnostics/HtmlOpenEvidence.kt').read_text()
+        log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        for phase in ('host_effect', 'sheet_effect', 'sheet_draw_started'):
+            self.assertIn(f'htmlPreviewTrace(attempt, "{phase}")', browser)
+        self.assertIn('as? ComponentDialog)?.window', browser)
+        self.assertIn('metrics?.registerWindow(window, "html-sheet")', browser)
+        self.assertIn('metrics?.unregisterWindow(window)', browser)
+        self.assertIn('htmlOpen.mark(epoch, row)', window)
+        self.assertEqual(window.count('htmlOpen.append(log, epoch, row)'), 2)
+        for token in ('phase != "route_applied"', 'phase != "composition_entered"', 'phase == "released"',
+                      'minOf(it.end, at)', 'at + 500_000_000L', 'recent.takeLast(3)', 'visit.epoch != epoch',
+                      'window != "main" && window != "html-sheet"', 'start + duration > visit.start',
+                      '"main_slow_stack"', '"main_slow_message"', '"areas", JSONArray(areas.toList())'):
+            self.assertIn(token, probe)
+        for unsafe in ('put("dispatch"', 'put("symbols"', 'put("page"', 'thread.stackTrace', 'postDelayed('):
+            self.assertNotIn(unsafe, probe)
+        self.assertIn('writeRow(bytes, "delivery-html-work", deliveryHtmlFileBytes)', log)
+        self.assertIn('"delivery-html-work"', log.split('fun clear() = synchronized(fileLock)', 1)[1].split('fun export()', 1)[0])
+        self.assertIn('.put("delivery_html_work", exportRows("delivery-html-work", deliveryHtmlFileBytes))', log)
+
     def test_html_preview_diagnostics_survive_general_frame_log_rotation(self):
         log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         self.assertIn('deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)', log)

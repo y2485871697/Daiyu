@@ -9,6 +9,8 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.ComponentDialog
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -41,6 +43,7 @@ import app.daiyu.android.browser.ported.ui.chat.StandardChatSheet
 import app.daiyu.android.browser.ported.ui.theme.OpenMinisBrowserTheme
 import app.daiyu.android.delivery.DeliveryHtmlDocument
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.WindowFramePerformance
 import app.daiyu.android.ui.haptics.material.IconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -117,6 +120,10 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
             "phase" to "host_lifecycle", "resumed" to lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
     }
+    DisposableEffect(attempt) {
+        htmlPreviewTrace(attempt, "host_effect")
+        onDispose { }
+    }
     OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
         val motion = remember(document) { DeliverySheetMotion() }
         StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss,
@@ -131,9 +138,22 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                 PreviewEdgeProbe()
             }
             val host = LocalView.current
+            DisposableEffect(host) {
+                // Observe the actual Material dialog, never the underlying Activity window.
+                val window = (host.findViewTreeOnBackPressedDispatcherOwner() as? ComponentDialog)?.window
+                val metrics = WindowFramePerformance.forContext(host.context)
+                if (window != null) metrics?.registerWindow(window, "html-sheet")
+                onDispose { if (window != null) metrics?.unregisterWindow(window) }
+            }
             DisposableEffect(host, edgeProbe, safeDrawing, density) {
+                htmlPreviewTrace(attempt, "sheet_effect")
+                var firstDraw = true
                 val tree = host.viewTreeObserver
                 val listener = ViewTreeObserver.OnDrawListener {
+                    if (firstDraw) {
+                        firstDraw = false
+                        htmlPreviewTrace(attempt, "sheet_draw_started")
+                    }
                     if (ChatGeometryTrace.active) edgeProbe.sample(attempt, safeDrawing.getBottom(density), bottomGap.floatValue)
                 }
                 tree.addOnDrawListener(listener)
@@ -163,8 +183,22 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                 }
                 if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) key(revision) {
                     var failed by remember { mutableStateOf(false) }
-                    if (failed) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("网页无法显示，请尝试刷新")
+                    var ready by remember { mutableStateOf(DeliveryWebViewStartup.ready) }
+                    if (!ready && !failed) {
+                        val app = host.context.applicationContext
+                        LaunchedEffect(attempt) {
+                            htmlPreviewTrace(attempt, "engine_start_requested")
+                            if (DeliveryWebViewStartup.awaitReady(app)) {
+                                htmlPreviewTrace(attempt, "engine_ready")
+                                ready = true
+                            } else {
+                                htmlPreviewTrace(attempt, "engine_start_failed")
+                                failed = true
+                            }
+                        }
+                    }
+                    if (failed || !ready) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text(if (failed) "网页无法显示，请尝试刷新" else "正在打开网页…")
                     } else AndroidView(
                         modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview").onSizeChanged { size ->
                             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,

@@ -16,7 +16,6 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
         "ui/components/subagent/ConversationAgentStyle.kt": (10, "RoundedCornerShape(radius.dp)"),
         "ui/screens/assistants/AssistantPreviewComponents.kt": (10, "RoundedCornerShape(25.dp * s)"),
         "ui/components/UsagePresentation.kt": (10, "RoundedCornerShape(if (compact) 16.dp else 25.dp)"),
-        "ui/screens/settings/CatalogModelEditorDialog.kt": (12, "RoundedCornerShape(32.dp)"),
         "ui/components/DaiyuDialogs.kt": (12, "RoundedCornerShape(20.dp)"),
     }
 
@@ -42,7 +41,7 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
         self.assertIn('assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, window?.attributes?.height)', fixture)
         self.assertIn('bounds.none { it.isEmpty } && bounds == unclipped', fixture)
 
-    def test_six_shells_restore_original_outer_margins_and_all_four_corners(self):
+    def test_floating_shells_restore_original_outer_margins_and_all_four_corners(self):
         for path, (margin, shape) in self.SHELLS.items():
             with self.subTest(path=path):
                 text = source(path)
@@ -58,6 +57,15 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
                 self.assertNotIn("RoundedCornerShape(topStart =", shell)
                 if not path.endswith(("UsagePresentation.kt", "DaiyuDialogs.kt")):
                     self.assertIn("bottomSheet = true", shell)
+
+    def test_model_editor_docks_to_safe_edge_with_only_top_corners_rounded(self):
+        editor = source("ui/screens/settings/CatalogModelEditorDialog.kt")
+        shell = editor.split('PreviewDialog(onDismiss = ::close, bottomSheet = true', 1)[1].split('Spacer(', 1)[0]
+        self.assertIn('.align(Alignment.BottomCenter).widthIn(max = 550.dp).fillMaxWidth()', shell)
+        self.assertIn('.heightIn(max = maxHeight * .95f).testTag("catalog-model-dialog")', shell)
+        self.assertIn('.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))', shell)
+        self.assertNotIn('.padding(', shell.split('.clip(', 1)[0])
+        self.assertNotIn('bottomSheetContentInsets', editor)
 
     def test_compact_usage_keeps_center_alignment_width_and_padding(self):
         text = source("ui/components/UsagePresentation.kt")
@@ -81,9 +89,10 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
         self.assertIn(".height(sheetHeight)", assistant)
         self.assertIn("start = 15.dp * s, end = 15.dp * s, top = 10.dp * s, bottom = 16.dp * s", assistant)
         editor = source("ui/screens/settings/CatalogModelEditorDialog.kt")
-        self.assertIn(".padding(12.dp).widthIn(max = 560.dp)", editor)
-        self.assertIn(".padding(horizontal = 24.dp, vertical = 20.dp)", editor)
-        self.assertIn("MiuixDialogActions", editor)
+        self.assertIn('.padding(horizontal = 9.dp)', editor)
+        self.assertLess(editor.index('testTag("catalog-model-actions")'), editor.index('.verticalScroll('))
+        self.assertIn('.padding(start = 18.dp, end = 18.dp, top = 5.dp, bottom = 19.dp)', editor)
+        self.assertNotIn("MiuixDialogActions", editor)
         selection = source("ui/screens/chat/conversation/ChatSelectionSheet.kt")
         self.assertIn("start = 15.dp, end = 15.dp, top = 11.dp, bottom = 15.dp", selection)
         self.assertIn("maxHeight - if (height == null) 70.dp else 88.dp", selection)
@@ -125,7 +134,9 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
         self.assertIn("choreographer.removeFrameCallback(frameCallback)", text)
         self.assertNotIn("getInstance().frameTimeNanos", text)
         self.assertIn("controlBottom <= surfaceBottom + 2f", text)
-        self.assertIn("originalBottom - safeInset - bottomMargin", text)
+        self.assertIn('"catalog-model-dialog" -> 0.dp', text)
+        self.assertIn('"catalog-model-dialog" -> minOf(available, 550.dp.toPx())', text)
+        self.assertIn("bottom - (originalBottom - safeInset)", text)
         for tag in ["chat-selection-sheet", "conversation-agent-sheet", "assistant-sheet", "usage-glass-dialog", "daiyu-choice-sheet", "catalog-model-dialog"]:
             self.assertIn('"' + tag + '"', text)
 

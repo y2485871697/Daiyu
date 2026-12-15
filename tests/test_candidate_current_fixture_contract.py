@@ -306,7 +306,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_manual_voice_slot_uses_real_pointer_focus_before_editing_and_ime_assertion(self):
         source = (DEVICE / 'VoiceSettingsStructureActivityTest.kt').read_text()
-        section = source.split('val manualSlot = reveal("settings-field:名额 ID", "制作声音")', 1)[1]
+        section = source.split('val manualSlot = reveal("settings-field:名额 ID", "用录音制作声音")', 1)[1]
         tokens = ('awaitNodeTouchReady(manualSlot)', 'manualSlot.performTouchInput { click(center) }',
                   'manualSlot.performClick()',
                   'awaitImeFrame(node("settings-field:名额 ID"), visible = true)',

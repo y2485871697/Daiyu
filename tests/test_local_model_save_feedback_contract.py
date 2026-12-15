@@ -58,9 +58,13 @@ class LocalModelSaveFeedbackContractTest(unittest.TestCase):
     def test_android_regressions_hold_pending_save_compare_pixels_and_check_real_commit(self):
         base = ROOT / "app/src/androidTest/kotlin/app/daiyu/android"
         ui = (base / "ui/screens/settings/CatalogModelEditorLayoutTest.kt").read_text()
-        for expected in ("testPendingSaveKeepsActionColorsAndBlocksInputUntilRetryOrClose", "holdSave = true", "before.getValue(tag)",
-                         "assertIsNotEnabled()", "assertFalse(action())", "saving = false; errorText", "listOf(false, true)"):
-            self.assertIn(expected, ui)
+        pending = ui.split("fun testPendingSaveKeepsActionColorsAndBlocksInputUntilRetryOrClose()", 1)[1].split("    fun ", 1)[0]
+        self.assertLess(pending.index('revealEditor("settings-switch:支持视觉").performClick().assertIsOff()'),
+                        pending.index('val before = tags.associateWith(::pixels)'))
+        for expected in ("holdSave = true", 'listOf("dialog-cancel", "local-model-delete:layout-model", "dialog-confirm")',
+                         "before.getValue(tag)", "assertIsNotEnabled()", "assertFalse(action())", "assertEquals(0, deletions)",
+                         "saving = false; errorText", "listOf(false, true)"):
+            self.assertIn(expected, pending)
         controller = (base / "ControllerProviderSaveNoticeTest.kt").read_text()
         for expected in ("testLocalModelEditCommitsSilentlyAndStaleEditKeepsItsReason", "value.applyTo(original)",
                          "CatalogLocalEditResult.STALE", "assertNull(fixture.controller.consumeDataNotice())", "testOtherDataTaskStillPublishesItsSuccessNotice"):

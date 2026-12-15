@@ -1,69 +1,123 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.app.resolveAppearanceActions
+import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
+import kotlin.math.abs
 
+/** Use the actual account editor with a local save sink, never the cloud project service. */
 class VoiceSaveButtonTest : WiredActivityTestCase() {
-    fun testBothSaveButtonsFollowCurrentThemeAndKeepTheSameGeometry() {
+    override val requiresWindowDraw = true
+    private val key = mutableStateOf("synthetic-original")
+    private val access = DoubaoAccessDraft()
+    private val busy = mutableStateOf(false)
+    private val saves = mutableListOf<Triple<String, String, String>>()
+    private var accent = Color.Unspecified
+
+    private fun mount(dark: Boolean = false) {
+        val appearance = AppearanceSettings(
+            themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT)
+        mainThread { activity.setContent {
+            AgentAppTheme(appearance, applyInterfaceScale = false) {
+                accent = if (dark) assistantPreviewPalette().accent else Color(0xFF71578D)
+                DoubaoAccountForm(key.value, access, savedKey = "synthetic-original", hasSavedAccess = true,
+                    enabled = !busy.value, current = { !busy.value }, busy = busy.value,
+                    onBack = { error("Unexpected navigation") }, onEdit = { key.value = it },
+                    onSave = { saves.add(Triple(key.value, access.ak, access.sk)) }, notices = {})
+            }
+        } }
+        awaitUniqueTag("voice-account-save")
+    }
+
+    fun testToolbarCheckKeepsGeometryAndUsesThemeAccentOnlyForChanges() {
         for (dark in listOf(false, true)) {
-            val appearance = AppearanceSettings(
-                themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT)
-            mainThread {
-                activity.setContent {
-                    AgentAppTheme(appearance, applyInterfaceScale = false) {
-                        Column(Modifier.safeDrawingPadding().width(320.dp)) {
-                            VoiceAccountSaveButton("保存账户", "account-save", enabled = true) {}
-                            VoiceAccountSaveButton("保存账户信息", "quota-save", enabled = true) {}
-                        }
-                    }
+            mainThread { key.value = "synthetic-original" }
+            mount(dark)
+            val save = node("voice-account-save").assertContentDescriptionEquals("保存")
+                .assertWidthIsEqualTo(46.dp).assertHeightIsEqualTo(46.dp).assertIsNotEnabled()
+            val bounds = save.fetchSemanticsNode().boundsInRoot
+            fun hasAccent(): Boolean {
+                val pixels = save.captureToImage().toPixelMap()
+                for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                    val p = pixels[x, y]
+                    if (abs(p.red - accent.red) < .03f && abs(p.green - accent.green) < .03f &&
+                        abs(p.blue - accent.blue) < .03f) return true
                 }
+                return false
             }
-            awaitUniqueTag("quota-save")
-            val expected = resolveAppearanceActions(dark).primary
-            val account = node("account-save").fetchSemanticsNode().boundsInRoot
-            val quota = node("quota-save").fetchSemanticsNode().boundsInRoot
-            assertEquals(account.width, quota.width, 1f)
-            assertEquals(account.height, quota.height, 1f)
-            for (tag in listOf("account-save", "quota-save")) {
-                val pixels = node(tag).captureToImage().toPixelMap()
-                val fill = pixels[pixels.width / 5, pixels.height / 2]
-                assertEquals(expected.red, fill.red, .03f)
-                assertEquals(expected.green, fill.green, .03f)
-                assertEquals(expected.blue, fill.blue, .03f)
-            }
+            assertFalse(hasAccent())
+            mainThread { key.value = "synthetic-replacement" }
+            assertEquals(bounds, save.assertIsEnabled().fetchSemanticsNode().boundsInRoot)
+            assertTrue(hasAccent())
         }
     }
 
-    fun testDisabledButtonsRejectTouchesAndEnabledButtonsInvokeOnce() {
-        val enabled = mutableStateOf(false)
-        var clicks = 0
-        mainThread {
-            activity.setContent {
-                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    Column(Modifier.safeDrawingPadding().width(320.dp)) {
-                        VoiceAccountSaveButton("保存账户", "account-save", enabled.value) { clicks++ }
-                        VoiceAccountSaveButton("保存账户信息", "quota-save", enabled.value) { clicks++ }
-                    }
-                }
-            }
+    fun testCompactAndFormShareReplacementPairAndBusySaveRejectsRepeatTouches() {
+        mount()
+        val save = node("voice-account-save")
+        save.assertIsNotEnabled().performTouchInput { click() }
+        node("voice-account-compact").performClick()
+        val pair = ui.onNode(hasText("AK / SK") and hasClickAction())
+        pair.assertTextContains("已配置").assertTextContains("更换").performClick()
+        for (label in listOf("AK", "SK")) {
+            node("settings-field:$label").assertTextContains("")
+                .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         }
-        for (tag in listOf("account-save", "quota-save")) {
-            node(tag).assertIsNotEnabled().performTouchInput { click() }
+        reveal("settings-field:AK", "声音复刻账户").performTextReplacement("synthetic-ak")
+        awaitImeFrame(node("settings-field:AK"), visible = true)
+        reveal("voice-account-form", "声音复刻账户").performClick().assertIsSelected()
+        reveal("settings-field:SK", "声音复刻账户").performTextReplacement("synthetic-sk")
+        awaitImeFrame(node("settings-field:SK"), visible = true)
+        reveal("voice-account-compact", "声音复刻账户").performClick().assertIsSelected()
+        pair.assertTextContains("已修改")
+        node("settings-field:AK").assertDoesNotExist()
+        node("settings-field:SK").assertDoesNotExist()
+        assertTrue(saves.isEmpty())
+        save.assertIsEnabled().performClick()
+        mainThread { busy.value = true }
+        save.assertIsNotEnabled().performTouchInput { click() }
+        ui.onNodeWithContentDescription("保存中").assertIsDisplayed()
+        node("voice-account-form").assertIsNotEnabled()
+        mainThread { busy.value = false }
+        save.assertIsEnabled().assertContentDescriptionEquals("保存")
+        assertEquals(listOf(Triple("synthetic-original", "synthetic-ak", "synthetic-sk")), saves)
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testReplacementRequiresConfirmationAndMissingKeyReopensSpeechEditor() {
+        access.edit(key.value, "synthetic-ak", "synthetic-sk")
+        mount()
+        fun replace(label: String, value: String, title: String, confirm: Boolean) {
+            reveal("settings-field:$label", "声音复刻账户").performTextReplacement(value)
+            awaitUniqueTag("dialog-confirm")
+            ui.onNodeWithText(title).assertIsDisplayed()
+            node(if (confirm) "dialog-confirm" else "dialog-cancel").performClick()
+            awaitNodeWindowFocus(node("voice-account-save"))
         }
-        assertEquals(0, clicks)
-        mainThread { enabled.value = true }
-        for (tag in listOf("account-save", "quota-save")) node(tag).assertIsEnabled().performClick()
-        assertEquals(2, clicks)
+        val changeId = "更改 AK 并清空待保存的 SK？"
+        replace("AK", "synthetic-new", changeId, false)
+        assertEquals("synthetic-ak", access.ak)
+        assertEquals("synthetic-sk", access.sk)
+        replace("AK", "synthetic-new", changeId, true)
+        assertEquals("synthetic-new", access.ak)
+        assertEquals("", access.sk)
+        replace("声音复刻 API Key", "", "更改 API Key 并清空待保存的 AK、SK？", true)
+        assertTrue(access.empty)
+        node("voice-account-compact").scrollToVisible().performClick()
+        ui.onNode(hasText("API Key") and hasClickAction()).assertTextContains("待填写")
+        node("voice-account-save").assertIsEnabled().performClick()
+        ui.onNodeWithText("请填写 API Key。").assertExists()
+        node("settings-field:声音复刻 API Key").assertIsFocused()
+        node("settings-field:AK").assertDoesNotExist()
+        assertTrue(saves.isEmpty())
+        assertEquals(0, fixture.opens.get())
     }
 }

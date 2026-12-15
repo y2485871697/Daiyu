@@ -142,27 +142,48 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         } }
         awaitUniqueTag("voice-account-add")
         awaitNodeWindowFocus(node("voice-account-add"))
-        if (flow != "LIST") {
-            node("voice-account-add").performClick()
-            node("voice-personal-action:$flow").performClick()
-            val title = if (flow == "IMPORT") "导入声音" else "制作声音"
-            val row = if (flow == "IMPORT") "选取我的名额" else "选择音色名额"
-            awaitUniqueTag("page:$title")
-            ui.waitUntil(5_000) {
-                ui.onAllNodes(hasTestTag("settings-row:$row") and hasClickAction())
-                    .fetchSemanticsNodes().size == 1
-            }
-        } else awaitUniqueTag("voice-menu:S_available")
+        if (flow == "LIST") {
+            awaitUniqueTag("voice-menu:S_available")
+            reveal("voice-menu:S_available", "豆包语音")
+            return
+        }
+        val tag = if (flow == "IMPORT") "voice-account-import" else "voice-account-add"
+        ui.waitUntil(5_000) { ui.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().size == 1 }
+        node(tag).performClick()
+        awaitUniqueTag(if (flow == "IMPORT") "page:导入已有声音" else "page:用录音制作声音")
+    }
+
+    private fun creationSlot(): SemanticsNodeInteraction {
+        reveal("voice-create-sync-card", "用录音制作声音")
+        return ui.onNode(hasText("选择音色名额") and hasAnyAncestor(hasTestTag("voice-create-sync-card")))
+            .assertHasClickAction()
+    }
+
+    private fun nextSample(): SemanticsNodeInteraction {
+        reveal("voice-create-next-sample-card", "用录音制作声音")
+        return ui.onNode(hasText("下一步：选择录音") and hasAnyAncestor(hasTestTag("voice-create-next-sample-card")))
+            .assertHasClickAction()
+    }
+
+    private fun importSlot(): SemanticsNodeInteraction {
+        // The tab has the same title as the action row.
+        dismissIme()
+        return ui.onNode(hasText("选取我的名额") and hasClickAction() and !isSelectable()).scrollToVisible()
+    }
+
+    private fun manualImport() {
+        dismissIme()
+        ui.onNode(hasText("输入音色 ID") and isSelectable()).scrollToVisible().performClick().assertIsSelected()
     }
 
     private fun enterDraftName(value: String) {
-        reveal("settings-field:声音名称", "制作声音").performTextReplacement(value)
+        reveal("settings-field:声音名称", "用录音制作声音").performTextReplacement(value)
         awaitImeFrame(node("settings-field:声音名称"), visible = true)
         dismissIme()
         awaitImeFrame(node("settings-field:声音名称"), visible = false)
     }
     private fun openPicker() {
-        reveal("settings-row:选择音色名额", "制作声音").performClick()
+        creationSlot().performClick()
         awaitUniqueTag("voice-create-slot-picker")
         val picker = node("voice-create-slot-picker")
         awaitDialogEnter(picker)
@@ -220,25 +241,25 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         }
         assertCreationSlotOrder("S_available", "S_exhausted")
         assertCreationSlotOrder("S_exhausted", "S_second")
-        revealCreationSlot("S_second").performClick()
-        node("voice-create-slot:S_second").assertIsSelected()
-        node("voice-create-slot:S_available").assertIsNotSelected()
-        ui.mainClock.advanceTimeBy(3_000)
-        node("voice-create-slot-picker").assertIsDisplayed()
-        revealCreationSlot("S_available").performClick().assertIsSelected()
-        node("voice-create-slot:S_second").assertIsNotSelected()
-        revealCreationSlot("S_second").performClick().assertIsSelected()
         ui.onAllNodesWithContentDescription("关闭").assertCountEquals(0)
+        for ((id, previous) in listOf("S_second" to "S_available", "S_available" to "S_second", "S_second" to "S_available")) {
+            revealCreationSlot(id).performClick()
+            awaitPickerClosed()
+            creationSlot().assertTextContains(id, substring = true)
+            openPicker()
+            revealCreationSlot(id).assertIsSelected()
+            revealCreationSlot(previous).assertIsNotSelected()
+        }
         backFromPicker()
-        awaitUniqueTag("page:制作声音")
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("draft name")
+        awaitUniqueTag("page:用录音制作声音")
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("draft name")
         openPicker()
         node("preview-dialog-viewport").performTouchInput { click(Offset(2f, 2f)) }
         awaitPickerClosed()
-        awaitUniqueTag("page:制作声音")
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("draft name")
+        awaitUniqueTag("page:用录音制作声音")
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("draft name")
         node("voice-create-manual-card").assertDoesNotExist()
-        reveal("settings-row:高级：新建后付费音色", "制作声音").assertExists()
+        reveal("settings-row:高级：新建后付费音色", "用录音制作声音").assertExists()
         assertNoSideEffects()
     }
 
@@ -247,27 +268,27 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         enterDraftName("postpaid voice")
         openPicker()
         node("voice-create-slot:S_available").performClick()
-        backFromPicker()
-        reveal("settings-row:高级：新建后付费音色", "制作声音").performClick()
-        reveal("settings-switch:新建后付费音色", "制作声音").performClick()
+        awaitPickerClosed()
+        reveal("settings-row:高级：新建后付费音色", "用录音制作声音").performClick()
+        reveal("settings-switch:新建后付费音色", "用录音制作声音").performClick()
         node("settings-switch:新建后付费音色").assertIsOn()
         node("voice-create-sync-card").assertDoesNotExist()
         node("voice-create-manual-card").assertDoesNotExist()
-        reveal("settings-row:下一步：选择录音", "制作声音").performClick()
+        nextSample().performClick()
         awaitUniqueTag("voice-training-sample")
         assertNoSideEffects()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitUniqueTag("voice-create-name-card")
-        reveal("settings-switch:新建后付费音色", "制作声音").performClick()
-        reveal("voice-create-sync-card", "制作声音").assertExists()
-        reveal("voice-create-manual-card", "制作声音").assertExists()
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
+        reveal("settings-switch:新建后付费音色", "用录音制作声音").performClick()
+        reveal("voice-create-sync-card", "用录音制作声音").assertExists()
+        reveal("voice-create-manual-card", "用录音制作声音").assertExists()
+        nextSample().assertIsNotEnabled()
         assertNoSideEffects()
     }
 
     private fun enterManualSlot(id: String) {
-        reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
-        reveal("settings-field:名额 ID", "制作声音").performTextReplacement(id)
+        reveal("settings-row:备用方式：从控制台复制 ID", "用录音制作声音").performClick()
+        reveal("settings-field:名额 ID", "用录音制作声音").performTextReplacement(id)
         dismissIme()
     }
 
@@ -276,14 +297,14 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         enterManualSlot("S_manual")
         node("voice-create-advanced-card").assertDoesNotExist()
         node("voice-create-sync-card").assertDoesNotExist()
-        reveal("settings-field:名额 ID", "制作声音").assertTextContains("S_manual")
+        reveal("settings-field:名额 ID", "用录音制作声音").assertTextContains("S_manual")
             .performTextReplacement("")
         dismissIme()
-        reveal("voice-create-advanced-card", "制作声音").assertExists()
-        reveal("voice-create-sync-card", "制作声音").assertExists()
+        reveal("voice-create-advanced-card", "用录音制作声音").assertExists()
+        reveal("voice-create-sync-card", "用录音制作声音").assertExists()
         openPicker()
         node("voice-create-slot:S_available").performClick()
-        backFromPicker()
+        awaitPickerClosed()
         node("voice-create-manual-card").assertDoesNotExist()
         assertNoSideEffects()
     }
@@ -292,13 +313,13 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         mount(available = false, verifySlot = true)
         enterDraftName("manual voice")
         enterManualSlot("S_available")
-        reveal("settings-row:下一步：选择录音", "制作声音").performClick()
+        nextSample().performClick()
         awaitUniqueTag("voice-training-sample")
         assertNoSideEffects(expectedRequests = 4)
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitUniqueTag("voice-create-name-card")
         node("voice-create-sync-card").assertDoesNotExist()
-        reveal("settings-field:名额 ID", "制作声音").assertTextContains("S_available")
+        reveal("settings-field:名额 ID", "用录音制作声音").assertTextContains("S_available")
         assertNoSideEffects(expectedRequests = 4)
     }
 
@@ -308,26 +329,26 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         enterDraftName("overwrite voice")
         openPicker()
         node("voice-create-slot:S_available").performClick()
-        backFromPicker()
-        reveal("settings-row:下一步：选择录音", "制作声音").performClick()
+        awaitPickerClosed()
+        nextSample().performClick()
         awaitUniqueTag("voice-training-sample")
         assertNoSideEffects(expectedRequests = 8)
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitUniqueTag("voice-create-name-card")
-        reveal("settings-row:选择音色名额", "制作声音").assertTextContains("S_available", substring = true)
+        creationSlot().assertTextContains("S_available", substring = true)
         node("voice-create-manual-card").assertDoesNotExist()
         assertNoSideEffects(expectedRequests = 8)
     }
 
     private fun awaitCreationRejected(message: String) {
         val toast = instrumentation.uiAutomation.executeAndWaitForEvent(
-            { reveal("settings-row:下一步：选择录音", "制作声音").performClick() },
+            { nextSample().performClick() },
             { it.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && it.text.any { text -> text.toString() == message } },
             5_000)
         try { assertTrue(toast.text.any { it.toString() == message }) }
         finally { toast.recycle() }
         node("voice-training-sample").assertDoesNotExist()
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasClickAction()
+        nextSample().assertIsEnabled()
     }
 
     fun testMissingManualSlotToastsAndKeepsDraftOnFirstStep() {
@@ -335,7 +356,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         enterDraftName("missing manual")
         enterManualSlot("S_missing")
         awaitCreationRejected("没有该名额 ID")
-        reveal("settings-field:名额 ID", "制作声音").assertTextContains("S_missing")
+        reveal("settings-field:名额 ID", "用录音制作声音").assertTextContains("S_missing")
         assertNoSideEffects(expectedRequests = 4)
     }
 
@@ -344,10 +365,10 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         enterDraftName("stale selection")
         openPicker()
         node("voice-create-slot:S_available").performClick()
-        backFromPicker()
+        awaitPickerClosed()
         creationRemoteIds = emptyList()
         awaitCreationRejected("没有该名额 ID")
-        reveal("settings-row:选择音色名额", "制作声音").assertTextContains("S_available", substring = true)
+        creationSlot().assertTextContains("S_available", substring = true)
         assertNoSideEffects(expectedRequests = 8)
     }
 
@@ -365,7 +386,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         mount(available = true, verifySlot = true)
         enterDraftName("query failure")
         enterManualSlot("S_available")
-        reveal("settings-row:下一步：选择录音", "制作声音").performClick()
+        nextSample().performClick()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("名额校验失败", substring = true).fetchSemanticsNodes().size == 1 }
         node("voice-training-sample").assertDoesNotExist()
         ui.onAllNodesWithText("没有该名额 ID").assertCountEquals(0)
@@ -382,9 +403,9 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
             .assertTextContains("训练成功", substring = true).assertHasClickAction()
         assertNoSideEffects(expectedRequests = 4)
         node("voice-create-slot:S_available").performClick()
-        backFromPicker()
-        reveal("settings-row:选择音色名额", "制作声音").assertTextContains("S_available", substring = true)
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("keep draft")
+        awaitPickerClosed()
+        creationSlot().assertTextContains("S_available", substring = true)
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("keep draft")
         creationRemoteIds = emptyList()
         openPicker()
         node("voice-create-slot:S_available").assertDoesNotExist()
@@ -410,15 +431,28 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
     fun testEmptyQuotasNavigateToSyncWithoutReadingOrSavingAndPreserveDraft() {
         mount(available = false)
         enterDraftName("keep draft")
-        reveal("settings-row:选择音色名额", "制作声音").performClick()
+        creationSlot().performClick()
         awaitUniqueTag("page:同步音色名额")
         node("voice-create-slot-picker").assertDoesNotExist()
-        reveal("settings-row:读取我的名额", "同步音色名额").assertExists()
+        reveal("voice-sync-read-card", "同步音色名额")
+        ui.onNodeWithText("读取我的名额").assertDoesNotExist()
+        ui.onNodeWithText("前往配置账户").assertIsEnabled().performClick()
+        awaitUniqueTag("page:声音复刻账户")
+        // This fixture has no key-change callback. It only permits replacing the access pair.
+        node("settings-field:声音复刻 API Key").assertIsNotEnabled()
+        node("settings-field:AK").assertIsEnabled()
+        node("settings-field:SK").assertIsEnabled()
+        node("voice-account-save").assertIsNotEnabled()
+        node("voice-account-compact").performClick()
+        ui.onNode(hasText("AK / SK") and hasClickAction()).assertTextContains("未配置")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        awaitUniqueTag("page:同步音色名额")
+        awaitNodeWindowFocus(node("voice-sync-read-card"))
         assertNoSideEffects()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        awaitUniqueTag("page:制作声音")
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("keep draft")
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
+        awaitUniqueTag("page:用录音制作声音")
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("keep draft")
+        nextSample().assertIsNotEnabled()
         assertNoSideEffects()
     }
 
@@ -431,7 +465,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("voice-create-slot:S_exhausted").assertIsNotSelected()
         node("voice-create-slot:S_other_account").assertDoesNotExist()
         backFromPicker()
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
+        nextSample().assertIsNotEnabled()
         assertNoSideEffects()
     }
 
@@ -443,12 +477,13 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         card.assertTextContains("剩余 3 次", substring = true)
         card.assertTextContains("再次制作消耗本名额次数并覆盖已有声音", substring = true)
         card.performClick()
-        card.assertIsSelected()
-        node("voice-create-slot-picker").assertExists()
+        awaitPickerClosed()
+        openPicker()
+        node("voice-create-slot:S_available").assertIsSelected()
         backFromPicker()
-        reveal("settings-row:选择音色名额", "制作声音").assertTextContains("S_available", substring = true)
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasClickAction()
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("replacement voice")
+        creationSlot().assertTextContains("S_available", substring = true)
+        nextSample().assertIsEnabled()
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("replacement voice")
         assertNoSideEffects()
     }
 
@@ -471,11 +506,11 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
 
     fun testImportUsesFreshCloudCardsAndKeepsNameAndExistingIdDraftWithoutSave() {
         mount(available = true, unavailable = true, secondAvailable = true, flow = "IMPORT")
-        reveal("settings-field:备注名称（可空）", "导入声音").performTextReplacement("import draft")
+        reveal("settings-field:备注名称（可空）", "导入已有声音").performTextReplacement("import draft")
         awaitImeFrame(node("settings-field:备注名称（可空）"), visible = true)
         dismissIme()
         awaitImeFrame(node("settings-field:备注名称（可空）"), visible = false)
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         node("voice-import-slot-picker").assert(hasAnyAncestor(hasTestTag("chat-selection-sheet")))
@@ -484,26 +519,26 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("voice-import-slot:S_unused").assertDoesNotExist()
         node("voice-import-slot:S_training").assertDoesNotExist()
         node("voice-import-slot:S_exhausted").assertIsEnabled()
-        node("voice-import-slot:S_second").assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
-        ui.mainClock.advanceTimeBy(3_000)
-        node("voice-import-slot-picker").assertIsDisplayed()
-        backFromPicker("voice-import-slot-picker")
-        reveal("settings-row:选取我的名额", "导入声音").assertTextContains("S_second", substring = true).performClick()
+        node("voice-import-slot:S_second").assertHeightIsAtLeast(48.dp).performClick()
+        awaitPickerClosed("voice-import-slot-picker")
+        importSlot().assertTextContains("S_second", substring = true).performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("voice-import-slot:S_second").fetchSemanticsNodes().size == 1 }
         node("voice-import-slot:S_second").assertIsSelected()
         node("preview-dialog-viewport").performTouchInput { click(Offset(2f, 2f)) }
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("voice-import-slot-picker").fetchSemanticsNodes().isEmpty() }
-        reveal("settings-field:备注名称（可空）", "导入声音").assertTextContains("import draft")
-        reveal("settings-row:备用方式：从控制台复制 ID", "导入声音").performClick()
-        reveal("settings-field:已有音色 ID", "导入声音").assertTextContains("S_second")
+        reveal("settings-field:备注名称（可空）", "导入已有声音").assertTextContains("import draft")
+        importSlot().assertTextContains("S_second", substring = true)
+        manualImport()
+        reveal("settings-field:已有音色 ID", "导入已有声音").assertTextContains("")
+        reveal("settings-field:备注名称（可空）", "导入已有声音").assertTextContains("import draft")
         assertNoSideEffects(expectedRequests = 14)
     }
 
     fun testImportEmptyCloudKeepsTheSameSheetAndDoesNotReuseLocalRecords() {
         mount(available = false, flow = "IMPORT")
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         val empty = hasText("云端暂无可导入的已复刻声音。") and
@@ -518,14 +553,14 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
 
     fun testImportFailedReopenClearsPreviouslyVerifiedCards() {
         mount(available = true, flow = "IMPORT")
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("voice-import-slot:S_available").fetchSemanticsNodes().size == 1 }
         node("voice-import-slot:S_available").assertIsEnabled()
         backFromPicker("voice-import-slot-picker")
         importQueryFails = true
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         val error = hasText("已复刻名额查询失败", substring = true) and
@@ -539,7 +574,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
     fun testImportQueryReasonSurvivesPickerAndRecoversAfterReopen() {
         mount(available = true, flow = "IMPORT")
         importVoiceQueryFails = true
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         val reason = hasText("音色查询权限不足：HTTP 403，请核对语音 API Key 与音色所属项目。") and
@@ -551,7 +586,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("voice-import-slot:S_available").assertDoesNotExist()
         backFromPicker("voice-import-slot-picker")
         importVoiceQueryFails = false
-        reveal("settings-row:选取我的名额", "导入声音").performClick()
+        importSlot().performClick()
         awaitUniqueTag("voice-import-slot-picker")
         awaitNodeWindowFocus(node("voice-import-slot-picker"))
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("voice-import-slot:S_available").fetchSemanticsNodes().size == 1 }
@@ -561,16 +596,18 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
     }
 
     private fun importDirectly(remark: String) {
-        reveal("settings-field:备注名称（可空）", "导入声音").performTextReplacement(remark)
-        reveal("settings-row:备用方式：从控制台复制 ID", "导入声音").performClick()
-        reveal("settings-field:已有音色 ID", "导入声音").performTextReplacement("S_available")
-        reveal("settings-row:导入声音", "导入声音").performClick()
+        reveal("settings-field:备注名称（可空）", "导入已有声音").performTextReplacement(remark)
+        manualImport()
+        reveal("settings-field:已有音色 ID", "导入已有声音").performTextReplacement("S_available")
+        dismissIme()
+        ui.onNode(hasText("导入声音") and hasClickAction()).scrollToVisible().assertIsEnabled().performClick()
         ui.onNodeWithText("确认本次操作").assertDoesNotExist()
     }
 
     private fun assertImportedVoiceReadyForUse() {
         val voice = resources.voices.state.value.single { it.id == "S_available" }
-        reveal("settings-row:${voice.name}", "我的声音").assertIsEnabled().assertHasClickAction()
+        reveal("voice-menu:${voice.id}", "豆包语音")
+        ui.onNode(hasText(voice.name) and isSelectable()).assertIsEnabled().assertHasClickAction()
         ui.onNodeWithText("确认音色，允许正式合成").assertDoesNotExist()
         assertTrue(voice.accepted)
         assertNotNull(resources.voices.selected(voice.id, frozen.speech()))
@@ -616,8 +653,9 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(5_000) { resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" } }
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty() }
-        awaitNodeTouchReady(node("page:我的声音"))
-        reveal("settings-row:少女", "我的声音").assertIsDisplayed()
+        awaitNodeTouchReady(node("page:豆包语音"))
+        reveal("voice-menu:S_available", "豆包语音")
+        ui.onNode(hasText("少女") and isSelectable()).assertIsDisplayed()
         assertEquals(0, requests.get()); assertEquals(0, plays.get()); assertEquals(0, fixture.opens.get())
         val voice = resources.voices.state.value.single { it.id == "S_available" }
         assertEquals(2, voice.status); assertFalse(voice.uncertain)
@@ -649,10 +687,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         assertTrue(menu.left >= play.right - 1f)
         ui.onAllNodesWithText("试听", substring = false).assertCountEquals(0)
         ui.onAllNodesWithText("更多", substring = false).assertCountEquals(0)
-        ui.onNode(
-            hasText("训练成功", substring = true) and hasAnyAncestor(hasTestTag("settings-row:S_available")),
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
+        ui.onNode(hasText("S_available") and isSelectable()).assertTextContains("训练成功", substring = true).assertIsDisplayed()
         assertNoSideEffects()
         node("voice-menu:S_available").performClick()
         awaitUniqueTag("voice-choice-dialog")
@@ -665,12 +700,8 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("settings-radio:查看状态").performClick()
         ui.onNodeWithText("确认本次操作").assertDoesNotExist()
         ui.waitUntil(5_000) { requests.get() == 1 && resources.voices.state.value.any { it.id == "S_available" && it.status == 1 } }
-        ui.onNode(
-            hasText("训练中", substring = true) and hasAnyAncestor(hasTestTag("settings-row:S_available")),
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        val disabledPreview = node("voice-preview:S_available").assertHasNoClickAction()
-        disabledPreview.onChild().assertContentDescriptionEquals("播放试听")
+        ui.onNode(hasText("S_available") and isSelectable()).assertTextContains("训练中", substring = true).assertIsDisplayed()
+        val disabledPreview = node("voice-preview:S_available").assertIsNotEnabled().assertContentDescriptionEquals("播放试听")
         disabledPreview.performTouchInput { click() }
         assertEquals(1, requests.get()); assertEquals(0, plays.get()); assertEquals(0, fixture.opens.get())
         assertEquals(beforePreferences, instrumentation.targetContext.getSharedPreferences("voice_account_control_secret_v1", 0).all)
@@ -685,8 +716,7 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("voice-preview:S_available").assertContentDescriptionEquals("播放试听")
         assertEquals(beforeIndex, index.readText()); assertEquals(0, requests.get())
         mount(available = true, flow = "LIST", ready = true, uncertain = true)
-        val disabledPreview = node("voice-preview:S_available").assertHasNoClickAction()
-        disabledPreview.onChild().assertContentDescriptionEquals("播放试听")
+        val disabledPreview = node("voice-preview:S_available").assertIsNotEnabled().assertContentDescriptionEquals("播放试听")
         disabledPreview.performTouchInput { click() }
         node("voice-menu:S_available").performClick()
         awaitUniqueTag("voice-choice-dialog")

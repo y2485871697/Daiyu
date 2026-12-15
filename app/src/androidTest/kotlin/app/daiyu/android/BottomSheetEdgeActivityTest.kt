@@ -78,6 +78,12 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
         } else bounds
     }
 
+    private fun outerMargin(surfaceTag: String) = when (surfaceTag) {
+        "catalog-model-dialog" -> 0.dp // Docked directly to PreviewDialog's safe drawing / IME edge.
+        "daiyu-choice-sheet" -> 12.dp
+        else -> 10.dp
+    }
+
     private fun assertHorizontalInsets(surfaceTag: String,
         surface: androidx.compose.ui.semantics.SemanticsNode,
         viewport: androidx.compose.ui.semantics.SemanticsNode,
@@ -88,11 +94,11 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
         val safeRight = viewportBounds.right - safe.right
         val available = safeRight - safeLeft
         val density = surface.layoutInfo.density
-        val margin = with(density) { (if (surfaceTag in listOf("daiyu-choice-sheet", "catalog-model-dialog")) 12.dp else 10.dp).toPx() }
+        val margin = with(density) { outerMargin(surfaceTag).toPx() }
         val width = with(density) {
             when (surfaceTag) {
                 "daiyu-choice-sheet" -> minOf(available, 640.dp.toPx()) - 2 * margin
-                "catalog-model-dialog" -> minOf(available - 2 * margin, 560.dp.toPx())
+                "catalog-model-dialog" -> minOf(available, 550.dp.toPx())
                 "usage-glass-dialog" -> minOf(available - 2 * margin, 550.dp.toPx())
                 else -> available - 2 * margin
             }
@@ -123,7 +129,7 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
         var surfaceBottom = 0f
         var safeBottom = 0f
         var controlBottom = 0f
-        val margin = with(surface.layoutInfo.density) { (if (surfaceTag in listOf("daiyu-choice-sheet", "catalog-model-dialog")) 12.dp else 10.dp).toPx() }
+        val margin = with(surface.layoutInfo.density) { outerMargin(surfaceTag).toPx() }
         instrumentation.runOnMainSync {
             val viewportBottom = viewport.boundsInRoot.bottom + viewport.positionOnScreen.y - viewport.positionInRoot.y
             val screenOffset = surface.positionOnScreen - surface.positionInRoot
@@ -153,9 +159,9 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                 safeBottom -= insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()).bottom
             }
         }
-        assertEquals("The painted surface keeps its original bottom margin", safeBottom - margin, surfaceBottom, 2f)
+        assertEquals("The painted surface respects its safe bottom inset", safeBottom - margin, surfaceBottom, 2f)
         if (control != null) {
-            assertTrue("Controls stay within the floating surface", controlBottom <= surfaceBottom + 2f)
+            assertTrue("Controls stay within the sheet", controlBottom <= surfaceBottom + 2f)
         }
     }
 
@@ -411,7 +417,7 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
         close("usage-glass-dialog")
     }
 
-    fun testEditorSurfaceKeepsBottomMarginAboveImeAndReturnsToSafeEdge() {
+    fun testEditorSurfaceDocksAboveImeAndReturnsToSafeEdge() {
         show { dismiss -> CatalogModelEditorDialog(CatalogModelEdit("model", "模型"), true, true, {}, dismiss) }
         assertFloating("catalog-model-dialog", "dialog-confirm")
         val sheet = node("catalog-model-dialog").fetchSemanticsNode()
@@ -454,12 +460,11 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
             view.rootView.getLocationOnScreen(location)
             val bottom = rawBounds(sheet).bottom + sheet.positionOnScreen.y - sheet.positionInRoot.y
             val safeInset = insets?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())?.bottom ?: 0
-            val bottomMargin = with(sheet.layoutInfo.density) { 12.dp.toPx() }
             val restored = view.isAttachedToWindow && insets != null &&
                 !insets.isVisible(WindowInsetsCompat.Type.ime()) &&
                 insets.getInsets(WindowInsetsCompat.Type.ime()).bottom == 0 &&
                 kotlin.math.abs(location[1] + view.rootView.height - originalBottom) <= 2f &&
-                kotlin.math.abs(bottom - (originalBottom - safeInset - bottomMargin)) <= 2f
+                kotlin.math.abs(bottom - (originalBottom - safeInset)) <= 2f
             val frame = currentFrameNanos
             if (!restored) {
                 restoredFrames.set(0)

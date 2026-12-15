@@ -37,8 +37,8 @@ class R53BatchContract(unittest.TestCase):
         self.assertEqual(1, back.count('KEYCODE_BACK'))
         self.assertEqual(1, back.count('ui.waitUntil(timeoutMillis = 5000)'))
         self.assertNotIn('awaitHostWindowFocus', back)
-        saved = source.split('fun testCloneAccountEyeAndThemeSave', 1)[1].split('fun testDoubaoWithoutAccount', 1)[0]
-        self.assertLess(saved.index('awaitUniqueTag("page:我的声音")'), saved.index('node("voice-account").assertExists()'))
+        saved = source.split('fun testCloneAccountEyeAndToolbarSave', 1)[1].split('fun testDoubaoWithoutAccount', 1)[0]
+        self.assertLess(saved.index('awaitUniqueTag("page:豆包语音")'), saved.index('node("voice-account").assertExists()'))
         self.assertIn('node("voice-account-add").assertIsDisplayed()', saved)
         self.assertIn('assertEquals(0, fixture.opens.get())', saved)
 

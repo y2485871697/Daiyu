@@ -692,7 +692,12 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testCloneAccountEyeAndThemeSaveStayBelowKeyAndDoNotChangePlaybackProfiles() {
+    private fun awaitAccountAction(tag: String): SemanticsNodeInteraction {
+        ui.waitUntil(5_000) { ui.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().size == 1 }
+        return node(tag).assertIsEnabled()
+    }
+
+    fun testCloneAccountEyeAndToolbarSaveAcrossModesDoNotChangePlaybackProfiles() {
         systemProfiles()
         val readingBefore = fixture.controller.voiceRuntime.configuration.value
         val conversationBefore = fixture.controller.voiceRuntime.conversationConfiguration.value
@@ -702,10 +707,27 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:SYNC").assertIsNotEnabled()
         ui.onNodeWithTag("voice-personal-action:ACCOUNT").performClick()
+        awaitUniqueTag("page:声音复刻账户")
         val fieldTag = "settings-field:声音复刻 API Key"
         awaitNodeWindowFocus(node(fieldTag).assertIsDisplayed())
-        node("voice-account-save").assertIsNotEnabled()
-        node(fieldTag).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        val form = node("voice-account-form").assertTextContains("表单").assertIsSelected()
+        val compact = node("voice-account-compact").assertTextContains("精简").assertIsNotSelected()
+        val save = node("voice-account-save").assertIsDisplayed().assertIsNotEnabled()
+            .assertContentDescriptionEquals("保存").assertHasClickAction()
+        val toolbar = save.fetchSemanticsNode().boundsInRoot
+        val title = ui.onNode(hasText("声音复刻账户") and hasAnyAncestor(hasTestTag("voice-account")))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(toolbar.left >= title.right - 1f && toolbar.bottom <= form.fetchSemanticsNode().boundsInRoot.top)
+        assertEquals(title.center.y, toolbar.center.y, 1f)
+        for ((card, label, link) in listOf(
+            Triple("speech", "制作与试听", "豆包控制台"), Triple("credentials", "音色名额同步", "密钥管理"),
+        )) {
+            val inside = hasAnyAncestor(hasTestTag("voice-account-$card-card"))
+            ui.onNode(hasText(label) and inside).assertExists()
+            ui.onNode(hasText(link) and inside).assertHasClickAction().assertIsEnabled()
+        }
+        node(fieldTag).assert(hasAnyAncestor(hasTestTag("voice-account-speech-card")))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         ui.onAllNodesWithText("显示密钥", substring = false).assertCountEquals(0)
         node(fieldTag).performTextReplacement("synthetic-clone-account")
         awaitImeFrame(node(fieldTag), visible = true); dismissIme()
@@ -727,16 +749,27 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         awaitImeFrame(node(fieldTag), visible = true)
         dismissIme()
         awaitImeFrame(node(fieldTag), visible = false)
-        val savedContainer = ui.onNodeWithTag("$fieldTag-container", useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot
-        val save = node("voice-account-save").assertIsEnabled().fetchSemanticsNode().boundsInRoot
-        assertTrue(save.top >= savedContainer.bottom - 1f)
+        compact.scrollToVisible().performClick().assertIsSelected()
+        form.assertIsNotSelected()
+        for (tag in listOf(fieldTag, "settings-field:AK", "settings-field:SK")) node(tag).assertDoesNotExist()
+        val speech = ui.onNode(hasText("API Key") and hasClickAction())
+        speech.assertTextContains("已修改").assertTextContains("更换")
+        ui.onNode(hasText("AK / SK") and hasClickAction()).assertTextContains("未配置")
+        ui.onNodeWithText("synthetic-clone-account", substring = true).assertDoesNotExist()
+        speech.performClick()
+        node(fieldTag).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        node("settings-secret-visibility:声音复刻 API Key").performClick()
+        node(fieldTag).assertTextContains("synthetic-clone-account")
+        form.performClick().assertIsSelected()
+        node(fieldTag).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        node("settings-field:SK").assertExists()
+        assertEquals(toolbar, save.assertIsEnabled().fetchSemanticsNode().boundsInRoot)
         assertEquals(accountsBefore, fixture.controller.voiceRuntime.accountConfigurations.value)
-        node("voice-account-save").performClick()
+        save.performClick()
         ui.waitUntil(timeoutMillis = 5000) {
             fixture.controller.voiceRuntime.accountConfigurations.value["DOUBAO"]?.key == "synthetic-clone-account"
         }
-        awaitUniqueTag("page:我的声音")
+        awaitUniqueTag("page:豆包语音")
         node("voice-account").assertExists()
         node("voice-account-add").assertIsDisplayed()
         assertEquals(readingBefore, fixture.controller.voiceRuntime.configuration.value)
@@ -744,7 +777,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testDoubaoWithoutAccountKeepsHomeSettingsAndBottomAddBeforeConfiguration() {
+    fun testDoubaoWithoutAccountKeepsHomeSettingsAndInlineConfiguration() {
         systemProfiles()
         val accounts = fixture.controller.voiceRuntime.accountConfigurations.value
         assertNull(accounts["DOUBAO"])
@@ -752,13 +785,15 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val conversation = fixture.controller.voiceRuntime.conversationConfiguration.value
         enter(); section("我的声音"); node("voice-account-open").performClick()
         node("voice-account-empty").assertExists()
-        node("voice-account-configure").assertIsDisplayed()
-        val add = node("voice-account-add").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val configure = reveal("voice-account-configure", "豆包语音").assertTextContains("配置账户")
+            .assert(hasAnyAncestor(hasTestTag("voice-account-empty")))
+        val add = configure.fetchSemanticsNode().boundsInRoot
         val menu = node("voice-account-menu").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val page = node("voice-account").fetchSemanticsNode().boundsInRoot
-        assertTrue(add.top > menu.bottom)
-        assertTrue(add.center.x > page.center.x && add.center.y > page.center.y)
-        node("voice-account-add").performClick()
+        val card = node("voice-account-empty").fetchSemanticsNode().boundsInRoot
+        assertTrue(add.top >= menu.bottom && add.left > card.left && add.right < card.right)
+        assertEquals(card.center.x, add.center.x, 1f)
+        configure.performClick()
+        awaitUniqueTag("page:声音复刻账户")
         val key = node("settings-field:声音复刻 API Key").assertIsDisplayed()
         awaitNodeWindowFocus(key)
         dismissIme(); awaitImeFrame(key, visible = false)
@@ -784,24 +819,30 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         enter(); section("我的声音"); node("voice-account-open").performClick()
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:ACCOUNT").performClick()
+        awaitUniqueTag("page:声音复刻账户")
+        node("voice-account-save").assertIsNotEnabled()
+        awaitAccountAction("voice-account-compact").performClick().assertIsSelected()
+        ui.onNode(hasText("API Key") and hasClickAction()).assertTextContains("••••••••••").performClick()
         val key = node("settings-field:声音复刻 API Key").assertIsDisplayed()
         awaitNodeWindowFocus(key)
         key.performTextReplacement("synthetic-after")
         awaitImeFrame(key, visible = true); dismissIme(); awaitImeFrame(key, visible = false)
+        ui.onNode(hasText("收起") and hasClickAction()).scrollToVisible().performClick()
+        ui.onNode(hasText("API Key") and hasClickAction()).assertTextContains("已修改")
         node("voice-account-save").assertIsEnabled().performClick()
         ui.waitUntil(timeoutMillis = 5000) {
             fixture.controller.voiceRuntime.accountConfigurations.value["DOUBAO"]?.key == "synthetic-after"
         }
-        awaitUniqueTag("page:我的声音")
+        awaitUniqueTag("page:豆包语音")
         awaitNodeWindowFocus(node("voice-account-add").assertIsDisplayed())
-        node("voice-account-add").performClick()
-        ui.onNodeWithTag("voice-personal-action:CREATE").assertExists()
-        ui.onNodeWithTag("voice-personal-action:IMPORT").performClick()
-        val name = node("settings-field:备注名称（可空）").assertIsDisplayed()
+        awaitAccountAction("voice-account-add").assertTextContains("制作声音")
+        node("voice-account-import").assertTextContains("导入声音").assertIsEnabled().performClick()
+        awaitUniqueTag("page:导入已有声音")
+        val name = reveal("settings-field:备注名称（可空）", "导入已有声音")
         awaitNodeWindowFocus(name)
         dismissIme(); awaitImeFrame(name, visible = false)
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        awaitUniqueTag("page:我的声音")
+        awaitUniqueTag("page:豆包语音")
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
         assertEquals(conversation, fixture.controller.voiceRuntime.conversationConfiguration.value)
         assertEquals(0, fixture.opens.get())
@@ -818,11 +859,12 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         enter(); section("我的声音"); node("voice-account-open").performClick()
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:ACCOUNT").performClick()
+        awaitUniqueTag("page:声音复刻账户")
         val field = node("settings-field:声音复刻 API Key").assertIsDisplayed()
         awaitNodeWindowFocus(field)
         dismissIme(); awaitImeFrame(field, visible = false)
         runBlocking { fixture.controller.voiceRuntime.saveAccount(original.copy(key = "synthetic-externally-saved")) }
-        awaitUniqueTag("page:我的声音")
+        awaitUniqueTag("page:豆包语音")
         node("voice-account-add").assertIsDisplayed()
         node("settings-field:声音复刻 API Key").assertDoesNotExist()
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
@@ -842,64 +884,95 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-account").assertExists()
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:SYNC").performClick()
+        awaitUniqueTag("page:同步音色名额")
+        val project = reveal("voice-sync-project-card", "同步音色名额").fetchSemanticsNode().boundsInRoot
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("请先在声音复刻账户中配置 API Key、AK 和 SK。").fetchSemanticsNodes().size == 1
+        }
+        ui.onNodeWithText("当前项目").assertHasNoClickAction()
+        ui.onNodeWithText("未配置").assertExists()
+        for (tag in listOf("voice-sync-read-card", "voice-sync-console-card")) {
+            val bounds = reveal(tag, "同步音色名额").fetchSemanticsNode().boundsInRoot
+            assertEquals(project.left, bounds.left, 1f)
+            assertEquals(project.right, bounds.right, 1f)
+        }
+        ui.onNodeWithText("打开火山访问密钥管理").assertHasClickAction()
+            .assert(hasAnyAncestor(hasTestTag("voice-sync-console-card")))
+        for (tag in listOf("settings-field:AK", "settings-field:SK", "voice-sync-save", "voice-sync-storage-card")) {
+            node(tag).assertDoesNotExist()
+        }
+        for (removed in listOf("读取我的名额", "保存账户信息", "获取项目列表", "刷新项目列表", "手动填写项目（备用）", "清除已记住的信息")) {
+            ui.onNodeWithText(removed).assertDoesNotExist()
+        }
+        reveal("voice-sync-read-card", "同步音色名额")
+        val configure = ui.onNode(hasText("前往配置账户") and hasAnyAncestor(hasTestTag("voice-sync-read-card")))
+        configure.assertIsEnabled().performClick()
+        awaitUniqueTag("page:声音复刻账户")
         awaitNodeWindowFocus(node("settings-field:AK").assertIsDisplayed())
         dismissIme()
         awaitImeFrame(node("settings-field:AK"), visible = false)
-        val credentialGroup = hasAnyAncestor(hasTestTag("voice-sync-credentials-card"))
+        val credentialGroup = hasAnyAncestor(hasTestTag("voice-account-credentials-card"))
         for (key in listOf("AK", "SK")) {
             node("settings-field:$key").assert(credentialGroup)
                 .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
             node("settings-secret-visibility:$key").assertContentDescriptionEquals("显示密钥")
             ui.onAllNodesWithText("显示密钥", substring = false).assertCountEquals(0)
         }
-        val cardBounds = node("voice-sync-credentials-card").fetchSemanticsNode().boundsInRoot
-        for (tag in listOf("voice-sync-project-card", "voice-sync-read-card", "voice-sync-storage-card", "voice-sync-console-card")) {
-            val bounds = reveal(tag, "同步音色名额").fetchSemanticsNode().boundsInRoot
-            assertEquals(cardBounds.left, bounds.left, 1f)
-            assertEquals(cardBounds.right, bounds.right, 1f)
-        }
-        for ((title, tag) in listOf(
-            "当前项目" to "project", "读取我的名额" to "read",
-            "打开火山访问密钥管理" to "console",
-        )) {
-            reveal("settings-row:$title", "同步音色名额")
-                .assert(hasAnyAncestor(hasTestTag("voice-sync-$tag-card")))
-        }
-        reveal("voice-sync-save", "同步音色名额").assertTextContains("保存账户信息")
-            .assertIsNotEnabled().assert(hasAnyAncestor(hasTestTag("voice-sync-storage-card")))
-        node("settings-row:保存账户信息").assertDoesNotExist()
-        for (removed in listOf("获取项目列表", "刷新项目列表", "手动填写项目（备用）", "清除已记住的信息")) {
-            node("settings-row:$removed").assertDoesNotExist()
-        }
-        ui.onAllNodesWithText("AK / SK 与语音 API Key 不同。", substring = true).assertCountEquals(0)
-        ui.onAllNodesWithText("修改后请点击保存账户信息", substring = true).assertCountEquals(0)
-        reveal("settings-field:AK", "同步音色名额").performTextReplacement("synthetic-ak-draft")
+        node("voice-account-save").assertIsNotEnabled()
+        reveal("settings-field:AK", "声音复刻账户").performTextReplacement("synthetic-ak-draft")
         awaitImeFrame(node("settings-field:AK"), visible = true)
         dismissIme(); awaitImeFrame(node("settings-field:AK"), visible = false)
         node("settings-secret-visibility:AK").performClick()
         node("settings-field:AK").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
         node("settings-field:SK").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        node("settings-field:AK").assertTextContains("synthetic-ak-draft")
         awaitImeFrame(node("settings-field:AK"), visible = true)
         dismissIme(); awaitImeFrame(node("settings-field:AK"), visible = false)
         node("settings-secret-visibility:AK").assertContentDescriptionEquals("隐藏密钥").performClick()
         node("settings-field:AK").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
-        node("settings-field:AK").assertTextContains("synthetic-ak-draft")
         awaitImeFrame(node("settings-field:AK"), visible = true)
         dismissIme(); awaitImeFrame(node("settings-field:AK"), visible = false)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        awaitUniqueTag("page:我的声音")
+        node("voice-account-compact").scrollToVisible().performClick()
+        ui.onNode(hasText("AK / SK") and hasClickAction()).assertTextContains("待补全")
+        node("voice-account-save").assertIsEnabled().performClick()
+        ui.onNodeWithText("请同时填写 AK 和 SK，或将两项都留空。").assertExists()
+        node("settings-field:声音复刻 API Key").assertDoesNotExist()
+        awaitImeFrame(node("settings-field:SK").assertIsFocused(), visible = true)
+        dismissIme(); awaitImeFrame(node("settings-field:SK"), visible = false)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitUniqueTag("dialog-cancel")
+        ui.onNodeWithText("放弃未保存的修改？").assertIsDisplayed()
+        node("dialog-cancel").performClick()
+        awaitNodeWindowFocus(node("voice-account-save").assertIsEnabled())
+        node("settings-secret-visibility:AK").scrollToVisible().performClick()
+        node("settings-field:AK").assertTextContains("synthetic-ak-draft")
+        ui.onNode(hasContentDescription("返回") and hasAnyAncestor(hasTestTag("voice-account"))).performClick()
+        awaitUniqueTag("dialog-confirm")
+        node("dialog-confirm").assertTextContains("放弃").performClick()
+        awaitUniqueTag("page:同步音色名额")
+        awaitNodeWindowFocus(configure.assertIsEnabled())
+        configure.performClick()
+        awaitUniqueTag("page:声音复刻账户")
+        node("voice-account-save").assertIsNotEnabled()
+        node("settings-field:AK").assertTextContains("")
+        node("settings-field:SK").assertTextContains("")
+        ui.onNode(hasContentDescription("返回") and hasAnyAncestor(hasTestTag("voice-account"))).performClick()
+        awaitUniqueTag("page:同步音色名额")
+        awaitNodeWindowFocus(configure)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitUniqueTag("page:豆包语音")
         awaitNodeWindowFocus(node("voice-account-add").assertIsDisplayed())
-        node("voice-account-add").performClick()
-        ui.onNodeWithTag("voice-personal-action:CREATE").performClick()
+        awaitAccountAction("voice-account-add").performClick()
+        awaitUniqueTag("page:用录音制作声音")
         node("settings-field:声音名称").performTextReplacement("local draft")
-        // Complete the pending show before reveal hides it and navigates to another editor page.
         awaitImeFrame(node("settings-field:声音名称"), visible = true)
-        reveal("settings-row:选择音色名额", "制作声音").performClick()
-        awaitNodeWindowFocus(node("settings-field:AK").assertIsDisplayed())
-        dismissIme()
-        awaitImeFrame(node("settings-field:AK"), visible = false)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        awaitUniqueTag("page:制作声音")
+        reveal("voice-create-sync-card", "用录音制作声音")
+        ui.onNode(hasText("选择音色名额") and hasClickAction()).performClick()
+        awaitUniqueTag("page:同步音色名额")
+        awaitNodeWindowFocus(configure.assertIsEnabled())
+        dismissIme(); awaitImeFrame(configure, visible = false)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitUniqueTag("page:用录音制作声音")
         awaitNodeWindowFocus(node("settings-field:声音名称").assertIsDisplayed())
         node("settings-field:声音名称").assertTextContains("local draft")
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
@@ -908,7 +981,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testCreationButtonsMatchOuterSettingsCardsAndKeepDraftGuards() {
+    fun testCreationButtonsMatchStudioPageAndKeepDraftGuards() {
         systemProfiles()
         runBlocking { fixture.controller.voiceRuntime.saveAccount(VoiceConfiguration(engine = "DOUBAO", provider = "fixture",
             endpoint = "https://openspeech.bytedance.com", key = "synthetic-${UUID.randomUUID()}", model = "seed-tts-2.0",
@@ -916,8 +989,6 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val reading = fixture.controller.voiceRuntime.configuration.value
         val conversation = fixture.controller.voiceRuntime.conversationConfiguration.value
         val account = fixture.controller.voiceRuntime.accountConfigurations.value.getValue("DOUBAO")
-        enter()
-        val outer = node("voice-recognition-input-card").fetchSemanticsNode().boundsInRoot
         val requests = AtomicInteger()
         val root = File(instrumentation.targetContext.cacheDir, "creation-cards-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val index = File(root, "voices.json")
@@ -948,43 +1019,47 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         } }
         awaitUniqueTag("voice-account-add")
         awaitNodeWindowFocus(node("voice-account-add"))
-        node("voice-account-add").performClick()
-        ui.onNodeWithTag("voice-personal-action:CREATE").performClick()
-        awaitUniqueTag("page:制作声音")
+        awaitAccountAction("voice-account-add").performClick()
+        awaitUniqueTag("page:用录音制作声音")
+        val outer = node("page:用录音制作声音").fetchSemanticsNode().boundsInRoot
+        fun nextSample(): SemanticsNodeInteraction {
+            reveal("voice-create-next-sample-card", "用录音制作声音")
+            return ui.onNode(hasText("下一步：选择录音") and hasClickAction()).assertIsDisplayed()
+        }
         for ((tag, title) in listOf(
             "name" to null, "advanced" to "高级：新建后付费音色", "sync" to "选择音色名额",
             "manual" to "备用方式：从控制台复制 ID", "next-sample" to "下一步：选择录音",
         )) {
-            val card = reveal("voice-create-$tag-card", "制作声音").fetchSemanticsNode().boundsInRoot
+            val card = reveal("voice-create-$tag-card", "用录音制作声音").fetchSemanticsNode().boundsInRoot
             assertEquals(outer.left, card.left, 1f)
             assertEquals(outer.right, card.right, 1f)
-            if (title != null) reveal("settings-row:$title", "制作声音")
+            if (title != null) ui.onNode(hasText(title) and hasClickAction())
                 .assert(hasAnyAncestor(hasTestTag("voice-create-$tag-card")))
         }
         val advancedTag = "settings-row:高级：新建后付费音色"
-        reveal(advancedTag, "制作声音").performClick()
-        reveal("settings-switch:新建后付费音色", "制作声音").assertIsDisplayed()
-        reveal(advancedTag, "制作声音").assertTextContains("高级：新建后付费音色")
+        reveal(advancedTag, "用录音制作声音").performClick()
+        reveal("settings-switch:新建后付费音色", "用录音制作声音").assertIsDisplayed()
+        reveal(advancedTag, "用录音制作声音").assertTextContains("高级：新建后付费音色")
         node("settings-row:收起高级设置").assertDoesNotExist()
-        reveal(advancedTag, "制作声音").performClick()
+        reveal(advancedTag, "用录音制作声音").performClick()
         node("settings-switch:新建后付费音色").assertDoesNotExist()
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
-        reveal("settings-field:声音名称", "制作声音").performTouchInput { click(center) }
+        nextSample().assertIsNotEnabled()
+        reveal("settings-field:声音名称", "用录音制作声音").performTouchInput { click(center) }
         node("settings-field:声音名称").performTextReplacement("local creation draft")
         awaitImeFrame(node("settings-field:声音名称"), visible = true)
-        reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
-        val manualSlot = reveal("settings-field:名额 ID", "制作声音")
+        reveal("settings-row:备用方式：从控制台复制 ID", "用录音制作声音").performClick()
+        val manualSlot = reveal("settings-field:名额 ID", "用录音制作声音")
         awaitNodeTouchReady(manualSlot)
         manualSlot.performTouchInput { click(center) }
         manualSlot.performClick()
         awaitImeFrame(node("settings-field:名额 ID"), visible = true)
         manualSlot.performTextReplacement("invalid")
-        reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
+        reveal("settings-row:备用方式：从控制台复制 ID", "用录音制作声音").performClick()
         node("settings-field:名额 ID").assertDoesNotExist()
-        reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
+        reveal("settings-row:备用方式：从控制台复制 ID", "用录音制作声音").performClick()
         // Check the invalid draft before reveal() dismisses the active editing session.
-        reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
-        val reopenedSlot = reveal("settings-field:名额 ID", "制作声音").assertTextContains("invalid")
+        nextSample().assertIsNotEnabled()
+        val reopenedSlot = reveal("settings-field:名额 ID", "用录音制作声音").assertTextContains("invalid")
         awaitNodeWindowFocus(reopenedSlot)
         reopenedSlot.performTouchInput { click() }
         ui.onAllNodesWithText("在豆包控制台进入声音复刻音色列表", substring = true).assertCountEquals(0)
@@ -992,23 +1067,24 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         awaitImeFrame(reopenedSlot, visible = true)
         reopenedSlot.performTextReplacement("S_synthetic_slot")
         assertEquals(0, requests.get())
-        reveal("settings-row:下一步：选择录音", "制作声音").performClick()
+        nextSample().assertIsEnabled().performClick()
         awaitUniqueTag("voice-training-sample")
         assertEquals(4, requests.get())
         node("voice-training-sample").assert(hasAnyAncestor(hasTestTag("voice-create-sample-card")))
         ui.onAllNodesWithText("选择文件不会上传", substring = false).assertCountEquals(0)
         ui.onAllNodesWithText("支持 WAV / MP3 / OGG / M4A / AAC", substring = true).assertCountEquals(0)
-        reveal("settings-row:下一步：确认制作", "制作声音")
-            .assert(hasAnyAncestor(hasTestTag("voice-create-next-confirm-card"))).assertHasNoClickAction()
+        reveal("voice-create-next-confirm-card", "用录音制作声音")
+        ui.onNode(hasText("下一步：确认制作") and hasClickAction())
+            .assert(hasAnyAncestor(hasTestTag("voice-create-next-confirm-card"))).assertIsNotEnabled()
         for (tag in listOf("sample", "next-confirm")) {
-            val card = reveal("voice-create-$tag-card", "制作声音").fetchSemanticsNode().boundsInRoot
+            val card = reveal("voice-create-$tag-card", "用录音制作声音").fetchSemanticsNode().boundsInRoot
             assertEquals(outer.left, card.left, 1f)
             assertEquals(outer.right, card.right, 1f)
         }
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        awaitUniqueTag("page:制作声音")
-        reveal("settings-field:声音名称", "制作声音").assertTextContains("local creation draft")
-        reveal("settings-field:名额 ID", "制作声音").assertTextContains("S_synthetic_slot")
+        awaitUniqueTag("page:用录音制作声音")
+        reveal("settings-field:声音名称", "用录音制作声音").assertTextContains("local creation draft")
+        reveal("settings-field:名额 ID", "用录音制作声音").assertTextContains("S_synthetic_slot")
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
         assertEquals(conversation, fixture.controller.voiceRuntime.conversationConfiguration.value)
         assertEquals(account, fixture.controller.voiceRuntime.accountConfigurations.value.getValue("DOUBAO"))
@@ -1019,25 +1095,31 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
     }
 
 
-    fun testImportedVoiceFallbackKeepsTitleAndDraftAcrossCollapse() {
+    fun testImportedVoiceModeChangeClearsSlotButKeepsRemark() {
         systemProfiles()
         runBlocking { fixture.controller.voiceRuntime.saveAccount(VoiceConfiguration(engine = "DOUBAO", provider = "fixture",
             endpoint = "https://openspeech.bytedance.com", key = "synthetic-only", model = "seed-tts-2.0",
             voice = app.daiyu.android.voice.providers.DoubaoVoices.DEFAULT_ID)) }
         val before = fixture.controller.voiceRuntime.accountConfigurations.value
         enter(); section("我的声音"); node("voice-account-open").performClick()
-        node("voice-account-add").performClick()
-        ui.onNodeWithTag("voice-personal-action:IMPORT").performClick()
-        awaitUniqueTag("page:导入声音")
-        val header = "settings-row:备用方式：从控制台复制 ID"
+        reveal("voice-account-import", "豆包语音")
+        awaitAccountAction("voice-account-import").performClick()
+        awaitUniqueTag("page:导入已有声音")
+        val manual = ui.onNode(hasText("输入音色 ID") and isSelectable())
+        val pick = ui.onNode(hasText("选取我的名额") and isSelectable())
         node("settings-field:已有音色 ID").assertDoesNotExist()
-        reveal(header, "导入声音").performClick()
-        reveal("settings-field:已有音色 ID", "导入声音").performTextReplacement("S_local_draft")
+        pick.assertIsSelected()
+        manual.performClick().assertIsSelected()
+        reveal("settings-field:备注名称（可空）", "导入已有声音").performTextReplacement("local remark")
+        awaitImeFrame(node("settings-field:备注名称（可空）"), visible = true)
+        reveal("settings-field:已有音色 ID", "导入已有声音").performTextReplacement("S_local_draft")
         awaitImeFrame(node("settings-field:已有音色 ID"), visible = true)
-        reveal(header, "导入声音").assertTextContains("备用方式：从控制台复制 ID").performClick()
+        dismissIme(); awaitImeFrame(node("settings-field:已有音色 ID"), visible = false)
+        pick.scrollToVisible().performClick().assertIsSelected()
         node("settings-field:已有音色 ID").assertDoesNotExist()
-        reveal(header, "导入声音").performClick()
-        reveal("settings-field:已有音色 ID", "导入声音").assertTextContains("S_local_draft")
+        manual.performClick().assertIsSelected()
+        reveal("settings-field:已有音色 ID", "导入已有声音").assertTextContains("")
+        reveal("settings-field:备注名称（可空）", "导入已有声音").assertTextContains("local remark")
         assertEquals(before, fixture.controller.voiceRuntime.accountConfigurations.value)
         assertEquals(0, fixture.opens.get())
     }

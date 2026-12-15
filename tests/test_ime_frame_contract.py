@@ -97,11 +97,18 @@ class ImeFrameContractTest(unittest.TestCase):
         text = (TEST / 'VoiceSettingsStructureActivityTest.kt').read_text()
         body = text.split('fun testDoubaoSubpagesDoNotStartNetworkAndBackPreservesWizard()', 1)[1].split('\n    fun ', 1)[0]
         show = body.index('awaitImeFrame(node("settings-field:声音名称"), visible = true)')
-        navigate = body.index('reveal("settings-row:选择音色名额"')
+        navigate = body.index('reveal("voice-create-sync-card", "用录音制作声音")')
         self.assertLess(show, navigate)
-        self.assertEqual(5, body.count('awaitImeFrame(node("settings-field:AK"), visible = false)'))
-        self.assertEqual(2, body.count('sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)'))
-        self.assertIn('awaitUniqueTag("page:制作声音")', body)
+        self.assertEqual(4, body.count('awaitImeFrame(node("settings-field:AK"), visible = false)'))
+        back = 'sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)'
+        self.assertEqual(3, body.count(back))
+        before_discard, cancel_and_discard, wizard, returned = body.split(back)
+        self.assertIn('awaitImeFrame(node("settings-field:SK"), visible = false)', before_discard)
+        self.assertIn('node("dialog-cancel").performClick()', cancel_and_discard)
+        self.assertIn('node("dialog-confirm").assertTextContains("放弃").performClick()', cancel_and_discard)
+        self.assertLess(wizard.index('awaitUniqueTag("page:同步音色名额")'),
+                        wizard.index('awaitImeFrame(configure, visible = false)'))
+        self.assertIn('awaitUniqueTag("page:用录音制作声音")', returned)
         self.assertIn('assertTextContains("local draft")', body)
         self.assertIn('assertEquals(0, fixture.opens.get())', body)
 

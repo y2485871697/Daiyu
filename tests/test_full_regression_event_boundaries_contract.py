@@ -305,8 +305,9 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         ordered = ('ui.onNodeWithText("保存").performClick()',
                    'resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" }',
                    'ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty()',
-                   'awaitNodeTouchReady(node("page:我的声音"))',
-                   'reveal("settings-row:少女", "我的声音").assertIsDisplayed()')
+                   'awaitNodeTouchReady(node("page:豆包语音"))',
+                   'reveal("voice-menu:S_available", "豆包语音")',
+                   'ui.onNode(hasText("少女") and isSelectable()).assertIsDisplayed()')
         positions = [test.index(token) for token in ordered]
         self.assertEqual(sorted(positions), positions)
         for token in ('assertEquals(0, requests.get())', 'assertEquals(0, plays.get())',

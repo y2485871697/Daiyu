@@ -32,9 +32,16 @@ class EmbeddedInputPlaceholderContractTest(unittest.TestCase):
             self.assertIn(f'{state}LabelColor', field)
         self.assertIn('contentDescription = hint', field)
 
-    def test_catalog_internal_miuix_titles_use_placeholder_mode(self):
+    def test_catalog_inline_titles_remain_beside_empty_only_placeholders(self):
         field = (UI / "screens/settings/CatalogModelEditorDialog.kt").read_text().split('private fun CatalogModelField(', 1)[1]
-        self.assertIn('useLabelAsPlaceholder = true', field)
+        field = field.split('private fun CatalogFieldDivider(', 1)[0]
+        title = field.index('Text(title,')
+        divider = field.index('CatalogFieldDivider()')
+        hint = field.index('if (value.isEmpty()) Text(placeholder,')
+        self.assertLess(title, divider)
+        self.assertLess(divider, hint)
+        self.assertLess(hint, field.index('editor()'))
+        self.assertNotIn('if (value.isEmpty()) Text(title,', field)
         self.assertIn('contentDescription = label', field)
         self.assertIn('keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)', field)
 

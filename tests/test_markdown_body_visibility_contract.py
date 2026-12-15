@@ -16,7 +16,8 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('nativeInput = text', shared)
         self.assertIn('nativeInput = displayedText', shared)
         self.assertIn('}.graphicsLayer() } key(style, softWrap, density.density, density.fontScale, direction) { '
-                      'BasicText(nativeInput, nativeModifier, style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
+                      'BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset, '
+                      'if (clearance == null) "ink" else "clearance"), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
                       ' '.join(shared.split()))
 
     def test_native_text_recording_layer_stays_inside_unchanged_real_draw_gate(self):
@@ -325,11 +326,24 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('inkHeight(actual) <= (available ?: clearance.availableHeight(frame.coordinates)) + .01f', clearance)
         self.assertIn('publication?.setPending(owner, false)', clearance)
         self.assertNotIn('drawText(', clearance)
-        self.assertIn('TracedMarkdownSelection {', ui)
-        self.assertIn('SelectionContainer(Modifier.traceChatTextSelection(',
+        self.assertIn('TracedMarkdownSelection(blocks) {', ui)
+        self.assertIn('SelectionContainer(state = state, modifier = Modifier.traceChatTextSelection(',
                       (BASE / 'ChatTextSelectionTrace.kt').read_text())
         helper = (BASE / 'MarkdownVisibility.kt').read_text()
         self.assertIn('derivedStateOf { (parent.value - start).coerceIn(0, length) }', helper)
+
+    def test_selection_trace_is_passive_and_reads_registry_only_after_a_long_press(self):
+        trace = (BASE / 'ChatTextSelectionTrace.kt').read_text()
+        leaf = (BASE / 'MessageMarkdown.kt').read_text().split('internal fun ClearanceText(', 1)[1].split(
+            'internal fun TextLayoutResult.markdownPrefixHeight()', 1)[0]
+        self.assertEqual(3, leaf.count('.traceSelectionLeaf('))
+        for token in ('if (offset == null) this', 'pass == PointerEventPass.Initial',
+                      'pass == PointerEventPass.Main', '"after_table"', '"selected_after"', '"equal_inputs"',
+                      'observedUp && duration >= timeout', '!multiplePointers && !movedBeforeTimeout',
+                      'if (!inspectRegistry) return result', 'signal.state.getSelectableTexts()'):
+            self.assertIn(token, trace)
+        for forbidden in ('.consume()', '.selectAll()', '.select(', '.clear()', 'target.text', 'input.text'):
+            self.assertNotIn(forbidden, trace)
 
     def test_scroll_regressions_exercise_both_paths_with_live_reveal_and_real_pointer_input(self):
         cases = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/StreamingScrollTest.kt'

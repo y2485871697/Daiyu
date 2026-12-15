@@ -166,7 +166,7 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
 }
 
 private val LocalRestoredBodyInk = staticCompositionLocalOf<MarkdownInk?> { null }
-private val LocalTableSelection = staticCompositionLocalOf<State<Boolean>?> { null }
+internal val LocalTableSelection = staticCompositionLocalOf<State<Boolean>?> { null }
 
 /** Read animation state at the text leaf, not at the assistant row or its tool cards. */
 @Composable
@@ -272,7 +272,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs)
     }
     CompositionLocalProvider(LocalMarkdownPaintedText provides painted, LocalScrollTextOrigin provides bodyOrigin) {
-      TracedMarkdownSelection {
+      TracedMarkdownSelection(blocks) {
         if (visibility == null && visibleCharacters <= 0) Box(modifier)
         else if (blocks == null) ClearanceText(AnnotatedString(text), 0, modifier, messageBodyStyle())
         else if (blocks.singleOrNull() is MarkdownBlock.Paragraph) {
@@ -351,7 +351,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     val inkOffset = paintOffset ?: LocalInkOffset.current
     // Only unprotected, non-animated text has no outstanding draw receipt.
     if (clearance == null && ink == null) {
-        BasicText(text, modifier, style, softWrap = softWrap)
+        BasicText(text, modifier.traceSelectionLeaf(text, paintOffset, "static"), style, softWrap = softWrap)
         return
     }
     val origin = LocalScrollTextOrigin.current
@@ -372,7 +372,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 ink.baselineDraw(inkOffset, text.length)
             }
         }
-        BasicText(text, native, style, softWrap = softWrap)
+        BasicText(text, native.traceSelectionLeaf(text, paintOffset, "restored"), style, softWrap = softWrap)
         return
     }
     val drawCursor = remember(ink, inkOffset) { ink?.let { MarkdownInkDrawCursor(it, inkOffset) } }
@@ -581,7 +581,8 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         }.graphicsLayer()
     }
     key(style, softWrap, density.density, density.fontScale, direction) {
-        BasicText(nativeInput, nativeModifier, style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
+        BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset,
+            if (clearance == null) "ink" else "clearance"), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
     }
 }
 

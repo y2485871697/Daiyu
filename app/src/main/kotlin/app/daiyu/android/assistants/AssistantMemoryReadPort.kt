@@ -16,8 +16,10 @@ class AssistantMemoryRevisionConflict : IllegalStateException("助手记忆修�
 class AssistantMemoryUnavailable : IllegalStateException("助手记忆已关闭或助手已删除")
 
 data class AssistantMemorySlice(val assistantId: String, val revision: String, val offset: Int,
-    val nextOffset: Int?, val content: String, val truncated: Boolean)
-data class AssistantMemoryHit(val offset: Int, val content: String)
+    val nextOffset: Int?, val content: String, val truncated: Boolean,
+    val entries: List<AssistantMemoryEntryRef> = emptyList())
+data class AssistantMemoryEntryRef(val line: Int, val offset: Int, val entryId: String)
+data class AssistantMemoryHit(val offset: Int, val content: String, val lineOffset: Int = offset)
 data class AssistantMemorySearch(val assistantId: String, val revision: String,
     val hits: List<AssistantMemoryHit>, val truncated: Boolean)
 
@@ -40,6 +42,7 @@ internal class RevisionAssistantMemoryReadPort(
     private val store: AssistantStore,
     private val assets: AssistantAssets,
     private val superseded: () -> Boolean = { false },
+    private val listEntries: Boolean = false,
 ) : AssistantMemoryReadPort {
     private fun content(): String {
         if (superseded()) throw AssistantMemoryRevisionConflict()
@@ -59,8 +62,26 @@ internal class RevisionAssistantMemoryReadPort(
         require(offset in 0..text.length && !splitsSurrogate(text, offset)) { "记忆偏移无效" }
         val chunk = utf8Prefix(text.substring(offset), maxBytes)
         require(chunk.isNotEmpty() || offset == text.length) { "预算不足以读取下一个完整字符" }
-        val next = offset + chunk.length
-        return AssistantMemorySlice(assistantId, revision, offset, next.takeIf { it < text.length }, chunk, next < text.length)
+        var next = offset + chunk.length
+        val entries = mutableListOf<AssistantMemoryEntryRef>()
+        if (listEntries) {
+            var start = offset
+            var line = 1
+            while (start < next) {
+                val item = memoryListItem(text, start)
+                // Keep the first incomplete item available on the next page when possible.
+                if (item != null && item.end > next && start > offset) { next = start; break }
+                if (item != null && item.end <= next) {
+                    // Keep metadata bounded even when the page consists of tiny items.
+                    if (entries.size == 64) { next = start; break }
+                    entries += AssistantMemoryEntryRef(line, start, item.id(assistantId, revision))
+                }
+                start = afterLineBreak(text, lineEnd(text, start))
+                line++
+            }
+        }
+        return AssistantMemorySlice(assistantId, revision, offset, next.takeIf { it < text.length },
+            text.substring(offset, next), next < text.length, entries)
     }
     override fun search(query: String, maxHits: Int, maxBytes: Int): AssistantMemorySearch {
         require(query.isNotBlank() && query.length <= AssistantMemoryLimits.QUERY_CHARS) { "检索词不能为空或超过256字符" }
@@ -82,13 +103,40 @@ internal class RevisionAssistantMemoryReadPort(
             var end = (found + query.length + 160).coerceAtMost(text.length)
             if (splitsSurrogate(text, end)) end--
             val snippet = utf8Prefix(text.substring(start, end), remaining)
-            hits += AssistantMemoryHit(start, snippet)
+            hits += AssistantMemoryHit(start, snippet, text.lastIndexOfAny(lineBreaks, start - 1) + 1)
             remaining -= snippet.toByteArray(Charsets.UTF_8).size
             if (snippet.length < end - start) truncated = true
             from = (found + query.length).coerceAtLeast(found + 1)
         }
         return AssistantMemorySearch(assistantId, revision, hits.toList(), truncated)
     }
+}
+
+private val lineBreaks = charArrayOf('\r', '\n')
+private fun lineEnd(text: String, start: Int): Int = text.indexOfAny(lineBreaks, start).let { if (it < 0) text.length else it }
+private fun afterLineBreak(text: String, end: Int): Int = when {
+    end == text.length -> end
+    text.startsWith("\r\n", end) -> end + 2
+    else -> end + 1
+}
+
+/** Only whole, unindented, single-line bullet entries are addressable. The ID is a
+ * revision-bound locator, not a permission. Never accept a raw offset for deletion. */
+internal data class MemoryListItem(val start: Int, val end: Int, val next: Int, val text: String) {
+    fun id(assistantId: String, revision: String): String {
+        val key = "$assistantId\u0000$revision\u0000$start\u0000$text".toByteArray(Charsets.UTF_8)
+        return "$start:${java.util.UUID.nameUUIDFromBytes(key)}"
+    }
+}
+
+internal fun memoryListItem(text: String, start: Int): MemoryListItem? {
+    if (start !in text.indices || (start > 0 && text[start - 1] !in lineBreaks) || !text.startsWith("- ", start)) return null
+    val end = lineEnd(text, start)
+    if (end - start > 2 * AutomaticMemoryPolicy.MAX_ENTRY_CHARS + 2 || text.substring(start + 2, end).isBlank()) return null
+    val next = afterLineBreak(text, end)
+    // Do not orphan an indented continuation or nested list.
+    if (text.getOrNull(next) == ' ' || text.getOrNull(next) == '\t') return null
+    return MemoryListItem(start, end, next, text.substring(start, end))
 }
 
 internal fun splitsSurrogate(text: String, offset: Int): Boolean = offset > 0 && offset < text.length &&

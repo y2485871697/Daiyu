@@ -58,6 +58,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         super.onOpen(db)
         app.daiyu.android.context.DatabaseTransactions { db }.run { transaction ->
             app.daiyu.android.context.CompressionHistoryRevision.install(transaction)
+            app.daiyu.android.assistants.SqliteAssistantStore.installDeleteMemoryColumn(transaction)
             RetainedDisplayWindow.install(transaction)
             CheckpointDisplayEvidence.install(transaction)
             ChatRowRevision.install(transaction)

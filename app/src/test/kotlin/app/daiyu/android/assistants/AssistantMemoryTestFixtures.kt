@@ -12,9 +12,9 @@ internal class MemoryTestStore(vararg values: AssistantProfile) : AssistantStore
         epoch.takeIf { profile.memoryEnabled && profile.autoMemoryWriteEnabled && read(profile.id) == profile }
 
     @Synchronized override fun withAutomaticMemoryWrite(
-        id: String, grant: Long, commit: () -> AssistantMemorySnapshot,
+        id: String, grant: Long, deleting: Boolean, commit: () -> AssistantMemorySnapshot,
     ): AssistantMemorySnapshot {
-        if (epoch != grant || read(id)?.let { it.memoryEnabled && it.autoMemoryWriteEnabled } != true) {
+        if (epoch != grant || read(id)?.let { it.memoryEnabled && it.autoMemoryWriteEnabled && (!deleting || it.autoMemoryDeleteEnabled) } != true) {
             throw AssistantMemoryUnavailable()
         }
         return commit()

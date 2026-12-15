@@ -27,7 +27,8 @@ class AssistantEditSession(private val store: AssistantStore, original: Assistan
         withContext(Dispatchers.IO) {
             requireActive()
             store.compareAndSet(expected, expected.copy(memoryEnabled = memory, enabledSkillIds = skills.toList(),
-                autoMemoryWriteEnabled = memory && expected.autoMemoryWriteEnabled))
+                autoMemoryWriteEnabled = memory && expected.autoMemoryWriteEnabled,
+                autoMemoryDeleteEnabled = memory && expected.autoMemoryWriteEnabled && expected.autoMemoryDeleteEnabled))
         }.also { expected = it }
     }
 
@@ -50,13 +51,15 @@ class AssistantEditSession(private val store: AssistantStore, original: Assistan
     suspend fun save(name: String, prompt: String, memory: Boolean, skills: Set<String>,
         description: String = expected.description,
         autoMemoryWriteEnabled: Boolean = expected.autoMemoryWriteEnabled,
+        autoMemoryDeleteEnabled: Boolean = expected.autoMemoryDeleteEnabled,
         saveMemory: () -> AssistantMemorySnapshot?): AssistantEditReceipt = writes.withLock {
         requireActive()
         withContext(Dispatchers.IO) {
             requireActive()
             expected = store.compareAndSet(expected, expected.copy(name = name, prompt = prompt,
                 memoryEnabled = memory, enabledSkillIds = skills.toList(), description = description,
-                autoMemoryWriteEnabled = memory && autoMemoryWriteEnabled))
+                autoMemoryWriteEnabled = memory && autoMemoryWriteEnabled,
+                autoMemoryDeleteEnabled = memory && autoMemoryWriteEnabled && autoMemoryDeleteEnabled))
             requireActive()
             AssistantEditReceipt(expected, saveMemory())
         }

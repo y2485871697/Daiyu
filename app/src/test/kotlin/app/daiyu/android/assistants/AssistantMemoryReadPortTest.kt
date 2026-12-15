@@ -78,4 +78,43 @@ class AssistantMemoryReadPortTest {
         assertTrue(legacy.resolvedMemory.toByteArray(Charsets.UTF_8).size <= AssistantMemoryLimits.CORE_BYTES)
         assertNull(legacy.memoryReadPort)
     }
+
+    @Test fun onlyCompleteItemsGetHandlesAndPagesAdvanceWithoutGaps() {
+        val store = MemoryTestStore(AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true, autoMemoryDeleteEnabled = true))
+        val text = "# heading\nplain - inline\n- parent\n  - child\n- 完整😀\r\n" + "- item\n".repeat(70)
+        val context = store.capture("a", MemoryTestAssets("a" to text))
+        val port = checkNotNull(context.memoryReadPort)
+        val at = port.search("完整").hits.single().lineOffset
+        assertEquals(text.indexOf("- 完整"), at)
+        assertTrue(port.read(at, 5).entries.isEmpty())
+        assertEquals(at, port.read(maxBytes = text.substring(0, at).toByteArray().size + 4).nextOffset)
+        assertTrue(port.read(text.indexOf("- inline"), 9).entries.isEmpty())
+        val first = port.read()
+        assertEquals(at, first.entries.first().offset)
+        assertEquals(64, first.entries.size)
+        val second = port.read(checkNotNull(first.nextOffset))
+        assertEquals(7, second.entries.size)
+        assertEquals(text, first.content + second.content)
+        assertEquals(71, (first.entries + second.entries).map { it.entryId }.distinct().size)
+    }
+
+    @Test fun anotherAssistantOrClosedRunCannotUseDeletionHandle() {
+        val a = AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true, autoMemoryDeleteEnabled = true)
+        val store = MemoryTestStore(a, a.copy(id = "b"))
+        val assets = MemoryTestAssets("a" to "- same", "b" to "- same")
+        assets.replace("b", "- same", "a-v1")
+        val first = store.capture("a", assets)
+        val other = store.capture("b", assets)
+        val id = checkNotNull(first.memoryReadPort).read().entries.single().entryId
+        val wrong = assertThrows(AssistantMemoryWriteRejected::class.java) {
+            checkNotNull(other.memoryWritePort).delete(id, null) { true }
+        }
+        assertEquals("assistant_memory_invalid_entry", wrong.code)
+        val writer = checkNotNull(first.memoryWritePort)
+        val closed = assertThrows(AssistantMemoryWriteRejected::class.java) { writer.delete(id, null) { false } }
+        assertEquals("assistant_memory_run_closed", closed.code)
+        assertEquals("- same", assets.memory("a").content)
+        assertEquals("- same", assets.memory("b").content)
+        assertEquals("", writer.delete(id, null) { true }.content)
+    }
 }

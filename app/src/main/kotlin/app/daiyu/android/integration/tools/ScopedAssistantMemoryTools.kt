@@ -15,12 +15,15 @@ internal object ScopedAssistantMemoryTools {
     fun create(context: AssistantRunContext, isActive: () -> Boolean): List<RegisteredTool> {
         val port = context.memoryReadPort ?: return emptyList()
         if (!context.memoryEnabled || !isActive()) return emptyList()
+        val writer = context.memoryWritePort
+        val entryHint = if (writer?.canDelete == true)
+            "search 返回 line_offset；read 用此偏移读取整行。entries 给出完整列表项在本页的行号（从1开始）和 entry_id。" else ""
         val budget = ArgumentField("max_bytes", ArgumentType.Integer(1, AssistantMemoryLimits.READ_BYTES.toLong()), required = false)
         val reads = listOf("assistant_memory_read", "assistant_memory_search").map { name ->
             object : RegisteredTool {
                 override val definition = ToolDefinition(name, 1,
                     "只读本轮助手 ${port.assistantId} 的冻结记忆修订 ${port.revision}；修订改变拒绝，不切换助手。" +
-                        "offset为UTF-16字符偏移，max_bytes为UTF-8字节上限，search为字面子串。" + AssistantMemoryLimits.COMMON_POLICY,
+                        "offset为UTF-16字符偏移，max_bytes为UTF-8字节上限，search为字面子串。" + entryHint + AssistantMemoryLimits.COMMON_POLICY,
                     READ, ToolEffect.READ_ONLY, ToolSchema(if (name == "assistant_memory_read") listOf(
                         ArgumentField("offset", ArgumentType.Integer(0, AssistantAssets.MAX_MEMORY_BYTES.toLong()), required = false), budget)
                     else listOf(ArgumentField("query", ArgumentType.Text(maxLength = AssistantMemoryLimits.QUERY_CHARS, minimumLength = 1)),
@@ -42,12 +45,18 @@ internal object ScopedAssistantMemoryTools {
                         val result = if (name == "assistant_memory_read") {
                             val slice = port.read(if (arguments.contains("offset")) arguments.integer("offset").toInt() else 0, maxBytes)
                             JSONObject().put("offset", slice.offset).put("next_offset", slice.nextOffset ?: JSONObject.NULL)
-                                .put("content", slice.content).put("truncated", slice.truncated)
+                                .put("content", slice.content).put("truncated", slice.truncated).apply {
+                                    if (writer?.canDelete == true) put("entries", JSONArray().apply {
+                                        slice.entries.forEach { ref ->
+                                            put(JSONObject().put("line", ref.line).put("offset", ref.offset).put("entry_id", ref.entryId))
+                                        }
+                                    })
+                                }
                         } else {
                             val found = port.search(arguments.text("query"),
                                 if (arguments.contains("max_hits")) arguments.integer("max_hits").toInt() else AssistantMemoryLimits.SEARCH_HITS, maxBytes)
                             JSONObject().put("hits", JSONArray().apply { found.hits.forEach {
-                                put(JSONObject().put("offset", it.offset).put("content", it.content))
+                                put(JSONObject().put("offset", it.offset).put("line_offset", it.lineOffset).put("content", it.content))
                             } }).put("truncated", found.truncated)
                         }
                         if (!isActive()) ExecutionReceipt.NotExecuted("assistant_memory_run_closed")
@@ -64,10 +73,12 @@ internal object ScopedAssistantMemoryTools {
                 }
             }
         }
-        return reads + listOfNotNull(context.memoryWritePort?.let { writer(it, isActive) })
+        if (writer == null) return reads
+        val tools = reads + appendTool(writer, isActive)
+        return if (writer.canDelete) tools + deleteTool(writer, isActive) else tools
     }
 
-    private fun writer(port: AssistantMemoryWritePort, isActive: () -> Boolean): RegisteredTool = object : RegisteredTool {
+    private fun appendTool(port: AssistantMemoryWritePort, isActive: () -> Boolean): RegisteredTool = object : RegisteredTool {
         override val definition = ToolDefinition("assistant_memory_write", 1,
             "向当前助手的冻结记忆修订追加一条长期偏好或事实；不覆盖原文。" + AutomaticMemoryPolicy.MODEL_POLICY,
             WRITE, ToolEffect.WRITE, ToolSchema(listOf(
@@ -81,28 +92,54 @@ internal object ScopedAssistantMemoryTools {
             val entry = AutomaticMemoryPolicy.entry(text, kind)
             val effect = WriteEffect("assistant-memory", "append", port.assistantId,
                 JSONObject().put("revision", port.revision).put("entry", entry).toString())
-            return PreparedTool.approvedWrite(effect,
-                approve = { execution ->
-                    if (!isActive() || execution.cancelled()) null
-                    else TaskAuthorization(execution.authorization.sessionId, execution.authorization.taskId, setOf(effect))
-                },
-                admit = { if (isActive()) null else ExecutionReceipt.NotExecuted("assistant_memory_run_closed") },
-            ) { execution ->
-                try {
-                    val saved = port.append(text, kind) { isActive() && !execution.cancelled() }
-                    ExecutionReceipt.Confirmed(JSONObject().put("ok", true).put("revision", saved.revision).toString())
-                } catch (input: ToolInputRejected) {
-                    ExecutionReceipt.NotExecuted(input.reason.code)
-                } catch (rejected: AssistantMemoryWriteRejected) {
-                    ExecutionReceipt.NotExecuted(rejected.code)
-                } catch (_: AssistantMemoryRevisionConflict) {
-                    ExecutionReceipt.NotExecuted("assistant_memory_revision_conflict")
-                } catch (_: AssistantMemoryUnavailable) {
-                    ExecutionReceipt.NotExecuted("assistant_memory_unavailable")
-                }
-            }
+            return preparedMutation(effect, isActive) { active -> port.append(text, kind, active) }
         }
     }
+
+    private fun deleteTool(port: AssistantMemoryWritePort, isActive: () -> Boolean): RegisteredTool = object : RegisteredTool {
+        override val definition = ToolDefinition("assistant_memory_delete", 1,
+            "删除当前助手的一条记忆。entry_id 仅可复制本轮 assistant_memory_read 返回的 entries[].entry_id；" +
+                "只支持完整的单行「- 」列表项；可选 replacement 为更新后的单行纯文本（不含列表前缀），省略即删除。" +
+                AutomaticMemoryPolicy.DELETE_POLICY + AutomaticMemoryPolicy.MODEL_POLICY,
+            WRITE, ToolEffect.WRITE, ToolSchema(listOf(
+                ArgumentField("entry_id", ArgumentType.Text(maxLength = 48, minimumLength = 1)),
+                ArgumentField("replacement", ArgumentType.Text(maxLength = AutomaticMemoryPolicy.MAX_ENTRY_CHARS,
+                    minimumLength = 1), required = false),
+            )))
+
+        override fun prepare(arguments: ToolArguments): PreparedTool {
+            val id = arguments.text("entry_id")
+            val replacement = if (arguments.contains("replacement")) arguments.text("replacement") else null
+            val change = JSONObject().put("revision", port.revision).put("entry_id", id)
+            if (replacement != null) change.put("entry", AutomaticMemoryPolicy.entry(replacement, "durable_fact"))
+            val effect = WriteEffect("assistant-memory", if (replacement == null) "delete" else "replace",
+                port.assistantId, change.toString())
+            return preparedMutation(effect, isActive) { active -> port.delete(id, replacement, active) }
+        }
+    }
+
+    private fun preparedMutation(effect: WriteEffect, isActive: () -> Boolean,
+        commit: (() -> Boolean) -> AssistantMemorySnapshot): PreparedTool =
+        PreparedTool.approvedWrite(effect,
+            approve = { execution ->
+                if (!isActive() || execution.cancelled()) null
+                else TaskAuthorization(execution.authorization.sessionId, execution.authorization.taskId, setOf(effect))
+            },
+            admit = { if (isActive()) null else ExecutionReceipt.NotExecuted("assistant_memory_run_closed") },
+        ) { execution ->
+            try {
+                val saved = commit { isActive() && !execution.cancelled() }
+                ExecutionReceipt.Confirmed(JSONObject().put("ok", true).put("operation", effect.operation).put("revision", saved.revision).toString())
+            } catch (input: ToolInputRejected) {
+                ExecutionReceipt.NotExecuted(input.reason.code)
+            } catch (rejected: AssistantMemoryWriteRejected) {
+                ExecutionReceipt.NotExecuted(rejected.code)
+            } catch (_: AssistantMemoryRevisionConflict) {
+                ExecutionReceipt.NotExecuted("assistant_memory_revision_conflict")
+            } catch (_: AssistantMemoryUnavailable) {
+                ExecutionReceipt.NotExecuted("assistant_memory_unavailable")
+            }
+        }
 
     private fun failure(code: String) = ExecutionReceipt.Confirmed(
         JSONObject().put("ok", false).put("error", code).toString(), isError = true)

@@ -12,7 +12,8 @@ internal object ToolCardPresentations {
         val terminalJob: TerminalJobHistoryReader.Record? = null, val waitElapsedMillis: Long? = null, val waitTargetMillis: Long? = null)
     private val tools = buildMap {
         fun group(category: String, vararg entries: Pair<String, String>) { entries.forEach { (name, title) -> put(name, category to title) } }
-        group("memory", "assistant_memory_search" to "检索记忆", "assistant_memory_read" to "读取记忆", "assistant_memory_write" to "写入记忆")
+        group("memory", "assistant_memory_search" to "检索记忆", "assistant_memory_read" to "读取记忆", "assistant_memory_write" to "写入记忆",
+            "assistant_memory_delete" to "删除记忆")
         group("skills", "skills_list" to "查找技能", "skills_read" to "读取技能说明", "skills_read_resource" to "读取技能资源")
         group("delegation", "run_child_models" to "批量委派", "start_child_tasks" to "后台委派")
         group("child_control", "direct_child_task" to "指导子任务", "list_subagents" to "查看可用子代理", "inspect_child_tasks" to "查看子任务状态",
@@ -63,6 +64,7 @@ internal object ToolCardPresentations {
                 app.daiyu.android.media.NativeScreenImage.isVisualFallback(result)))
         var kind = tools[toolName] ?: if (isMcpToolName(toolName)) "mcp" to "调用 MCP 工具" else "generic" to "执行其他工具"
         val branch = when (toolName) {
+            "assistant_memory_delete" -> if (args?.has("replacement") == true) "更新记忆" else null
             "browser_read", "browser_write" -> browserActions[args?.optString("action")]
             "screen", "screen_action" -> screenOperationLabel(toolName, args?.optString("operation"))?.title
             "control_generation_task" -> when (args?.optString("action")) {

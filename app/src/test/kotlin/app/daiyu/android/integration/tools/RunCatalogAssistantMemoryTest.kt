@@ -158,12 +158,79 @@ class RunCatalogAssistantMemoryTest {
         assertEquals("saved text\n\n- Prefers metric units\n", assets.memory("a").content)
     }
 
+    private val readEntries = ToolInvocation(ToolCallId("entries"), "assistant_memory_read", "{}")
+    private fun RunCatalogTools.invokeMemory(call: ToolInvocation) = execute(message, listOf(call)) { false }.single().outcome
+    private fun RunCatalogTools.entries() = JSONObject((invokeMemory(readEntries) as DispatchOutcome.Confirmed).payload)
+        .getJSONArray("entries")
+    private fun remove(id: String, entry: String, replacement: String? = null) = ToolInvocation(ToolCallId(id),
+        "assistant_memory_delete", JSONObject().put("entry_id", entry).apply {
+            if (replacement != null) put("replacement", replacement)
+        }.toString())
+
+    @Test fun deleteOnlyChosenDuplicateAndFenceAllEarlierReadsAndFurtherWrites() =
+        withWriter("# 备注😀\r\n- 中文\r\n- 保留\n- 中文\r\n原文", true) { tools, _, assets ->
+            val entries = tools.entries()
+            assertEquals(3, entries.length())
+            assertEquals(4, entries.getJSONObject(2).getInt("line"))
+            val target = entries.getJSONObject(2).getString("entry_id")
+            assertNotEquals(entries.getJSONObject(0).getString("entry_id"), target)
+            val call = remove("delete", target)
+            val result = tools.invokeMemory(call) as DispatchOutcome.Confirmed
+            assertFalse(result.isError)
+            assertFalse(result.payload.contains("中文"))
+            assertEquals(result.copy(replayed = true), tools.invokeMemory(call))
+            assertEquals("# 备注😀\r\n- 中文\r\n- 保留\n原文", assets.memory("a").content)
+            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_revision_conflict"), tools.invokeMemory(readEntries))
+            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_write_already_attempted"),
+                tools.invokeMemory(memoryWrite("append-again", "short replies")))
+        }
+
+    @Test fun invalidTargetsAndUnsafeReplacementsDoNotConsumeTheSingleAtomicUpdate() =
+        withWriter("正文\n- 旧偏好\r\n- 保留", true) { tools, _, assets ->
+            val entry = tools.entries().getJSONObject(0).getString("entry_id")
+            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_invalid_entry"),
+                tools.invokeMemory(remove("bad-id", "0:" + entry.substringAfter(':'))))
+            assertEquals(DispatchOutcome.NotExecuted("content_policy_rejected"),
+                tools.invokeMemory(remove("sensitive", entry, "我的密码是示例")))
+            assertEquals(DispatchOutcome.NotExecuted("invalid_content"),
+                tools.invokeMemory(remove("multiline", entry, "one\ntwo")))
+            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_entry_exists"),
+                tools.invokeMemory(remove("duplicate", entry, "保留")))
+            assertEquals("正文\n- 旧偏好\r\n- 保留", assets.memory("a").content)
+            val result = tools.invokeMemory(remove("replace", entry, "偏好 A+B")) as DispatchOutcome.Confirmed
+            assertEquals("replace", JSONObject(result.payload).getString("operation"))
+            assertEquals("正文\n- 偏好 A\\+B\r\n- 保留", assets.memory("a").content)
+        }
+
+    @Test fun staleDeleteNeverOverwritesConcurrentEdit() = withWriter("- first", true) { tools, _, assets ->
+        val entry = tools.entries().getJSONObject(0).getString("entry_id")
+        assets.replace("a", "- newer", "a-v2")
+        assertEquals(DispatchOutcome.NotExecuted("assistant_memory_revision_conflict"), tools.invokeMemory(remove("stale", entry)))
+        assertEquals("- newer", assets.memory("a").content)
+    }
+
+    @Test fun revokingOnlyCleanupBlocksDeleteBeforeAssetAccess() = withWriter("- first", true) { tools, store, assets ->
+        val entry = tools.entries().getJSONObject(0).getString("entry_id")
+        store.save(checkNotNull(store.read("a")).copy(autoMemoryDeleteEnabled = false))
+        val reads = assets.reads.size
+        assertEquals(DispatchOutcome.NotExecuted("assistant_memory_unavailable"), tools.invokeMemory(remove("revoked", entry)))
+        assertEquals(reads, assets.reads.size)
+    }
+
+    @Test fun interruptedDeleteIsNeverReissued() = withWriter("- first\n- second", true) { tools, _, assets ->
+        val call = remove("delete", tools.entries().getJSONObject(0).getString("entry_id"))
+        assets.afterSaveMemory = { error("interrupted") }
+        assertTrue(tools.invokeMemory(call) is DispatchOutcome.Unknown)
+        assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"), tools.invokeMemory(call.copy(id = ToolCallId("again"))))
+        assertEquals("- second", assets.memory("a").content)
+    }
+
     private fun memoryWrite(id: String, content: String) = ToolInvocation(ToolCallId(id), "assistant_memory_write",
         JSONObject().put("content", content).put("purpose", "durable_preference").toString())
 
-    private fun withWriter(test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
-        val store = MemoryTestStore(AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true))
-        val assets = MemoryTestAssets("a" to "saved text")
+    private fun withWriter(initial: String = "saved text", manage: Boolean = false, test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
+        val store = MemoryTestStore(AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true, autoMemoryDeleteEnabled = manage))
+        val assets = MemoryTestAssets("a" to initial)
         val context = store.capture("a", assets)
         val caps = SessionCapabilities("run", setOf(ScopedAssistantMemoryTools.READ, ScopedAssistantMemoryTools.WRITE))
         val tools = RunCatalogTools(ToolRegistry(), caps, ToolLedger(InMemoryToolLedgerStore()),
@@ -173,6 +240,8 @@ class RunCatalogAssistantMemoryTest {
         tools.bindOwner(liveOwners.issue(message))
         try {
             assertTrue(tools.definitions.any { it.name == "assistant_memory_write" })
+            assertEquals(manage, tools.definitions.any { it.name == "assistant_memory_delete" && it.effect == ToolEffect.WRITE })
+            assertEquals(manage, context.systemPrompt.contains("assistant_memory_delete"))
             test(tools, store, assets)
         } finally { tools.close() }
     }

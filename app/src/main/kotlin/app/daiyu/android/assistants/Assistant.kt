@@ -14,6 +14,7 @@ data class AssistantProfile(
     val enabledSkillIds: List<String> = AssistantDefaults.ENABLED_SKILL_IDS,
     val description: String = "",
     val autoMemoryWriteEnabled: Boolean = false,
+    val autoMemoryDeleteEnabled: Boolean = false,
 )
 
 object AssistantPrompt {

@@ -26,7 +26,8 @@ class AssistantRunContext private constructor(
     val systemPrompt: String = AssistantPrompt.build(name, prompt).let { personality ->
         val base = if (resolvedMemory.isEmpty()) personality else "$personality\n\n记忆：\n$resolvedMemory"
         val withMemoryPolicy = when {
-            memoryWritePort != null -> "$base\n\n${AssistantMemoryLimits.COMMON_POLICY}${AutomaticMemoryPolicy.MODEL_POLICY}"
+            memoryWritePort != null -> "$base\n\n${AssistantMemoryLimits.COMMON_POLICY}${AutomaticMemoryPolicy.MODEL_POLICY}" +
+                (if (memoryWritePort.canDelete) AutomaticMemoryPolicy.DELETE_POLICY else "")
             memoryReadPort != null -> "$base\n\n${AssistantMemoryLimits.MODEL_POLICY}"
             else -> base
         }
@@ -55,11 +56,13 @@ class AssistantRunContext private constructor(
             val snapshot = if (profile.memoryEnabled) assets.memory(profile.id) else null
             if (store.read(assistantId) != profile) throw StaleAssistantProfileException()
             val superseded = AtomicBoolean(false)
-            val port = snapshot?.let { RevisionAssistantMemoryReadPort(profile.id, it.revision, store, assets, superseded::get) }
             val writer = snapshot?.takeIf { profile.autoMemoryWriteEnabled }?.let {
                 store.automaticMemoryWriteGrant(profile)?.let { grant ->
-                    AssistantMemoryWritePort(profile.id, it.revision, grant, store, assets) { superseded.set(true) }
+                    AssistantMemoryWritePort(profile.id, it.revision, grant, store, assets, profile.autoMemoryDeleteEnabled) { superseded.set(true) }
                 }
+            }
+            val port = snapshot?.let {
+                RevisionAssistantMemoryReadPort(profile.id, it.revision, store, assets, superseded::get, writer?.canDelete == true)
             }
             return AssistantRunContext(profile.id, profile.name, profile.prompt, profile.avatarFileName,
                 profile.memoryEnabled, boundedAssistantMemoryCore(snapshot?.content.orEmpty()),

@@ -43,13 +43,35 @@ class AssistantProfileCasDatabaseTest : InstrumentationTestCase() {
         assertNull(first.read(original.id))
         assertEquals(listOf("other"), first.list().filter { first.read(it.id) != null }.map { it.id })
         assertEquals(listOf("id", "name", "prompt", "description", "avatar_file_name", "created_at",
-            "memory_enabled", "enabled_skill_ids", "position", "auto_memory_write_enabled"),
+            "memory_enabled", "enabled_skill_ids", "position", "auto_memory_write_enabled", "auto_memory_delete_enabled"),
             db.readableDatabase.rawQuery("PRAGMA table_info(assistants)", null).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getString(1)) }
             })
         val restored = SqliteAssistantStore(database())
         assertNull(restored.read(original.id))
         assertEquals(listOf("other"), restored.list().map { it.id })
+    }
+
+    fun testExistingAppendGrantDoesNotEnableDeletionOnOpenOrDuplication() {
+        val old = database()
+        val profile = SqliteAssistantStore(old).save(AssistantProfile("memory", "Memory", "", autoMemoryWriteEnabled = true))
+        old.writableDatabase.apply {
+            execSQL("ALTER TABLE assistants RENAME TO assistants_previous")
+            execSQL("CREATE TABLE assistants AS SELECT id,name,prompt,description,avatar_file_name,created_at,memory_enabled," +
+                "enabled_skill_ids,position,auto_memory_write_enabled FROM assistants_previous")
+            execSQL("DROP TABLE assistants_previous")
+        }
+        old.close()
+        val store = SqliteAssistantStore(database())
+        assertEquals(profile, store.read(profile.id))
+        val grant = checkNotNull(store.automaticMemoryWriteGrant(profile))
+        try {
+            store.withAutomaticMemoryWrite(profile.id, grant, deleting = true) { error("append is not delete") }
+            fail("unexpected deletion grant")
+        } catch (_: AssistantMemoryUnavailable) { }
+        val enabled = store.compareAndSet(profile, profile.copy(autoMemoryDeleteEnabled = true))
+        assertEquals(enabled, SqliteAssistantStore(database()).read(profile.id))
+        assertFalse(store.duplicate(profile.id).autoMemoryDeleteEnabled)
     }
 
     fun testConcurrentCasAcrossStoreInstancesHasExactlyOneWinner() {

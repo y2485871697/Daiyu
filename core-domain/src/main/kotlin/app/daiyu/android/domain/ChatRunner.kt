@@ -1780,8 +1780,11 @@ private fun notExecutedToolResult(toolName: String, code: String): String {
     val original = "{\"ok\":false,\"executed\":false,\"error\":" + jsonQuote(code) + "}"
     if (code == "batch_contains_unknown_replay" || code == "unknown_effect_no_replay" || code == "unknown_effect_protected")
         return original.dropLast(1) + ",\"message\":\"未执行本次调用。不要重放结果未知的操作；可将独立操作或只读核实另行提交。\"}"
-    if (toolName == "assistant_memory_write") {
+    if (toolName == "assistant_memory_write" || toolName == "assistant_memory_delete") {
         val message = when (code) {
+            "assistant_memory_invalid_entry" -> "未修改记忆：请用 assistant_memory_read 核对完整列表项并复制本轮的 entry_id，不能用偏移或原文代替。"
+            "assistant_memory_write_already_attempted" -> "本轮已尝试修改记忆，不能再次追加、删除或更新。"
+            "assistant_memory_revision_conflict" -> "记忆已变更，未执行本次操作；本轮不要重试。"
             "invalid_content" -> "此条记忆未写入：请使用长度符合限制的单行纯文本。"
             "content_policy_rejected" -> "此条记忆未写入：只允许明确表达的长期偏好或可复用事实；不要保存秘密、敏感内容或临时请求。"
             else -> null

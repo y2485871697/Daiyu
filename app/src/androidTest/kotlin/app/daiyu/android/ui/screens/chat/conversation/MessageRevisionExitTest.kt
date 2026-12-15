@@ -29,6 +29,43 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
 }) {
     override val requiresWindowDraw = true
 
+    fun testReturnKeepsLatestCommittedHistoryWithoutDeepComparison() {
+        val comparisons = java.util.concurrent.atomic.AtomicInteger()
+        val first = ChatTurnUi.Assistant("answer", finalText = "already visible")
+        fun history(row: ChatTurnUi): List<ChatTurnUi> = object : AbstractList<ChatTurnUi>() {
+            override val size = 1
+            override fun get(index: Int): ChatTurnUi = if (index == 0) row else throw IndexOutOfBoundsException()
+            override fun equals(other: Any?): Boolean {
+                if (other !== this && other is List<*>) comparisons.incrementAndGet()
+                return super.equals(other)
+            }
+            override fun hashCode() = super.hashCode()
+        }
+        var turns by mutableStateOf(history(first), androidx.compose.runtime.referentialEqualityPolicy())
+        var preview by mutableStateOf<ChatSubmissionPreview?>(null)
+        var active by mutableStateOf(false)
+        var exit: MessageRevisionExit? = null
+        mainThread { activity.setContent {
+            val revision = rememberMessageRevisionExit(turns, preview, active)
+            SideEffect { exit = revision }
+        } }
+        ui.waitForIdle()
+        val latest = first.copy()
+        comparisons.set(0)
+        mainThread { turns = history(latest); active = true }
+        ui.waitForIdle()
+        assertEquals(0, comparisons.get())
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                turns = listOf(ChatTurnUi.Assistant("replacement"))
+                preview = ChatSubmissionPreview("regenerate", replaceFromKey = latest.listKey)
+            }
+            ui.mainClock.advanceTimeByFrame()
+            assertSame(latest, checkNotNull(exit).original.single())
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testOriginalSuffixFadesTogetherBeforeEditedUserUsesSendEntrance() {
         val prefix = ChatTurnUi.User("prefix", "retained prefix")
         val original = ChatTurnUi.User("target", "original", listKey = "old:target")

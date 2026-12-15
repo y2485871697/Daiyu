@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
@@ -28,7 +29,9 @@ internal class MessageRevisionExit(val key: String, val target: String, val orig
 internal fun rememberMessageRevisionExit(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?,
     active: Boolean): MessageRevisionExit? {
     var retained by remember { mutableStateOf<MessageRevisionExit?>(null) }
-    var previousTurns by remember { mutableStateOf(turns) }
+    // Only read on a new revision whose target has already been replaced. Keep the
+    // last committed list by reference; structural equality walks every tool detail.
+    var previousTurns by remember { mutableStateOf(turns, referentialEqualityPolicy()) }
     val request = preview?.takeIf { it.replaceFromKey != null }
     val created = remember(request?.key) {
         request?.let {

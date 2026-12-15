@@ -63,21 +63,30 @@ internal class CheckpointJsonWriter(
 
     fun writeUtf8(root: JSONObject, maxBytes: Int): ByteArray = writeJsonUtf8(root, maxBytes)
 
-    fun writeJsonUtf8(root: Any, maxBytes: Int): ByteArray {
+    fun writeRunningUtf8(root: JSONObject, maxBytes: Int): ByteArray = encodeUtf8(root, maxBytes, running = true)
+
+    fun writeJsonUtf8(root: Any, maxBytes: Int): ByteArray = encodeUtf8(root, maxBytes, running = false)
+
+    private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean): ByteArray {
         require(maxBytes >= 0)
         utf8FragmentBytes = 0
         utf8PayloadBytes = 0
         val size = measureUtf8(root, maxBytes)
-        val result = ByteArray(size)
+        val stable = running && size >= STABLE_MIN_BYTES
+        // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
+        // absorbs small deltas without a second buffer or consuming the recovery reserve.
+        val padding = if (stable) minOf(maxBytes - size, (BUCKET - size % BUCKET) % BUCKET) else 0
+        val result = ByteArray(size + padding)
         var offset = 0
-        appendUtf8(root) { bytes, start, length ->
+        appendUtf8(root, stable = stable) { bytes, start, length ->
             utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
-            check(length <= result.size - offset)
+            check(length <= size - offset)
             bytes.copyInto(result, offset, start, start + length)
             offset += length
         }
-        check(offset == result.size)
-        utf8PayloadBytes = offset
+        check(offset == size)
+        if (padding != 0) result.fill(0x20.toByte(), size)
+        utf8PayloadBytes = result.size
         return result
     }
 
@@ -119,7 +128,8 @@ internal class CheckpointJsonWriter(
         return size
     }
 
-    private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
+    private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false,
+        stable: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
         fun token(text: String) {
             val bytes = text.toByteArray(Charsets.UTF_8)
             emit(bytes, 0, bytes.size)
@@ -163,14 +173,25 @@ internal class CheckpointJsonWriter(
             value == null || value === JSONObject.NULL -> token("null")
             value is JSONObject -> {
                 token("{")
-                val keys = value.keys()
+                // Reorder only the storage envelope and its checkpoint, never user objects.
+                // Keep pooled strings and old history before changing text, revision and transport.
+                val keys = if (!stable) value.keys() else value.keys().asSequence().sortedBy {
+                    when (it) {
+                        "strings", "tools" -> 0
+                        "outputs" -> 1
+                        "history" -> 2
+                        "message" -> 3
+                        "payload" -> 5
+                        else -> 4
+                    }
+                }.iterator()
                 var first = true
                 while (keys.hasNext()) {
                     val key = keys.next()
                     if (!first) token(",")
                     first = false
                     string(key); token(":")
-                    appendUtf8(value.opt(key), countOnly, exact, emit)
+                    appendUtf8(value.opt(key), countOnly, exact, stable && key == "payload", emit)
                 }
                 token("}")
             }
@@ -178,7 +199,7 @@ internal class CheckpointJsonWriter(
                 token("[")
                 for (index in 0 until value.length()) {
                     if (index != 0) token(",")
-                    appendUtf8(value.opt(index), countOnly, exact, emit)
+                    appendUtf8(value.opt(index), countOnly, exact, emit = emit)
                 }
                 token("]")
             }
@@ -270,6 +291,8 @@ internal class CheckpointJsonWriter(
     }
 
     companion object {
+        private const val STABLE_MIN_BYTES = 512 * 1024
+        private const val BUCKET = 8192
         private val EMPTY_BYTES = ByteArray(0)
         private const val HEX = "0123456789abcdef"
         private val ESCAPE_SLASH = JSONObject.quote("/") == "\"\\/\""

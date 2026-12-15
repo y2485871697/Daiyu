@@ -27,6 +27,9 @@ internal object RunCheckpointCodec {
         val root = buildRoot(value, historyReceipts)
         if (recoverySourceOwner != null) root.put("recovery_source_owner", recoverySourceOwner)
         val limit = MAX_BYTES - if (value.message.status == RunStatus.RUNNING) RECOVERY_RESERVE else 0
+        if (value.message.status == RunStatus.RUNNING) {
+            return writer.writeRunningUtf8(CheckpointStringPool.pack(root, writer, limit), limit)
+        }
         return writer.writeUtf8(CheckpointStringPool.pack(root, writer, limit), limit)
     }
 

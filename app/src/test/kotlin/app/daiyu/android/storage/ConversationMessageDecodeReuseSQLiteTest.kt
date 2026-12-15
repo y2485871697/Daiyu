@@ -57,6 +57,28 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
+    @Test fun largeRunningSnapshotSurvivesRereadRollbackAndProcessRecovery() {
+        val db = database.writableDatabase
+        val body = "x".repeat(620_000)
+        fun step(rev: Long) = checkpoint(assistant.copy(blocks = listOf(
+            MessageBlock.Text("body", body + "新".repeat(rev.toInt())))), rev)
+        runtime.commitCheckpoint(step(1))
+        runtime.commitCheckpoint(step(2))
+        assertEquals(step(2), SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+        db.execSQL("CREATE TRIGGER corrupt_padding AFTER UPDATE ON runtime_checkpoints BEGIN " +
+            "UPDATE runtime_checkpoints SET payload=rtrim(payload) WHERE message_id=NEW.message_id; END")
+        rejected { runtime.commitCheckpoint(step(3)) }
+        db.execSQL("DROP TRIGGER corrupt_padding")
+        assertEquals(step(2), SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+        runtime.close()
+        runtime = SQLiteRuntimeStore.acquire(database)
+        runtime.recoverPending()
+        val recovered = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+        assertEquals(RunStatus.INTERRUPTED, recovered.message.status)
+        assertEquals(step(2).message.blocks, recovered.message.blocks)
+        assertEquals(recovered.message, rows().last())
+    }
+
     @Test fun crossTransactionReuseStillReadsExactColumns() {
         val reuse = CommitMessageDecodeReuse()
         fun <T> sql(work: (SQLiteDatabase) -> T): T {

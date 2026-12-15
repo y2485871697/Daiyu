@@ -162,6 +162,39 @@ open class RunCheckpointQuotedStringsTest {
     private fun reject(block: () -> Unit) {
         try { block(); fail("invalid checkpoint accepted") } catch (_: Exception) { }
     }
+    @Test fun largeRunningWritesKeepHistoryPagesStableAndDecodeEveryRevision() {
+        val writer = CheckpointJsonWriter()
+        for (pooled in listOf(false, true)) {
+            val base = checkpoint(output = if (pooled) "x".repeat(600_000) else "small")
+            val history = base.history.single().copy(blocks = listOf(MessageBlock.Text("old", "旧".repeat(200_000))))
+            val snapshots = (1L..3L).map { revision ->
+                val current = base.message.copy(blocks = base.message.blocks.dropLast(1) +
+                    MessageBlock.Text("text", "增🙂".repeat(revision.toInt())))
+                val cp = base.copy(message = current, history = listOf(history), revision = revision)
+                val bytes = RunCheckpointCodec.encodeUtf8(cp, writer)
+                assertEquals(cp, RunCheckpointCodec.decode(bytes.decodeToString()))
+                assertEquals(0, bytes.size % 8192)
+                bytes
+            }
+            for ((before, after) in snapshots.zipWithNext()) {
+                assertEquals(before.size, after.size)
+                assertTrue(before.indices.first { before[it] != after[it] } >= 590_000)
+            }
+        }
+    }
+
+    @Test fun runningPaddingRespectsExactBudgetAndNeverChangesOrdinaryJson() {
+        val writer = CheckpointJsonWriter()
+        val root = JSONObject().put("text", "x".repeat(600_000))
+        val raw = writer.writeUtf8(root, 700_000)
+        assertArrayEquals(root.toString().toByteArray(), raw)
+        assertArrayEquals(raw, writer.writeRunningUtf8(root, raw.size))
+        val padded = writer.writeRunningUtf8(root, raw.size + 7)
+        assertEquals(raw.size + 7, padded.size)
+        assertTrue(padded.takeLast(7).all { it == 32.toByte() })
+        reject { writer.writeRunningUtf8(root, raw.size - 1) }
+    }
+
     @Test fun actualCheckpointLargePoolRestoresLegacyAndNewFormatsWithoutChangingTools() {
         val value = checkpoint(output = "screenshot 中文🙂".repeat(100_000))
         val writer = CheckpointJsonWriter()

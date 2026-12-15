@@ -1,6 +1,7 @@
 """Hot-path wiring and bounded host SQLite proof; Android integration is separate."""
 from pathlib import Path
 import re
+import tempfile
 import sqlite3
 import unittest
 
@@ -9,6 +10,38 @@ APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 
 
 class CheckpointEncodingHotpathContract(unittest.TestCase):
+    def test_stable_running_layout_reduces_wal_for_small_appends(self):
+        # Isolate SQLite's overflow-page behavior. The Kotlin tests exercise the real encoder.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'checkpoints.db'
+            db = sqlite3.connect(path)
+            try:
+                db.execute('pragma page_size=4096')
+                self.assertEqual('wal', db.execute('pragma journal_mode=wal').fetchone()[0])
+                db.execute('pragma wal_autocheckpoint=0')
+                db.execute('create table cp(id text primary key, rev integer, payload text)')
+                db.execute("insert into cp values('m',1,'')")
+                history = b'"history":["' + b'h' * 600000 + b'"]'
+
+                def wal(stable):
+                    for rev in range(10, 16):
+                        message = b'"message":"' + b'x' * rev + b'"'
+                        fields = [history, message] if stable else [message, history]
+                        data = b'{' + b','.join(fields) + b'}'
+                        if stable:
+                            data += b' ' * (-len(data) % 8192)
+                        db.execute("update cp set id='m',rev=?,payload=cast(? as text) where id='m'", (rev, data))
+                        db.commit()
+                        if rev == 10:
+                            self.assertEqual(0, db.execute('pragma wal_checkpoint(truncate)').fetchone()[0])
+                    return Path(str(path) + '-wal').stat().st_size
+
+                baseline, optimized = wal(False), wal(True)
+                self.assertGreater(optimized, 0)
+                self.assertLess(optimized * 10, baseline, (baseline, optimized))
+            finally:
+                db.close()
+
     def test_archive_builder_is_shared_but_only_checkpoint_avoids_the_wire_roundtrip(self):
         archive = (APP / 'context/ContextStorage.kt').read_text()
         codec = (APP / 'storage/RunCheckpointCodec.kt').read_text()
@@ -54,8 +87,10 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         utf8 = writer.split('fun writeUtf8(root: JSONObject, maxBytes: Int)', 1)[1].split('private fun appendValue', 1)[0]
         self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', utf8)
-        self.assertIn('val result = ByteArray(size)', utf8)
-        self.assertIn('check(offset == result.size)', utf8)
+        self.assertIn('val result = ByteArray(size + padding)', utf8)
+        self.assertIn('minOf(maxBytes - size,', utf8)
+        self.assertIn('check(offset == size)', utf8)
+        self.assertIn('writer.writeRunningUtf8(CheckpointStringPool.pack(root, writer, limit), limit)', (APP / 'storage/RunCheckpointCodec.kt').read_text())
         self.assertNotIn('source.substring(', utf8)
         self.assertIn('scanStringUtf8(source)', utf8)
         self.assertIn('scanStringUtf8(source, exact) { bytes, start, length ->', utf8)

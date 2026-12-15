@@ -412,10 +412,25 @@ class DeliveryFilesContract(unittest.TestCase):
         order = ['if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) key(revision)',
                  'DeliveryWebViewStartup.ready', 'if (!ready && !failed)', 'LaunchedEffect(attempt)',
                  'DeliveryWebViewStartup.awaitReady(app)', '"engine_ready"', '"engine_start_failed"',
-                 'if (failed || !ready)', 'else AndroidView(', 'createPreviewView(context, attempt).apply',
+                 'if (failed || !ready || !sheetInView)', 'else AndroidView(', 'createPreviewView(context, attempt).apply',
                  'blockNetworkLoads = true', 'loadDataWithBaseURL(', 'it.destroy()']
         positions = [browser.index(token) for token in order]
         self.assertEqual(positions, sorted(positions))
+
+    def test_html_first_web_frame_waits_for_drawn_panel_not_a_timer_or_diagnostic_flag(self):
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        gate = browser.split('var sheetInView by remember(host) { mutableStateOf(false) }', 1)[1]
+        listener = gate.split('val listener = ViewTreeObserver.OnDrawListener {', 1)[1].split('tree.addOnDrawListener', 1)[0]
+        condition = listener.split('if (!sheetInView)', 1)[1].split('sheetInView = true', 1)[0]
+        for token in ('panel.isAttached', 'panel.size.height > 0', 'panel.findRootCoordinates().size.height',
+                      'panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y', 'bottom <= rootHeight + 1f'):
+            self.assertIn(token, condition)
+        self.assertNotIn('ChatGeometryTrace', condition)
+        self.assertNotIn('sheetInView = false', gate)
+        self.assertNotIn('delay(', gate)
+        self.assertIn('"sheet_in_view"', listener)
+        self.assertLess(gate.index('DeliveryWebViewStartup.awaitReady(app)'), gate.index('if (failed || !ready || !sheetInView)'))
+        self.assertLess(gate.index('if (failed || !ready || !sheetInView)'), gate.index('else AndroidView('))
 
     def test_html_open_pairs_existing_samples_with_overlapping_main_and_sheet_frames(self):
         browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
@@ -430,7 +445,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('htmlOpen.mark(epoch, row)', window)
         self.assertEqual(window.count('htmlOpen.append(log, epoch, row)'), 2)
         for token in ('phase != "route_applied"', 'phase != "composition_entered"', 'phase == "released"',
-                      'minOf(it.end, at)', 'at + 500_000_000L', 'recent.takeLast(3)', 'visit.epoch != epoch',
+                      'minOf(it.end, at)', 'at + 1_000_000_000L', 'recent.takeLast(3)', 'visit.epoch != epoch',
                       'window != "main" && window != "html-sheet"', 'start + duration > visit.start',
                       '"main_slow_stack"', '"main_slow_message"', '"areas", JSONArray(areas.toList())'):
             self.assertIn(token, probe)

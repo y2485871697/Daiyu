@@ -138,6 +138,8 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                 PreviewEdgeProbe()
             }
             val host = LocalView.current
+            // One latch per dialog. Refresh, resize and predictive back must not detach a live page.
+            var sheetInView by remember(host) { mutableStateOf(false) }
             DisposableEffect(host) {
                 // Observe the actual Material dialog, never the underlying Activity window.
                 val window = (host.findViewTreeOnBackPressedDispatcherOwner() as? ComponentDialog)?.window
@@ -153,6 +155,21 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                     if (firstDraw) {
                         firstDraw = false
                         htmlPreviewTrace(attempt, "sheet_draw_started")
+                    }
+                    // Read the translated panel in the draw pass, even with diagnostics off.
+                    // Starting Chromium's first frame mid-slide can stall the shared renderer.
+                    if (!sheetInView) {
+                        val panel = edgeProbe.panel
+                        if (panel != null && panel.isAttached && panel.size.height > 0) {
+                            val rootHeight = panel.findRootCoordinates().size.height
+                            val bottom = panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y
+                            if (rootHeight > 0 && bottom > 0f && bottom <= rootHeight + 1f) {
+                                sheetInView = true
+                                if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview",
+                                    "attempt" to attempt, "phase" to "sheet_in_view", "root_h" to rootHeight,
+                                    "bottom_px" to bottom)
+                            }
+                        }
                     }
                     if (ChatGeometryTrace.active) edgeProbe.sample(attempt, safeDrawing.getBottom(density), bottomGap.floatValue)
                 }
@@ -197,7 +214,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                             }
                         }
                     }
-                    if (failed || !ready) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    if (failed || !ready || !sheetInView) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text(if (failed) "网页无法显示，请尝试刷新" else "正在打开网页…")
                     } else AndroidView(
                         modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview").onSizeChanged { size ->

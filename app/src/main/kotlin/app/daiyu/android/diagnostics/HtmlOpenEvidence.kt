@@ -23,7 +23,8 @@ internal class HtmlOpenEvidence {
         // Chat emits route_applied; workspace and refresh can start at composition instead.
         if (recent.any { it.id == id }) return
         val prior = recent.takeLast(3).map { it.copy(end = minOf(it.end, at)) }
-        visits = prior + Visit(epoch, id, at, at + 500_000_000L)
+        // Include the first web frames now that the sheet enters before page creation.
+        visits = prior + Visit(epoch, id, at, at + 1_000_000_000L)
     }
 
     fun append(log: FramePerformanceLog, epoch: Long, row: JSONObject) {

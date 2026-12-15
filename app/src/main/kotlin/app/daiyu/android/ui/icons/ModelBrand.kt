@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.icons
 
-internal enum class ModelBrand(val monochrome: Boolean = false) {
+internal sealed interface ModelMark
+
+internal enum class ModelBrand(val monochrome: Boolean = false) : ModelMark {
     OPENAI(true), CLAUDE, GEMINI, DEEPSEEK, QWEN, KIMI, GROK(true), ZHIPU, DOUBAO, MINIMAX,
 }
 
@@ -17,7 +19,11 @@ private val modelBrands = listOf(
     ModelBrand.OPENAI to Regex("(^|[^a-z0-9])(gpt|chatgpt|openai)([^a-z0-9]|$)|(^|[^a-z0-9])o[134]([-_. ]|$)", RegexOption.IGNORE_CASE),
 )
 
+internal fun vectorBrand(value: String): ModelBrand? =
+    modelBrands.firstOrNull { it.second.containsMatchIn(value) }?.first
+
 internal fun modelBrand(modelId: String, displayName: String = modelId): ModelBrand? {
-    fun match(value: String) = modelBrands.firstOrNull { it.second.containsMatchIn(value) }?.first
-    return match(modelId.substringAfterLast('/')) ?: match(modelId) ?: match(displayName)
+    val leaf = modelId.substringAfterLast('/')
+    return vectorBrand(leaf) ?: (if (leaf != modelId) vectorBrand(modelId) else null)
+        ?: (if (displayName != modelId) vectorBrand(displayName) else null)
 }

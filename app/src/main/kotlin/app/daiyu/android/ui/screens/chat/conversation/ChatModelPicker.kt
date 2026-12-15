@@ -173,7 +173,8 @@ internal fun ChatModelPicker(
                                             })
                                         .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        ModelBrandIcon(model.apiModelId, Modifier.size(22.dp).testTag("chat-model-brand:${provider.id}:${model.id}"), displayName = model.displayName, tint = colors.accent)
+                                        ModelBrandIcon(model.apiModelId, Modifier.size(22.dp).testTag("chat-model-brand:${provider.id}:${model.id}"),
+                                            displayName = model.displayName, tint = colors.accent, providerName = provider.name)
                                         Column(Modifier.weight(1f).modelNameOpticalAlignment()) {
                                             Text(model.displayName, color = if (selected) colors.selectionContent else colors.text,
                                                 fontSize = 16.sp, lineHeight = 24.sp,

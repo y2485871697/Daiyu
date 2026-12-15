@@ -3,6 +3,10 @@ run-name: 代鱼模型弹窗检查 ${{ inputs.check_id }}
 on:
   workflow_dispatch:
     inputs:
+      icons_only:
+        description: 仅核对模型图标、名称对齐和提供商资源
+        type: boolean
+        default: false
       expected_sha:
         description: 检查目标完整提交SHA
         type: string
@@ -22,6 +26,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 35
     env:
+      ICONS_ONLY: ${{ inputs.icons_only }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       SKIP_JDK_VERSION_CHECK: 'true'
     steps:
@@ -52,13 +57,16 @@ jobs:
           mkdir -p model-picker-checks
           set -o pipefail
           python3 -B - 2>&1 <<'PY' | tee model-picker-checks/contracts.log
-          import json, unittest
+          import json, os, unittest
           from pathlib import Path
           records = []
-          for pattern in ('test_model_switch_feedback_contract.py', 'test_selection_stays_open_contract.py',
+          patterns = ('test_model_switch_feedback_contract.py', 'test_selection_stays_open_contract.py',
                           'test_model_picker_caption_contract.py', 'test_model_selection_switch_state_contract.py',
                           'test_voice_settings_parity_contract.py', 'test_chat_gpt_speed_contract.py',
-                          'test_model_picker_balance_contract.py', 'test_conversation_model_binding_contract.py'):
+                          'test_model_picker_balance_contract.py', 'test_conversation_model_binding_contract.py')
+          if os.environ['ICONS_ONLY'] == 'true':
+              patterns = ('test_model_icon_generator.py', 'test_model_name_alignment_contract.py', 'test_provider_brand_cards.py')
+          for pattern in patterns:
               suite = unittest.TestLoader().discover('tests', pattern=pattern)
               assert suite.countTestCases() > 0, pattern
               result = unittest.TextTestRunner(verbosity=2).run(suite)
@@ -73,17 +81,23 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          tests=(--tests 'app.daiyu.android.ui.icons.ModelBrandTest')
+          if [[ "$ICONS_ONLY" != true ]]; then
+            tests+=(
+              --tests 'app.daiyu.android.VoiceSettingsParityTest'
+              --tests 'app.daiyu.android.ChatGptSpeedSelectionTest'
+              --tests 'app.daiyu.android.balance.ProviderBalanceRuntimeHostTest'
+              --tests 'app.daiyu.android.balance.ProviderBalanceIndicatorTest'
+              --tests 'app.daiyu.android.title.TitleModelDefaultsTest'
+              --tests 'app.daiyu.android.ui.screens.chat.context.ContextManagementPresentationTest'
+              --tests 'app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjectorTest'
+            )
+          fi
           ./gradlew --no-daemon --parallel --build-cache --console=plain \
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=model-picker-checks/task-graph.json \
             :app:compileDebugKotlin :app:testDebugUnitTest \
-            --tests 'app.daiyu.android.VoiceSettingsParityTest' \
-            --tests 'app.daiyu.android.ChatGptSpeedSelectionTest' \
-            --tests 'app.daiyu.android.balance.ProviderBalanceRuntimeHostTest' \
-            --tests 'app.daiyu.android.balance.ProviderBalanceIndicatorTest' \
-            --tests 'app.daiyu.android.title.TitleModelDefaultsTest' \
-            --tests 'app.daiyu.android.ui.screens.chat.context.ContextManagementPresentationTest' \
-            --tests 'app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjectorTest' \
+            "${tests[@]}" \
             :app:compileDebugAndroidTestKotlin 2>&1 | tee model-picker-checks/gradle.log
       - name: 核对定向报告及零安装包
         run: |
@@ -94,7 +108,9 @@ jobs:
           root = Path.cwd()
           expected = {'VoiceSettingsParityTest', 'ChatGptSpeedSelectionTest',
                       'ProviderBalanceRuntimeHostTest', 'ProviderBalanceIndicatorTest', 'TitleModelDefaultsTest',
-                      'ContextManagementPresentationTest', 'SubAgentModelPickerProjectorTest'}
+                      'ContextManagementPresentationTest', 'SubAgentModelPickerProjectorTest', 'ModelBrandTest'}
+          if os.environ['ICONS_ONLY'] == 'true':
+              expected = {'ModelBrandTest'}
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           names = {suite.attrib['name'].rsplit('.', 1)[-1] for suite in suites}
           assert names == expected, (names, expected)

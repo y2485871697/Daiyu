@@ -33,6 +33,38 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [30])
 class ChatMenuIsolationCompositionTest {
+    @Test fun completionWriteNeverBlocksCallerAndSharesOnlyTheExactToken() = runBlocking {
+        val writes = CompletionReadWrites()
+        val old = app.daiyu.android.storage.ConversationCompletionMarkers.Receipt("conversation", "message", "run", "old")
+        val caller = Thread.currentThread()
+        val entered = kotlinx.coroutines.CompletableDeferred<Thread>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val refreshed = mutableListOf<Thread>()
+        val failures = mutableListOf<Exception>()
+        fun submit(receipt: app.daiyu.android.storage.ConversationCompletionMarkers.Receipt, task: () -> Boolean) =
+            writes.submit(this, receipt, task, { refreshed.add(Thread.currentThread()) }, { failures.add(it) })
+        val first = submit(old) {
+            entered.complete(Thread.currentThread())
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            true
+        }
+        try {
+            assertNotSame(caller, withTimeout(3000) { entered.await() })
+            assertSame(first, submit(old.copy()) { error("duplicate") })
+            val fresh = submit(old.copy(token = "new")) { false }
+            assertNotSame(first, fresh)
+            assertFalse(fresh.await())
+            assertTrue(refreshed.isEmpty())
+        } finally { release.countDown() }
+        assertTrue(first.await())
+        assertEquals(listOf(caller), refreshed)
+        assertFalse(submit(old) { error("failed") }.await())
+        assertEquals(1, failures.size)
+        assertEquals(1, refreshed.size)
+        assertTrue(submit(old) { true }.await())
+        assertEquals(2, refreshed.size)
+    }
+
     private class NoNodes : AbstractApplier<Unit>(Unit) {
         override fun insertBottomUp(index: Int, instance: Unit) = Unit
         override fun insertTopDown(index: Int, instance: Unit) = Unit

@@ -534,6 +534,7 @@ private val HTML_EDGE_PHASES = setOf("edge_draw", "sheet_edge")
 
 /** Independent bounded JSONL; no per-frame disk IO and no writes on the UI/callback thread. */
 internal class FramePerformanceLog(private val directory: File, private val maxFileBytes: Long = 2L * 1024 * 1024,
+    private val openBatch: (File) -> java.io.FileOutputStream = { java.io.FileOutputStream(it, true) },
     private val appendBytes: (File, ByteArray) -> Unit = { target, bytes -> target.appendBytes(bytes) },
 ) {
     private val lock = Any()
@@ -585,47 +586,54 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 worker.execute {
                     synchronized(fileLock) write@{
                         if (expectedEpoch != epoch) return@write
-                        rows.forEach { row ->
-                            try {
-                                val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
-                                if (row.optString("kind") == "html_open_work") {
-                                    writeRow(bytes, "delivery-html-work", deliveryHtmlFileBytes)
-                                    return@forEach
-                                }
-                                try { writeRow(bytes, "frames", maxFileBytes) }
-                                catch (_: Exception) { writeFailures.incrementAndGet() }
-                                // Keep terminal ownership changes with the sparse motion evidence. Streaming
-                                // acquire/release pairs can occur on every chunk and would evict the incident.
-                                if (row.optString("kind") == "chat_geometry" && (row.optString("event") in workflowMotionEvents ||
-                                    row.optString("event") == "background_reply_handoff" && !row.optBoolean("running")))
-                                    writeRow(bytes, "workflow-motion", motionFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_text_selection_press")
-                                    writeRow(bytes, "chat-text-selection", selectionFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
-                                    writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
-                                    writeRow(bytes, "draft-delete", draftDeleteFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_list_draw")
-                                    retainTailShift(expectedEpoch, row)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
-                                    writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
-                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
-                                    // Rapid gestures must never rotate out first-open timing.
-                                    val edge = row.optString("phase") in HTML_EDGE_PHASES
-                                    if (edge) writeRow(bytes, "delivery-html-edge", deliveryHtmlFileBytes)
-                                    else writeRow(bytes, "delivery-html-preview", deliveryHtmlFileBytes)
-                                }
-                                if (row.optString("window") == "main" && row.optString("page").contains("/chat-scroll=") &&
-                                    (row.optLong("max_us") >= CHAT_SCROLL_STALL_US || row.optInt("over_budget_frames") > 0) &&
-                                    row.has("frames"))
-                                    writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
-                                if (row.has("navigation_vsync_us_frame_start_delay_gap") && row.optString("window") == "main")
-                                    writeRow(bytes, "navigation-frames", motionFileBytes)
-                                if (row.has("accessibility_evidence")) AccessibilityJankEvidence.retainedRow(row)?.let { evidence ->
-                                    writeRow((evidence.toString() + "\n").toByteArray(Charsets.UTF_8),
-                                        "accessibility-activity", accessibilityFileBytes)
-                                }
-                            } catch (_: Exception) { writeFailures.incrementAndGet() }
+                        val batch = if (rows.size > 1) PrimaryBatch() else null
+                        try {
+                            rows.forEach { row ->
+                                try {
+                                    val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
+                                    if (row.optString("kind") == "html_open_work") {
+                                        writeRow(bytes, "delivery-html-work", deliveryHtmlFileBytes)
+                                        return@forEach
+                                    }
+                                    try {
+                                        if (batch == null) writeRow(bytes, "frames", maxFileBytes)
+                                        else batch.append(bytes)
+                                    } catch (_: Exception) { writeFailures.incrementAndGet() }
+                                    // Keep terminal ownership changes with the sparse motion evidence. Streaming
+                                    // acquire/release pairs can occur on every chunk and would evict the incident.
+                                    if (row.optString("kind") == "chat_geometry" && (row.optString("event") in workflowMotionEvents ||
+                                        row.optString("event") == "background_reply_handoff" && !row.optBoolean("running")))
+                                        writeRow(bytes, "workflow-motion", motionFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_text_selection_press")
+                                        writeRow(bytes, "chat-text-selection", selectionFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
+                                        writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
+                                        writeRow(bytes, "draft-delete", draftDeleteFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_list_draw")
+                                        retainTailShift(expectedEpoch, row)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
+                                        writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
+                                        // Rapid gestures must never rotate out first-open timing.
+                                        val edge = row.optString("phase") in HTML_EDGE_PHASES
+                                        if (edge) writeRow(bytes, "delivery-html-edge", deliveryHtmlFileBytes)
+                                        else writeRow(bytes, "delivery-html-preview", deliveryHtmlFileBytes)
+                                    }
+                                    if (row.optString("window") == "main" && row.optString("page").contains("/chat-scroll=") &&
+                                        (row.optLong("max_us") >= CHAT_SCROLL_STALL_US || row.optInt("over_budget_frames") > 0) &&
+                                        row.has("frames"))
+                                        writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
+                                    if (row.has("navigation_vsync_us_frame_start_delay_gap") && row.optString("window") == "main")
+                                        writeRow(bytes, "navigation-frames", motionFileBytes)
+                                    if (row.has("accessibility_evidence")) AccessibilityJankEvidence.retainedRow(row)?.let { evidence ->
+                                        writeRow((evidence.toString() + "\n").toByteArray(Charsets.UTF_8),
+                                            "accessibility-activity", accessibilityFileBytes)
+                                    }
+                                } catch (_: Exception) { writeFailures.incrementAndGet() }
+                            }
+                        } finally {
+                            try { batch?.close() } catch (_: Exception) { writeFailures.incrementAndGet() }
                         }
                     }
                 }
@@ -657,26 +665,75 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
         writeRow((pair.toString() + "\n").toByteArray(Charsets.UTF_8), "chat-tail-shift", tailShiftFileBytes)
     }
 
+    // One handle per existing worker batch, never shared with another epoch, export or clear.
+    // Each JSONL record is still written immediately with its own rollback boundary.
+    private inner class PrimaryBatch {
+        private val current = File(directory, "frames-0.jsonl")
+        private var stream: java.io.FileOutputStream? = null
+        private var length = 0L
+        private var incomplete = false
+
+        fun close() {
+            val open = stream
+            stream = null
+            open?.close()
+        }
+
+        fun append(bytes: ByteArray) {
+            require(bytes.size <= maxFileBytes)
+            if (stream == null) {
+                check(directory.isDirectory || directory.mkdirs())
+                length = current.length()
+                incomplete = incompleteTail(current, length)
+            }
+            if (length + bytes.size + (if (incomplete) 1 else 0) > maxFileBytes) {
+                close()
+                rotate("frames")
+                length = 0L
+                incomplete = false
+            }
+            val output = stream ?: openBatch(current).also { stream = it }
+            try {
+                if (incomplete) output.write(10)
+                output.write(bytes)
+                length += bytes.size + (if (incomplete) 1 else 0)
+                incomplete = false
+            } catch (failure: Exception) {
+                try { close() } catch (_: Exception) { }
+                rollback(current, length)
+                throw failure
+            }
+        }
+    }
+
+    private fun incompleteTail(current: File, size: Long) = size > 0 && java.io.RandomAccessFile(current, "r").use {
+        it.seek(size - 1); it.read() != 10
+    }
+    private fun rotate(prefix: String) {
+        val oldest = File(directory, "$prefix-2.jsonl")
+        check(!oldest.exists() || oldest.delete())
+        for (index in 1 downTo 0) {
+            val source = File(directory, "$prefix-$index.jsonl")
+            check(!source.exists() || source.renameTo(File(directory, "$prefix-${index + 1}.jsonl")))
+        }
+    }
+    private fun rollback(current: File, originalLength: Long) {
+        try { java.io.RandomAccessFile(current, "rw").use { it.setLength(originalLength) } }
+        catch (_: Exception) { /* Export also tolerates a process-interrupted final row. */ }
+    }
     private fun writeRow(bytes: ByteArray, prefix: String, fileBytes: Long) {
         require(bytes.size <= fileBytes)
         check(directory.isDirectory || directory.mkdirs())
         val current = File(directory, "$prefix-0.jsonl")
-        val incompleteTail = if (current.length() > 0) java.io.RandomAccessFile(current, "r").use {
-            it.seek(it.length() - 1); it.read() != 10
-        } else false
-        if (current.length() + bytes.size + (if (incompleteTail) 1 else 0) > fileBytes) {
-            val oldest = File(directory, "$prefix-2.jsonl")
-            check(!oldest.exists() || oldest.delete())
-            for (index in 1 downTo 0) {
-                val source = File(directory, "$prefix-$index.jsonl")
-                check(!source.exists() || source.renameTo(File(directory, "$prefix-${index + 1}.jsonl")))
-            }
+        var originalLength = current.length()
+        val incomplete = incompleteTail(current, originalLength)
+        if (originalLength + bytes.size + (if (incomplete) 1 else 0) > fileBytes) {
+            rotate(prefix)
+            originalLength = 0L
         }
-        val originalLength = current.length()
-        try { appendBytes(current, if (incompleteTail && current.length() > 0) byteArrayOf(10) + bytes else bytes) }
+        try { appendBytes(current, if (incomplete && originalLength > 0) byteArrayOf(10) + bytes else bytes) }
         catch (failure: Exception) {
-            try { java.io.RandomAccessFile(current, "rw").use { it.setLength(originalLength) } }
-            catch (_: Exception) { /* Export also tolerates a process-interrupted final row. */ }
+            rollback(current, originalLength)
             throw failure
         }
     }

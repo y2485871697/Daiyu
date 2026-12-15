@@ -42,7 +42,13 @@ class ReasoningStreamCostContract(unittest.TestCase):
         read = main.split('@Composable private fun completionReadAction()', 1)[1].split('private fun completionPageReadable()', 1)[0]
         self.assertIn('it.ownerMessageId == expected.messageId && it.status == RunStatus.COMPLETED', read)
         self.assertIn('finalKey in visibleKeys', read)
-        self.assertIn('acknowledgeCompletion(receipt, generation, revision)) receiptState.value = null', read)
+        self.assertIn('acknowledgeCompletion(receipt, generation, revision)?.let', read)
+        self.assertIn('pending.await() && receiptState.value == receipt) receiptState.value = null', read)
+        writer = (SRC / 'ui/screens/chat/conversation/CompletionRead.kt').read_text().split('class CompletionReadWrites', 1)[1]
+        self.assertIn('pending[receipt]?.let { return it }', writer)
+        self.assertIn('withContext(Dispatchers.IO) { write() }', writer)
+        self.assertIn('if (removed) onSuccess()', writer)
+        self.assertIn('finally { pending.remove(receipt) }', writer)
         ack = main.split('private fun acknowledgeCompletion(', 1)[1].split('@Composable private fun DictationComposerEntry', 1)[0]
         for gate in ('completionPageReadable()', 'editorGeneration != generation', 'controller.dataRevision != revision', 'completionShown(receipt)'):
             self.assertIn(gate, ack)

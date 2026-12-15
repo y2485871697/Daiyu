@@ -10,7 +10,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.ConversationCompletionMarkers.Receipt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 internal data class CompletionReadOwner(
@@ -35,4 +39,26 @@ internal fun rememberCompletionReceipt(owner: CompletionReadOwner?, read: suspen
         catch (_: Exception) { null }
     }
     return receipt
+}
+
+/** Main-confined. Different read tokens never share a write, even for restored message IDs. */
+internal class CompletionReadWrites {
+    private val pending = mutableMapOf<Receipt, Deferred<Boolean>>()
+
+    fun submit(scope: CoroutineScope, receipt: Receipt, write: () -> Boolean,
+        onSuccess: () -> Unit, onFailure: (Exception) -> Unit): Deferred<Boolean> {
+        pending[receipt]?.let { return it }
+        val task = scope.async(start = CoroutineStart.LAZY) {
+            try {
+                val removed = withContext(Dispatchers.IO) { write() }
+                if (removed) onSuccess()
+                removed
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { onFailure(failure); false }
+            finally { pending.remove(receipt) }
+        }
+        pending[receipt] = task
+        if (!task.start()) pending.remove(receipt)
+        return task
+    }
 }

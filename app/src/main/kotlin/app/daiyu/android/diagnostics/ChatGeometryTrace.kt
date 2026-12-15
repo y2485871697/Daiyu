@@ -16,8 +16,22 @@ internal object ChatGeometryTrace {
     private val droppedTotal = AtomicLong()
     private val idSource = AtomicLong()
     private val last = HashMap<String, Any>()
-    private val lastProductionDraw = object : LinkedHashMap<Any, List<Pair<String, Any?>>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, List<Pair<String, Any?>>>?) = size > 128
+    private val lastProductionDraw = object : LinkedHashMap<Any, Array<out Pair<String, Any?>>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Array<out Pair<String, Any?>>>?) = size > 128
+    }
+
+    // Compare the same ordered field sequence without allocating two filtered lists per draw.
+    private fun sameDraw(before: Array<out Pair<String, Any?>>?, after: Array<out Pair<String, Any?>>): Boolean {
+        if (before == null) return false
+        fun ignored(key: String) = key == "traversal" || key == "gesture"
+        var i = 0
+        for (field in after) {
+            if (ignored(field.first)) continue
+            while (i < before.size && ignored(before[i].first)) i++
+            if (i == before.size || before[i++] != field) return false
+        }
+        while (i < before.size && ignored(before[i].first)) i++
+        return i == before.size
     }
     // Stable only within this process and bounded; the underlying keys never leave this map.
     private val replayOwners = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
@@ -58,8 +72,8 @@ internal object ChatGeometryTrace {
             val owner = values.firstOrNull { it.first == "owner" }?.second
             if (owner != null) {
                 val key = Triple(event, owner, values.firstOrNull { it.first == "part" }?.second)
-                val geometry = values.filterNot { it.first == "traversal" || it.first == "gesture" }
-                if (lastProductionDraw.put(key, geometry) == geometry) target = null
+                if (sameDraw(lastProductionDraw[key], values)) target = null
+                else lastProductionDraw[key] = values
             }
         }
         if (target == null && !listeners.hasNext()) return
@@ -67,7 +81,10 @@ internal object ChatGeometryTrace {
             // Hot list events have fixed, immutable scalar fields. Compare the actual pairs
             // without formatting every float, flag and offset on every UI frame.
             val signature: Any = when (event) {
-                "chat_list_draw", "chat_tail_follow_draw", "tail", "reply_detached_state" -> values.asList()
+                "chat_list_draw", "chat_tail_follow_draw", "tail", "reply_detached_state",
+                "card", "reply_action_state", "reply_presentation", "reply_reveal_source",
+                "reply_text_draw", "tail_clip_draw", "chat_header_draw", "drawer_ime_draw",
+                "drawer_ime_geometry", "reply_body_state", "chat_tail_scroll_transfer" -> values.asList()
                 else -> values.joinToString(",") { "${it.first}=${it.second}" }
             }
             if (last[event] == signature) return

@@ -151,6 +151,65 @@ class FramePerformanceLogTest {
         assertEquals(1, snapshot.getLong("queue_dropped_windows"))
         assertEquals(9, snapshot.getJSONArray("windows").length())
     }
+    @Test fun primaryBatchUsesOneHandleButStillRollsBackOnlyTheFailedRow() = fixture { dir, _ ->
+        var opens = 0
+        var writes = 0
+        val log = FramePerformanceLog(dir, 8192, openBatch = { file ->
+            opens++
+            object : java.io.FileOutputStream(file, true) {
+                override fun write(bytes: ByteArray) {
+                    if (++writes == 5) {
+                        super.write(bytes, 0, 5)
+                        throw java.io.IOException("injected partial record")
+                    }
+                    super.write(bytes)
+                }
+            }
+        })
+        log.setEnabled(true)
+        log.appendRows(log.captureEpoch()!!, List(64) { row(it) })
+        val snapshot = log.export()
+        assertEquals(1, snapshot.getLong("write_failures"))
+        assertEquals(0, snapshot.getLong("corrupt_rows_skipped"))
+        assertEquals(2, opens)
+        assertEquals(64, writes)
+        val result = snapshot.getJSONArray("windows")
+        assertEquals((0..63).filter { it != 4 }, (0 until result.length()).map { result.getJSONObject(it).getInt("sample") })
+    }
+
+    @Test fun batchRotationMatchesSingleRowsIncludingInterruptedTailAndOversize() = fixture { dir, _ ->
+        val batch = FramePerformanceLog(File(dir, "batched"), 512)
+        val single = FramePerformanceLog(File(dir, "single"), 512)
+        val input = List(26) { row(it).put("body", "中".repeat(if (it == 22) 180 else 10 + it)) }
+        for ((folder, writer) in listOf("batched" to batch, "single" to single)) {
+            File(dir, folder).mkdirs()
+            File(dir, "$folder/frames-0.jsonl").writeText("{\"unfinished\"")
+            writer.setEnabled(true)
+            val epoch = writer.captureEpoch()!!
+            if (writer === batch) writer.appendRows(epoch, input)
+            else input.forEach { writer.append(epoch, it); writer.export() }
+            val result = writer.export()
+            assertEquals(1L, result.getLong("write_failures"))
+            assertTrue(File(dir, folder).listFiles()!!.all { it.length() <= 512 })
+        }
+        for (index in 0..2) assertArrayEquals(File(dir, "single/frames-$index.jsonl").readBytes(),
+            File(dir, "batched/frames-$index.jsonl").readBytes())
+    }
+
+    @Test fun productionDrawIgnoresTraversalButKeepsGeometryAndOwnerChanges() {
+        val seen = mutableListOf<Int>()
+        val before = ChatGeometryTrace.sink
+        val owner = ChatGeometryTrace.newId()
+        try {
+            ChatGeometryTrace.sink = { seen.add(it.getInt("top_px")) }
+            fun sample(id: Long, step: Int, y: Int) = ChatGeometryTrace.sample("disclosure_draw",
+                "owner" to id, "traversal" to step, "top_px" to y, "gesture" to step)
+            sample(owner, 1, 8); sample(owner, 2, 8); sample(owner, 3, 9)
+            sample(ChatGeometryTrace.newId(), 4, 9); sample(owner, 5, 9)
+            assertEquals(listOf(8, 9, 9), seen)
+        } finally { ChatGeometryTrace.sink = before }
+    }
+
     @Test fun partialWriteRollsBackAndDoesNotPoisonLaterWrites() = fixture { dir, _ ->
         var fail = true
         val log = FramePerformanceLog(dir, 2048) { file, bytes ->

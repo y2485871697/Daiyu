@@ -4748,6 +4748,7 @@ class MainActivity : ComponentActivity() {
                 universalEditor == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision))
     }
 
+    private val completionWrites = app.daiyu.android.ui.screens.chat.conversation.CompletionReadWrites()
     private val noCompletionToRead: (Set<String>) -> Unit = {}
     @Composable private fun completionReadAction(): (Set<String>) -> Unit {
         val generation = editorGeneration
@@ -4770,8 +4771,13 @@ class MainActivity : ComponentActivity() {
             .lastOrNull { it.ownerMessageId == expected.messageId && it.status == RunStatus.COMPLETED }?.listKey }
         if (receipt == null || finalKey == null) return noCompletionToRead
         return { visibleKeys ->
-            if (finalKey in visibleKeys &&
-                acknowledgeCompletion(receipt, generation, revision)) receiptState.value = null
+            if (finalKey in visibleKeys && receiptState.value == receipt) {
+                acknowledgeCompletion(receipt, generation, revision)?.let { pending ->
+                    lifecycleScope.launch {
+                        if (pending.await() && receiptState.value == receipt) receiptState.value = null
+                    }
+                }
+            }
         }
     }
     private fun completionPageReadable() = chatRouteSelected && activityUsable() && voiceForeground &&
@@ -4784,15 +4790,21 @@ class MainActivity : ComponentActivity() {
                 message.status == RunStatus.COMPLETED
         }
     private fun acknowledgeCompletion(receipt: app.daiyu.android.storage.ConversationCompletionMarkers.Receipt,
-        generation: Long, revision: Long): Boolean {
+        generation: Long, revision: Long): kotlinx.coroutines.Deferred<Boolean>? {
+        // Admit only a measured, visible receipt on main. Never read Activity state from IO.
         if (!completionPageReadable() || editorGeneration != generation || controller.dataRevision != revision ||
-            !completionShown(receipt)) return false
-        var acknowledged = false
-        guard {
-            acknowledged = controller.acknowledgeCompletion(receipt)
-            if (acknowledged) updatePane()
-        }
-        return acknowledged
+            !completionShown(receipt)) return null
+        val controller = this.controller
+        return completionWrites.submit(lifecycleScope, receipt, write = {
+            controller.ready && !controller.dataBusy && controller.dataRevision == revision &&
+                controller.acknowledgeCompletion(receipt)
+        }, onSuccess = {
+            if (activityUsable() && controller.dataRevision == revision) updatePane()
+        }, onFailure = { failure ->
+            RuntimeDiagnostics.uiOperationFailure(UiOperationStep.GUARD_ACTION, failure)
+            if (completionPageReadable() && editorGeneration == generation && controller.dataRevision == revision &&
+                completionShown(receipt)) toast("操作或保存失败")
+        })
     }
 
     @Composable private fun DictationComposerEntry() {

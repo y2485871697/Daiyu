@@ -32,6 +32,7 @@ internal class RemoteVoiceHostPlayer(
     private val pcmFactory: (AudioAttributes, () -> Unit) -> StreamingPcmPlayer = ::androidStreamingPcmPlayer,
     private val temporaryVoiceOwner: String? = null,
     private val previewRate: Float = 1f,
+    private val previewWaveform: app.daiyu.android.voice.PreviewWaveform? = null,
 ) : VoiceHostPlayer {
     private val transport = transport ?: VoiceNetworkAdapters.speechHttp(frozen.configuration.speech().engine, diagnostics)
     private val mutable = MutableStateFlow(SpeechPlaybackState())
@@ -40,6 +41,7 @@ internal class RemoteVoiceHostPlayer(
     private var job: Job? = null
     private var deadline: Job? = null
     private var progressJob: Job? = null
+    private var meter: PreviewAudioMeter? = null
     private var pcm: StreamingPcmPlayer? = null
     private var player: MediaPlayer? = null
     private var focus: SpeechAudioFocus? = null
@@ -187,6 +189,9 @@ internal class RemoteVoiceHostPlayer(
                         }
                         if (previewRate != 1f) source.playbackParams = android.media.PlaybackParams().setSpeed(previewRate.coerceIn(.75f, 2f))
                         source.start()
+                        previewWaveform?.let { wave ->
+                            meter = PreviewAudioMeter(wave).also { it.start(scope, checkNotNull(file), source) }
+                        }
                         diagnostics?.recordAsync(DiagnosticEvent.SPEECH_NATIVE_STARTED)
                         mutable.value = SpeechPlaybackState(owner, requestId, SpeechPhase.SPEAKING)
                         progressJob = scope.launch(Dispatchers.Main.immediate) {
@@ -344,6 +349,7 @@ internal class RemoteVoiceHostPlayer(
         val oldFocus = focus; focus = null
         val oldJob = job; job = null
         val oldDeadline = deadline; deadline = null
+        meter?.stop(); meter = null
         val oldProgress = progressJob; progressJob = null
         val oldPcm = pcm; pcm = null
         val p = player; player = null

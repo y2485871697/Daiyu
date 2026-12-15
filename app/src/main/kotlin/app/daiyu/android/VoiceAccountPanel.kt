@@ -158,7 +158,7 @@ internal fun VoiceAccountPanel(
     var projects by remember(frozenConfiguration.revision) { mutableStateOf(emptyList<VoiceProjectCatalog.Project>()) }
     fun current() = latestCurrent(frozenConfiguration) && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     val enabled = loaded && !busy && account != null && current() && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    fun execute(failureNotice: String? = null, block: suspend ((String) -> Unit) -> Unit) {
+    fun execute(failureNotice: String? = null, showCompletion: Boolean = true, block: suspend ((String) -> Unit) -> Unit) {
         if (!current() || busy) return
         feedback = feedback.nextVisit()
         val origin = feedback.visit
@@ -170,7 +170,7 @@ internal fun VoiceAccountPanel(
             try {
                 previewGuard.execute(::operationCurrent, { latestStrictStop() }) { block(::report) }
                 currentCoroutineContext().ensureActive()
-                if (operationCurrent() && feedback.text.isBlank()) report("操作完成")
+                if (showCompletion && operationCurrent() && feedback.text.isBlank()) report("操作完成")
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (currentCoroutineContext().isActive && operationCurrent()) report(if (previewGuard.stopUnconfirmed)
@@ -260,19 +260,19 @@ internal fun VoiceAccountPanel(
         if (!voice.tts || voice.demo.isBlank()) return
         studio.selectedId = voice.id
         onPreviewRequest()
-        execute {
+        execute(showCompletion = false) {
             check(current() && page == "LIST" && resources.voices.find(voice.id, speech!!) == voice)
-            preview.toggle(speech!!, voice, studio.rate)
+            preview.toggle(speech!!, voice, studio.rate, studio.waveform)
         }
     }
     fun playText(voice: PersonalVoices.Voice) {
         val text = studio.text.trim()
         val speed = studio.rate
         if (!enabled || !voice.accepted || !voice.tts || text.isBlank() || !current()) return
-        ask("将把本次试听文本发送给豆包，用「${voice.name}」合成，可能产生费用。仅试听，不更改朗读设置。") {
+        execute(showCompletion = false) {
             check(current() && page == "LIST" && resources.voices.find(voice.id, speech!!) == voice)
             onPreviewRequest()
-            preview.playConfirmed(speech!!, voice, text, speed)
+            preview.playConfirmed(speech!!, voice, text, speed, studio.waveform)
         }
     }
     fun navigate(target: String) {
@@ -457,7 +457,6 @@ internal fun VoiceAccountPanel(
                             }
                         }))
                 }
-                if (picked?.accepted == true && picked.tts) item { StudioHint("列表播放原样音。自定义试听可能收费，播放前会确认。") }
             }
             if (page == "CREATE") item { StudioSteps(step) }
             if (page == "ACCOUNT") item {

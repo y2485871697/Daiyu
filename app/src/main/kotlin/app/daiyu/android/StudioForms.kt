@@ -80,9 +80,14 @@ internal fun StudioItem(title: String, summary: String? = null, icon: ImageVecto
 }
 
 @Composable
-internal fun StudioProvider(label: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun StudioProvider(label: String, enabled: Boolean, inSheet: Boolean = false, onClick: () -> Unit) {
     val c = assistantPreviewPalette()
-    Row(Modifier.padding(bottom = 15.dp).fillMaxWidth().clip(RoundedCornerShape(17.dp)).background(studioSurface())
+    val shape = RoundedCornerShape(if (inSheet) 16.dp else 17.dp)
+    val fill = if (!inSheet) studioSurface() else if (c.dark) Color(0xFF393244) else Color(0xFFF1EDF6)
+    val edge = if (c.dark) Color(0xFF61566F) else Color(0xFFDBD3E5)
+    Row(Modifier.padding(horizontal = if (inSheet) 18.dp else 0.dp).padding(bottom = if (inSheet) 4.dp else 15.dp)
+        .fillMaxWidth().clip(shape).background(fill)
+        .then(if (inSheet) Modifier.border(1.dp, edge, shape) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 54.dp).padding(horizontal = 17.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(DaiyuIcons.Provider, null, Modifier.size(19.dp), tint = c.accent)

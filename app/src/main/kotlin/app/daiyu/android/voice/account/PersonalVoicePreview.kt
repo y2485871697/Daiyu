@@ -3,6 +3,7 @@ package app.daiyu.android.voice.account
 import app.daiyu.android.voice.providers.DoubaoPersonalVoice
 import app.daiyu.android.voice.providers.SpeechProviderConfig
 import java.net.URI
+import app.daiyu.android.voice.PreviewWaveform
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -28,6 +29,7 @@ internal class AccountPreviewRequest(
     val demoOnly: Boolean = false,
     val rate: Float = 1f,
     val confirmedText: String? = null,
+    val waveform: PreviewWaveform? = null,
 ) {
     override fun toString() = "AccountPreviewRequest(redacted)"
 }
@@ -42,22 +44,22 @@ internal class PersonalVoicePreview(private val port: VoiceAccountPreviewPort) {
     val state = mutable.asStateFlow()
     private var generation = 0
     private var lease: VoiceAccountPreviewPort.Lease? = null
-    fun toggle(config: SpeechProviderConfig, voice: PersonalVoices.Voice, rate: Float = 1f) {
+    fun toggle(config: SpeechProviderConfig, voice: PersonalVoices.Voice, rate: Float = 1f, waveform: PreviewWaveform? = null) {
         if (mutable.value.matches(voice.account, voice.id)) { stop(); return }
         stop()
         val identity = VoiceAccountIdentity.from(config)
         require(identity.fingerprint == voice.account && voice.tts) { "请先确认此账户音色可用" }
         val url = try { URI(voice.demo) } catch (_: Exception) { throw IllegalArgumentException("试听地址无效") }
         require(url.scheme == "https" && !url.host.isNullOrBlank() && url.rawUserInfo == null && url.rawFragment == null) { "试听需要 HTTPS 地址" }
-        start(voice, AccountPreviewRequest(config, voice.providerVoice(), voice.demo, demoOnly = true, rate = rate))
+        start(voice, AccountPreviewRequest(config, voice.providerVoice(), voice.demo, demoOnly = true, rate = rate, waveform = waveform))
     }
 
     /** Separate opt-in route. A missing demo must never fall back to paid synthesis. */
-    fun playConfirmed(config: SpeechProviderConfig, voice: PersonalVoices.Voice, text: String, rate: Float) {
+    fun playConfirmed(config: SpeechProviderConfig, voice: PersonalVoices.Voice, text: String, rate: Float, waveform: PreviewWaveform? = null) {
         stop()
         require(text.isNotBlank() && text.length <= 300 && voice.accepted && voice.tts)
         require(VoiceAccountIdentity.from(config).fingerprint == voice.account)
-        start(voice, AccountPreviewRequest(config, voice.providerVoice(), "", rate = rate, confirmedText = text))
+        start(voice, AccountPreviewRequest(config, voice.providerVoice(), "", rate = rate, confirmedText = text, waveform = waveform))
     }
 
     private fun start(voice: PersonalVoices.Voice, request: AccountPreviewRequest) {

@@ -57,7 +57,6 @@ internal fun MimoStudio(runtime: ControllerVoiceRuntime, profile: VoiceProfile, 
                         onSelect = { if (!picked && isCurrent() && playback.stop()) studio.selectedId = v.id },
                         onPlay = { play(v) }, onMore = { if (isCurrent() && playback.stop()) menu = v })
                 }
-                item { StudioHint("仅在本页试听，不会更改朗读设置。") }
             }
         }
     }

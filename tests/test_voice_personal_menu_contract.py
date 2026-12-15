@@ -98,11 +98,11 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
     def test_record_actions_share_studio_without_changing_read_aloud(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()
         row = (SRC / 'VoiceStudio.kt').read_text().split('fun StudioVoiceRow(', 1)[1].split('fun StudioSteps', 1)[0]
-        for token in ('Modifier.size(48.dp)', 'ChatPreviewIcons.Play', 'DaiyuIcons.Stop',
+        for token in ('Modifier.size(48.dp)', 'ChatPreviewIcons.Play', 'DaiyuIcons.Pause',
                       'ChatPreviewIcons.More', 'testTag("voice-preview:', 'testTag("voice-menu:',
                       'if (started) Text("试听中"', 'selected = selectedForPreview'):
             self.assertIn(token, row)
-        for token in ('preview.toggle(speech!!, voice, studio.rate)', 'voice.tts && voice.demo.isNotBlank()',
+        for token in ('preview.toggle(speech!!, voice, studio.rate, studio.waveform)', 'voice.tts && voice.demo.isNotBlank()',
                       'preview.stop(); studio.selectedId = voice.id', 'playing && !previewState.loading',
                       'if (checkingId == voice.id) "正在查询制作状态…" else voiceStatus(voice)',
                       'resources.voices.find(voice.id, speech!!) == voice'):
@@ -112,7 +112,36 @@ class VoicePersonalMenuContractTest(unittest.TestCase):
         self.assertNotIn('playConfirmed', demo)
         custom = panel.split('fun playText(', 1)[1].split('fun navigate(', 1)[0]
         self.assertIn('!voice.accepted', custom)
-        self.assertLess(custom.index('可能产生费用'), custom.index('preview.playConfirmed'))
+        self.assertIn('preview.playConfirmed(speech!!, voice, text, speed, studio.waveform)', custom)
+        for path in (demo, custom):
+            self.assertNotIn('ask(', path)
+            self.assertIn('execute(showCompletion = false)', path)
+            self.assertIn('resources.voices.find(voice.id, speech!!) == voice', path)
+        self.assertIn('if (showCompletion && operationCurrent()', panel)
+        self.assertNotIn('列表播放原样音。', panel)
+        self.assertNotIn('仅在本页试听，', (SRC / 'MimoStudio.kt').read_text())
+
+    def test_preview_card_uses_the_player_clock_and_no_microphone(self):
+        studio = (SRC / 'VoiceStudio.kt').read_text()
+        self.assertEqual(2, studio.count('if (active) DaiyuIcons.Pause else ChatPreviewIcons.Play'))
+        self.assertIn('else if (billable) "付费试听" else "试听"', studio)
+        self.assertIn('if (started) draft.waveform else null', studio)
+        meter = (SRC / 'PreviewAudioMeter.kt').read_text()
+        for token in ('player.currentPosition', 'Dispatchers.Default', 'extractor.release()', 'codec.release()', 'output.end(this'):
+            self.assertIn(token, meter)
+        for token in ('AudioRecord', 'RECORD_AUDIO', 'Visualizer(', 'MediaPlayer()'):
+            self.assertNotIn(token, meter)
+        for host in ('ActivityVoiceAccountPreviewHost.kt', 'RemoteVoiceHostPlayer.kt'):
+            source = (SRC / host).read_text()
+            self.assertIn('start(scope, checkNotNull(file), source)', source)
+            self.assertIn('meter?.stop()', source)
+
+    def test_provider_has_a_separate_bordered_sheet_style(self):
+        form = (SRC / 'StudioForms.kt').read_text()
+        self.assertIn('if (!inSheet) studioSurface() else if (c.dark)', form)
+        self.assertIn('if (inSheet) Modifier.border(1.dp, edge, shape)', form)
+        self.assertIn('inSheet = true', (SRC / 'VoiceSettingsPanel.kt').read_text())
+        self.assertIn('StudioProvider(providerLabel, enabled)', (SRC / 'MimoStudio.kt').read_text())
 
     def test_record_menu_has_status_local_rename_and_removal_with_live_summary(self):
         panel = (SRC / "VoiceAccountPanel.kt").read_text()

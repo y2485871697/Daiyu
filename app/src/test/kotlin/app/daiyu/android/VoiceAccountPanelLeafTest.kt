@@ -1,6 +1,10 @@
 package app.daiyu.android
 
 import android.app.Application
+import app.daiyu.android.voice.PreviewWaveform
+import app.daiyu.android.voice.SpeechEnvelope
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import android.os.Looper
 import app.daiyu.android.voice.account.AccountPreviewRequest
 import app.daiyu.android.voice.account.PersonalVoices
@@ -28,6 +32,45 @@ class VoiceAccountPanelLeafTest {
 
     @Before fun mainDispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
     @After fun resetMain() { Dispatchers.resetMain() }
+
+    @Test fun previewBarsFollowPcmSilenceAndSpeechAtPlaybackPosition() {
+        val envelope = SpeechEnvelope()
+        assertNull(envelope.frame(0, null))
+        for (amplitude in listOf(0, 512, 16_000, 0)) {
+            repeat(40) {
+                val pcm = ByteBuffer.allocate(160).order(ByteOrder.nativeOrder())
+                repeat(80) { pcm.putShort((if (it % 2 == 0) amplitude else -amplitude).toShort()) }
+                pcm.flip()
+                envelope.append(pcm, 8_000, 1, false)
+            }
+        }
+        val silence = checkNotNull(envelope.frame(300, null))
+        val quiet = checkNotNull(envelope.frame(700, null))
+        val loud = checkNotNull(envelope.frame(1100, null))
+        assertTrue(silence.all { it == 0f })
+        assertTrue(loud[12] > quiet[12] && quiet[12] > 0f)
+        assertTrue(loud.all { it in 0f..1f })
+        val tail = checkNotNull(envelope.frame(1500, loud))
+        assertTrue(tail[12] > 0f && tail[12] < loud[12])
+        assertTrue(checkNotNull(envelope.frame(1500, null)).all { it == 0f })
+    }
+
+    @Test fun stereoFloatAndLateWaveformReleaseRespectTheCurrentClip() {
+        val envelope = SpeechEnvelope()
+        val pcm = ByteBuffer.allocate(320 * 4).order(ByteOrder.nativeOrder())
+        repeat(160) { pcm.putFloat(.25f); pcm.putFloat(-.25f) }
+        pcm.flip()
+        envelope.append(pcm, 8_000, 2, true)
+        val frame = checkNotNull(envelope.frame(0, null))
+        assertTrue(frame[12] > 0f)
+        val meter = PreviewWaveform()
+        val first = Any(); val second = Any()
+        meter.begin(first); meter.publish(first, frame)
+        meter.begin(second); assertNull(meter.bars.value)
+        meter.publish(second, frame); meter.publish(first, FloatArray(26)); meter.end(first)
+        assertSame(frame, meter.bars.value)
+        meter.end(second); assertNull(meter.bars.value)
+    }
 
     @Test fun everyAvailabilityOperationStrictlyStopsLoadingAndPlayingOnMainBeforeItsBlock() = runTest {
         for (started in listOf(false, true)) {

@@ -217,6 +217,7 @@ internal class AccountPreviewSpeechPlayer(
     private var worker: Job? = null
     private var delivery: Job? = null
     private var player: MediaPlayer? = null
+    private val meter = request.waveform?.let(::PreviewAudioMeter)
     private var file: File? = null
     private var fenced = false
     private var releaseConfirmed = false
@@ -269,11 +270,13 @@ internal class AccountPreviewSpeechPlayer(
                 check(admission())
                 if (request.rate != 1f) source.playbackParams = android.media.PlaybackParams().setSpeed(request.rate.coerceIn(.75f, 2f))
                 source.start()
+                meter?.start(scope, checkNotNull(file), source)
                 mutable.value = SpeechPlaybackState(owner, requestId, SpeechPhase.SPEAKING)
             } catch (_: Exception) { fail(owner, requestId) }
         }
         next.setOnCompletionListener { source ->
             if (!fenced && player === source) {
+                meter?.stop()
                 completionTailMs = PersonalVoicePreview.drainDelayMs(
                     runCatching { source.duration }.getOrDefault(-1),
                     runCatching { source.currentPosition }.getOrDefault(-1),
@@ -299,6 +302,7 @@ internal class AccountPreviewSpeechPlayer(
         if (releaseConfirmed) return
         check(!fenced) { "account_preview_release_unconfirmed" }
         fenced = true
+        meter?.stop()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STRICT_DRAIN_MS)
         var failure: Exception? = null
         fun attempt(action: () -> Unit) { try { action() } catch (e: Exception) { if (failure == null) failure = e } }

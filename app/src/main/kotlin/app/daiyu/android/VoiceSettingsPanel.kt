@@ -324,7 +324,7 @@ internal fun VoiceSettingsPanel(
                 }
                 ChatSelectionSheet("添加声音", onDismiss = dismiss, showCloseButton = false, dismissEnabled = !busy) {
                     Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState())) {
-                    StudioProvider(connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商", !busy) { dialog = "MIMO_MODEL" }
+                    StudioProvider(connection?.let { modelSource.providerName(it.provider) } ?: "请选择提供商", !busy, inSheet = true) { dialog = "MIMO_MODEL" }
                     StudioInput("声音名称", sampleName, !busy) { if (!busy) { sampleName = it.take(80); selectedSample = null } }
                     StudioUpload(if (selectedSample == null) "选择参考录音" else "录音已选择 · 重新选择",
                         "支持 MP3 / WAV，参考录音不超过 7.5 MB。", "voice-sample-import", onClick = if (busy || pickerPending) null else ({

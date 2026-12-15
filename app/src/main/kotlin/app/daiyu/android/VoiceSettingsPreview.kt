@@ -44,7 +44,7 @@ internal fun VoiceSettingsPreview(runtime: ControllerVoiceRuntime, profile: Voic
             val frozen = checkNotNull(prepared)
             check(current() && allowed && runtime.current(frozen))
             if (frozen.configuration.engine == "SYSTEM") AndroidVoiceHostPlayer(AndroidSpeechPlayer(context))
-            else RemoteVoiceHostPlayer(context, scope, runtime, frozen, previewRate = studio?.rate ?: 1f)
+            else RemoteVoiceHostPlayer(context, scope, runtime, frozen, previewRate = studio?.rate ?: 1f, previewWaveform = studio?.waveform)
         }
     }
     val state by host.state.collectAsState()

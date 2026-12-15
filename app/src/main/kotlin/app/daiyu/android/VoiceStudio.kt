@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import androidx.compose.foundation.Canvas
+import app.daiyu.android.voice.PreviewWaveform
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.Image
@@ -47,6 +48,7 @@ private val phrases = listOf("你好，这是我的声音。", "阳光晒过的�
 /** Page-local only. Selecting a sample must never write the speech profile. */
 @Stable
 internal class StudioDraft {
+    val waveform = PreviewWaveform()
     var selectedId by mutableStateOf("")
     var text by mutableStateOf(phrases.first())
     var rate by mutableFloatStateOf(1f)
@@ -57,14 +59,18 @@ internal class StudioDraft {
 }
 
 @Composable
-internal fun StudioBars(seed: Int, tint: Color, modifier: Modifier, count: Int) {
+internal fun StudioBars(seed: Int, tint: Color, modifier: Modifier, count: Int, waveform: PreviewWaveform? = null) {
+    val frames = waveform?.bars?.collectAsState()
     Canvas(modifier) {
+        val levels = frames?.value
         val step = size.width / count
         val width = min(step * .63f, 3.dp.toPx())
         repeat(count) { i ->
             val x = (i + .5f) * step
             val envelope = sin(PI * (i + .5) / count).toFloat()
-            val h = size.height * (.10f + envelope * (.25f + .50f * abs(sin(i * 2.4f + (seed % 31) * .59f)))) / 2f
+            val amplitude = if (levels == null) .10f + envelope * (.25f + .50f * abs(sin(i * 2.4f + (seed % 31) * .59f)))
+                else .055f + .94f * levels[i * levels.size / count]
+            val h = (size.height - width) * amplitude / 2f
             drawLine(tint, Offset(x, center.y - h), Offset(x, center.y + h), width, StrokeCap.Round)
         }
     }
@@ -130,10 +136,11 @@ internal fun StudioCard(draft: StudioDraft, mimo: Boolean, name: String?, detail
                 color = muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
             Row(Modifier.fillMaxWidth().padding(top = if (mimo) 12.dp else 9.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 10.dp else 15.dp)) {
-                StudioButton(if (active) "停止" else "试听", Modifier.widthIn(min = 90.dp).testTag("voice-preview"),
-                    active || enabled && (!editable || draft.text.isNotBlank()), icon = if (active) DaiyuIcons.Stop else ChatPreviewIcons.Play,
+                val billable = !mimo && editable && name != null
+                StudioButton(if (active) "停止" else if (billable) "付费试听" else "试听", Modifier.widthIn(min = if (billable) 106.dp else 90.dp).testTag("voice-preview"),
+                    active || enabled && (!editable || draft.text.isNotBlank()), icon = if (active) DaiyuIcons.Pause else ChatPreviewIcons.Play,
                     compact = true, onClick = if (active) onStop else onPlay)
-                StudioBars(7, if (started) c.accent else c.accent.copy(alpha = .46f), Modifier.weight(1f).height(36.dp), 26)
+                StudioBars(7, if (started) c.accent else c.accent.copy(alpha = .46f), Modifier.weight(1f).height(36.dp), 26, if (started) draft.waveform else null)
                 Box(Modifier.testTag("voice-preview-rate").heightIn(min = 44.dp).clickable(role = Role.Button) { rates = true }, contentAlignment = Alignment.Center) {
                     Text("${draft.rate}×", modifier = Modifier.widthIn(min = 54.dp).clip(RoundedCornerShape(11.dp)).background(c.fieldBackground)
                         .padding(horizontal = 10.dp, vertical = 7.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = c.accent, fontSize = 13.sp)
@@ -218,7 +225,7 @@ internal fun StudioVoiceRow(id: String, name: String, detail: String, selectedFo
             }
             Box(Modifier.size(48.dp).testTag("voice-preview:$id").clip(CircleShape).alpha(if (playable || active) 1f else .4f)
                 .clickable(enabled = active || enabled && playable, role = Role.Button, onClick = onPlay), contentAlignment = Alignment.Center) {
-                Icon(if (active) DaiyuIcons.Stop else ChatPreviewIcons.Play, if (active) "停止试听" else "播放试听",
+                Icon(if (active) DaiyuIcons.Pause else ChatPreviewIcons.Play, if (active) "停止试听" else "播放试听",
                     Modifier.size(33.dp).clip(CircleShape).background(c.fieldBackground).padding(8.dp), tint = c.accent)
             }
             Box(Modifier.size(48.dp).testTag("voice-menu:$id").clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onMore), contentAlignment = Alignment.Center) {

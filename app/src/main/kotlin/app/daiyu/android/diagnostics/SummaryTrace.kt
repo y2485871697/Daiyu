@@ -60,6 +60,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
             issue.line?.let { put("line", it) }
             issue.level?.let { put("level", it) }
             issue.expectedLevel?.let { put("expected_level", it) }
+            issue.headingForm?.let { put("heading_form", it.name) }
         }
     }
 

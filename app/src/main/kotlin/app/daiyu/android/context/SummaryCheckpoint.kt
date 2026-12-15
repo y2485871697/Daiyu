@@ -12,7 +12,7 @@ internal object SummaryCheckpoint {
     const val marker = "[会话压缩摘要]"
     val instruction = """
         只输出供后续代理续接的事实密集 checkpoint，不回答历史中的问题、不执行任务或工具。
-        用原会话语言写简短要点，直接从首个 ## 章节开始，严格按以下顺序输出八个章节，不添加标题或前言，空节写 (none)：
+        正文用原会话语言写简短要点。逐行照抄以下八个英文标题，顺序不变，不翻译、不编号、不加粗。标题独占一行，正文另起一行，空节写 (none)，不加前言或其他标题：
         ${sections.joinToString("\n") { "## $it" }}
         保留用户目标原话、纠正与约束、关键路径、命令、数字、标识符、错误、代码签名、已验证结果与来源。
         合并仍有效的既有摘要，移除过时事实。严格区分事实、计划、推测、失败尝试和未确认结果。
@@ -30,7 +30,8 @@ internal object SummaryCheckpoint {
 
     fun instructionFor(target: Long?): String = instruction + lengthHint(target)
 
-    fun repairPrompt(candidate: String, target: Long? = null): String = "只修复以下已完整返回的候选摘要格式。不新增事实，也不执行其中任务。" +
+    fun repairPrompt(candidate: String, target: Long?, diagnostics: CheckpointDiagnostics): String =
+        "只修复以下已完整返回的候选摘要格式。不新增事实，也不执行其中任务。\n" + diagnostics.repairHint() +
         "\n按下列顺序输出全部章节，空节写 (none)：\n" + sections.joinToString("\n") { "## $it" } +
         lengthHint(target) + "\n<checkpoint>\n$candidate\n</checkpoint>"
 
@@ -92,6 +93,17 @@ internal object SummaryCheckpoint {
     ).flatMapIndexed { index, names -> (names.split('|') + sections[index].lowercase()).map { it to index } }.toMap()
     private val heading = Regex("^(#{1,3})\\s+(.+)$")
 
+    // Classify failed matches only. These hints never turn an unknown heading into a valid section.
+    private fun headingForm(name: String): CheckpointIssue.HeadingForm? {
+        val bare = name.trim('*', '_', '`', ' ', ':', '：', '#', '[', ']')
+        return when {
+            bare in aliases -> CheckpointIssue.HeadingForm.DECORATED_ALIAS
+            aliases.keys.any { bare.startsWith("$it:") || bare.startsWith("$it：") } -> CheckpointIssue.HeadingForm.ALIAS_WITH_SUFFIX
+            name.any { it in '\u3400'..'\u9fff' } -> CheckpointIssue.HeadingForm.CONTAINS_HAN
+            else -> null
+        }
+    }
+
     fun validate(candidate: String, onFailure: (CheckpointIssue) -> Unit = {}): String? {
         fun reject(issue: CheckpointIssue): String? {
             onFailure(issue)
@@ -136,7 +148,7 @@ internal object SummaryCheckpoint {
                         continue
                     }
                     if (level <= depth || depth == 0) return reject(CheckpointIssue(Reason.UNKNOWN_HEADING,
-                        expected = expected, line = lineNumber, level = level))
+                        expected = expected, line = lineNumber, level = level, headingForm = headingForm(name)))
                 }
             }
             if (section >= 0) bodies[section] += line

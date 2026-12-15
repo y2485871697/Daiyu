@@ -82,6 +82,20 @@ class SummaryCheckpointTest {
         assertEquals(text, SummaryCheckpoint.validate(text) { fail("unexpected failure $it") })
     }
 
+    @Test fun unknownThirdHeadingOnLineSevenStaysInvalidAndOnlyReportsSafeShape() {
+        val text = checkpoint().replace("\n## ", "\n\n## ")
+        for ((title, form) in listOf("**Files and Code**" to CheckpointIssue.HeadingForm.DECORATED_ALIAS,
+            "Files and Code: private-body" to CheckpointIssue.HeadingForm.ALIAS_WITH_SUFFIX,
+            "私有标题" to CheckpointIssue.HeadingForm.CONTAINS_HAN, "private-heading" to null)) {
+            val invalid = text.replace("## Files and Code", "## $title")
+            val issues = mutableListOf<CheckpointIssue>()
+            assertNull(SummaryCheckpoint.validate(invalid) { issues += it })
+            assertEquals(CheckpointIssue(Reason.UNKNOWN_HEADING, expected = 3, line = 7, level = 2,
+                headingForm = form), issues.single())
+            assertFalse(issues.single().toString().contains(title))
+        }
+    }
+
     @Test fun expandedDuplicateMessageIdentityDoesNotPassThroughArchiveCodec() {
         val message = Message(MessageId("repeated"), ConversationId("c"), RunId("r"), "assistant",
             listOf(MessageBlock.Text("text", "fact")), RunStatus.COMPLETED)

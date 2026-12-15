@@ -57,7 +57,7 @@ internal class HarnessContextSummarizer(
             val repairDeadline = requests.startRequest()
             trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
-                SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetTokens))))
+                SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetTokens, diagnostics))))
             val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)
             require(repairTokens <= budget) { "摘要格式修复输入超限" }
             repairDeadline.check()

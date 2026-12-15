@@ -73,6 +73,20 @@ class ModelContextSummarizerContractTest {
         }
     }
 
+    @Test fun shardRepairUsesItsOwnFailedLineAndDoesNotLeakIntoMerge() {
+        val invalid = checkpoint().replace("\n## ", "\n\n## ").replace("## Files and Code", "## unknown")
+        val f = Fixture { if (it == 1) invalid else checkpoint() }
+        val result = ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model)
+            .summarize(input("facts ".repeat(3800)))
+        assertEquals(checkpoint(), result)
+        val repair = f.prompts.single { it.contains("校验失败：") }
+        assertTrue(repair.contains("第7行标题无法识别"))
+        assertTrue(repair.contains("第3节的标题行必须逐字写成「## Files and Code」"))
+        assertTrue(f.prompts.last().contains("中间摘要顺序"))
+        assertFalse(f.prompts.last().contains("校验失败："))
+        assertEquals(f.prompts.size, f.bindings)
+    }
+
     @Test fun validCheckpointUsesOneRequestAndNoTools() {
         val f = Fixture { checkpoint() }
         assertEquals(checkpoint(), ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model).summarize(input("facts")))

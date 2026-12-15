@@ -431,6 +431,47 @@ class ProviderSummaryModelTest {
         assertEquals(0, RuntimeDiagnostics.exportSummaries().length())
     }
 
+    @Test fun unknownThirdHeadingGetsOneTargetedRepairAndIsNeverAcceptedByPosition() = tracing {
+        val invalid = checkpointText().replace("\n## ", "\n\n## ")
+            .replace("## Files and Code", "## Files and Code: private-heading")
+        for (replay in listOf(true, false)) for (fix in listOf(true, false)) {
+            RuntimeDiagnostics.clear()
+            val prompts = mutableListOf<String>()
+            val model = BoundSummaryModel(binding, SummaryModelTransport { history, _ ->
+                prompts += (history.last().blocks.single() as MessageBlock.Text).text
+                object : ModelSession {
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                        sink(ModelEvent.TextFinal("answer", if (fix && prompts.size == 2) checkpointText() else invalid))
+                    }
+                    override fun cancel() = Unit
+                }
+            }, 24000, 20000, { SummaryRequestDeadline(60000) }, requireCheckpointFormat = true)
+            val cancellation = ContextPreparationCancellation()
+            val summarizer: ContextSummarizer = if (replay)
+                HarnessContextSummarizer(model, cancellation, nextModel = { model })
+            else ModelContextSummarizer(model, cancellation, nextModel = { model })
+            if (fix) assertEquals(checkpointText(), summarizer.summarize(input()))
+            else {
+                val error = assertThrows(IllegalArgumentException::class.java) { summarizer.summarize(input()) }
+                assertTrue(error.message.orEmpty().contains("自动修复后：第7行标题无法识别"))
+                assertFalse(error.message.orEmpty().contains("private-heading"))
+            }
+            assertEquals(2, prompts.size)
+            assertTrue(prompts.first().contains("逐行照抄以下八个英文标题"))
+            val hint = prompts.last().substringBefore(invalid)
+            assertTrue(hint.contains("第7行标题无法识别"))
+            assertTrue(hint.contains("第3节的标题行必须逐字写成「## Files and Code」"))
+            assertFalse(hint.contains("private-heading"))
+            RuntimeDiagnostics.awaitWrites()
+            val rows = RuntimeDiagnostics.exportSummaries()
+            assertFalse(rows.toString().contains("private-heading"))
+            val failures = (0 until rows.length()).map { rows.getJSONObject(it) }
+                .filter { it.getString("event") == "SUMMARY_FORMAT" }
+            assertEquals(if (fix) 1 else 2, failures.size)
+            assertTrue(failures.all { it.getString("heading_form") == "ALIAS_WITH_SUFFIX" })
+        }
+    }
+
     @Test fun bothCompressionRoutesReportSeparateSafeCandidateAndRepairFailures() = tracing {
         for (replay in listOf(true, false)) {
             RuntimeDiagnostics.clear()

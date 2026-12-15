@@ -8,7 +8,9 @@ internal data class CheckpointIssue(
     val line: Int? = null,
     val level: Int? = null,
     val expectedLevel: Int? = null,
+    val headingForm: HeadingForm? = null,
 ) {
+    enum class HeadingForm { DECORATED_ALIAS, ALIAS_WITH_SUFFIX, CONTAINS_HAN }
     enum class Reason {
         NO_HEADINGS, UNKNOWN_HEADING, DUPLICATE_SECTION, OUT_OF_ORDER, LEVEL_MISMATCH,
         MISSING_SECTION, EMPTY_SECTION, UNCLOSED_FENCE,
@@ -41,6 +43,17 @@ internal class CheckpointDiagnostics(private val worker: DaiyuSummaryRequest) {
     fun rejected(issue: CheckpointIssue) {
         if (first == null) first = issue else repaired = issue
         worker.part?.let { it.trace.formatRejected(it, worker.attempts, issue) }
+    }
+
+    // Only canonical labels and parser positions enter the instruction, never candidate text.
+    fun repairHint(): String {
+        val issue = checkNotNull(first)
+        val target = issue.expected ?: issue.section
+        return buildString {
+            append("校验失败：").append(issue.describe()).append('。')
+            if (target != null) append("第${target}节的标题行必须逐字写成「## ${SummaryCheckpoint.sections[target - 1]}」。")
+            append("八个英文标题均须独占一行；多余标题改为正文要点，保留事实，不凭位置改写事实归属。")
+        }
     }
 
     fun message(): String = buildString {

@@ -173,7 +173,8 @@ class ModelContextSummarizer(
             worker.part = part?.copy(repair = true)
             val repairDeadline = worker.startRequest()
             if (part?.phase == SummaryTrace.Phase.SINGLE) trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
-            val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。"
+            val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。\n" +
+                diagnostics.repairHint()
             require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限" }
             repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {

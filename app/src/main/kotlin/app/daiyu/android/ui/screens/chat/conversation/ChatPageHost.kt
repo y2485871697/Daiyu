@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -71,6 +72,22 @@ private class PageFrame {
     var imeBottom = Int.MIN_VALUE
 }
 
+// A retained page is activated before its LifecycleOwner resumes. Keep that second
+// notification in a separate restart scope, not in the chat body or list provider.
+@Composable
+private fun ReportChatPage(
+    lifecycleState: State<Lifecycle.State>, flags: Long, activityVisit: Long,
+    presentationTrace: ChatPresentationTrace, requested: Boolean, onPresentationProgress: ChatPresentationObserver?,
+) {
+    val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
+    SideEffect {
+        val snapshot = ChatPresentationSnapshot(flags or (if (resumed) 512L else 0L),
+            parent = activityVisit, epoch = presentationTrace.epoch)
+        presentationTrace.record(ChatPresentationPhase.PAGE, snapshot)
+        if (requested) onPresentationProgress?.invoke(ChatPresentationPhase.PAGE, snapshot)
+    }
+}
+
 /** Draw the real chat on entry; when switching owners, keep the previous page until the target is ready. */
 @Composable
 internal fun ChatPageHost(
@@ -86,8 +103,7 @@ internal fun ChatPageHost(
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val lifecycleState = lifecycle.currentStateFlow.collectAsState()
     val density = LocalDensity.current
     val active = LocalPageContentActive.current
     val parentInputOwned = LocalPageInputOwned.current
@@ -133,18 +149,22 @@ internal fun ChatPageHost(
                 (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
                 (if (inputOwned) 16L else 0L) or (if (visit.ready) 32L else 0L) or
                 (if (visit.placed) 64L else 0L) or
-                (if (visit === front) 128L else 0L) or (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
-            SideEffect {
-                val snapshot = ChatPresentationSnapshot(presentationFlags, parent = activityVisit, epoch = presentationTrace.epoch)
-                presentationTrace.record(ChatPresentationPhase.PAGE, snapshot)
-                if (requested) onPresentationProgress?.invoke(ChatPresentationPhase.PAGE, snapshot)
-            }
+                (if (visit === front) 128L else 0L) or (if (routeVisible) 256L else 0L)
+            ReportChatPage(lifecycleState, presentationFlags, activityVisit, presentationTrace, requested, onPresentationProgress)
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
+            // Only the draw pass consumes this diagnostic callback. Its identity must not
+            // change on lifecycle events, and a paused or covered visit must not report.
+            val listDraw: SidebarSwitchListDrawObserver? = if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null
+                else remember<SidebarSwitchListDrawObserver>(lifecycleState, onSidebarSwitchListDraw) {
+                    { describe ->
+                        if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)
+                    }
+                }
             CompositionLocalProvider(
                 LocalChatPresentationActive provides authorized,
                 LocalPageInputOwned provides inputOwned,
                 LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
-                LocalSidebarSwitchListDraw provides onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed },
+                LocalSidebarSwitchListDraw provides listDraw,
             ) {
                 Box(Modifier.fillMaxSize().onPlaced {
                     visit.placed = true
@@ -157,6 +177,8 @@ internal fun ChatPageHost(
                         }
                     }.drawWithContent {
                         @Suppress("UNUSED_VARIABLE") val epoch = ChatPageHostProbe.drawEpoch
+                        val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
+                        val drawFlags = presentationFlags or (if (resumed) 512L else 0L)
                         if (drawn) {
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
@@ -165,7 +187,7 @@ internal fun ChatPageHost(
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
-                                    ChatPresentationSnapshot(presentationFlags or 1024L,
+                                    ChatPresentationSnapshot(drawFlags or 1024L,
                                         width = size.width.toInt(), height = size.height.toInt(),
                                         parent = activityVisit, epoch = presentationTrace.epoch))
                             }
@@ -178,7 +200,7 @@ internal fun ChatPageHost(
                             }
                         }
                         presentationTrace.record(ChatPresentationPhase.DRAW,
-                            ChatPresentationSnapshot(presentationFlags or (if (frame.recorded) 1024L else 0L),
+                            ChatPresentationSnapshot(drawFlags or (if (frame.recorded) 1024L else 0L),
                                 width = size.width.toInt(), height = size.height.toInt(), parent = activityVisit, epoch = presentationTrace.epoch))
                     }) { body(authorized, report) }
             }

@@ -37,23 +37,26 @@ internal object ComposeSystemTrace {
     private fun onMainThread(): Boolean = Looper.myLooper() === Looper.getMainLooper()
 
     private object SystemTracer : CompositionTracer {
+        private val back = BackPerformance.recorder
+        private val popup = PopupPerformance.capture.recorder
+
         override fun isTraceInProgress(): Boolean = events.get()?.pending == true || systemEnabled() ||
-            (onMainThread() && (samples.enabled(BackPerformance.recorder.compositionToken()) ||
-                popupSamples.enabled(PopupPerformance.capture.recorder.compositionToken())))
+            (onMainThread() && (back.hasCompositionBudget() && samples.enabled(back.compositionToken()) ||
+                popup.hasCompositionBudget() && popupSamples.enabled(popup.compositionToken())))
 
         override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
             val stack = events.get() ?: CompositionTraceEvents().also(events::set)
             if (stack.start(systemEnabled())) Trace.beginSection(info.takeLast(BackPerformanceRecorder.MAX_COMPOSE_NAME))
             if (onMainThread()) BackPerformance.safely {
-                samples.start(BackPerformance.recorder.compositionToken(), info)
-                popupSamples.start(PopupPerformance.capture.recorder.compositionToken(), info)
+                if (back.hasCompositionBudget()) samples.start(back.compositionToken(), info)
+                if (popup.hasCompositionBudget()) popupSamples.start(popup.compositionToken(), info)
             }
         }
 
         override fun traceEventEnd() {
             if (onMainThread()) BackPerformance.safely {
-                samples.end(BackPerformance.recorder.compositionToken())
-                popupSamples.end(PopupPerformance.capture.recorder.compositionToken())
+                if (back.hasCompositionBudget()) samples.end(back.compositionToken())
+                if (popup.hasCompositionBudget()) popupSamples.end(popup.compositionToken())
             }
             if (events.get()?.end() == true) Trace.endSection()
         }

@@ -119,7 +119,9 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (sidebarVisible && retainedPage == "chat")', sampling)
         self.assertIn('sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)', sampling)
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
-        self.assertIn('onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed }', host)
+        self.assertIn('if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null', host)
+        self.assertIn('if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)', host)
+        self.assertIn('LocalSidebarSwitchListDraw provides listDraw', host)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         list_draw = messages.split('LazyColumn(state = listState, userScrollEnabled', 1)[1]
         drawn = list_draw.split('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', 1)[1]

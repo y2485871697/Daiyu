@@ -501,6 +501,88 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         ui.onNodeWithText("resume tail marker").assertIsDisplayed()
     }
 
+    fun testResumeDiagnosticsDoNotRecomposeTheChatBody() {
+        val commits = java.util.concurrent.atomic.AtomicInteger()
+        val draws = java.util.concurrent.atomic.AtomicInteger()
+        val reported = java.util.concurrent.atomic.AtomicInteger()
+        val presented = java.util.concurrent.atomic.AtomicInteger()
+        val flags = java.util.concurrent.atomic.AtomicLong()
+        var message by mutableStateOf("first")
+        mainThread {
+            owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                        ChatPageHost("chat", onPresentedDraw = { presented.incrementAndGet() },
+                            onPresentationProgress = { _, snapshot -> flags.set(snapshot.flags) },
+                            onSidebarSwitchListDraw = { reported.incrementAndGet() }) { _, ready ->
+                            val report = LocalSidebarSwitchListDraw.current
+                            val rendered = message
+                            androidx.compose.runtime.SideEffect { commits.incrementAndGet(); ready(true) }
+                            Box(Modifier.size(120.dp).drawWithContent {
+                                drawContent()
+                                draws.incrementAndGet()
+                                report?.invoke { rendered }
+                            }) { Text(rendered) }
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { presented.get() > 0 && reported.get() > 0 }
+        ui.waitForIdle()
+        repeat(2) {
+            val before = commits.get()
+            val drawn = draws.get()
+            mainThread { owner.registry.currentState = Lifecycle.State.CREATED }
+            ui.waitUntil(5_000) { (flags.get() and 512L) == 0L && draws.get() > drawn }
+            ui.waitForIdle()
+            assertEquals(before, commits.get())
+            val paused = reported.get()
+            val shown = presented.get()
+            val pausedDraws = draws.get()
+            mainThread { message = "updated $it" }
+            ui.waitUntil(5_000) { draws.get() > pausedDraws }
+            ui.waitForIdle()
+            assertEquals(paused, reported.get())
+            assertEquals(shown, presented.get())
+            val updated = commits.get()
+            mainThread { owner.registry.currentState = Lifecycle.State.RESUMED }
+            ui.waitUntil(5_000) {
+                (flags.get() and 512L) != 0L && reported.get() > paused && presented.get() > shown
+            }
+            ui.waitForIdle()
+            assertEquals(updated, commits.get())
+            ui.onNodeWithText("updated $it").assertIsDisplayed()
+        }
+    }
+
+    fun testLimitedCompilerProbesKeepFrameLeaseAndResetOnNewReturn() {
+        var now = 0L
+        var reads = 0
+        val recorder = app.daiyu.android.diagnostics.BackPerformanceRecorder(
+            clock = { reads++; now }, epoch = { 1L }, emit = {})
+        val kind = app.daiyu.android.diagnostics.BackPerformanceRecorder.Kind.CUSTOM_SWIPE
+        assertFalse(recorder.hasCompositionBudget())
+        val token = recorder.start(Any(), kind)
+        val samples = app.daiyu.android.diagnostics.BackCompositionSamples(
+            clock = { now }, observed = recorder::compositionObserved, limited = recorder::compositionLimited,
+            completed = recorder::composition, callBudget = 1)
+        samples.start(token, "parent")
+        samples.start(token, "child")
+        val limitReads = reads
+        repeat(1000) { if (recorder.hasCompositionBudget()) recorder.compositionToken() }
+        assertEquals(limitReads, reads)
+        assertEquals(token, recorder.compositionToken())
+        now += 100L
+        val next = recorder.start(Any(), kind)
+        assertTrue(recorder.hasCompositionBudget())
+        assertTrue(samples.enabled(recorder.compositionToken()))
+        recorder.compositionLimited(token)
+        assertTrue(recorder.hasCompositionBudget())
+        assertEquals(next, recorder.compositionToken())
+    }
+
     fun testCoveredReturnRestartsFollowOnceAndKeepsReaderPosition() {
         val epochs = java.util.concurrent.CopyOnWriteArrayList<Long>()
         app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->

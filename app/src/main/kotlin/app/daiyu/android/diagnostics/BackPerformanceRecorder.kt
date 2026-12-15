@@ -75,7 +75,7 @@ internal class BackPerformanceRecorder(
         var capturesDropped = 0
         val compositions = arrayListOf<Composition>()
         var composeObserved = false
-        var composeLimited = false
+        @Volatile var composeLimited = false
         var previewIssue = false
     }
     private var sequence = 0L
@@ -91,7 +91,10 @@ internal class BackPerformanceRecorder(
     }
     @Synchronized fun token(): Token? = valid()?.token
 
-    // The callback hot path only reads the clock while a back window is present.
+    // The collector stops for the rest of this window, but frame and popup leases
+    // still need compositionToken(). Skip clock/epoch reads only for compiler probes.
+    fun hasCompositionBudget(): Boolean = active?.composeLimited == false
+
     fun compositionToken(): Token? {
         val window = active ?: return null
         return window.token.takeIf { it.epoch == epoch() && clock() < window.deadline }

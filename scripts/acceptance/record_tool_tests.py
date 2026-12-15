@@ -1063,6 +1063,11 @@ SETTINGS_TOOL_VISUAL_MODULES = (
 
 
 def command_for(python, env):
+    if (env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") ==
+            "app.daiyu.android.ui.screens.chat.conversation.QueuedMessagesDialogTest,app.daiyu.android.ControllerSupplementQueueTest"):
+        return [python, "-B", "-m", "unittest", "test_message_composer_edit_contract",
+                "test_shared_sheet_spacing_contract", "test_chat_ime_lifecycle_contract",
+                "test_acceptance_tool_receipt", "-v"], "queued-edit-targeted"
     durability_classes = env.get("SMOKE_TEST_CLASSES", "").split(",")
     if (env.get("SMOKE_MODE") == "smoke" and durability_classes and len(set(durability_classes)) == len(durability_classes)
             and set(durability_classes) <= {"app.daiyu.android.ui.screens.chat.conversation.ChatViewportPersistenceTest",

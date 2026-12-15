@@ -1,6 +1,9 @@
 package app.daiyu.android.storage
 
 import app.daiyu.android.context.CheckpointPreservation
+import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.diagnostics.withCheckpointMonitor
+import org.json.JSONObject
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import org.junit.Assert.*
@@ -148,6 +151,62 @@ class RuntimeCheckpointReuseTest {
     private fun runFor(id: String) = checkpoint().let { base ->
         base.copy(message = base.message.copy(id = MessageId(id), conversationId = ConversationId("c-$id"),
             runId = RunId("r-$id")), context = base.context!!.copy(compactions = if (id == "b") 2 else 1))
+    }
+
+    @Test fun checkpointPressureSeparatesMonitorEntryFromCommitAndPropagatesFailures() {
+        val monitor = Any()
+        val pressure = CheckpointPressure()
+        fun snapshot() = JSONObject().also { pressure.appendTo(it) }
+        val done = java.util.concurrent.FutureTask<Boolean> {
+            withCheckpointMonitor(monitor, pressure) {
+                Thread.holdsLock(monitor) && snapshot().getInt("cp_pending") == 0
+            }
+        }
+        synchronized(monitor) {
+            val worker = Thread(done).apply { isDaemon = true; start() }
+            val start = System.nanoTime()
+            while (worker.state != Thread.State.BLOCKED && System.nanoTime() - start < 5_000_000_000L) Thread.sleep(1)
+            assertEquals(1, snapshot().getInt("cp_pending"))
+            assertEquals(0L, snapshot().getLong("cp_admitted_total"))
+        }
+        assertTrue(done.get(5, java.util.concurrent.TimeUnit.SECONDS))
+        val failure = IllegalStateException("test")
+        try { withCheckpointMonitor(monitor, pressure) { throw failure } }
+        catch (caught: IllegalStateException) { assertSame(failure, caught) }
+        assertTrue(withCheckpointMonitor(monitor, null) { Thread.holdsLock(monitor) })
+        assertEquals(2L, snapshot().getLong("cp_admitted_total"))
+        assertEquals(0, snapshot().getInt("cp_pending"))
+        assertTrue(snapshot().getLong("cp_wait_us_total") > 0L)
+    }
+
+    @Test fun eightInterleavedRunsExposeMissingProofsWithoutKeepingPayloadsOrIdentitiesInMetrics() {
+        val pressure = CheckpointPressure()
+        val cache = RuntimeCheckpointReuse()
+        val runs = (0 until 8).map { runFor("fixture-$it") }
+        repeat(3) { round ->
+            runs.forEach { run ->
+                val stamp = RuntimeCheckpointStamp.of(run.copy(revision = round.toLong().coerceAtLeast(1L)), "process")
+                val candidate = cache.expectedPayload(stamp.message)
+                if (round != 0) {
+                    val facts = cache.preservation(stamp, candidate.isNotEmpty())
+                    pressure.prior(facts != null, candidate.isNotEmpty())
+                }
+                cache.committed(run.copy(revision = round + 1L), "process", byteArrayOf(1))
+            }
+        }
+        val stamp = RuntimeCheckpointStamp.of(runs.last().copy(revision = 3L), "process")
+        for (equal in listOf(true, false)) {
+            pressure.prior(cache.preservation(stamp, equal) != null, cache.expectedPayload(stamp.message).isNotEmpty())
+        }
+        val row = JSONObject().also { pressure.appendTo(it) }
+        assertEquals(16L, row.getLong("cp_absent_total"))
+        assertEquals(1L, row.getLong("cp_proven_total"))
+        assertEquals(1L, row.getLong("cp_mismatch_total"))
+        assertEquals(6, row.length())
+        assertTrue(row.keys().asSequence().all { row.get(it) is Number })
+        assertFalse(row.toString().contains("fixture"))
+        val fresh = JSONObject().also { CheckpointPressure().appendTo(it) }
+        assertTrue(fresh.keys().asSequence().all { fresh.getLong(it) == 0L })
     }
 
     @Test fun alternatingRunsReuseOnlyTheirOwnByteProvenFacts() {

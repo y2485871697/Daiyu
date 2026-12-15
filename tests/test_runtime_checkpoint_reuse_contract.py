@@ -10,6 +10,17 @@ STORE = (APP / "storage/SQLiteRuntimeStore.kt").read_text()
 
 
 class RuntimeCheckpointReuseContract(unittest.TestCase):
+    def test_pressure_observes_both_original_monitor_entries_and_only_existing_rows(self):
+        diag = (APP / 'diagnostics/RuntimeDiagnostics.kt').read_text()
+        self.assertEqual(2, STORE.count('withCheckpointMonitor(this, pressure)'))
+        self.assertEqual(2, diag.count('CheckpointPressure() else null'))
+        self.assertIn('code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)', diag)
+        self.assertLess(STORE.index('val preserved = prior.second'), STORE.index('pressure?.prior('))
+        self.assertLess(STORE.index('pressure?.prior('), STORE.index('else preparations.preserve(requireNotNull(read('))
+        metrics = (APP / 'diagnostics/CheckpointPressure.kt').read_text()
+        for forbidden in ('RuntimeDiagnostics.event', 'Thread.currentThread', 'RunCheckpoint', 'File(', 'getStackTrace'):
+            self.assertNotIn(forbidden, metrics)
+
     def test_payload_proof_and_fallback_are_in_the_original_write_transaction(self):
         commit = STORE.split("private fun commit(input: RunCheckpoint", 1)[1].split(
             "if (contextChanged) contextUsageRevision++", 1)[0]

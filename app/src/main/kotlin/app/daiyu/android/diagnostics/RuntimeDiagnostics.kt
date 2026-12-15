@@ -433,10 +433,13 @@ internal object RuntimeDiagnostics {
     private val messageDeletes = java.util.ArrayDeque<Pair<Long, DeleteStep>>()
     private val lock = ReentrantLock()
     @Volatile private var directory: File? = null
+    @Volatile internal var checkpointPressure: CheckpointPressure? = null
+        private set
     @Volatile var enabled = false
         set(value) = lock.withLock {
             if (field != value) {
                 generation.incrementAndGet()
+                checkpointPressure = if (value) CheckpointPressure() else null
                 active.clear()
                 modelStreamProgress.setEnabled(value)
                 replyBodyDrawTrace.setEnabled(value)
@@ -989,6 +992,9 @@ internal object RuntimeDiagnostics {
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)) {
+            checkpointPressure?.appendTo(value)
+        }
         if (lookupProtocol != null) value.put("lookup_protocol", lookupProtocol.name)
         if (lookup != null) value.put("lookup_search", lookup.json())
         if (virtualCleanup != null) value.put("virtual_cleanup", virtualCleanup.json())
@@ -1299,6 +1305,7 @@ internal object RuntimeDiagnostics {
     fun clear() = lock.withLock {
         backGeneration.incrementAndGet()
         generation.incrementAndGet()
+        checkpointPressure = if (enabled) CheckpointPressure() else null
         active.clear()
         modelStreamProgress.clear()
         replyBodyDrawTrace.clear()

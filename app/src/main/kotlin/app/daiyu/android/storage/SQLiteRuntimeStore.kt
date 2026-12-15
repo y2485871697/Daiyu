@@ -1,6 +1,8 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.withCheckpointMonitor
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.CheckpointPreservation
@@ -149,14 +151,20 @@ internal class SQLiteRuntimeStore private constructor(
         }
         recovered = true
     }
-    @Synchronized override fun commitCheckpoint(checkpoint: RunCheckpoint) = commit(checkpoint, null)
-    @Synchronized override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
-        require(checkpoint.phase == ExecutionPhase.PAUSED || checkpoint.phase == ExecutionPhase.BOUNDARY)
-        require(checkpoint.supplements.count { it.id == supplement.id } == 1 &&
-            checkpoint.supplements.single { it.id == supplement.id } == supplement)
-        commit(checkpoint, supplement)
+    override fun commitCheckpoint(checkpoint: RunCheckpoint) {
+        val pressure = RuntimeDiagnostics.checkpointPressure
+        withCheckpointMonitor(this, pressure) { commit(checkpoint, null, pressure) }
     }
-    private fun commit(input: RunCheckpoint, supplement: Message?) {
+    override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
+        val pressure = RuntimeDiagnostics.checkpointPressure
+        withCheckpointMonitor(this, pressure) {
+            require(checkpoint.phase == ExecutionPhase.PAUSED || checkpoint.phase == ExecutionPhase.BOUNDARY)
+            require(checkpoint.supplements.count { it.id == supplement.id } == 1 &&
+                checkpoint.supplements.single { it.id == supplement.id } == supplement)
+            commit(checkpoint, supplement, pressure)
+        }
+    }
+    private fun commit(input: RunCheckpoint, supplement: Message?, pressure: CheckpointPressure?) {
         available(); check(recovered)
         val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) { CheckpointPreservation.freeze(input) }
         require(checkpoint.usage.all { it.source == UsageRequestSource.MAIN || it.source == UsageRequestSource.SUMMARY }) {
@@ -198,6 +206,7 @@ internal class SQLiteRuntimeStore private constructor(
                     preparations.transfer(db, checkpoint)
                 } else {
                     val preserved = prior.second
+                    pressure?.prior(preserved != null, checkpointReuse.expectedPayload(m.id.value).isNotEmpty())
                     if (preserved != null && RuntimeDiagnostics.enabled && encoded.size >= 2 * 1024 * 1024) {
                         verifiedBytes = checkpointReuse.expectedPayload(m.id.value).size
                     }

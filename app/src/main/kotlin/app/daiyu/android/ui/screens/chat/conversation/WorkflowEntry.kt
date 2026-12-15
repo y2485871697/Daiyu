@@ -22,6 +22,12 @@ internal class WorkflowEntrances(initiallyVisible: Collection<String> = emptyLis
     private val shown = initiallyVisible.toMutableSet()
     fun enter(key: String, animate: Boolean): Boolean = shown.add(key) && animate
     fun suppress(keys: Collection<String>) { shown.addAll(keys) }
+    private var lastClosed: java.lang.ref.WeakReference<List<MessageContentUi>>? = null
+    fun suppressSteps(steps: List<MessageContentUi>) {
+        if (steps.isEmpty() || lastClosed?.get() === steps) return
+        steps.forEachIndexed { index, item -> shown.add(item.workflowKey(index)) }
+        lastClosed = java.lang.ref.WeakReference(steps)
+    }
 }
 
 @Composable

@@ -50,6 +50,12 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
         val receipt = ReplyRowReceipt().apply {
             ready = original; resumeSectionsLaidOut = original; revealed = original
         }
+        val section = SectionReplies(original, copy)
+        assertEquals(section, SectionReplies(original, copy))
+        assertEquals(section.hashCode(), SectionReplies(original, copy).hashCode())
+        assertFalse(section == SectionReplies(original, original))
+        assertFalse(section == SectionReplies(copy, copy))
+        assertSame(copy, section.owner)
         assertEquals(ReplySnapshotKey(original), ReplySnapshotKey(original))
         assertFalse(ReplySnapshotKey(original) == ReplySnapshotKey(copy))
         assertEquals(ReplySnapshotKey(copy).hashCode(), ReplySnapshotKey(copy).hashCode())

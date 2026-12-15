@@ -7460,7 +7460,9 @@ class MainActivity : ComponentActivity() {
         cancelBrowserEditor()
         updatePane(); speechHost.setVisible(false)
         imageHost.setVisible(false, selected?.id?.value, keepThumbnails = retainsChatThumbnails(retainedPage))
-        sidebarVisible = true; publishChat()
+        // Opening the drawer changes input ownership, not message history. Actual row
+        // updates still arrive through the controller, media and history callbacks.
+        sidebarVisible = true; publishChat(rowsChanged = false)
     } }
     private fun dismissSidebarState() {
         sidebarVisible = false; speechHost.setVisible(retainedPage == "chat")

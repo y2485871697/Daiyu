@@ -45,6 +45,9 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('fun appear(key: String) = appeared.add(key)', motion)
         self.assertIn('val key = item.workflowKey(index)\n            baselineNodes.add(key)\n            appeared.add(key)', motion)
+        self.assertIn('lastBaseline?.get() === items', motion)
+        self.assertIn('!(edge.from in baselineNodes && edge.to in baselineNodes) && connected.add(edge)', motion)
+        self.assertNotIn('workflowMotionEdges(', motion)
         appearance = motion[motion.index('internal fun rememberWorkflowToolAppearance'):motion.index('internal fun Modifier.workflowToolAppearance')]
         self.assertIn('remember(owner, key, alreadyReached)', appearance)
         self.assertIn('WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached)', appearance)
@@ -312,7 +315,9 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         available = host.index('work?.takeIf { workflowVisible }?.let {')
         self.assertLess(host.index('val entrances = remember(turn.listKey)'), available)
         self.assertLess(available, host.index('AssistantWorkflow(it, ordered.steps'))
-        self.assertIn('entrances.suppress(steps.mapIndexed { index, item -> item.workflowKey(index) })', host)
+        self.assertIn('entrances?.suppressSteps(steps)', host)
+        self.assertIn('lastClosed?.get() === steps', entry)
+        self.assertIn('steps.forEachIndexed { index, item -> shown.add(item.workflowKey(index)) }', entry)
         self.assertIn('val detailEntrances = entrances ?: remember(ownerKey) { WorkflowEntrances() }', host)
         self.assertIn('WorkflowEntry(key, detailEntrances, animate = false,', host)
         body = host.split('private fun AssistantTextContent(', 1)[1].split('internal fun UserMessageText(', 1)[0]

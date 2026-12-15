@@ -41,7 +41,9 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         self.assertIn('backgroundBodyComplete = index + 1 < backgroundSections', chat)
         self.assertIn('if (released && content.pending.isEmpty()) { if (index < sections.lastIndex) '
                       'visualScope.finishBackgroundSection(displayKey, section) return true', ' '.join(background.split()))
-        self.assertIn('showActions = showActions && last, actionTurn = actionTurn', chat)
+        self.assertIn('showActions = showActions && last,', chat)
+        self.assertIn('AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions,', chat)
+        self.assertIn('val actionTurn = replies.owner', chat)
 
     def test_each_assistant_row_can_render_its_own_actions(self):
         chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'

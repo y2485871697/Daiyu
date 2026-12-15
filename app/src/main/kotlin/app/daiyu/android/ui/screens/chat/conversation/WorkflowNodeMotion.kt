@@ -43,6 +43,8 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
     private val baselineNodes = mutableSetOf<String>()
     private val backgroundNodes = mutableStateMapOf<String, Unit>()
     fun reachedInBackground(key: String) = key in backgroundNodes
+    // Immutable publications only. Do not keep the last tool payload alive after eviction.
+    private var lastBaseline: java.lang.ref.WeakReference<List<MessageContentUi>>? = null
     init { suppress(initial) }
     fun appear(key: String) = appeared.add(key)
     fun terminalSeen(key: String, failure: Boolean = false) = if (failure) key in failed else key in completed
@@ -53,7 +55,12 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
     fun connect(edge: WorkflowEdge) =
         !(edge.from in baselineNodes && edge.to in baselineNodes) && connected.add(edge)
     fun suppressBackground(items: List<MessageContentUi>) = suppress(items, background = true)
-    fun suppress(items: List<MessageContentUi>) = suppress(items, background = false)
+    fun suppress(items: List<MessageContentUi>) {
+        // Background admission has its own observable receipt and must never use this shortcut.
+        if (items.isEmpty() || lastBaseline?.get() === items) return
+        suppress(items, background = false)
+        lastBaseline = java.lang.ref.WeakReference(items)
+    }
     private fun suppress(items: List<MessageContentUi>, background: Boolean) {
         items.forEachIndexed { index, item ->
             if (item !is MessageContentUi.Tool && item !is MessageContentUi.Reasoning) return@forEachIndexed

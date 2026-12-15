@@ -1054,6 +1054,42 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         } finally { ui.mainClock.autoAdvance = true }
     }
 
+    fun testCollapsedReturnConsumesOnceButNewSnapshotsAndBackgroundStillAdvance() {
+        var reads = 0
+        val original = listOf(MessageContentUi.Tool(first), MessageContentUi.Text("note", "history"),
+            MessageContentUi.Reasoning(ReportedReasoning("r", "done")), MessageContentUi.Tool(second))
+        val steps = object : AbstractList<MessageContentUi>() {
+            override val size = original.size
+            override fun get(index: Int) = original[index].also { reads++ }
+            override fun equals(other: Any?): Boolean = error("No structural comparison")
+            override fun hashCode(): Int = error("No payload hashing")
+        }
+        val motions = WorkflowNodeMotions(steps)
+        val entrances = WorkflowEntrances()
+        entrances.suppressSteps(steps)
+        assertEquals(2 * steps.size, reads)
+        repeat(100) { motions.suppress(steps); entrances.suppressSteps(steps) }
+        assertEquals(2 * steps.size, reads)
+        assertFalse(entrances.enter("text:note", true))
+        assertFalse(motions.connect(WorkflowEdge("tool:motion-a", "reasoning:r")))
+        assertFalse(motions.connect(WorkflowEdge("reasoning:r", "tool:motion-b")))
+        assertFalse(motions.terminalSeen("tool:motion-a"))
+        assertTrue(motions.terminalSeen("tool:motion-b"))
+        assertTrue(motions.terminalSeen("reasoning:r"))
+        assertFalse(motions.reachedInBackground("tool:motion-a"))
+        motions.suppressBackground(steps)
+        assertTrue(motions.reachedInBackground("tool:motion-a"))
+        val changed = listOf(MessageContentUi.Tool(first.copy(state = WorkStepState.FAILED)),
+            MessageContentUi.Text("added", "new"))
+        motions.suppress(changed); entrances.suppressSteps(changed)
+        assertFalse(entrances.enter("text:added", true))
+        assertFalse(motions.fail("tool:motion-a"))
+        assertTrue(motions.complete("tool:motion-a"))
+        val edge = WorkflowEdge("tool:motion-b", "tool:new")
+        assertTrue(motions.connect(edge)); assertFalse(motions.connect(edge))
+        assertTrue(motions.appear("tool:new")); assertFalse(motions.appear("tool:new"))
+    }
+
     fun testInitialHistoryIsAlreadyComplete() {
         rows = listOf(first.copy(state = WorkStepState.OK), second)
         ui.mainClock.autoAdvance = false

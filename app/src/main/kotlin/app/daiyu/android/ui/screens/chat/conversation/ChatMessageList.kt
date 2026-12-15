@@ -3399,7 +3399,7 @@ internal fun AssistantTurn(
                         fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
                             if (value) receipts[index] = section else receipts.remove(index)
                         }
-                        AssistantTurnSection(sectionTurn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
+                        AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
                             onVisibleAdvance,
                             onRevealSettled = {
                                 update(settled, it)
@@ -3407,7 +3407,7 @@ internal fun AssistantTurn(
                             },
                             onContentDisplayed = { update(displayed, it) },
                             showIdentity = showIdentity && index == 0,
-                            showActions = showActions && last, actionTurn = actionTurn,
+                            showActions = showActions && last,
                             onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                             actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                             sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
@@ -3421,9 +3421,17 @@ internal fun AssistantTurn(
     }
 }
 
+// Keep the section and its action owner distinct. The restart check must not walk either
+// reply's tool history. A replacement of either snapshot invalidates the whole pair.
+@androidx.compose.runtime.Stable
+internal class SectionReplies(val section: ChatTurnUi.Assistant, val owner: ChatTurnUi.Assistant) {
+    override fun equals(other: Any?) = other is SectionReplies && section === other.section && owner === other.owner
+    override fun hashCode() = 31 * System.identityHashCode(section) + System.identityHashCode(owner)
+}
+
 @Composable
 private fun AssistantTurnSection(
-    turn: ChatTurnUi.Assistant,
+    replies: SectionReplies,
     actions: ChatScreenActions,
     imageLoader: MessageImageLoader? = null,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
@@ -3435,7 +3443,6 @@ private fun AssistantTurnSection(
     onContentDisplayed: (Boolean) -> Unit = {},
     showIdentity: Boolean = true,
     showActions: Boolean = true,
-    actionTurn: ChatTurnUi.Assistant = turn,
     onContentReady: (Boolean) -> Unit = {},
     sourceWorkflow: AssistantWorkflowContent,
     preparing: Boolean = false,
@@ -3446,7 +3453,9 @@ private fun AssistantTurnSection(
     imageOffset: Int,
     settledHistory: Boolean,
     backgroundBodyComplete: Boolean,
-) = key(turn.listKey) {
+) = key(replies.section.listKey) {
+    val turn = replies.section
+    val actionTurn = replies.owner
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     if (!sectionComplete && turn.status == RunStatus.RUNNING &&
@@ -3928,7 +3937,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
         onExpandedChange = { expanded ->
             disclosureExpanded = expanded
             if (!expanded) {
-                if (entrances != null) entrances.suppress(steps.mapIndexed { index, item -> item.workflowKey(index) })
+                entrances?.suppressSteps(steps)
                 settledPhase = textPhase
             }
         }, content = { expanded ->

@@ -9,10 +9,11 @@ SRC = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 class SearchHistorySheetContract(unittest.TestCase):
     def test_retained_page_content_freezes_its_call_site_snapshot(self):
         host = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('val pageActions = rememberRetainedPageActions(routeActive, pageState.conversationKey,', host)
         page = host.split('ChatPageHost(', 1)[1].split('val returnRefreshRequest', 1)[0]
         keys, body = page.split('content = remember(', 1)[1].split(') {', 1)
         self.assertEqual({key.strip() for key in keys.split(',') if key.strip()}, {
-            'chatPageState', 'pageState', 'pageCompression', 'pageActions', 'pageGeneration',
+            'chatPageState', 'ChatPageSnapshotKey(pageState)', 'pageCompression', 'pageActions', 'pageGeneration', 'mediaParameters',
             'pageImageLoader', 'pageAssistant', 'pageUserMessageEntrance',
             'mediaGallery', 'pendingMediaGalleries', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
         })

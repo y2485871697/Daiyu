@@ -2886,9 +2886,10 @@ class MainActivity : ComponentActivity() {
                             val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty())
                             val actionWork = work?.begin(NavigationStage.ACTIONS)
-                            val pageActions = chatActions(completionReadAction(), mediaParameters)
-                            actionWork?.finish()
                             val pageGeneration = editorGeneration
+                            val pageActions = rememberRetainedPageActions(routeActive, pageState.conversationKey,
+                                pageGeneration, chatActions(completionReadAction(), mediaParameters))
+                            actionWork?.finish()
                             val switchDrawOwner = pageState.conversationKey
                             val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
                                 { reportSidebarSwitchDraw(switchDrawOwner, pageGeneration) }
@@ -2944,7 +2945,7 @@ class MainActivity : ComponentActivity() {
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,
                                 content = remember(
-                                    chatPageState, pageState, pageCompression, pageActions, pageGeneration, mediaParameters,
+                                    chatPageState, ChatPageSnapshotKey(pageState), pageCompression, pageActions, pageGeneration, mediaParameters,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {

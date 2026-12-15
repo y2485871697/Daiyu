@@ -177,6 +177,33 @@ data class ChatScreenActions(
     val onBackgroundTextAdvance: (String, Boolean) -> Unit = { _, _ -> },
 )
 
+// A covered page can still receive background progress, never editor or message input.
+private fun coveredChatActions(suppliedActions: ChatScreenActions) = ChatScreenActions(
+    editingMessageKey = suppliedActions.editingMessageKey,
+    messageActionsEnabled = suppliedActions.messageActionsEnabled,
+    messageBranchEnabled = suppliedActions.messageBranchEnabled,
+    regenerationPreparing = suppliedActions.regenerationPreparing,
+    messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
+    messageQuoteEnabled = suppliedActions.messageQuoteEnabled,
+    messageActionsCovered = true,
+    historyActionsReadOnly = suppliedActions.historyActionsReadOnly,
+    regenerationTargetsPending = suppliedActions.regenerationTargetsPending,
+    regenerationTargetKeys = suppliedActions.regenerationTargetKeys,
+    readBackgroundReply = suppliedActions.readBackgroundReply,
+    onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance,
+)
+
+/** Stabilize before the retained page's content key, not just inside the already entered list.
+ * Do not redirect active actions or callbacks from an old editor to a new owner. */
+@Composable
+internal fun rememberRetainedPageActions(active: Boolean, owner: String?, generation: Long,
+    supplied: ChatScreenActions): ChatScreenActions {
+    if (active) return supplied
+    return androidx.compose.runtime.key(owner, generation) {
+        rememberStableChatActions(coveredChatActions(supplied))
+    }
+}
+
 /** Same callbacks behind a stable instance: rows skip recomposition while the host rebuilds actions. */
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
@@ -290,21 +317,7 @@ internal fun DaiyuChatScreen(
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
-    val suppliedActions = actions
-    val actions = if (presentationActive) suppliedActions else ChatScreenActions(
-        editingMessageKey = suppliedActions.editingMessageKey,
-        messageActionsEnabled = suppliedActions.messageActionsEnabled,
-        messageBranchEnabled = suppliedActions.messageBranchEnabled,
-        regenerationPreparing = suppliedActions.regenerationPreparing,
-        messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
-        messageQuoteEnabled = suppliedActions.messageQuoteEnabled,
-        messageActionsCovered = true,
-        historyActionsReadOnly = suppliedActions.historyActionsReadOnly,
-        regenerationTargetsPending = suppliedActions.regenerationTargetsPending,
-        regenerationTargetKeys = suppliedActions.regenerationTargetKeys,
-        readBackgroundReply = suppliedActions.readBackgroundReply,
-        onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance,
-    )
+    val actions = if (presentationActive) actions else coveredChatActions(actions)
     val suppliedCallActions = callActions
     val callActions = if (presentationActive) suppliedCallActions else DoubaoCallActions()
     val drawerSearchOwnsIme = app.daiyu.android.ui.components.LocalConversationDrawerSearchOwnsIme.current

@@ -97,6 +97,75 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun coveredPageKeepsContentAcrossRoutesButForwardsOnlyCurrentBackgroundWork() = runBlocking {
+        val host = Host(this)
+        val route = mutableStateOf("settings")
+        val generation = mutableStateOf(1L)
+        val owner = mutableStateOf("A")
+        val enabled = mutableStateOf(true)
+        val sent = mutableListOf<String>()
+        val progress = mutableListOf<String>()
+        val pages = mutableListOf<Any>()
+        val bindings = mutableListOf<ChatScreenActions>()
+        val rows = listOf(ChatTurnUi.Assistant("reply"))
+        try {
+            host.composition.setContent {
+                val name = route.value
+                val visit = "${owner.value}:${generation.value}:$name"
+                val state = ChatScreenState("title", conversationKey = owner.value, turns = rows)
+                val raw = ChatScreenActions(messageQuoteEnabled = enabled.value,
+                    onSend = { sent.add(visit) }, onVisibleCompleted = { sent.add(visit) },
+                    readBackgroundReply = { ChatTurnUi.Assistant(it, finalText = visit) },
+                    onBackgroundTextAdvance = { _, _ -> progress.add(visit) })
+                val actions = rememberRetainedPageActions(name == "chat", owner.value, generation.value, raw)
+                val page = remember(ChatPageSnapshotKey(state), actions) { Any() }
+                SideEffect {
+                    if (name == "chat") assertSame(raw, actions)
+                    pages.add(page)
+                    bindings.add(actions)
+                }
+            }
+            host.settle()
+            val first = bindings.last()
+            route.value = "vision-settings"; host.settle()
+            assertSame(pages.first(), pages.last())
+            assertSame(first, bindings.last())
+            first.onSend("blocked"); first.onVisibleCompleted(setOf("reply"))
+            assertTrue(sent.isEmpty())
+            assertEquals("A:1:vision-settings", first.readBackgroundReply("reply")?.finalText)
+            first.onBackgroundTextAdvance("reply", false)
+            assertEquals(listOf("A:1:vision-settings"), progress)
+            route.value = "settings"; host.settle()
+            assertSame(pages.first(), pages.last())
+            enabled.value = false; host.settle()
+            assertNotSame(pages.first(), pages.last())
+            assertFalse(bindings.last().messageQuoteEnabled)
+            val older = bindings.last()
+            generation.value++; host.settle()
+            assertNotSame(older, bindings.last())
+            assertEquals("A:1:settings", older.readBackgroundReply("reply")?.finalText)
+            val second = bindings.last()
+            owner.value = "B"; host.settle()
+            assertNotSame(second, bindings.last())
+            assertEquals("A:2:settings", second.readBackgroundReply("reply")?.finalText)
+            route.value = "chat"; host.settle()
+            bindings.last().onSend("allowed")
+            first.onSend("blocked")
+            assertEquals(listOf("B:2:chat"), sent)
+        } finally { host.close() }
+    }
+
+    @Test fun pageSnapshotChecksRowsByReferenceAndStillTracksOtherScreenState() {
+        val turn = ChatTurnUi.Assistant("same", finalText = "before")
+        val state = ChatScreenState("title", turns = listOf(turn))
+        val key = ChatPageSnapshotKey(state)
+        assertEquals(key, ChatPageSnapshotKey(state.copy()))
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(turns = listOf(turn.copy()))))
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(turns = listOf(turn.copy(finalText = "after")))))
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(historyReady = false)))
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(scrollRequest = ChatScrollRequest(2L))))
+    }
+
     @Test fun coveredSettingsPushAndPopDoNotInvalidateChatActionsOrReuseAnEntryEpoch() = runBlocking {
         val host = Host(this)
         val page = mutableStateOf("chat")

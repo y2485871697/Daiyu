@@ -52,6 +52,14 @@ data class ChatScreenState(
     val screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON,
 )
 
+/** The host copies chrome state on each binding. Compare that state only within one
+ * immutable rows publication: a fresh list must invalidate even if its contents are equal. */
+internal class ChatPageSnapshotKey(private val state: ChatScreenState) {
+    override fun equals(other: Any?) = other is ChatPageSnapshotKey &&
+        state.turns === other.state.turns && state == other.state
+    override fun hashCode() = System.identityHashCode(state.turns)
+}
+
 /** A new serial consumes a host navigation request, never a model execution state. */
 data class ChatScrollRequest(
     val serial: Long,

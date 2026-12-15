@@ -46,7 +46,7 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)', text)
         self.assertIn('val displayedTurns = revisionExit?.original ?: projectedTurns', text)
         self.assertIn('ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)', text)
-        composer = text.split('}, composer = { backdrop ->', 1)[1]
+        composer = text.split('}, floatingContent = floatingContent, composer = { backdrop ->', 1)[1]
         self.assertIn('onInputFocusChanged = { focused ->', composer)
         self.assertIn('draftFocused = focused', composer)
         self.assertIn('if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()', composer)

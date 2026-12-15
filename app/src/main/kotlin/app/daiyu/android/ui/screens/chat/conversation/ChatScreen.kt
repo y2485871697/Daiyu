@@ -264,7 +264,7 @@ internal fun DaiyuChatScreen(
     state: ChatScreenState,
     actions: ChatScreenActions,
     modifier: Modifier = Modifier,
-    turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit = {},
+    turnExtras: @Composable (ReplySnapshotKey) -> Unit = {},
     imageLoader: MessageImageLoader? = null,
     assistant: app.daiyu.android.ui.components.AssistantDisplay? = null,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },

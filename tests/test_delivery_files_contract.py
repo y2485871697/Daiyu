@@ -70,7 +70,7 @@ class DeliveryFilesContract(unittest.TestCase):
         for token in ('it.owner?.conversationId == owner', 'it.state == WorkStepState.OK',
                       'turn.status == RunStatus.COMPLETED', 'DeliveryFiles.decode', 'DeliveryAction.INSTALL'):
             self.assertIn(token, card)
-        self.assertIn('if (hasDeliveries(turn)) turnExtras(turn)', (CHAT / 'IndexedHistoryRow.kt').read_text())
+        self.assertIn('if (hasDeliveries(turn)) turnExtras(ReplySnapshotKey(turn))', (CHAT / 'IndexedHistoryRow.kt').read_text())
         self.assertIn('DeliveryCard(turn, pageState.conversationKey', (SRC / 'MainActivity.kt').read_text())
 
     def test_file_actions_use_attachment_style_without_dismiss_buttons(self):
@@ -241,13 +241,13 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
+        self.assertIn('if (owner == null || !remember(snapshot) { hasDeliveries(turn) }) return', card)
         self.assertIn('DeliveryPhase.WAITING_FOR_REPLY -> return', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.readyFor(turn) == true', row)
         self.assertIn('?.receipt?.revealedFor(turn) == true', row)
         self.assertIn('projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED', row)
-        self.assertIn('LocalDeliveryPhase provides deliveryPhase) { turnExtras(turn) }', row)
+        self.assertIn('LocalDeliveryPhase provides deliveryPhase) { turnExtras(ReplySnapshotKey(turn)) }', row)
 
     def test_html_opens_verified_offline_browser_not_source_or_task_tab(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()

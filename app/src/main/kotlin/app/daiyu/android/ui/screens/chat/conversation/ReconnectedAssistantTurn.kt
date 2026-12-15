@@ -20,6 +20,8 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.RunStatus
 
 /** Keep one reply/action owner while the display alone is divided at accepted content. */
+// Forward before Compose can compare an entire reply at the restart boundary.
+@androidx.compose.runtime.NonRestartableComposable
 @Composable
 internal fun ReconnectedAssistantTurn(
     turn: ChatTurnUi.Assistant,
@@ -37,7 +39,31 @@ internal fun ReconnectedAssistantTurn(
     onResumeSectionsLaidOut: (Boolean) -> Unit = {},
     preparing: Boolean = false,
     onTerminalDrawn: (Boolean) -> Unit = {},
+) = ReconnectedAssistantTurnContent(
+    ReplySnapshotKey(turn), parts, actions, imageLoader, dedicatedTool,
+    toolContent, speaking, revealResetEpoch, onVisibleAdvance, onRevealSettled,
+    onContentDisplayed, onContentReady, onResumeSectionsLaidOut, preparing, onTerminalDrawn,
+)
+
+@Composable
+private fun ReconnectedAssistantTurnContent(
+    snapshot: ReplySnapshotKey,
+    parts: ReconnectParts,
+    actions: ChatScreenActions,
+    imageLoader: MessageImageLoader?,
+    dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+    toolContent: @Composable (WorkStepUi) -> Unit,
+    speaking: Boolean,
+    revealResetEpoch: Long,
+    onVisibleAdvance: () -> Unit,
+    onRevealSettled: (Boolean) -> Unit,
+    onContentDisplayed: (Boolean) -> Unit,
+    onContentReady: (Boolean) -> Unit,
+    onResumeSectionsLaidOut: (Boolean) -> Unit,
+    preparing: Boolean,
+    onTerminalDrawn: (Boolean) -> Unit,
 ) {
+    val turn = snapshot.reply
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing != null) System.nanoTime() else 0L
     if (parts.parts.isEmpty()) {

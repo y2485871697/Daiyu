@@ -117,7 +117,32 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
 private fun TimelineAnchor.reconnectOwnerKey(): Triple<String, String, String> =
     Triple(conversationId, runId, messageId)
 
-internal fun reconnectPartsForTurns(turns: List<ChatTurnUi>, events: List<ChatTimelineEntry.Reconnect>): Map<String, ReconnectParts> {
+/** Only keep the last projection's candidate rows. A preceding slice can claim an event,
+ * so compare the actual remaining cuts, not just the owner's list key or number of events. */
+internal class ReconnectProjection {
+    private class Entry(val turn: ChatTurnUi.Assistant, val cuts: List<ChatTimelineEntry.Reconnect>, val result: ReconnectParts)
+    private var previous: Map<String, Entry> = emptyMap()
+
+    fun project(turns: List<ChatTurnUi>, events: List<ChatTimelineEntry.Reconnect>): Map<String, ReconnectParts> {
+        val next = mutableMapOf<String, Entry>()
+        val result = reconnectPartsForTurns(turns, events) { turn, available ->
+            if (available.isEmpty()) return@reconnectPartsForTurns emptyParts
+            val entry = previous[turn.listKey]?.takeIf { it.turn === turn && it.cuts == available }
+                ?: Entry(turn, available, reconnectParts(turn, available))
+            next[turn.listKey] = entry
+            entry.result
+        }
+        previous = next
+        return result
+    }
+
+    private val emptyParts = ReconnectParts(emptyList(), emptySet())
+}
+
+internal fun reconnectPartsForTurns(
+    turns: List<ChatTurnUi>, events: List<ChatTimelineEntry.Reconnect>,
+    split: (ChatTurnUi.Assistant, List<ChatTimelineEntry.Reconnect>) -> ReconnectParts = ::reconnectParts,
+): Map<String, ReconnectParts> {
     val eventsByOwner = events.groupBy { it.anchor.reconnectOwnerKey() }
     val placed = hashSetOf<String>()
     val result = LinkedHashMap<String, ReconnectParts>(turns.size)
@@ -125,7 +150,7 @@ internal fun reconnectPartsForTurns(turns: List<ChatTurnUi>, events: List<ChatTi
         val turn = row as? ChatTurnUi.Assistant ?: continue
         val candidates = turn.reconnectSource?.owner?.let { eventsByOwner[it.reconnectOwnerKey()] }.orEmpty()
         val available = if (placed.isEmpty()) candidates else candidates.filterNot { it.id in placed }
-        val parts = reconnectParts(turn, available)
+        val parts = split(turn, available)
         placed += parts.placedIds
         result[turn.listKey] = parts
     }

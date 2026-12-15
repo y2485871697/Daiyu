@@ -14,7 +14,12 @@ internal class TurnSnapshotKey(val turns: List<ChatTurnUi>) {
 }
 
 /** Identity is only a cache key. Receipt gates still require exact content equality. */
-internal class ReplySnapshotKey(private val reply: ChatTurnUi.Assistant?) {
+@androidx.compose.runtime.Stable
+internal class ReplySnapshotKey(val reply: ChatTurnUi.Assistant) {
+    val id get() = reply.id
+    val listKey get() = reply.listKey
+    val segmentIndex get() = reply.segmentIndex
+    val finalText get() = reply.finalText
     override fun equals(other: Any?) = other is ReplySnapshotKey && reply === other.reply
     override fun hashCode() = System.identityHashCode(reply)
 }

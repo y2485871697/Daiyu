@@ -168,14 +168,15 @@ internal fun rememberDeliverySize(context: Context, bytes: Long): String {
 
 @Composable
 internal fun DeliveryCard(
-    turn: ChatTurnUi.Assistant,
+    snapshot: ReplySnapshotKey,
     owner: String?,
     actions: DeliveryActions,
     loadFilePresentation: Boolean,
     active: Boolean,
 ) {
-    if (owner == null || !hasDeliveries(turn)) return
-    val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
+    val turn = snapshot.reply
+    if (owner == null || !remember(snapshot) { hasDeliveries(turn) }) return
+    val files = remember(owner, snapshot) { delivered(turn, owner) }
     if (files.isEmpty()) return
     key(owner, turn.listKey, files) {
         DeliveryCardContent(turn.listKey, owner, actions, files, loadFilePresentation, active)

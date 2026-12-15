@@ -591,7 +591,7 @@ internal fun ChatMessageList(
     actions: ChatScreenActions,
     modifier: Modifier = Modifier,
     scrollRequest: ChatScrollRequest? = null,
-    turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit = {},
+    turnExtras: @Composable (ReplySnapshotKey) -> Unit = {},
     imageLoader: MessageImageLoader? = null,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
     toolContent: @Composable (WorkStepUi) -> Unit = {},
@@ -638,7 +638,7 @@ private fun ChatMessageListContent(
     actions: ChatScreenActions,
     modifier: Modifier,
     scrollRequest: ChatScrollRequest?,
-    turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit,
+    turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     imageLoader: MessageImageLoader?,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit,
@@ -683,8 +683,9 @@ private fun ChatMessageListContent(
     // Most streams never reconnect. Do not walk the entire history and allocate a blank
     // ReconnectParts for every assistant each time only the live suffix changes.
     val noReconnect = remember { ReconnectParts(emptyList(), emptySet()) }
-    val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else remember(turnSnapshot, reconnects) {
-        reconnectPartsForTurns(turns, reconnects)
+    val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else {
+        val projection = remember { ReconnectProjection() }
+        remember(turnSnapshot, reconnects) { projection.project(turns, reconnects) }
     }
     val placedReconnectIds = if (reconnects.isEmpty()) emptySet<String>() else remember(turnSnapshot, reconnects) {
         reconnectPartsByKey.values.flatMapTo(hashSetOf()) { it.placedIds }
@@ -731,7 +732,7 @@ private fun ChatMessageListContent(
         initialChatListIndex(scrollRequest, requestedIndex, tailIndex)
     }
     val tailAssistant = presentationReply(turns)
-    val tailSnapshot = ReplySnapshotKey(tailAssistant)
+    val tailSnapshot = tailAssistant?.let(::ReplySnapshotKey)
     val liveReply by remember(tailSnapshot, replyPlayback?.control) {
         derivedStateOf {
             tailAssistant?.let { tail ->
@@ -3117,7 +3118,7 @@ private fun ChatMessageListContent(
                                 projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED
                                 else -> DeliveryPhase.WAITING_FOR_REPLY
                             }
-                            CompositionLocalProvider(LocalDeliveryPhase provides deliveryPhase) { turnExtras(turn) }
+                            CompositionLocalProvider(LocalDeliveryPhase provides deliveryPhase) { turnExtras(ReplySnapshotKey(turn)) }
                         } }
                         }
                     }
@@ -3314,6 +3315,8 @@ internal inline fun sectionReceiptSources(
     return matched ?: sections
 }
 
+// Forward before Compose can compare an entire reply at the restart boundary.
+@androidx.compose.runtime.NonRestartableComposable
 @Composable
 internal fun AssistantTurn(
     turn: ChatTurnUi.Assistant,
@@ -3335,7 +3338,36 @@ internal fun AssistantTurn(
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
     onTerminalDrawn: (Boolean) -> Unit = {},
-) = key(turn.listKey) {
+) = AssistantTurnContent(
+    SectionReplies(turn, actionTurn), actions, imageLoader, dedicatedTool, toolContent,
+    speaking, revealResetEpoch, onVisibleAdvance, onRevealSettled, onContentDisplayed,
+    showIdentity, showActions, onContentReady, onResumeSectionsLaidOut, workflowContent,
+    preparing, actionSlotOwner, onTerminalDrawn,
+)
+
+@Composable
+private fun AssistantTurnContent(
+    replies: SectionReplies,
+    actions: ChatScreenActions,
+    imageLoader: MessageImageLoader?,
+    dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+    toolContent: @Composable (WorkStepUi) -> Unit,
+    speaking: Boolean,
+    revealResetEpoch: Long,
+    onVisibleAdvance: () -> Unit,
+    onRevealSettled: (Boolean) -> Unit,
+    onContentDisplayed: (Boolean) -> Unit,
+    showIdentity: Boolean,
+    showActions: Boolean,
+    onContentReady: (Boolean) -> Unit,
+    onResumeSectionsLaidOut: (Boolean) -> Unit,
+    workflowContent: AssistantWorkflowContent?,
+    preparing: Boolean,
+    actionSlotOwner: Boolean,
+    onTerminalDrawn: (Boolean) -> Unit,
+) = key(replies.section.listKey) {
+    val turn = replies.section
+    val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
     val sections = remember(sourceWorkflow) { sourceWorkflow.presentationSections() }
     val ready = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
@@ -3446,6 +3478,7 @@ internal fun AssistantTurn(
 
 // Keep the section and its action owner distinct. The restart check must not walk either
 // reply's tool history. A replacement of either snapshot invalidates the whole pair.
+@androidx.compose.runtime.Stable
 @androidx.compose.runtime.Stable
 internal class SectionReplies(val section: ChatTurnUi.Assistant, val owner: ChatTurnUi.Assistant) {
     override fun equals(other: Any?) = other is SectionReplies && section === other.section && owner === other.owner

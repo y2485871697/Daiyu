@@ -47,7 +47,7 @@ class CompletedReplyControlDiagnosticsContractTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         chat = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
         listing = (chat / 'ChatMessageList.kt').read_text()
-        gate = listing.split('val currentTurn = currentAssistants[turn.listKey] == turn', 1)[1].split('turnExtras(turn)', 1)[0]
+        gate = listing.split('val currentTurn = currentAssistants[turn.listKey] == turn', 1)[1].split('turnExtras(ReplySnapshotKey(turn))', 1)[0]
         self.assertIn('presentationActive && currentTurn && turn.status == RunStatus.COMPLETED', gate)
         self.assertIn('it.needsComposerControls(turn)', gate)
         self.assertIn('playback?.control?.confirmTerminalDraw(turn)', gate)

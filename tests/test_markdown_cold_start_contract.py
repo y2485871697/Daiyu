@@ -35,7 +35,7 @@ class MarkdownColdStartContract(unittest.TestCase):
         self.assertIn('val revealSettled = textSettled && reasoningReady', source)
         self.assertIn('if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()', source)
         self.assertIn('SideEffect { onRevealSettled(revealSettled) }', source)
-        self.assertIn(') = key(turn.listKey)', (BASE / 'ChatMessageList.kt').read_text())
+        self.assertIn(') = key(replies.section.listKey)', (BASE / 'ChatMessageList.kt').read_text())
 
     def test_android_regressions_cover_cold_final_mixed_and_append_paths(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()

@@ -301,6 +301,17 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
         live: Boolean = streaming, paceTerminal: Boolean = false, reopenedPrefix: Int = 0): MarkdownTypingTarget? {
         if (parts == null || baselineLength == null) return target
         val previous = target
+        // A retained lane may be rebound on page activation. Identical projected parts
+        // already use the current coordinate space, including window and display text.
+        if (previous != null && previous.parts == parts) {
+            val start = maxOf(position.toInt(), reopenedPrefix).coerceIn(0, previous.total)
+            if (position >= previous.total) lastFrame = 0L
+            position = position.coerceIn(start.toDouble(), previous.total.toDouble())
+            receivedEnd = receivedEnd.coerceIn(start, previous.total)
+            if (previous.start == start && previous.streaming == streaming && previous.terminal == terminal &&
+                previous.paceTerminal == paceTerminal) return previous
+            return MarkdownTypingTarget(parts, start, streaming, terminal, paceTerminal).also { target = it }
+        }
         val sources = parts.map { it.source }
         val total = parts.sumOf { it.length.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val previousSources = previous?.parts?.map { it.source }

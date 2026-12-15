@@ -863,7 +863,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
             "measure-tail", status = app.daiyu.android.domain.RunStatus.RUNNING)
         val actions = ChatScreenActions()
         val request = ChatScrollRequest(1)
-        val extras: @Composable (ChatTurnUi.Assistant) -> Unit = { Box(Modifier.height(1000.dp)) }
+        val extras: @Composable (ReplySnapshotKey) -> Unit = { Box(Modifier.height(1000.dp)) }
         val observe: (String) -> Unit = { if (it == "measure-tail") compositions.incrementAndGet() }
         mount {
             val density = androidx.compose.ui.platform.LocalDensity.current

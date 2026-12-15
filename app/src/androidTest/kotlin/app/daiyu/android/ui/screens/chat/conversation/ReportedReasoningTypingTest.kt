@@ -1015,7 +1015,7 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
                                     probe.clearance.set(clearance)
                                     probe.control.set(playback?.control)
                                     probe.scope.set(scope)
-                                    probe.composed.set(extraTurn)
+                                    probe.composed.set(extraTurn.reply)
                                 }
                             })
                     }

@@ -29,6 +29,33 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
 }) {
     override val requiresWindowDraw = true
 
+    fun testPageHandoffPreservesMarkdownFrontierAndRechecksDisplayChanges() {
+        val motion = MarkdownTypingState(emptyList())
+        val source = MarkdownTypingSource("part", "abcdef")
+        val part = MarkdownTypingPart(source, 6)
+        fun bind(value: MarkdownTypingPart, prefix: Int = 0, terminal: Boolean = false) =
+            checkNotNull(motion.update(listOf(value), 0, !terminal, terminal, reopenedPrefix = prefix))
+        val first = bind(part)
+        motion.finish(first, 3)
+        motion.detach(first)
+        val resumed = bind(part.copy())
+        assertEquals(3, motion.visible(resumed))
+        assertEquals(3, resumed.start)
+        repeat(20) { assertSame(resumed, bind(part.copy())) }
+        val restored = bind(part, 5)
+        assertEquals(5, motion.visible(restored))
+        val parsed = bind(part.copy(displayed = "abXYef"))
+        assertNotSame(restored, parsed)
+        assertEquals("abXYef", parsed.parts.single().displayed)
+        val done = bind(parsed.parts.single(), terminal = true)
+        assertTrue(done.terminal)
+        assertFalse(done.streaming)
+        assertEquals(motion.visible(parsed), motion.visible(done))
+        val appended = bind(MarkdownTypingPart(source.copy(text = "abcdefgh"), 8))
+        assertEquals(8, appended.total)
+        assertTrue(motion.visible(appended) < appended.total)
+    }
+
     fun testReturnReceiptReusesExactComparisonAndRejectsSameKeyChanges() {
         var comparisons = 0
         fun reply(text: String): ChatTurnUi.Assistant {

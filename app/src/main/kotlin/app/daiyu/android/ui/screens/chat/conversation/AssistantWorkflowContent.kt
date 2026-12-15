@@ -203,7 +203,7 @@ internal fun visibleWorkflowKeys(content: List<MessageContentUi>, handoff: Reaso
 /** Retain the unchanged workflow independently of an appended final answer. */
 @Composable
 internal fun rememberAssistantWorkflowContent(turn: ChatTurnUi.Assistant): AssistantWorkflowContent {
-    val ordered = remember(turn) { turn.workflowContent() }
+    val ordered = remember(ReplySnapshotKey(turn)) { turn.workflowContent() }
     val work = remember(ordered.work) { ordered.work }
     val steps = remember(ordered.steps) { ordered.steps }
     val narration = remember(ordered.plainNarration) { ordered.plainNarration }

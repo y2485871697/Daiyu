@@ -193,7 +193,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)', source)
         self.assertIn('val ordered = remember(sourceWorkflow, requestComplete) {', source)
         self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', source)
-        self.assertIn('val ordered = remember(turn) { turn.workflowContent() }', (CHAT / 'AssistantWorkflowContent.kt').read_text())
+        self.assertIn('val ordered = remember(ReplySnapshotKey(turn)) { turn.workflowContent() }', (CHAT / 'AssistantWorkflowContent.kt').read_text())
         self.assertIn('MessageContent(steps,', source)
         self.assertIn('ReasoningStepRow(ownerKey, reported, connector,', source)
         self.assertIn('live = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING, observedLive = observedLive', source)

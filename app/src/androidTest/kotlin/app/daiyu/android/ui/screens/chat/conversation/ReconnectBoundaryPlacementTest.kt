@@ -26,6 +26,32 @@ class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
     private fun event(offset: Long, id: String = "one") = ChatTimelineEntry.Reconnect(id, anchor,
         1L, "running", 10L, "network", 0, "model", ReconnectPosition(offset))
 
+    fun testPageHandoffReusesOnlyUnchangedRowsWithTheSameRemainingCuts() {
+        val cache = ReconnectProjection()
+        val cuts = listOf(event(2))
+        val original = ChatTurnMapper.map(listOf(message("abcdef")), reconnects = cuts).single() as ChatTurnUi.Assistant
+        val tail = ChatTurnUi.Assistant("other", finalText = "old")
+        fun project(row: ChatTurnUi.Assistant, lines: List<ChatTimelineEntry.Reconnect> = cuts) =
+            cache.project(listOf(row, tail.copy(finalText = "new")), lines).getValue(row.listKey)
+        val first = cache.project(listOf(original, tail), cuts).getValue(original.listKey)
+        assertEquals(setOf("one"), first.placedIds)
+        assertSame(first, project(original, listOf(event(2))))
+        val changed = original.copy(timestamp = "updated")
+        val next = project(changed)
+        assertNotSame(first, next)
+        assertEquals("updated", next.parts.last().turn.timestamp)
+        val moved = project(changed, listOf(event(4)))
+        assertNotSame(next, moved)
+        assertEquals(reconnectParts(changed, listOf(event(4))), moved)
+        // An earlier display slice of the same owner must take precedence.
+        val preceding = changed.copy(listKey = "preceding")
+        val claimed = cache.project(listOf(preceding, changed), listOf(event(4)))
+        assertEquals(setOf("one"), claimed.getValue(preceding.listKey).placedIds)
+        assertTrue(claimed.getValue(changed.listKey).parts.isEmpty())
+        assertEquals(moved, project(changed, listOf(event(4))))
+        assertTrue(project(changed, listOf(event(99))).placedIds.isEmpty())
+    }
+
     fun testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix() {
         val prefix = "Accepted body remains painted."
         val source = prefix + " Undisplayed suffix must stay hidden."

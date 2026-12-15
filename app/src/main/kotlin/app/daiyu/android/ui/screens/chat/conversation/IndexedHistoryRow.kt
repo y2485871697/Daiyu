@@ -36,7 +36,7 @@ internal fun IndexedChatHistory.retainableReplyKey(index: Int): String? {
 internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions: ChatScreenActions,
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
-    turnExtras: @Composable (ChatTurnUi.Assistant) -> Unit,
+    turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, onTargetPlaced: (Long) -> Unit) {
     val content = checkNotNull(history.content(index))
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
@@ -93,7 +93,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
                                 preparing = turn.matchesKey(speechPreparingKey.orEmpty()))
-                            if (hasDeliveries(turn)) turnExtras(turn)
+                            if (hasDeliveries(turn)) turnExtras(ReplySnapshotKey(turn))
                         }
                     }
                 }

@@ -1658,8 +1658,10 @@ class MainActivity : ComponentActivity() {
     private var paneSnapshotRevision: PaneRevision? = null
     private fun currentPaneRevision() = PaneRevision(controller.dataRevision, controller.titleRevision,
         controller.activeRunOwners())
+    // Same rows as paneState.historyConversations, replaced only on accepted publication.
+    @Volatile private var publishedPane: RetainedConversationData.PaneSnapshot? = null
     internal var paneSnapshotReader: (ConversationId?) -> RetainedConversationData.PaneSnapshot =
-        { activeConversationId -> retainedData.paneSnapshot(activeConversationId) }
+        { activeConversationId -> retainedData.paneSnapshot(activeConversationId, publishedPane) }
     internal data class PaneConversationSnapshot(
         val conversation: Conversation,
         val messages: List<Pair<Long, Message>>,
@@ -7533,6 +7535,7 @@ class MainActivity : ComponentActivity() {
                         folders = snapshot.folders,
                         conversationsLoaded = true,
                     )
+                    publishedPane = snapshot
                     paneSnapshotRevision = PaneRevision(data, title, active)
                 }
             } finally {

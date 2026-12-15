@@ -119,6 +119,22 @@ class ScrollTextTimingTest {
         assertNull(t.sample(28, 100).drawStats)
     }
 
+    @Test fun workflowCardCostsUseTheFullListBoundsAndKeepInkTotalsSeparate() {
+        val timing = ScrollTextTiming()
+        assertNull(ScrollDrawTiming.cardKind(Float.NaN, 10f, 200))
+        assertNull(ScrollDrawTiming.cardKind(50f, 10f, 0))
+        assertEquals(ScrollDrawTiming.Kind.CARD_OUTSIDE, ScrollDrawTiming.cardKind(-10f, 10f, 200))
+        assertEquals(ScrollDrawTiming.Kind.CARD_OUTSIDE, ScrollDrawTiming.cardKind(200f, 10f, 200))
+        assertEquals(ScrollDrawTiming.Kind.CARD_INSIDE, ScrollDrawTiming.cardKind(-9.9f, 10f, 200))
+        assertEquals(ScrollDrawTiming.Kind.CARD_INSIDE, ScrollDrawTiming.cardKind(199.9f, 10f, 200))
+        timing.draws.add(ScrollDrawTiming.Kind.WORKFLOW_INK, 9, 11)
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_INSIDE, 7, 12)
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_OUTSIDE, 13, 26)
+        val sample = timing.sample(10, 20)
+        assertArrayEquals(longArrayOf(1, 2, 1, 7, 0), sample.cardDrawStats)
+        assertArrayEquals(longArrayOf(0, 0, 0, 0, 1, 1, 0, 0, 0), sample.drawStats)
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

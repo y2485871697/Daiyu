@@ -345,6 +345,7 @@ class FramePerformanceLogTest {
         var emitted: JSONObject? = null
         val batch = PerformanceFrameBatch({ _, row -> emitted = row })
         timing.draws.add(ScrollDrawTiming.Kind.GEOMETRY, 98, 106)
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_OUTSIDE, 104, 109)
         batch.add(2, "chat/chat-scroll=drag", frame(100).apply {
             scrollText = timing.sample(100, 200, countMeasureInputs = true)
             scrollStacks = index.overlaps(2, 100, 200)
@@ -355,6 +356,8 @@ class FramePerformanceLogTest {
             "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
         assertEquals("[[0,\"indexed\",-30,0,1,0,0,0]]", summary.getJSONArray(
             "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same").toString())
+        assertEquals("[[0,0,0,1,5,0]]", summary.getJSONArray(
+            "scroll_card_draw_frame_inside_calls_ns_outside_calls_ns_lost").toString())
         assertEquals("[[0,0,0,0,0,0,0,1,6,0]]", summary.getJSONArray(
             "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost").toString())
         assertEquals("[[0,2,0,0]]", summary.getJSONArray("scroll_measure_ns_frame_first_changed_same").toString())

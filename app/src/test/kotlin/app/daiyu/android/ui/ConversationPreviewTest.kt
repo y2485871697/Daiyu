@@ -69,6 +69,52 @@ class ConversationPreviewTest {
         }
     }
 
+    @Test fun paneReusesOnlyTheSamePublishedTailAndRevisionAcrossReordering() {
+        val (id, reply) = seed(listOf(MessageBlock.Text("id", "before")))
+        val (other, _) = seed(listOf(MessageBlock.Text("other", "another")))
+        val original = data.paneSnapshot(null)
+        val row = original.conversations.single { it.id == id.value }
+        database.organize(id, "", true)
+        val reordered = data.paneSnapshot(other, original)
+        assertSame(row.preview, reordered.conversations.single { it.id == id.value }.preview)
+        assertEquals("another", reordered.conversations.single { it.id == other.value }.preview)
+        val db = database.writableDatabase
+        db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(
+            """[{"text":"after","type":"text"}]""", reply.id.value))
+        val changed = data.paneSnapshot(null, reordered)
+        assertEquals("after", changed.conversations.single { it.id == id.value }.preview)
+        db.execSQL("DELETE FROM messages WHERE id=?", arrayOf(reply.id.value))
+        assertEquals("question", data.paneSnapshot(null, changed).conversations.single { it.id == id.value }.preview)
+        db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,blocks,status,protocol) " +
+            "VALUES(?,?,?,'assistant',?,'COMPLETED','[]')", arrayOf(reply.id.value, id.value, reply.runId.value,
+                """[{"type":"text","text":"new tail"}]"""))
+        assertEquals("new tail", data.paneSnapshot(null, changed).conversations.single { it.id == id.value }.preview)
+    }
+
+    @Test fun rollbackCannotLendItsPreviewToTheNextCommittedRevision() {
+        val (_, reply) = seed(listOf(MessageBlock.Text("text", "original")))
+        val db = database.writableDatabase
+        fun replace(text: String) = db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(
+            """[{"type":"text","text":"$text"}]""", reply.id.value))
+        db.beginTransaction()
+        val transient = try {
+            replace("temporary")
+            data.paneSnapshot(null).also { assertEquals("temporary", it.conversations.single().preview) }
+        } finally { db.endTransaction() }
+        replace("committed")
+        assertEquals("committed", data.paneSnapshot(null, transient).conversations.single().preview)
+    }
+
+    @Test fun previewStopsBeforeHugeTrailingToolAndSkipsNestedToolValues() {
+        val expected = "数🙂".repeat(60)
+        val head = """[{"type":"tool","payload":[{"type":"text","text":"hidden"}]},{"text":"$expected","type":"text"},"""
+        val input = object : java.io.StringReader(head + " ".repeat(4096)) {
+            override fun read(buffer: CharArray, offset: Int, length: Int): Int =
+                super.read(buffer, offset, length).also { check(it > 0) { "unexpected tail read" } }
+        }
+        assertEquals(expected.take(160), data.readPreview(input))
+    }
+
     @Test fun latestMessageUpdatesAndRemovalDoNotReuseStalePreview() {
         val (owner, reply) = seed(listOf(MessageBlock.Text("text", "before")), complete = false)
         assertEquals("before", data.summaries(null).single { it.id == owner.value }.preview)

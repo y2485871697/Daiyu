@@ -155,6 +155,15 @@ internal class WorkflowDisclosureMotion(
             "traversal" to context?.viewport?.traceTraversal, "gesture" to context?.viewport?.gesture, *values)
     }
 
+    internal fun cardDrawKind(coordinates: LayoutCoordinates?, session: ReplySegments?, height: Float):
+        app.daiyu.android.diagnostics.ScrollDrawTiming.Kind? {
+        val list = session?.viewport()?.takeIf { it.isAttached } ?: return null
+        val card = coordinates?.takeIf { it.isAttached } ?: container?.takeIf { it.isAttached } ?: return null
+        if (list.findRootCoordinates() !== card.findRootCoordinates()) return null
+        val top = list.localPositionOf(card, androidx.compose.ui.geometry.Offset.Zero).y
+        return app.daiyu.android.diagnostics.ScrollDrawTiming.cardKind(top, height, list.size.height)
+    }
+
     internal fun tracePaint(coordinates: LayoutCoordinates?, layoutHeight: Float, available: Float,
         paintedHeight: Float, headerHeight: Int?, admitted: Boolean, paint: Boolean) {
         if (!tracing) return

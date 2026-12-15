@@ -14,7 +14,9 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.ui.model.*
 import app.daiyu.android.data.repository.UsageStatsSnapshot
-import org.json.JSONArray
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -23,28 +25,41 @@ import java.time.format.FormatStyle
 
 /** 从当前应用数据库读取会话列表、搜索结果和用量统计。 */
 internal class RetainedConversationData(private val database: ConversationDatabase, private val context: ContextService) {
+    // A proof belongs to one published pane, not to a separate message/preview cache.
+    // Only the existing 160-character UI string is reused. No message bodies survive the read.
+    internal data class PreviewSource(val messageId: String, val revision: Long, val row: Int)
+    internal class PreviewProofs(db: android.database.sqlite.SQLiteDatabase) {
+        val database = java.lang.ref.WeakReference(db)
+        val sources = mutableMapOf<String, PreviewSource>()
+    }
     data class PaneSnapshot(
         val conversations: List<ConversationSummaryUi>,
         val folders: List<ConversationFolderUi>,
+        internal val proofs: PreviewProofs? = null,
     )
 
-    fun paneSnapshot(activeConversationId: ConversationId?): PaneSnapshot =
-        PaneSnapshot(summaryRows(activeConversationId), folders())
+    fun paneSnapshot(activeConversationId: ConversationId?, previous: PaneSnapshot? = null): PaneSnapshot {
+        val db = database.readableDatabase
+        // Never publish a proof from an outer transaction that might still be rolled back.
+        val proofs = if (db.inTransaction()) null else PreviewProofs(db)
+        return PaneSnapshot(summaryRows(activeConversationId, previous, proofs), folders(), proofs)
+    }
 
     fun summaries(active: Message?): List<ConversationSummaryUi> = summaryRows(active?.conversationId)
 
-    private fun summaryRows(activeConversationId: ConversationId?): List<ConversationSummaryUi> {
+    private fun summaryRows(activeConversationId: ConversationId?, previous: PaneSnapshot? = null,
+        proofs: PreviewProofs? = null): List<ConversationSummaryUi> {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val lastMessages = DatabaseTransactions { database.readableDatabase }.run(
             app.daiyu.android.storage.ConversationOutputTimes::read)
-        return database.conversations().map { conversation ->
+        return database.conversations().mapIndexed { index, conversation ->
             val date = Instant.ofEpochMilli(conversation.updatedAt).atZone(zone)
             val groupDate = Instant.ofEpochMilli(conversation.sidebarDateMillis).atZone(zone).toLocalDate()
             val lastMessageAt = lastMessages[conversation.id.value]
             ConversationSummaryUi(
                 id = conversation.id.value, title = conversation.title,
-                preview = latestPreview(conversation.id),
+                preview = latestPreview(conversation.id, index, previous, proofs),
                 timeLabel = date.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)),
                 updatedAtMillis = conversation.updatedAt, mode = ConversationModeUi.Chat,
                 isPinned = conversation.pinned, isActiveRun = activeConversationId == conversation.id,
@@ -61,22 +76,59 @@ internal class RetainedConversationData(private val database: ConversationDataba
     }
 
     // Sidebar display needs only text blocks, not provider protocol, receipts or expanded history.
-    private fun latestPreview(id: ConversationId): String = DatabaseTransactions { database.readableDatabase }.run { db ->
-        val messageId = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq DESC LIMIT 1",
-            arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null } ?: return@run ""
-        val blocks = JSONArray(checkNotNull(SQLiteText.read(db, "messages", "blocks", "id", messageId)))
-        buildString {
-            var first = true
-            for (index in 0 until blocks.length()) {
-                val block = blocks.getJSONObject(index)
-                if (block.getString("type") != "text") continue
-                if (!first) append(' ')
-                first = false
-                val text = block.getString("text")
-                append(text, 0, minOf(text.length, 160 - length))
-                if (length == 160) break
+    private fun latestPreview(id: ConversationId, index: Int, previous: PaneSnapshot?, proofs: PreviewProofs?): String =
+        DatabaseTransactions { database.readableDatabase }.run { db ->
+            // Read the tail identity and its trigger-backed revision in the same transaction as
+            // the payload. A title, run status or list position is not a message change witness.
+            val source = db.rawQuery("SELECT m.id,r.revision FROM messages m LEFT JOIN chat_row_revision r " +
+                "ON r.message_id=m.id WHERE m.conversation_id=? ORDER BY m.seq DESC LIMIT 1",
+                arrayOf(id.value)).use { cursor ->
+                if (!cursor.moveToFirst()) return@run ""
+                PreviewSource(cursor.getString(0), if (cursor.isNull(1)) -1L else cursor.getLong(1), index)
             }
+            if (proofs != null && proofs.database.get() === db && source.revision > 0L) {
+                proofs.sources[id.value] = source
+                val prior = previous?.proofs
+                val old = prior?.sources?.get(id.value)
+                if (previous != null && prior != null && old != null && prior.database.get() === db &&
+                    old.messageId == source.messageId &&
+                    old.revision == source.revision) {
+                    val row = previous.conversations.getOrNull(old.row)
+                    if (row != null && row.id == id.value) return@run row.preview
+                }
+            }
+            checkNotNull(SQLiteText.withReader(db, "messages", "blocks", "id", source.messageId, ::readPreview))
         }
+
+    // Skip tool payloads without constructing a JSONArray or decoding every result string.
+    // Serialized members can arrive in either order. Stop fetching chunks once the prefix is full.
+    internal fun readPreview(input: java.io.Reader): String {
+        val out = StringBuilder(160)
+        var first = true
+        val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+        reader.beginArray()
+        while (reader.hasNext()) {
+            reader.beginObject()
+            var type: String? = null
+            var text: String? = null
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "type" -> type = reader.nextString()
+                    "text" -> if ((type == null || type == "text") && reader.peek() == JsonToken.STRING)
+                        text = reader.nextString() else reader.skipValue()
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (checkNotNull(type) != "text") continue
+            if (!first) out.append(' ')
+            first = false
+            val value = checkNotNull(text)
+            out.append(value, 0, minOf(value.length, 160 - out.length))
+            if (out.length == 160) return out.toString()
+        }
+        reader.endArray()
+        return out.toString()
     }
 
     companion object {

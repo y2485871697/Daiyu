@@ -297,11 +297,15 @@ internal class PerformanceFrameBatch(
             val measureNs = JSONArray()
             val uiMeasures = JSONArray()
             val drawStats = JSONArray()
+            val cardDrawStats = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
                 f.scrollStacks?.let { stacks.put(JSONArray().put(index).put(it)) }
                 sample.drawStats?.let { values -> drawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
+                sample.cardDrawStats?.let { values ->
+                    cardDrawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
+                }
                 sample.firstGroup?.let { group ->
                     firstGroups.put(JSONArray().put(index).put(group.kind.label)
                         .put(group.rowOffsetNs ?: JSONObject.NULL).put(group.bodyOffsetNs ?: JSONObject.NULL)
@@ -323,6 +327,9 @@ internal class PerformanceFrameBatch(
             if (stacks.length() > 0) summary.put("scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage", stacks)
             if (drawStats.length() > 0) summary.put(
                 "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost", drawStats)
+            // Inclusive draw callbacks, not GPU time. Do not add nested ink/geometry timings.
+            if (cardDrawStats.length() > 0) summary.put(
+                "scroll_card_draw_frame_inside_calls_ns_outside_calls_ns_lost", cardDrawStats)
             if (firstGroups.length() > 0) summary.put(
                 "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
             if (uiMeasures.length() > 0) summary.put(

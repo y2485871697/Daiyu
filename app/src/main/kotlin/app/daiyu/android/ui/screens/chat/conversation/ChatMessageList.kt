@@ -3611,7 +3611,14 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     // don't enumerate them to build hidden admission, motion and disclosure state.
     val archived = settledHistory && turn.status == RunStatus.COMPLETED && !turn.stopRequested &&
         !turn.isStreaming && work?.running == false && !observedLive && !requireWorkflowClose &&
-        generationComplete && reasoningReady && scopeForArchivedDetails() != null
+        reasoningReady && scopeForArchivedDetails() != null &&
+        // A cold Markdown projection can lag the already terminal workflow. Its text still
+        // owes all its normal receipts; do not build live step owners just to discard them.
+        (generationComplete || (LocalEarlierHistory.current && streamingPart == null &&
+            ordered.pending.isEmpty() && ordered.steps.none { it.isInlineMedia() ||
+                it is MessageContentUi.Text && (it.markdownWindow != null || it.replyImageOwner != null) } &&
+            ordered.leading.all { it is MessageContentUi.Text && it.markdownWindow == null && it.replyImageOwner == null } &&
+            ordered.body.all { it is MessageContentUi.Text && it.markdownWindow == null && it.replyImageOwner == null }))
     val entrances = if (archived) null else rememberWorkflowEntrances(turn, ordered, handoff)
     val bodyEntrances = remember(turn.listKey) {
         WorkflowEntrances(if (reasoningReady) ordered.body.mapIndexed { index, item -> item.workflowKey(index) } else emptyList())

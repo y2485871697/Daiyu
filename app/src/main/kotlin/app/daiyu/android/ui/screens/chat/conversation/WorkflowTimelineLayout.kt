@@ -241,6 +241,7 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
     val clearance = LocalStreamingTextClearance.current
     val frame = remember(clearance) { WorkflowPaintFrame() }
     val outline = remember { WorkflowSurfaceOutline() }
+    val cardSession = if (diagnosticMotion != null) LocalReplySegments.current else null
     fun positioned(coordinates: LayoutCoordinates) {
         frame.coordinates = coordinates
     }
@@ -272,6 +273,12 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
             }
         }
         if (paint) {
+            // Observe the real draw only, after diagnostics and admission. Never decide clipping here.
+            val draws = if (cardSession != null) app.daiyu.android.diagnostics.ScrollTextTiming.active?.draws else null
+            val kind = if (draws != null) androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                diagnosticMotion?.cardDrawKind(frame.coordinates, cardSession, height)
+            } else null
+            val start = if (kind != null) System.nanoTime() else 0L
             frame.admitted = true
             val surfaceSize = Size(size.width, height)
             val corner = minOf(radius.toPx(), surfaceSize.width / 2f, surfaceSize.height / 2f)
@@ -285,6 +292,7 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
                     topLeft = Offset(stroke / 2f, stroke / 2f), size = Size(surfaceSize.width - stroke, surfaceSize.height - stroke),
                     cornerRadius = CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
             } }
+            if (kind != null) draws?.add(kind, start, System.nanoTime())
         }
     }
 }

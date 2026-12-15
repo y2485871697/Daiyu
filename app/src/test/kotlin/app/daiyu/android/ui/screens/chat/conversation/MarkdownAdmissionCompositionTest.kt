@@ -88,6 +88,46 @@ class MarkdownAdmissionCompositionTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun coldEarlierBodyDoesNotInitializeHiddenStepsWhileWaitingForMarkdown() {
+        val tools = List(13) { MessageContentUi.Tool(WorkStepUi("cold$it", "tool", "done", WorkStepState.OK)) }
+        val reply = ChatTurnUi.Assistant("cold-body", content = tools + MessageContentUi.Text("body", "**cold**"))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        fun mount(earlier: Boolean) {
+            val scope = WorkflowVisualScope(baseline = true)
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val mounts = mutableListOf<Boolean>()
+            var awaitingBody = false
+            val listener = trace.observe { row ->
+                if (row.optString("event") == "workflow_presentation_binding" && row.optString("phase") == "mount")
+                    mounts.add(row.getBoolean("deferred_detail"))
+                if (row.optString("event") == "reply_body_state" && !row.getBoolean("content_ready")) awaitingBody = true
+            }
+            // A fresh parser identity has no warm projection, even after the previous mount.
+            val parser: (String) -> List<app.daiyu.android.MarkdownBlock> = MarkdownParser::parse
+            val session = ReplySegments { null }
+            try {
+                view.setContent {
+                    MiuixTheme {
+                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope,
+                            LocalReplySegments provides session, LocalEarlierHistory provides earlier,
+                            LocalMarkdownParser provides parser) { AssistantTurn(reply, ChatScreenActions()) }
+                    }
+                }
+                view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.AT_MOST))
+                view.layout(0, 0, 720, view.measuredHeight)
+                assertTrue("cold body must still owe its projection", awaitingBody)
+                assertEquals(listOf(earlier), mounts)
+                val admitted = scope.admittedWorkflowSteps(reply.listKey, tools)
+                if (earlier) assertNull(admitted) else assertEquals(tools.size, admitted)
+                assertTrue(view.measuredHeight > 0)
+            } finally { listener.close(); view.disposeComposition() }
+        }
+        try { mount(true); mount(false) } finally { controller.pause().stop().destroy() }
+    }
+
     @Test fun deferredHistoryDetailStartsCompleteAndReopensWithoutReplay() {
         val scope = WorkflowVisualScope(baseline = true)
         val steps = List(80) { MessageContentUi.Tool(WorkStepUi("s$it", "tool", "done", WorkStepState.OK)) }

@@ -241,7 +241,9 @@ class MarkdownTypingContract(unittest.TestCase):
         content = (BASE / "MessageContent.kt").read_text()
         self.assertIn('key(block.workflowKey(index))', content)
         self.assertIn("textBody: @Composable (MessageContentUi.Text, Modifier)", content)
-        self.assertIn("textBody(block, Modifier.testTag", content)
+        self.assertIn('val textModifier = Modifier.testTag("message-content-text:$index")', content)
+        self.assertIn("if (owner == null) textBody(block, textModifier)", content)
+        self.assertIn("textBody(block, textModifier)\n                                    GeneratedImageCard(owner, block.itemId, mediaInteractive)", content)
         self.assertIn("UserMessageText(text.text, modifier)", self.chat)
 
     def test_projection_ready_and_reveal_settled_are_separate_current_turn_gates(self):

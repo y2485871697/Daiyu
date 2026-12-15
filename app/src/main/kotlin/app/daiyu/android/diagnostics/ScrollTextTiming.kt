@@ -19,7 +19,7 @@ internal class ScrollTextTiming {
     data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
         val changedMeasureOffsets: Map<Int, Int>?, val firstGroup: FirstGroup? = null,
         val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null,
-        val uiMeasures: IntArray? = null)
+        val uiMeasures: IntArray? = null, val cardDrawStats: LongArray? = null)
 
     val draws = ScrollDrawTiming()
     private val starts = LongArray(512)
@@ -119,7 +119,8 @@ internal class ScrollTextTiming {
             if (v[0] + v[1] == 0) null else FirstGroup(source.kind, source.rowNs?.minus(from),
                 source.bodyNs?.minus(from), v[0], v[1], v[2], v[3])
         }
-        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until), measureNs, uiMeasures)
+        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until), measureNs, uiMeasures,
+            draws.sample(from, until, cards = true))
     }
 
     companion object {

@@ -363,6 +363,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val selectionFileBytes = minOf(maxFileBytes, 32L * 1024)
     private val draftDeleteFileBytes = minOf(maxFileBytes, 64L * 1024)
     private val sidebarInputFileBytes = minOf(maxFileBytes, 32L * 1024)
+    private val tailShiftFileBytes = minOf(maxFileBytes, 64L * 1024)
+    private var previousTailDraw: JSONObject? = null
+    private var previousTailEpoch = -1L
     private val chatTailFollowFileBytes = minOf(maxFileBytes, 64L * 1024)
     private val deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)
     @Volatile private var enabled = false
@@ -418,6 +421,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
                                     writeRow(bytes, "draft-delete", draftDeleteFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_list_draw")
+                                    retainTailShift(expectedEpoch, row)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
                                     writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
@@ -443,6 +448,31 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             } catch (_: java.util.concurrent.RejectedExecutionException) { queueDrops.incrementAndGet() }
         }
     }
+    // Worker only, under fileLock. Never join separate pages, gestures, or capture sessions.
+    // Keep the pair together even when ordinary draw/scroll logs rotate before a report arrives.
+    private fun retainTailShift(capture: Long, row: JSONObject) {
+        val before = previousTailDraw
+        previousTailDraw = row.takeIf { it.has("settled_owner") && it.has("tail_offset_px") }
+        val sameCapture = previousTailEpoch == capture
+        previousTailEpoch = capture
+        if (previousTailDraw == null) return
+        val prior = before?.takeIf { sameCapture && it.optLong("settled_owner") == row.optLong("settled_owner") &&
+            it.optInt("touch_epoch") == row.optInt("touch_epoch") }
+        fun changed(field: String) = prior != null && prior.has(field) && row.has(field) &&
+            kotlin.math.abs(row.optDouble(field) - prior.optDouble(field)) > 1.0
+        if (!changed("tail_offset_px") && !changed("paint_origin_px") && !changed("tail_overflow_px") &&
+            !(prior == null && row.optInt("tail_overflow_px") > 1)) return
+        fun numericDraw(draw: JSONObject) = JSONObject().apply {
+            draw.keys().forEach { key ->
+                val value = draw.opt(key)
+                if (value is Number || value is Boolean) put(key, value)
+            }
+        }
+        val pair = JSONObject().put("after", numericDraw(row))
+        if (prior != null) pair.put("before", numericDraw(prior))
+        writeRow((pair.toString() + "\n").toByteArray(Charsets.UTF_8), "chat-tail-shift", tailShiftFileBytes)
+    }
+
     private fun writeRow(bytes: ByteArray, prefix: String, fileBytes: Long) {
         require(bytes.size <= fileBytes)
         check(directory.isDirectory || directory.mkdirs())
@@ -468,7 +498,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "draft-delete", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
+        previousTailDraw = null
+        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "draft-delete", "chat-tail-follow", "delivery-html-preview", "delivery-html-edge")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -529,6 +560,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("memory_samples_note", "[frame index, evidence]; process_delta spans since_ns..sample_ns, not main-thread wait. Observed frame overlaps [count, sized count, sum of reported sizes, open count] may nest. SQL_TEXT_LARGE_READ suffix = numeric field category (1 blocks, 2 protocol, 3 history, 5 checkpoint).")
                 .put("sidebar_motion_note", "drawer/sidebar-list: start_ns..at_ns on main; process_delta sampled on worker at sample_start_ns..sample_end_ns. Process-wide GC, allocation and traced completions, not UI wait or attribution. scroll includes non-drag scrolling. See navigation_frames.")
                 .put("draft_delete", exportRows("draft-delete", draftDeleteFileBytes))
+                .put("chat_tail_shift", exportRows("chat-tail-shift", tailShiftFileBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))

@@ -14,6 +14,32 @@ class FramePerformanceLogTest {
         try { work(directory, FramePerformanceLog(directory, 2048)) } finally { directory.deleteRecursively() }
     }
     private fun row(n: Int) = JSONObject().put("page", "chat").put("sample", n)
+    @Test fun stationaryTailJumpSurvivesRotationWithoutPairingAcrossGesturesPagesOrEpochs() = fixture { _, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        fun draw(y: Int, owner: Int = 5, gesture: Int = 0) = JSONObject().put("kind", "chat_geometry")
+            .put("event", "chat_list_draw").put("settled_owner", owner).put("touch_epoch", gesture)
+            .put("tail_offset_px", y).put("tail_overflow_px", y - 900).put("correction_posted", y > 900)
+            .put("unexpected", "private-canary")
+        log.appendRows(epoch, listOf(draw(900), draw(990), draw(1101), draw(900), draw(900),
+            draw(800, gesture = 1), draw(700, owner = 6, gesture = 1)))
+        log.export()
+        log.setEnabled(false); log.setEnabled(true)
+        log.append(log.captureEpoch()!!, draw(600, owner = 6, gesture = 1))
+        log.export()
+        log.appendRows(log.captureEpoch()!!, List(30) { row(it).put("fixed", "x".repeat(500)) })
+        val snapshot = log.export()
+        assertFalse(snapshot.getJSONArray("windows").toString().contains("chat_list_draw"))
+        val shifts = snapshot.getJSONArray("chat_tail_shift")
+        assertEquals(3, shifts.length())
+        assertFalse(shifts.toString().contains("private-canary"))
+        assertTrue(shifts.getJSONObject(0).getJSONObject("after").getBoolean("correction_posted"))
+        assertEquals(201, shifts.getJSONObject(2).getJSONObject("before").getInt("tail_overflow_px"))
+        assertEquals(900, shifts.getJSONObject(2).getJSONObject("after").getInt("tail_offset_px"))
+        log.clear()
+        log.append(log.captureEpoch()!!, draw(500, owner = 6, gesture = 1))
+        assertEquals(0, log.export().getJSONArray("chat_tail_shift").length())
+    }
     @Test fun defaultOffCreatesNoLogsAndExportRemainsJson() = fixture { dir, log ->
         assertNull(log.captureEpoch()); log.append(0, row(1))
         assertEquals(0, log.export().getJSONArray("windows").length())

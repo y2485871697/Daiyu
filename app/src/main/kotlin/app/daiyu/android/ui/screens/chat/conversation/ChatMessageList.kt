@@ -168,6 +168,9 @@ private class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
     var correcting = false
     var correctionPosted = false
+    // Plain counters: sampling them must never invalidate composition, measure or draw.
+    var tracedRestorePx = 0f
+    var tracedFollowPx = 0f
     var active = false
     var coordinates: LayoutCoordinates? = null
     var followViewport: Triple<androidx.compose.ui.unit.IntSize, Int, Int>? = null
@@ -1419,6 +1422,7 @@ private fun ChatMessageListContent(
                     else obscured.toFloat()
                 if (correction == 0f) return
                 val consumed = listState.dispatchRawDelta(correction)
+                if (ChatGeometryTrace.active) clearanceLayout.tracedRestorePx += consumed
                 clearanceLayout.viewportLoss.consume(consumed)
                 nestedTail.clearanceDiagnostic = "delta=$correction,consumed=$consumed"
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("restore", "delta" to correction, "consumed" to consumed,
@@ -2151,6 +2155,7 @@ private fun ChatMessageListContent(
                 if (delta > 0f && canFollowBottom()) {
                     val scrollOwner = currentTailKey
                     val consumed = listState.scrollBy(delta)
+                    if (ChatGeometryTrace.active) clearanceLayout.tracedFollowPx += consumed
                     if (clearanceLayout.viewportLoss.owner == scrollOwner) clearanceLayout.viewportLoss.consume(consumed)
                     currentNestedTail.followDiagnostic = "distance=$followDistance,delta=$delta,consumed=$consumed"
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("follow", "distance" to followDistance,
@@ -2756,7 +2761,31 @@ private fun ChatMessageListContent(
                         }
                         val (geometryTail, recoveryFields) = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                             val geometryTail = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+                            // Only enrich existing draws of a stationary, completed reply. No new frame observer.
+                            val settled = if (tail != null && tail.status == RunStatus.COMPLETED && !tail.isStreaming &&
+                                tail.listKey == currentTailKey && geometryTail != null && followBottom && !currentDragging &&
+                                !initialPositionPending && pageActive && presentationActive && scrollResumed) {
+                                val preceding = layout.visibleItemsInfo.lastOrNull { it.index < geometryTail.index }
+                                val viewport = handoff.viewportCoordinates?.takeIf { it.isAttached }
+                                val safeBottom = layout.viewportEndOffset -
+                                    maxOf(layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx)
+                                arrayOf<Pair<String, Any?>>(
+                                    "settled_owner" to handoff.diagnosticOwner,
+                                    "paint_origin_px" to if (coords != null && viewport != null)
+                                        coords.localPositionOf(viewport, Offset.Zero).y - handoff.scrollOffset else null,
+                                    "tail_overflow_px" to geometryTail.offset + geometryTail.size - safeBottom,
+                                    "anchor_index" to listState.firstVisibleItemIndex,
+                                    "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
+                                    "first_owner" to ChatGeometryTrace.replayOwnerId(first?.key as? String),
+                                    "preceding_size_px" to preceding?.size, "preceding_offset_px" to preceding?.offset,
+                                    "history_prefix" to currentHistoryPrefix, "landing_pending" to sidebarLandingPending,
+                                    "can_follow" to canFollowBottom(), "reveal_settled" to revealSettled(tail),
+                                    "correction_posted" to clearanceLayout.correctionPosted,
+                                    "restore_sum_px" to clearanceLayout.tracedRestorePx,
+                                    "follow_sum_px" to clearanceLayout.tracedFollowPx)
+                            } else emptyArray()
                             geometryTail to arrayOf(
+                                *settled,
                                 "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
                                 "resume_sections_laid_out" to tail?.let(::resumeSectionsLaidOut),
                                 "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied),

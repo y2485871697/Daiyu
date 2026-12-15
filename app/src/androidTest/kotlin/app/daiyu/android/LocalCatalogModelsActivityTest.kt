@@ -145,14 +145,22 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             fixture.database.modelBinding(null)?.localModelIdentity == extra.settings.localIdentity
         }
         ui.waitUntil(5_000) {
-            ui.onAllNodes(hasTestTag("local-model:extra-local") and hasText("当前")).fetchSemanticsNodes().size == 1
+            ui.onAllNodes(hasTestTag("local-model:extra-local") and hasText("当前") and isEnabled()).fetchSemanticsNodes().size == 1
         }
         reveal("local-model:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
-        node("dialog-cancel").performClick()
+        // Switching consumes one ticket but must not change any model or provider setting.
         assertEquals(saved, fixture.settings.load())
-        assertEquals(before, fixture.settings.localModelCatalogSnapshot())
+        assertEquals(before.copy(revision = before.revision + 1L), fixture.settings.localModelCatalogSnapshot())
         assertEquals(registry, fixture.controller.providers.snapshot())
+        node("settings-field:展示名称").performTextReplacement("After switch")
+        node("dialog-confirm").assertIsEnabled().performClick()
+        awaitControl("edited current model with a fresh ticket") {
+            fixture.settings.localModelCatalogSnapshot()?.models?.singleOrNull {
+                it.settings.localIdentity == extra.settings.localIdentity
+            }?.displayName == "After switch"
+        }
+        assertEquals(extra.settings.localIdentity, fixture.database.modelBinding(null)?.localModelIdentity)
         assertEquals(0, fixture.opens.get())
     }
 

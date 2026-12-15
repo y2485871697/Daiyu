@@ -160,15 +160,6 @@ internal fun <T> ProviderCatalogSettingsScreen(
             }
         }
     val tabs: LazyListScope.() -> Unit = {
-        if (twoTabs && modelTab && providerName != null) item(key = "provider_enabled") {
-            ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, draft.oauth != null,
-                draft.providerEnabled, providerDeleteEnabled && !state.saving && selectedModelIds.value == null) {
-                if (ownerCurrent() && !configurationSavePending && !state.saving) {
-                    session.invalidate(); selectedModelIds.value = null; modelTab = false
-                    onDraftChange(draft.copy(providerEnabled = it))
-                }
-            }
-        }
         if (twoTabs) item(key = "provider-tabs") {
             ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving,
                 localCatalog.snapshot?.models?.size) { selected ->
@@ -200,6 +191,16 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 },
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
+                    // The outgoing configuration list already owns its identity row.
+                    if (providerName != null) item(key = "provider_enabled") {
+                        ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, draft.oauth != null,
+                            draft.providerEnabled, providerDeleteEnabled && !state.saving && selectedModelIds.value == null) {
+                            if (ownerCurrent() && !configurationSavePending && !state.saving) {
+                                session.invalidate(); selectedModelIds.value = null; modelTab = false
+                                onDraftChange(draft.copy(providerEnabled = it))
+                            }
+                        }
+                    }
                     tabs()
                     item {
                         state.status?.let { SettingsNote(it) }

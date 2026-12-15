@@ -273,10 +273,14 @@ internal fun <T> LocalCatalogModelsScreen(
                     } else {
                         val token = AtomicBoolean(false)
                         request = token
+                        // Consuming a ticket advances the revision even if binding later fails.
+                        // Invalidate before dispatch so leaving this tab cannot retain stale tickets.
+                        catalog.invalidate()
                         choose(selection, { token.get() || !visit.get() }) { success ->
                             if (current() && request === token && !token.get()) {
                                 request = null
                                 notice = if (success) "已切换至 ${selection.record.displayName}" else "未能切换，请确认会话空闲且配置有效后重试"
+                                reload()
                             }
                         }
                     }

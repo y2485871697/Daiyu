@@ -490,7 +490,12 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             var modelTab by newProvider.pageUi.modelTab
             app.daiyu.android.diagnostics.ObserveFrameContext("provider-tab", if (modelTab) "models" else "connection")
             val tabs: LazyListScope.() -> Unit = {
-                if (modelTab) item("provider_enabled") {
+                if (!newProvider.oauthOnly) item("provider-tabs") { ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) {
+                    if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
+                } }
+            }
+            if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, {
+                item("provider_enabled") {
                     ProviderDetailIdentity(draft.providerName.orEmpty(), draft.endpoint, draft.protocol, newProvider.speechOnly,
                         newProvider.oauthOnly, draft.providerEnabled, configurationEnabled) { checked ->
                         if (current(p) && creating === newProvider && configurationEnabled && newProvider.draft === draft) {
@@ -498,12 +503,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         }
                     }
                 }
-                if (!newProvider.oauthOnly) item("provider-tabs") { ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) {
-                    if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
-                } }
-            }
-            if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs,
-                "请先在配置页保存提供商配置，再添加或拉取模型。",
+                tabs()
+            }, "请先在配置页保存提供商配置，再添加或拉取模型。",
                 onConfigure = { modelTab = false }, listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
             else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
                 newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null

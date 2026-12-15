@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import app.daiyu.android.ui.icons.modelNameOpticalAlignment
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
@@ -140,10 +141,14 @@ internal fun ModelSettingsScreen(
     val connection = rememberSettingsConnectionTest(draft, enabled, testConnection)
     val balance = rememberProviderBalanceTest(draft, enabled, testBalance)
     var fieldsSaveError by remember(draft) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
     val submit: () -> Unit = {
         if (latestEnabled && latestDraft === draft && (!oauthOnly || draft.oauth != null)) {
             connection.cancel(); balance.cancel()
             fieldsSaveError = draft.providerRequestDraft(speechOnly).inlineFieldsSaveError()
+            // A focused field restarts the IME when readback switches it from read-only
+            // to editable. End the edit before that transition, without moving the list.
+            if (providerName != null && fieldsSaveError == null) focusManager.clearFocus(force = true)
             if (fieldsSaveError == null) onSave(draft)
         }
     }

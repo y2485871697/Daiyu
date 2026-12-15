@@ -65,7 +65,7 @@ internal class ProviderConfigurationForm(
         val retainedModifier = if (engineeringUi) modifier.semantics {
             this[RetainedProviderConfigurationForm] = identity to listState
         } else modifier
-        // Keep the saved form's colors and focus, but block input until the new baseline is read.
+        // Keep the saved form's colors and scroll position, but block input until the new baseline is read.
         val formModifier = if (savePending) retainedModifier
             .pointerInput(Unit) {
                 awaitPointerEventScope {

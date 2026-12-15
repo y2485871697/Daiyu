@@ -41,7 +41,10 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertIn("if (constraints.hasBoundedWidth)", self.table)
 
     def test_grid_uses_cached_disjoint_pixel_fills_not_crossing_strokes(self):
-        self.assertIn("Row(Modifier.drawWithCache", self.table)
+        self.assertIn("Row(modifier.drawWithCache", self.table)
+        self.assertIn("if (!isLookingAhead) session.sizes.record(segment, incoming,", self.table)
+        self.assertIn("visibility.value - offsets[column] >= lengths[column]", self.table)
+        self.assertIn("cell.singleOrNull() as? MarkdownInline.Text", self.table)
         self.assertIn("markdownTableGridRects(widths.map { it.roundToPx() }", self.table)
         self.assertIn("drawTop = !firstVisibleRow", self.table)
         self.assertIn("layoutDirection == LayoutDirection.Rtl", self.table)

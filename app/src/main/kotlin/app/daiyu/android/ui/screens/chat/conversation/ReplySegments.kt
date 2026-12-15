@@ -53,6 +53,12 @@ internal class SegmentSizes(private val capacity: Int = 512) {
     private data class Key(val segment: ReplySegment, val constraints: Constraints)
     private val measured = LinkedHashMap<Key, IntSize>()
     fun lookup(segment: ReplySegment, constraints: Constraints) = measured[Key(segment, constraints)]
+    // Once per table mount, not per row. A hit only enables the normal exact lookup;
+    // even a partial eviction must never let one row borrow another row's size.
+    fun hasTableRows(table: ReplySegment.Prose, outerWidth: Int): Boolean = measured.keys.any {
+        val row = it.segment
+        row is ReplySegment.TableRow && row.outerWidth == outerWidth && row.table == table
+    }
     fun record(segment: ReplySegment, constraints: Constraints, size: IntSize) {
         if (size.width <= 0 || size.height <= 0 || capacity <= 0) return
         val key = Key(segment, constraints)

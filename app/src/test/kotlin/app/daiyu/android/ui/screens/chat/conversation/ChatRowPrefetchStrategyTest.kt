@@ -19,6 +19,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -73,6 +76,28 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(null, sizes.lookup(key.copy(identity = false), width))
         assertEquals(null, sizes.lookup(key.copy(actions = true), width))
         assertEquals(null, sizes.lookup(key, Constraints(maxWidth = 721)))
+    }
+
+    @Test fun coldTableDetectionRequiresAnExactProjectionAndWidthAndDoesNotPromoteRows() {
+        val sizes = SegmentSizes(2)
+        val table = Any()
+        val other = Any()
+        val key = ReplySegment.Prose(table)
+        val row = ReplySegment.TableRow(key, 1, 500)
+        val otherRow = row.copy(table = ReplySegment.Prose(other))
+        val bounds = Constraints()
+        val size = IntSize(600, 100)
+        assertFalse(sizes.hasTableRows(key, 500))
+        sizes.record(row, bounds, size)
+        assertTrue(sizes.hasTableRows(ReplySegment.Prose(table), 500))
+        assertFalse(sizes.hasTableRows(key, 501))
+        assertFalse(sizes.hasTableRows(otherRow.table, 500))
+        assertNull(sizes.lookup(row.copy(index = 2), bounds))
+        sizes.record(otherRow, bounds, size)
+        assertTrue(sizes.hasTableRows(key, 500))
+        sizes.record(otherRow.copy(index = 2), bounds, size)
+        assertFalse(sizes.hasTableRows(key, 500))
+        assertTrue(sizes.hasTableRows(otherRow.table, 500))
     }
 
     @Test fun horizontalTableRowsRequireTheSameTableIndexAndOuterWidth() {

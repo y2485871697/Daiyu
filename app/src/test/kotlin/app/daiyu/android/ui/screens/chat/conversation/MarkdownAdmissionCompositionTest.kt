@@ -354,7 +354,9 @@ class MarkdownAdmissionCompositionTest {
     }
 
     @Test fun indexedTableRemountMeasuresFewerCellsWithoutChangingHeight() {
-        val text = "a | b\n--- | ---\n" + (1..40).joinToString("\n") { "row $it | value $it" }
+        val text = "a | b\n--- | ---\n" + (1..40).joinToString("\n") {
+            if (it % 5 == 0) "**row $it** | `value $it`" else "row $it | value $it"
+        }
         val body = MessageContentUi.Text("body", text)
         val reply = ChatTurnUi.Assistant("answer", finalText = text, finalContent = listOf(body), content = listOf(body))
         val index = ChatHistoryIndex(ConversationId("archive"), listOf(
@@ -366,6 +368,10 @@ class MarkdownAdmissionCompositionTest {
         var viewport: LayoutCoordinates? = null
         val session = ReplySegments { viewport }
         val previous = ScrollTextTiming.active
+        val directMounts = mutableListOf<Boolean>()
+        val listener = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "history_table_mount") directMounts += row.getBoolean("direct")
+        }
         fun measureRow(segments: ReplySegments?, bottom: Boolean): Pair<Int, Int> {
             val view = ComposeView(controller.get())
             controller.get().setContentView(view)
@@ -397,6 +403,7 @@ class MarkdownAdmissionCompositionTest {
         }
         try {
             val cold = measureRow(session, false)
+            assertEquals(listOf(true), directMounts)
             assertTrue("expected a tall table: $cold", cold.first > 640 && cold.second >= 80)
             for (bottom in listOf(true, false)) {
                 val warm = measureRow(session, bottom)
@@ -405,7 +412,8 @@ class MarkdownAdmissionCompositionTest {
             }
             // The screen reader fallback must still measure the whole subtree.
             assertEquals(cold, measureRow(null, false))
-        } finally { ScrollTextTiming.active = previous; controller.pause().stop().destroy() }
+            assertEquals(listOf(true, false, false), directMounts)
+        } finally { listener.close(); ScrollTextTiming.active = previous; controller.pause().stop().destroy() }
     }
 
     @Test fun warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps() {

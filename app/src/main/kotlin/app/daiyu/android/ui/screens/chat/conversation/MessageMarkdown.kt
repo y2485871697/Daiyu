@@ -880,19 +880,41 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val outerWidth = constraints.maxWidth
         val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
         val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
+        val session = LocalReplySegments.current
+        val restored = identity != null && session != null && table.headerVisible && table.widthHeader == null &&
+            (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0) && LocalReplyPlayback.current == null &&
+            LocalRestoredBodyInk.current != null && LocalMarkdownInk.current === LocalRestoredBodyInk.current
+        // With no row measurements, every slot would immediately subcompose. Measure the
+        // real rows directly instead. Keep the chosen tree stable through selection and resize.
+        val direct = remember(session, identity, restored) {
+            restored && session != null && identity != null && !session.sizes.hasTableRows(identity, outerWidth)
+        }
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active && selection != null) DisposableEffect(identity, session, direct) {
+            trace.sample("history_table_mount", "rows" to table.rows.size, "columns" to table.header.size,
+                "restored" to restored, "direct" to direct)
+            onDispose { }
+        }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .horizontalScroll(rememberScrollState())) {
             for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
+                val segment = identity?.let { ReplySegment.TableRow(it, rowIndex, outerWidth) }
+                val record = if (direct && session != null && segment != null) Modifier.layout { measurable, incoming ->
+                    val child = measurable.measure(incoming)
+                    if (!isLookingAhead) session.sizes.record(segment, incoming,
+                        androidx.compose.ui.unit.IntSize(child.width, child.height))
+                    layout(child.width, child.height) { child.placeRelative(0, 0) }
+                } else Modifier
                 val render: @Composable () -> Unit = {
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
                         visibility, openLink, style, gridStroke, gridColor, headerBackground,
-                        firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
+                        firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset,
+                        modifier = record, restored = restored)
                 }
-                if (identity != null && selection != null) {
-                    ReplySegmentSlot(ReplySegment.TableRow(identity, rowIndex, outerWidth),
-                        force = selection.value, content = render)
+                if (!direct && segment != null && selection != null) {
+                    ReplySegmentSlot(segment, force = selection.value, content = render)
                 } else render()
             }
         }
@@ -903,11 +925,11 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
 private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, offsets: List<Int>, lengths: List<Int>,
     alignment: List<MarkdownBlock.Alignment>, widths: List<androidx.compose.ui.unit.Dp>, visibility: State<Int>,
     openLink: (String) -> Unit, style: TextStyle, gridStroke: Int, gridColor: Color, headerBackground: Color,
-    firstVisibleRow: Boolean, paintOffset: Int,
+    firstVisibleRow: Boolean, paintOffset: Int, modifier: Modifier, restored: Boolean,
 ) {
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0] } }
     if (!shown.value) return
-    Row(Modifier.drawWithCache {
+    Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)
         onDrawBehind {
@@ -919,16 +941,25 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         }
     }) {
         row.forEachIndexed { column, cell ->
-            val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
             val align = when (alignment[column]) {
                 MarkdownBlock.Alignment.LEFT -> TextAlign.Left
                 MarkdownBlock.Alignment.CENTER -> TextAlign.Center
                 MarkdownBlock.Alignment.RIGHT -> TextAlign.Right
             }
             Box(Modifier.width(widths[column]).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), style.copy(
-                    textAlign = align, fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal,
-                ), visibility = budget, paintOffset = paintOffset + offsets[column])
+                val cellStyle = style.copy(textAlign = align,
+                    fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal)
+                val plain = if (restored) cell.singleOrNull() as? MarkdownInline.Text else null
+                // Keep native selection, per-leaf timing and real draw receipts. A plain
+                // restored cell has neither a partial prefix nor any spans to resolve.
+                if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
+                    ClearanceText(remember(plain.text) { AnnotatedString(plain.text) }, paintOffset + offsets[column],
+                        Modifier.fillMaxWidth(), cellStyle)
+                } else {
+                    val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
+                    MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
+                        visibility = budget, paintOffset = paintOffset + offsets[column])
+                }
             }
         }
     }

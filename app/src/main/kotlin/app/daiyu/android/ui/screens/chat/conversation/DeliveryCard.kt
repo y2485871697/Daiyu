@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -149,6 +150,13 @@ private suspend fun DeliveryActions.cardThumbnails(context: Context, owner: Stri
     return samples
 }
 
+// Only cache the localized label, never file availability or a workspace handle.
+@Composable
+internal fun rememberDeliverySize(context: Context, bytes: Long): String {
+    val locales = LocalConfiguration.current.locales
+    return remember(context, locales, bytes) { Formatter.formatShortFileSize(context, bytes) }
+}
+
 @Composable
 internal fun DeliveryCard(
     turn: ChatTurnUi.Assistant,
@@ -263,7 +271,7 @@ private fun DeliveryCardContent(
                             // must not push the size out to the menu for the first frame.
                             val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(Formatter.formatShortFileSize(context, file.bytes), color = secondary,
+                                Text(rememberDeliverySize(context, file.bytes), color = secondary,
                                     fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (!info.isNullOrBlank()) {
                                     Text(" · $info", Modifier.weight(1f, fill = false), color = secondary,
@@ -275,7 +283,7 @@ private fun DeliveryCardContent(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(description, Modifier.weight(1f, fill = false), color = secondary,
                                     fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(" · ${Formatter.formatShortFileSize(context, file.bytes)}", color = secondary,
+                                Text(" · ${rememberDeliverySize(context, file.bytes)}", color = secondary,
                                     fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -294,7 +302,7 @@ private fun DeliveryCardContent(
             Text(when {
                 prepared != null && ready.size != files.size -> "${ready.size} 个可用"
                 single -> deliveryFormat(files.first().extension).label
-                else -> "${files.size} 个文件 · ${Formatter.formatShortFileSize(context, files.sumOf { it.bytes })}"
+                else -> "${files.size} 个文件 · ${rememberDeliverySize(context, files.sumOf { it.bytes })}"
             }, modifier = Modifier.weight(1f), color = secondary, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val enabled = canInteract && ready.isNotEmpty()

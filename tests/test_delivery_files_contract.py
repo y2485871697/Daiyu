@@ -90,7 +90,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('交付了', header)
         footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]
         self.assertIn('single -> deliveryFormat(files.first().extension).label', footer)
-        self.assertIn('${files.size} 个文件 · ${Formatter.formatShortFileSize', footer)
+        self.assertIn('${files.size} 个文件 · ${rememberDeliverySize', footer)
         self.assertNotIn('Icon(', header)
         trigger = card.split('ConversationIconButton(onClick = { menu = file }', 1)[1].split('}', 1)[0]
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
@@ -124,15 +124,23 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }', card)
         self.assertIn('Image(sample.image.asImageBitmap()', card)
 
+    def test_card_only_formats_sizes_when_bytes_or_locale_change(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        self.assertEqual(1, card.count('Formatter.formatShortFileSize('))
+        self.assertIn('val locales = LocalConfiguration.current.locales', card)
+        self.assertIn('remember(context, locales, bytes) { Formatter.formatShortFileSize(context, bytes) }', card)
+        self.assertEqual(2, card.count('rememberDeliverySize(context, file.bytes)'))
+        self.assertIn('rememberDeliverySize(context, files.sumOf { it.bytes })', card)
+
     def test_apk_size_has_a_stable_leading_slot_before_async_metadata(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         row = card.split('shown.forEachIndexed', 1)[1].split('ConversationIconButton', 1)[0]
         apk = row.split('} else if (ext == "apk") {', 1)[1].split('} else {', 1)[0]
         self.assertIn('file.request.description.takeIf { prepared != null }', apk)
-        self.assertLess(apk.index('Text(Formatter.formatShortFileSize(context, file.bytes)'),
+        self.assertLess(apk.index('Text(rememberDeliverySize(context, file.bytes)'),
                         apk.index('if (!info.isNullOrBlank())'))
         self.assertIn('Text(" · $info", Modifier.weight(1f, fill = false)', apk)
-        self.assertEqual(1, apk.count('formatShortFileSize'))
+        self.assertEqual(1, apk.count('rememberDeliverySize'))
         self.assertNotIn('Text(description,', apk)
 
     def test_apk_display_cache_cannot_mark_a_file_available(self):
@@ -188,7 +196,7 @@ class DeliveryFilesContract(unittest.TestCase):
         row = card.split('shown.forEachIndexed', 1)[1].split('if (files.size > 4)', 1)[0]
         self.assertIn('TextOverflow.MiddleEllipsis', row)
         self.assertIn('Text(description, Modifier.weight(1f, fill = false)', row)
-        self.assertIn('Text(" · ${Formatter.formatShortFileSize(context, file.bytes)}"', row)
+        self.assertIn('Text(" · ${rememberDeliverySize(context, file.bytes)}"', row)
         mapping = card.split('private fun deliveryFormat(', 1)[1].split('@Composable', 1)[0]
         for ext, kind in [('apk', 'APP'), ('pdf', 'PDF'), ('docx', 'DOCUMENT'), ('xlsx', 'SHEET'),
                           ('pptx', 'SLIDES'), ('png', 'PICTURE'), ('mp4', 'VIDEO'), ('mp3', 'AUDIO'),

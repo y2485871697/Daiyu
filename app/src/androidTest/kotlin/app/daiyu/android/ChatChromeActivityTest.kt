@@ -49,6 +49,61 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
     private var disabledContextColor: Color = Color.Unspecified
     private var layoutScenario = ""
 
+    fun testEmptyVideoReattachSkipsChatButLiveDraftUsesCurrentVisit() {
+        val empty = VideoChatHost.Snapshot("chat", app.daiyu.android.media.video.VideoAttachmentOwner("chat", "draft"),
+            1L, 1L, emptyList(), fenced = false, storageFailed = false, visible = true)
+        val source = mutableStateOf(empty)
+        val projection = retainedComposerVideoState { source.value }
+        val frames = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        mainThread {
+            activity.setContent {
+                val visit = projection.value?.visit ?: -1L
+                SideEffect { frames.add(visit) }
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(listOf(-1L), frames.toList())
+        mainThread { source.value = empty.copy(visit = 2L, visible = false) }
+        ui.waitForIdle()
+        mainThread { source.value = empty.copy(visit = 3L) }
+        ui.waitForIdle()
+        assertEquals(listOf(-1L), frames.toList())
+        val importing = empty.copy(visit = 3L, items = listOf(VideoChatHost.Item.Importing("video")))
+        mainThread { source.value = importing }
+        ui.waitForIdle()
+        mainThread { source.value = importing.copy(visit = 4L) }
+        ui.waitForIdle()
+        mainThread { source.value = empty.copy(visit = 5L) }
+        ui.waitForIdle()
+        assertEquals(listOf(-1L, 3L, 4L, -1L), frames.toList())
+    }
+
+    fun testDeliverySizeReusesLabelAcrossReturnAndUpdatesForNewBytes() {
+        val bytes = mutableStateOf(42_995_584L)
+        val active = mutableStateOf(true)
+        val labels = java.util.concurrent.CopyOnWriteArrayList<Pair<Boolean, String>>()
+        mainThread {
+            activity.setContent {
+                val visible = active.value
+                val size = app.daiyu.android.ui.screens.chat.conversation.rememberDeliverySize(activity, bytes.value)
+                SideEffect { labels.add(visible to size) }
+            }
+        }
+        ui.waitForIdle()
+        val initial = labels.last().second
+        assertEquals(android.text.format.Formatter.formatShortFileSize(activity, bytes.value), initial)
+        for (visible in listOf(false, true)) {
+            mainThread { active.value = visible }
+            ui.waitForIdle()
+            assertEquals(visible, labels.last().first)
+            assertSame(initial, labels.last().second)
+        }
+        mainThread { bytes.value = 1024L }
+        ui.waitForIdle()
+        assertEquals(android.text.format.Formatter.formatShortFileSize(activity, 1024L), labels.last().second)
+        assertFalse(initial == labels.last().second)
+    }
+
     private fun composer() = ComposerUi(
         text = "  下一条消息  ", phase = ComposerPhase.RUNNING,
         modelLabel = "超长模型名称-provider/model-".repeat(20),

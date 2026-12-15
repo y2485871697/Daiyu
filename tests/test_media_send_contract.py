@@ -7,6 +7,18 @@ SRC = ROOT / "app/src/main/kotlin/app/daiyu/android"
 
 
 class MediaSendContract(unittest.TestCase):
+    def test_empty_video_visit_does_not_rebuild_the_page_but_pending_media_keeps_live_snapshot(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('val draftVideos by retainedComposerVideoState { videoHost.state }', host)
+        self.assertIn('derivedStateOf(structuralEqualityPolicy()) { videoComposerControls?.blocked == true }', host)
+        page = host.split('val images by imageHost.session.attachments.state.collectAsStateWithLifecycle()', 1)[1]
+        self.assertIn('if (images.items.isNotEmpty() || chatState.submissionPreview != null ||', page)
+        self.assertIn('chatState.acceptedMediaPreviews.isNotEmpty()) videoHost.state else draftVideos', page)
+        self.assertIn('val canSendMedia = videos != null && mediaCanSend(images, videos)', page)
+        self.assertIn('if (hasVideos) !canSendMedia else emptyVideoBlocked', page)
+        self.assertIn('images, videos, mediaLease)', page)
+        self.assertIn('videoComposerControls?.blocked != true && !imageHost.busy && !videoSending', host)
+
     def test_video_picker_receiver_outlives_paused_composer_but_not_route_owner(self):
         activity = (SRC / "MainActivity.kt").read_text()
         route = activity.split('if (retainedPage == "chat" && !sidebarVisible) {', 1)[1].split('androidx.activity.compose.BackHandler', 1)[0]

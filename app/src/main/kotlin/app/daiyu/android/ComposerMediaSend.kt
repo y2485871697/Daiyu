@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentItem
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentsUiState
 
@@ -26,3 +28,8 @@ internal class ComposerMediaSlots(images: ImageAttachmentsUiState, videos: Video
         else -> State.READY
     }
 }
+
+// Route reattachment publishes a new visit, picker and button callbacks. Without
+// a draft only the blocked flag is visible to the page; never reuse a send ticket.
+internal fun retainedComposerVideoState(read: () -> VideoChatHost.Snapshot) =
+    derivedStateOf(structuralEqualityPolicy()) { read().takeIf { it.items.isNotEmpty() } }

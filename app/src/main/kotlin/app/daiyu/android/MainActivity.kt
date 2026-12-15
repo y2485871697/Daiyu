@@ -914,6 +914,8 @@ class MainActivity : ComponentActivity() {
     private var videoReceiptRequest: VideoDraftRequest? = null
     private var videoReceiptEditor: ControllerVideoEditor? = null
     private var videoDialog: android.app.AlertDialog? = null
+    private val draftVideos by retainedComposerVideoState { videoHost.state }
+    private val emptyVideoBlocked by derivedStateOf(structuralEqualityPolicy()) { videoComposerControls?.blocked == true }
     private val videoHost get() = controller.videoHost
     private val videoUi = object : ControllerVideoUi {
         override fun editor() = ControllerVideoEditor(selected?.id?.value, editorGeneration, draftRevision,
@@ -2844,8 +2846,11 @@ class MainActivity : ComponentActivity() {
                             val usageLocale = remember(usageConfiguration) { java.util.Locale.getDefault() }
                             val contextUsageLabels = app.daiyu.android.ui.screens.chat.conversation.rememberChatContextUsageLabels(contextUsage, usageLocale)
                             val images by imageHost.session.attachments.state.collectAsStateWithLifecycle()
-                            val videos = videoHost.state
-                            val canSendMedia = mediaCanSend(images, videos)
+                            // Images and pending previews need the exact visit even for an empty video draft.
+                            val videos = if (images.items.isNotEmpty() || chatState.submissionPreview != null ||
+                                chatState.acceptedMediaPreviews.isNotEmpty()) videoHost.state else draftVideos
+                            val hasVideos = videos != null && videos.items.isNotEmpty()
+                            val canSendMedia = videos != null && mediaCanSend(images, videos)
                             val screenControl by controller.screenControl.state.collectAsStateWithLifecycle()
                             val pageState = chatState.copy(questionCardMode = questionCardsSetting.mode(chatState.conversationKey),
                                         balanceState = balanceState,
@@ -2862,9 +2867,9 @@ class MainActivity : ComponentActivity() {
                                             imageSendAvailable = images.items.isNotEmpty() && canSendMedia,
                                             imageSendBlocked = if (inlineMessageEditor != null) chatState.composer.imageSendBlocked
                                                 else imageHost.busy || images.items.isNotEmpty() && !canSendMedia,
-                                            videoSendAvailable = videos.items.isNotEmpty() && canSendMedia,
+                                            videoSendAvailable = hasVideos && canSendMedia,
                                             videoSendBlocked = inlineMessageEditor == null && (videoSending ||
-                                                if (videos.items.isNotEmpty()) !canSendMedia else videoComposerControls?.blocked == true),
+                                                if (hasVideos) !canSendMedia else emptyVideoBlocked),
                                             supplementAvailable = if (canSendMedia) currentControlOwner()?.let(controller::canSupplement) == true
                                                 else chatState.composer.supplementAvailable))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(

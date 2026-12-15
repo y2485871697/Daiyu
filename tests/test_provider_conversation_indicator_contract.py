@@ -23,7 +23,11 @@ class ProviderConversationIndicatorContractTest(unittest.TestCase):
     def test_registry_refresh_resolves_the_same_binding_as_chat_before_publishing(self):
         route = (UI / "ProviderManagementRoute.kt").read_text()
         refresh = route.split("fun refresh()", 1)[1].split("fun open(", 1)[0]
-        self.assertIn("controller.conversationModelEditing(conversationId).first.slotId", refresh)
+        self.assertEqual(1, refresh.count("controller.conversationModelEditing(conversationId)"))
+        self.assertIn("check(editor.registryRevision == value.revision)", refresh)
+        self.assertIn("editor.slotId to ProviderModelCaption(editing.settings.model, editing.settings.contextWindowOverride)", refresh)
+        self.assertIn("val slot = binding?.first", refresh)
+        self.assertIn("binding?.takeIf { it.first == registration.slotId }", refresh)
         self.assertIn("withContext(Dispatchers.IO)", refresh)
         self.assertIn("currentProviderSlotId = slot", refresh)
         self.assertIn("currentProviderSlotId = null", refresh)

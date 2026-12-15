@@ -1,6 +1,16 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.icons.DaiyuIcon
+import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.MoneyBag02
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
@@ -50,28 +60,42 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
             latestChange(draft.copy(balanceOption = value))
         }
     }
-    SettingsSectionTitle("余额")
-    SettingsCard {
-        SettingsSwitchRow("余额", options.enabled, enabled = enabled, summary = "从提供商获取账户余额") {
-            change(options.copy(enabled = it))
-        }
-        if (options.enabled) {
+    var expanded by rememberSaveable(options.enabled) { mutableStateOf(options.enabled) }
+    Column(Modifier.fillMaxWidth()) {
+        SettingsSwitchRow("余额查询", options.enabled, enabled = enabled, tag = "settings-switch:余额",
+            summary = "从提供商获取账户余额", leading = { ProviderOptionIcon(MoneyBag02) },
+            accessory = if (!options.enabled) null else ({
+                Box(Modifier.size(44.dp).testTag("provider-balance-expand")
+                    .semantics { contentDescription = if (expanded) "收起余额设置" else "展开余额设置" }
+                    .clickable(enabled = enabled, role = Role.Button) { expanded = !expanded },
+                    contentAlignment = Alignment.Center) {
+                    DaiyuIcon(DaiyuIcons.ChevronRight, null, size = 18.dp,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.settingsDisclosureRotation(expanded))
+                }
+            })) { change(options.copy(enabled = it)) }
+        if (options.enabled && expanded) {
             ProviderChoiceRow("预设模板", names.getOrElse(presets.indexOf(options.preset)) { "自定义" },
                 "provider-balance-preset", enabled, names, presets.map { "provider-balance-preset:$it" },
-                presets.indexOf(options.preset)) { change(BalanceOption.applyPreset(presets[it], options)) }
+                presets.indexOf(options.preset), fieldStyle = true) { change(BalanceOption.applyPreset(presets[it], options)) }
             if (options.preset == BalanceOption.PRESET_NEW_API) {
+                ProviderFieldLabel("访问令牌")
                 SettingsTextField("访问令牌", options.accessToken, { change(options.copy(accessToken = it)) },
-                    password = true, enabled = enabled, compact = true, tag = "provider-balance-token")
+                    hint = "输入访问令牌", password = true, enabled = enabled, compact = true, tag = "provider-balance-token")
             } else {
+                ProviderFieldLabel("余额 API 路径")
                 SettingsTextField("余额 API 路径", options.apiPath, { change(options.copy(apiPath = it)) },
-                    enabled = enabled, compact = true, tag = "provider-balance-path")
+                    hint = "/user/balance", enabled = enabled, compact = true, tag = "provider-balance-path")
+                ProviderFieldLabel("结果 JSON 键")
                 SettingsTextField("结果 JSON 键", options.resultPath, { change(options.copy(resultPath = it)) },
-                    enabled = enabled, compact = true, tag = "provider-balance-result")
+                    hint = "balance", enabled = enabled, compact = true, tag = "provider-balance-result")
             }
             val valid = runCatching { requireNotNull(configuration).validateProviderBinding() }.isSuccess
             ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
                 enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start,
                 modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
+        }
+        if (options.enabled) {
             test.money?.let { money ->
                 Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
                     .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {

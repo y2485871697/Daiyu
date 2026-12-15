@@ -6,6 +6,10 @@ import app.daiyu.android.ui.components.imeCursorBrush
 import app.daiyu.android.ui.components.managedInput
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +35,10 @@ import app.daiyu.android.model.catalog.CatalogModelEdit
 import app.daiyu.android.ui.components.MiuixDialogActions
 import app.daiyu.android.ui.components.PreviewDialog
 import app.daiyu.android.ui.components.WithoutPressRipple
-import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.app.resolveAppearanceActions
+import app.daiyu.android.ui.components.daiyuInputContainerColor
+import app.daiyu.android.ui.components.usagePalette
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -56,7 +62,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
     LaunchedEffect(showNativeSearch) { if (!showNativeSearch) searchExpanded = false }
     val editedValue = contextInput.tokenText()?.let { value.copy(contextWindow = it) }
     val formValid = editedValue != null && runCatching { editedValue.validate() }.isSuccess
-    val accent = assistantPreviewPalette()
+    val accent = resolveAppearanceActions(LocalAppearanceDark.current)
     val colors = MiuixTheme.colorScheme.copy(primary = accent.primary, onPrimary = accent.onPrimary)
     MiuixTheme(colors = colors) {
         WithoutPressRipple {
@@ -78,26 +84,21 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                         Spacer(Modifier.height(12.dp))
                         CatalogModelField("上下文窗口", contextInput.text, interactive,
                             keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done,
-                            trailingIcon = {
-                                Text(contextInput.unit.name, fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                                        .clip(RoundedCornerShape(12.dp)).testTag("catalog-model-context-unit")
-                                        .semantics {
-                                            contentDescription = "切换上下文窗口单位"
-                                            stateDescription = contextInput.unit.name
-                                        }.clickable(enabled = interactive, role = Role.Button) {
-                                            contextInput = contextInput.switchUnit()
-                                        }.wrapContentSize(Alignment.Center))
+                            suffix = {
+                                ContextUnitButton(contextInput.unit, interactive) {
+                                    contextInput = contextInput.switchUnit()
+                                }
                             },
                             onValueChange = { contextInput = contextInput.copy(text = it) })
                         Spacer(Modifier.height(12.dp))
                         Column(Modifier.fillMaxWidth().testTag("catalog-model-capabilities")
                             .clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainerHigh)) {
                             SettingsSwitchRow("支持视觉", value.vision, interactive) { value = value.copy(vision = it) }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = usagePalette().line)
                             SettingsSwitchRow("搜索工具", value.searchTools, interactive,
                                 onRowClick = if (showNativeSearch) ({ searchExpanded = !searchExpanded }) else null,
                                 accessory = if (!showNativeSearch) null else ({
-                                    Box(Modifier.size(32.dp).testTag("catalog-model-search-expand")
+                                    Box(Modifier.size(44.dp).testTag("catalog-model-search-expand")
                                         .clip(RoundedCornerShape(8.dp)).semantics {
                                             contentDescription = if (searchExpanded) "收起原生搜索选项" else "展开原生搜索选项"
                                             stateDescription = if (searchExpanded) "已展开" else "已收起"
@@ -108,6 +109,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                                     }
                                 })) { value = value.copy(searchTools = it) }
                             SettingsExpandableContent(showNativeSearch && searchExpanded) {
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = usagePalette().line)
                                 SettingsSwitchRow("原生搜索", value.preferNativeSearch,
                                     interactive && value.searchTools && searchExpanded) {
                                     if (nativeSupported || !it) value = value.copy(preferNativeSearch = it)
@@ -140,16 +142,60 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
 @Composable
 private fun CatalogModelField(label: String, value: String, enabled: Boolean,
     keyboardType: KeyboardType = KeyboardType.Text, imeAction: ImeAction = ImeAction.Next,
-    trailingIcon: @Composable (() -> Unit)? = null,
+    suffix: @Composable (() -> Unit)? = null,
     onValueChange: (String) -> Unit,
 ) {
-    TextField( value = value, onValueChange = onValueChange, label = label, singleLine = true,
-        enabled = enabled, useLabelAsPlaceholder = true, trailingIcon = trailingIcon,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
-        colors = TextFieldDefaults.textFieldColors(backgroundColor = MiuixTheme.colorScheme.surfaceContainerHigh),
-        modifier = Modifier.managedInput().fillMaxWidth().testTag("settings-field:$label").semantics { contentDescription = label },
-        cursorBrush = imeCursorBrush((TextFieldDefaults.textFieldColors(backgroundColor = MiuixTheme.colorScheme.surfaceContainerHigh)).borderColor),
+    val colors = MiuixTheme.colorScheme
+    val modifier = Modifier.managedInput().fillMaxWidth().testTag("settings-field:$label")
+        .semantics { contentDescription = label }
+    val keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)
+    if (suffix == null) {
+        val fieldColors = TextFieldDefaults.textFieldColors(backgroundColor = daiyuInputContainerColor())
+        TextField(value = value, onValueChange = onValueChange, label = label, singleLine = true,
+            enabled = enabled, useLabelAsPlaceholder = true, keyboardOptions = keyboardOptions,
+            colors = fieldColors, modifier = modifier, cursorBrush = imeCursorBrush(fieldColors.borderColor))
+        return
+    }
+    val shape = RoundedCornerShape(14.dp)
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(
+        value = value, onValueChange = onValueChange, singleLine = true, enabled = enabled,
+        textStyle = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp,
+            color = if (enabled) colors.onSurface else colors.onSurfaceVariantSummary),
+        keyboardOptions = keyboardOptions,
+        modifier = modifier.onFocusChanged { focused = it.isFocused }
+            .clip(shape).background(daiyuInputContainerColor())
+            .then(if (focused) Modifier.border(1.5.dp, colors.primary, shape) else Modifier),
+        cursorBrush = imeCursorBrush(colors.primary),
+        decorationBox = { editor ->
+            // The editable viewport takes the remaining width; the unit never overlays text or the cursor.
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(label, style = MiuixTheme.textStyles.body1, color = colors.onSurfaceVariantSummary)
+                    editor()
+                }
+                suffix()
+            }
+        },
     )
+}
+
+@Composable
+private fun ContextUnitButton(unit: ModelContextWindowUnit, enabled: Boolean, onClick: () -> Unit) {
+    val palette = usagePalette()
+    val tint = if (enabled) palette.selectionContent else palette.muted
+    Spacer(Modifier.width(1.dp).height(20.dp).background(palette.line))
+    Row(Modifier.widthIn(min = 60.dp).heightIn(min = 48.dp).testTag("catalog-model-context-unit")
+        .semantics {
+            contentDescription = "切换上下文窗口单位"
+            stateDescription = unit.name
+        }.clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        Text(unit.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = tint)
+        DaiyuIcon(DaiyuIcons.ChevronDown, null, tint = tint, size = 15.dp)
+    }
 }
 
 @Composable

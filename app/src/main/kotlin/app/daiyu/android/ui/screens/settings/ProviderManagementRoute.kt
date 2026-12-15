@@ -170,6 +170,12 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 val value = repo.snapshot()
                 val detailCurrent = previousDetail == null ||
                     (previousDetail.editor.registryRevision == value.revision && repo.editing(previousDetail.editor) == previousDetail.editing)
+                // Keep the credential-bearing editing object on IO. Only publish display fields.
+                val binding = runCatching {
+                    val (editor, editing) = controller.conversationModelEditing(conversationId)
+                    check(editor.registryRevision == value.revision)
+                    editor.slotId to ProviderModelCaption(editing.settings.model, editing.settings.contextWindowOverride)
+                }.getOrNull()
                 val cards = value.providers.associate { registration ->
                     val editor = ProviderEditorSlot(registration.slotId, value.revision)
                     registration.slotId to repo.withEditor(editor) { store ->
@@ -179,13 +185,18 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                             if (uri.host == null) "" else java.net.URI(uri.scheme, null, uri.host, uri.port,
                                 uri.path, null, null).toString()
                         }.getOrDefault("")
+                        val records = runCatching { store.localModelCatalogSnapshot()?.models }.getOrNull()
+                        val names = records.orEmpty().associate { it.id to it.displayName }
+                        val bound = binding?.takeIf { it.first == registration.slotId }?.second
                         ProviderCardSummary(endpoint,
                             ProviderProtocol.entries.firstOrNull { it.wireName == fields["protocol"] }
                                 ?: if (fields["protocol"] == null) ProviderProtocol.RESPONSES else ProviderProtocol.UNKNOWN,
-                            runCatching { store.localModelCatalogSnapshot()?.models?.size }.getOrNull())
+                            records?.size, names, bound?.let { model ->
+                                model.copy(name = names[model.name]?.takeIf { it.isNotBlank() } ?: model.name)
+                            })
                     }
                 }
-                val slot = runCatching { controller.conversationModelEditing(conversationId).first.slotId }.getOrNull()
+                val slot = binding?.first
                 Triple(value, detailCurrent, cards) to slot
             } }
             if (!current(p) || serial != request) return@launch
@@ -748,6 +759,33 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 onAddOpenAi = { if (current(p) && configurationEnabled) authentication = true },
                 onAddAnthropic = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.MESSAGES) },
                 onAddSpeech = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.CHAT_COMPLETIONS, speechOnly = true) },
+                onTemplate = { template ->
+                    if (current(p) && configurationEnabled && registry === displayedRegistry && selectedSlots == null &&
+                        creating == null && detail == null && !authentication && displayedRegistry != null) {
+                        creating = NewProviderDraft(template.protocol).apply {
+                            draft = draft.copy(providerName = template.name, endpoint = template.endpoint)
+                        }
+                    }
+                },
+                onManage = {
+                    if (current(p) && enabled && registry === displayedRegistry && selectedSlots == null) selectedSlots = emptySet()
+                },
+                onToggle = { provider ->
+                    val expected = displayedRegistry
+                    if (current(p) && enabled && expected != null && registry === expected && selectedSlots == null &&
+                        creating == null && !authentication && detail == null && confirmation == null) {
+                        val change: () -> Unit = {
+                            if (selectedSlots == null && !authentication && creating == null && current(p)) {
+                                mutate(expected, p) { repo, revision, admit ->
+                                    repo.setEnabled(revision, provider.slotId, !provider.enabled, admit)
+                                }
+                            }
+                        }
+                        if (provider.enabled) confirmation = ProviderConfirm("停用这个提供商？",
+                            "停用“${provider.name}”后，使用它的会话需重新选择模型。已保存的配置和模型将保留。", false, action = change)
+                        else change()
+                    }
+                },
                 onOpen = { if (current(p) && modelDeletionEnabled) open(it.slotId) },
                 navigationEnabled = modelDeletionEnabled,
                 addEnabled = configurationEnabled && registry != null,

@@ -13,7 +13,7 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
         self.assertIn('ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS -> "OpenAi"', page)
         self.assertIn('SettingsRow("新增 OpenAi",', page)
         self.assertNotIn('Custom OpenAI-compatible', page)
-        create = page.split('item("provider-create")', 1)[1].split('item("provider-count")', 1)[0]
+        create = page.split('item("provider-create")', 1)[1].split('if (selectedSlots != null) WidePageContent', 1)[0]
         self.assertNotIn('summary =', create)
         for callback in ('onAddOpenAi', 'onAddAnthropic', 'onAddSpeech'):
             self.assertIn(callback, create)

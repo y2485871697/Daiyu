@@ -4,11 +4,13 @@ import app.daiyu.android.ui.app.destructiveColors
 
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 import app.daiyu.android.ui.haptics.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import app.daiyu.android.ui.haptics.material.IconButton
@@ -32,6 +34,7 @@ import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.RequestBodyFields
 import app.daiyu.android.model.RequestBodyValueType
 import app.daiyu.android.model.sessiongateway.SessionGatewayRule
+import app.daiyu.android.ui.components.subagent.conversationAgentColors
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import java.util.concurrent.atomic.AtomicBoolean
@@ -117,12 +120,22 @@ internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean,
         latestChange(if (headers) draft.copy(customHeaders = result ?: draft.customHeaders, headerFieldsValid = error == null, headerFieldRows = value, headerFieldsError = error)
             else draft.copy(customBody = result ?: draft.customBody, bodyFieldsValid = error == null, bodyFieldRows = value, bodyFieldsError = error))
     }
-    SettingsRow(if (rows.isEmpty()) "未设置" else "已设置 ${rows.size} 项",
-        summary = if (headers) "可覆盖 User-Agent；认证与传输请求头由系统管理。" else "值使用 JSON 格式，字符串请加双引号。",
+    val palette = conversationAgentColors()
+    SettingsRow(if (!headers) "自定义请求体" else if (draft.providerName == null) "请求头列表" else "自定义请求头",
+        leading = { ProviderOptionIcon(DaiyuIcons.Terminal) },
         tag = if (headers) "model-custom-headers" else "model-body-fields",
+        modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
         onClick = if (enabled) ({ expanded = !expanded }) else null,
-        trailing = { DaiyuIcon(DaiyuIcons.ChevronDown, null, modifier = Modifier.settingsDisclosureRotation(expanded, expandedDegrees = 180f)) })
+        trailing = {
+            Text(if (rows.isEmpty()) "未设置" else "${rows.size} 项", style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(end = 6.dp))
+            DaiyuIcon(DaiyuIcons.ChevronRight, null, size = 18.dp, tint = palette.onSoft,
+                modifier = Modifier.settingsDisclosureRotation(expanded))
+        })
     SettingsExpandableContent(expanded) {
+        Text(if (headers) "可覆盖 User-Agent；认证与传输请求头由系统管理。" else "值使用 JSON 格式，字符串请加双引号。",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         rows.forEachIndexed { index, row -> key(row.id) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)
                 .testTag("$prefix-row:$index"), verticalAlignment = Alignment.CenterVertically) {
@@ -152,12 +165,12 @@ internal fun ProviderInlineFields(draft: ModelSettingsDraftUi, enabled: Boolean,
         val add: () -> Unit = {
             if (current() && rows.size < 32) update(rows + ProviderFieldRow(nextId, "", ""))
         }
-        HorizontalDivider(color = MiuixTheme.colorScheme.onSurface.copy(alpha = .10f))
-        Row(Modifier.fillMaxWidth().testTag("$prefix-add").semantics { this[RetainedProviderFieldAdd] = add }
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth()
+            .background(palette.soft, RoundedCornerShape(14.dp)).testTag("$prefix-add").semantics { this[RetainedProviderFieldAdd] = add }
             .clickable(enabled = enabled && rows.size < 32, role = Role.Button, onClick = add)
             .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = if (enabled && rows.size < 32) 1f else .38f)
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            val color = palette.onSoft.copy(alpha = if (enabled && rows.size < 32) 1f else .38f)
             DaiyuIcon(DaiyuIcons.Add, null, tint = color, size = 20.dp)
             Text(if (headers) "添加请求头" else "添加请求体字段", style = MiuixTheme.textStyles.body1, color = color)
         }

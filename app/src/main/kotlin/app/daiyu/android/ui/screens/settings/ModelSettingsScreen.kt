@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -156,13 +158,24 @@ internal fun ModelSettingsScreen(
     // Resize the actual list viewport, not just the space after its last item.
     SettingsScaffoldPage(title = pageTitle, onBack = { connection.cancel(); balance.cancel(); onBack() },
         modifier = modifier.imePadding(), listState = listState) {
+        if (providerName != null) item(key = "provider_enabled") {
+            ProviderDetailIdentity(draft.providerName ?: providerName, draft.endpoint, draft.protocol, speechOnly, oauthOnly,
+                draft.providerEnabled, enabled) { changeDraft(draft.copy(providerEnabled = it)) }
+        }
         headerContent()
         item(key = "model_connection") {
-            SettingsSectionTitle("连接配置")
+            if (providerName == null) SettingsSectionTitle("连接配置")
             SettingsCard {
-                if (providerName != null) SettingsTextField("名称", draft.providerName ?: providerName,
-                    { changeDraft(draft.copy(providerName = it)) }, enabled = enabled, compact = true, tag = "provider-name")
-                SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) }, enabled = enabled && !speechOnly && !oauthOnly, compact = true)
+                if (providerName != null) {
+                    ProviderFieldLabel("提供商名称")
+                    SettingsTextField("名称", draft.providerName ?: providerName,
+                        { changeDraft(draft.copy(providerName = it)) }, hint = "例如：工作账号",
+                        enabled = enabled, compact = true, tag = "provider-name")
+                }
+                ProviderFieldLabel("Base URL")
+                SettingsTextField("Base URL", draft.endpoint, { changeDraft(draft.copy(endpoint = it)) },
+                    hint = "https://example.com", enabled = enabled && !speechOnly && !oauthOnly, compact = true)
+                if (!oauthOnly) ProviderFieldLabel("API Key")
                 if (onOAuthLogin != null) {
                     TextButton(text = if (oauthLoginRunning) "正在登录" else if (draft.oauth == null) "使用 OpenAI 登录" else "重新登录 OpenAI",
                         enabled = enabled && !oauthLoginRunning,
@@ -173,8 +186,13 @@ internal fun ModelSettingsScreen(
                     if (draft.oauth != null) SettingsNote("已登录 OpenAI Codex")
                 } else if (!oauthOnly) SettingsTextField("API Key", draft.apiKey, { key ->
                     changeDraft(draft.copy(apiKey = key))
-                }, password = true, enabled = enabled, compact = true)
+                }, hint = "输入 API Key", password = true, enabled = enabled, compact = true)
                 if (!speechOnly) ProviderProtocolFields(draft, enabled && !oauthOnly, changeDraft)
+                if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && !speechOnly && !oauthOnly) {
+                    ProviderFieldLabel("Gemini 模型 ID")
+                    SettingsTextField("Gemini 模型 ID", draft.model, { changeDraft(draft.copy(model = it)) },
+                        hint = "填写服务支持的模型 ID", enabled = enabled, compact = true)
+                }
                 if (credentialUnavailable) SettingsNote("密钥失效，请重输", error = true)
                 if (draft.savedProtocol == ProviderProtocol.UNKNOWN) SettingsNote("协议无效，请重选", error = true)
                 if (providerName == null && draft.protocol == ProviderProtocol.RESPONSES) {
@@ -185,6 +203,7 @@ internal fun ModelSettingsScreen(
                         changeDraft(draft.copy(responsesPath = if (index == 0) "/v1/responses" else "/responses"))
                     }
                 }
+                Spacer(Modifier.height(8.dp))
                 if (testConnection != null) {
                     if (providerName != null) {
                         ProviderActionButton(text = if (connection.running) "正在测试连接" else "测试连接",
@@ -223,25 +242,22 @@ internal fun ModelSettingsScreen(
                 SettingsTextField("模型名", draft.model, { changeDraft(draft.copy(model = it)) }, enabled = enabled, compact = true)
             }
         }
+        val groupBalance = providerName != null && onOAuthLogin == null && draft.protocol != ProviderProtocol.MESSAGES
         if (!speechOnly) item(key = "provider_headers") {
-            SettingsSectionTitle("自定义请求头")
-            SettingsCard { ProviderHeadersEditor(draft, enabled, changeDraft) }
+            if (providerName == null) SettingsSectionTitle("自定义请求头") else SettingsSectionTitle("高级配置")
+            ProviderGroupItem(first = true, last = !groupBalance) {
+                ProviderHeadersEditor(draft, enabled, changeDraft)
+            }
         }
         if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention") {
             SettingsSectionTitle("自定义请求体")
             SettingsCard { DaiyuPromptCacheFields(draft, enabled, changeDraft) }
         }
         if (providerName != null) {
-            item(key = "provider_enabled") {
-                SettingsSectionTitle("偏好与策略")
-                SettingsCard {
-                    SettingsSwitchRow("启用", draft.providerEnabled, enabled = enabled) {
-                        changeDraft(draft.copy(providerEnabled = it))
-                    }
-                }
-            }
             if (!speechOnly && onOAuthLogin == null) item(key = "provider_balance") {
-                ProviderBalanceFields(draft, enabled, changeDraft, testBalance, balance)
+                ProviderGroupItem(first = !groupBalance, last = true) {
+                    ProviderBalanceFields(draft, enabled, changeDraft, testBalance, balance)
+                }
             }
         }
         if (showCatalog && onManageLocalModels != null) item(key = "local_models") {
@@ -282,6 +298,7 @@ internal fun ModelSettingsScreen(
         }
         }
         item(key = "model_save") {
+            if (providerName != null) Spacer(Modifier.height(16.dp))
             val fieldError = fieldsSaveError
             if (fieldError != null) {
                 if (providerName == null) SettingsNote(fieldError, error = true) else ProviderFormError(fieldError)

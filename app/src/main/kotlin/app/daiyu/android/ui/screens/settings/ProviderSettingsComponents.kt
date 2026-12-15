@@ -31,6 +31,7 @@ import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.components.subagent.conversationAgentColors
+import app.daiyu.android.ui.components.daiyuInputContainerColor
 import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.OptionSelectionItem
 import app.daiyu.android.ui.icons.DaiyuIcon
@@ -51,7 +52,7 @@ internal fun providerTabColors(selected: Boolean): TextButtonColors {
 
 @Composable
 internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).selectableGroup(),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf("配置", "模型").forEachIndexed { index, title ->
             val selected = modelTab == (index == 1)
@@ -63,7 +64,7 @@ internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect:
                 .selectable(selected = selected, enabled = enabled, role = Role.Tab,
                     onClick = { onSelect(index == 1) }).padding(horizontal = 12.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center) {
-                Text(title, style = MiuixTheme.textStyles.body1,
+                Text(title, style = MiuixTheme.textStyles.body1.copy(fontSize = 15.sp),
                     color = if (enabled) buttonColors.textColor else buttonColors.disabledTextColor)
             }
         }
@@ -79,7 +80,7 @@ internal fun ProviderProtocolFields(draft: ModelSettingsDraftUi, enabled: Boolea
     val tags = listOf("settings-radio:OpenAI Chat Completions", "settings-radio:OpenAI Responses", "settings-radio:Gemini")
     val index = protocols.indexOf(draft.protocol)
     ProviderChoiceRow("上游格式", modes.getOrNull(index) ?: "请选择", "provider-endpoint-select", enabled, modes,
-        tags, index) { choice -> onChange(draft.selectProtocol(protocols[choice])) }
+        tags, index, fieldStyle = true) { choice -> onChange(draft.selectProtocol(protocols[choice])) }
 
 }
 
@@ -88,7 +89,8 @@ internal val RetainedProviderChoice = SemanticsPropertyKey<() -> Unit>("Retained
 @Composable
 internal fun ProviderChoiceRow(title: String, value: String, tag: String, enabled: Boolean,
     choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null,
-    busy: Boolean = false, dismissOnSelection: Boolean = false, onSelect: (Int) -> Unit) {
+    busy: Boolean = false, dismissOnSelection: Boolean = false, fieldStyle: Boolean = false,
+    onSelect: (Int) -> Unit) {
     var expanded by remember(tag) { mutableStateOf(false) }
     var menuVisit by remember(tag) { mutableStateOf(0L) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -102,18 +104,34 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
         onDispose { expanded = false; lifecycle.removeObserver(observer) }
     }
     Box(Modifier.fillMaxWidth()) {
-        Row(Modifier.testTag(tag).fillMaxWidth().heightIn(min = 64.dp)
-            .clickable(enabled = enabled && !busy) { menuVisit++; expanded = true }.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MiuixTheme.textStyles.body1)
-                summary?.let { Text(it, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary) }
+        val trigger = Modifier.testTag(tag).fillMaxWidth()
+        val open: () -> Unit = { menuVisit++; expanded = true }
+        if (fieldStyle) {
+            Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp).then(trigger)
+                .clickable(enabled = enabled && !busy, role = Role.Button, onClick = open)) {
+                ProviderFieldLabel(title, inset = false)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .background(daiyuInputContainerColor(), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(value, style = MiuixTheme.textStyles.body1, modifier = Modifier.weight(1f),
+                        color = if (enabled) colors.onSurface else colors.onSurfaceVariantSummary)
+                    DaiyuIcon(DaiyuIcons.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariantSummary)
+                }
             }
-            Text(value, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary,
-                modifier = Modifier.widthIn(max = 164.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Column {
-                DaiyuIcon(DaiyuIcons.ChevronDown, null, Modifier.size(12.dp).rotate(180f))
-                DaiyuIcon(DaiyuIcons.ChevronDown, null, Modifier.size(12.dp))
+        } else {
+            Row(trigger.heightIn(min = 64.dp)
+                .clickable(enabled = enabled && !busy, onClick = open).padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MiuixTheme.textStyles.body1)
+                    summary?.let { Text(it, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary) }
+                }
+                Text(value, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.widthIn(max = 164.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Column {
+                    DaiyuIcon(DaiyuIcons.ChevronDown, null, Modifier.size(12.dp).rotate(180f))
+                    DaiyuIcon(DaiyuIcons.ChevronDown, null, Modifier.size(12.dp))
+                }
             }
         }
         if (expanded && enabled) OptionSelectionSheet(title, onDismiss = { expanded = false },

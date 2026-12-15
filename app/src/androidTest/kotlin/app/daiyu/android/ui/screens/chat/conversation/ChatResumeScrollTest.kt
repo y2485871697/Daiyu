@@ -217,6 +217,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试步骤", "", WorkStepState.OK))
         var source by mutableStateOf(ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true))
         var covered by mutableStateOf(false)
+        val retention = ChatReplyPresentationRetention()
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
         val lease = trace.observe { row ->
@@ -239,16 +240,23 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         app.daiyu.android.ui.navigation.PageRetainedContent(!covered, !covered) { active ->
                             CompositionLocalProvider(LocalChatPresentationActive provides active) {
-                                DaiyuChatScreen(ChatScreenState("保留聊天", conversationKey = "route-chat",
-                                    turns = listOf(source), composer = ComposerUi(phase = ComposerPhase.RUNNING,
-                                        controlOwnerKey = key)), ChatScreenActions())
+                                // The diagnostic emulator is only 320x640 px. Keep both cards, the
+                                // prose and the appended row in the window without a manual scroll.
+                                CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                                    androidx.compose.ui.unit.Density(.75f)) {
+                                    DaiyuChatScreen(ChatScreenState("保留聊天", conversationKey = "route-chat",
+                                        scrollRequest = ChatScrollRequest(1), turns = listOf(source),
+                                        composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)),
+                                        ChatScreenActions(), presentationRetention = retention)
+                                }
                             }
                         }
                     }
                 }
             }
             until("live reply mounted") { events("reply_presentation_binding").isNotEmpty() }
-            val reply = events("reply_presentation_binding").first().getLong("reply")
+            lateinit var control: ReplyPresentationControl
+            mainThread { control = checkNotNull(retention.find("route-chat", key)) }
             mainThread { source = source.copy(content = listOf(tool("route-first"))) }
             until("first tool painted") { ui.onNodeWithTag("tool-step:route-first").isDisplayed() }
             mainThread { covered = true }
@@ -263,10 +271,16 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             rows.clear()
             mainThread { covered = false }
             until("received workflow restored") {
-                events("workflow_reopen_snapshot").any { it.optLong("reply") == reply && it.optInt("steps") == 5 } &&
-                    events("reply_text_draw").any { it.optString("lane") == "body" && it.optInt("source_chars") == text.length } &&
-                    ui.onNodeWithTag("tool-step:route-fourth").isDisplayed()
+                events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
+                    it.optBoolean("reasoning_ready") && it.optInt("admitted_entries") == 3 } &&
+                    events("reply_text_draw").any { it.optString("lane") == "body" && it.optInt("source_chars") == text.length }
             }
+            mainThread { assertSame(control, retention.find("route-chat", key)) }
+            val snapshot = events("workflow_reopen_snapshot").single()
+            assertEquals(control.diagnosticId, snapshot.getLong("reply"))
+            assertEquals(5, snapshot.getInt("steps"))
+            frames(6)
+            ui.onNodeWithTag("tool-step:route-fourth", useUnmergedTree = true).assertIsDisplayed()
             val first = events("workflow_progress_frontier").filter { it.optBoolean("active") }.distinctBy { it.getLong("row") }
             assertEquals(2, first.size)
             assertEquals(5, first.sumOf { it.optInt("admitted_entries") })
@@ -277,9 +291,10 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             mainThread { source = source.copy(content = source.content + tool("route-new")) }
             until("new tool admitted normally") {
                 events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
-                    it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 4 } &&
-                    ui.onNodeWithTag("tool-step:route-new").isDisplayed()
+                    it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 4 }
             }
+            frames(48)
+            ui.onNodeWithTag("tool-step:route-new", useUnmergedTree = true).assertIsDisplayed()
             assertTrue(events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
                 it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 3 })
             assertEquals(1, events("workflow_reopen_snapshot").size)

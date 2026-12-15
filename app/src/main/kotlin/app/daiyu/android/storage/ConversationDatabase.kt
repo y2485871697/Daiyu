@@ -539,7 +539,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
-        compactRead: Boolean = false): Message {
+        compactRead: Boolean = false): Message =
+        readMessageRow(db, conversation, messageId, decodeReuse, strictBlocks, compactRead, null)
+
+    private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
+        decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
+        boundHistory: ByteArray?): Message {
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
@@ -565,8 +570,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 if (c.isNull(3)) null else c.getLong(3), c.getLong(4))
         }
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
-        val verified = if (streamed) decodeReuse?.verifiedHistory(db, messageId) else null
-        val history = if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
+        val bound = if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
+            decodeReuse?.readBoundHistory(db, messageId, boundHistory) else null
+        val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
+        val history = bound ?: if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
             "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, decodeReuse?.historyReceipts) }) else null
         fun text(column: String) = if (decodeReuse == null) SQLiteText.read(db, "messages", column, "id", messageId)
             else decodeReuse.textReads.read(db, messageId, column)
@@ -625,10 +632,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally { db.endTransaction() }
     }
     private fun validateRunHistory(db: SQLiteDatabase, id: ConversationId, run: RunId,
-        decodeReuse: CommitMessageDecodeReuse? = null) {
+        decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
-        MessageHistory.validate(ids.map { storedMessage(db, id, it, decodeReuse = decodeReuse) })
+        MessageHistory.validate(ids.map {
+            if (boundHistory != null && it == writtenId)
+                readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false, boundHistory = boundHistory)
+            else storedMessage(db, id, it, decodeReuse = decodeReuse)
+        })
     }
     /** Preserve the independent composer for child receipts and historical-message revisions.
      * A supplied history must already be verified in the enclosing write transaction. */
@@ -814,7 +825,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 statement.bindString(changed.size + 5, message.runId.value)
                 check(statement.executeUpdateDelete() == 1) { "运行消息已结束，拒绝迟到检查点" }
             }
-            validateRunHistory(db, message.conversationId, message.runId, decodeReuse)
+            // Only running history columns use a fresh, private writer array, never a recycled checkpoint.
+            val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
+            validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value, writtenHistory)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },
                 count = changed.size.toLong())

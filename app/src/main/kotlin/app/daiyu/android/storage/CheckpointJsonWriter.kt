@@ -35,6 +35,8 @@ internal class CheckpointJsonWriter(
 
     private data class Utf8String(val chunks: List<ByteArray>, val bytes: Int)
     private val utf8Strings = LinkedHashMap<String, Utf8String>(16, 0.75f, true)
+    internal var recycledFragmentBytes = 0L
+        private set
     internal var retainedUtf8Bytes = 0L
         private set
     internal var utf8StringQuoteCalls = 0L
@@ -49,6 +51,7 @@ internal class CheckpointJsonWriter(
         paddingBytes = 0
         utf8Strings.clear()
         retainedUtf8Bytes = 0
+        recycledFragmentBytes = 0
         utf8StringQuoteCalls = 0
         utf8Lengths.clear()
         utf8LengthChars = 0
@@ -82,6 +85,7 @@ internal class CheckpointJsonWriter(
     private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean, runningColumn: Boolean = false): ByteArray {
         require(maxBytes >= 0)
         utf8FragmentBytes = 0
+        recycledFragmentBytes = 0
         utf8PayloadBytes = 0
         val size = measureUtf8(root, maxBytes)
         val stable = running && size >= STABLE_MIN_BYTES
@@ -184,13 +188,24 @@ internal class CheckpointJsonWriter(
             }
             val cacheBytes = if (retainUtf8Fragments && source.length >= minCacheChars && maxEntries > 0 &&
                 source.length <= maxRetainedChars) stringByteCount(source) - 2 else -1
+            // Only borrow full slabs released by this insertion. Never keep a free list
+            // across strings, or expose cached bytes as a payload or a SQL witness.
+            var spare: ArrayList<ByteArray>? = null
             val chunks = if (cacheBytes in 0..(MAX_UTF8_CACHE_BYTES - 2)) {
                 // Evict before allocating fragment copies, not after the peak has already occurred.
                 while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
                     retainedUtf8Bytes + cacheBytes > MAX_UTF8_CACHE_BYTES)) {
                     val entries = utf8Strings.entries.iterator()
-                    retainedUtf8Bytes -= entries.next().value.bytes
+                    val removed = entries.next().value
                     entries.remove()
+                    retainedUtf8Bytes -= removed.bytes
+                    if (cacheBytes >= UTF8_CHUNK_CHARS && removed.bytes >= UTF8_CHUNK_CHARS) {
+                        val pool = spare ?: ArrayList<ByteArray>().also { spare = it }
+                        for (part in removed.chunks) {
+                            if (pool.size >= cacheBytes / UTF8_CHUNK_CHARS) break
+                            if (part.size == UTF8_CHUNK_CHARS) pool.add(part)
+                        }
+                    }
                 }
                 ArrayList<ByteArray>()
             } else null
@@ -198,7 +213,15 @@ internal class CheckpointJsonWriter(
             var bytesTotal = 0
             scanStringUtf8(source, exact) { bytes, start, length ->
                 emit(bytes, start, length)
-                chunks?.add(bytes.copyOfRange(start, start + length))
+                if (chunks != null) {
+                    val pool = spare
+                    if (length == UTF8_CHUNK_CHARS && pool != null && pool.isNotEmpty()) {
+                        val reused = pool.removeAt(pool.lastIndex)
+                        bytes.copyInto(reused, 0, start, start + length)
+                        chunks.add(reused)
+                        recycledFragmentBytes += length.toLong()
+                    } else chunks.add(bytes.copyOfRange(start, start + length))
+                }
                 bytesTotal += length
             }
             if (chunks != null) {

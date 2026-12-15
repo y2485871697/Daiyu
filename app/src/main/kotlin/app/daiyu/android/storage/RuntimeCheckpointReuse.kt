@@ -23,14 +23,39 @@ internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 10
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
     private val entries = LinkedHashMap<String, Entry>()
     private var retainedBytes = 0
-    // A retired payload is never a proof. Keep at most one weak candidate inside the
-    // existing budget, so a GC can reclaim it even if the next run is delayed.
-    private var retired: java.lang.ref.WeakReference<ByteArray>? = null
+    // Interleaved writers can need different lengths. At most one weak candidate per
+    // length; live proofs always take priority within the same lease byte budget.
+    private val retired = ArrayList<java.lang.ref.WeakReference<ByteArray>>(MAX_ENTRIES)
 
     internal fun takeRetired(size: Int): ByteArray? {
-        val buffer = retired?.get()
-        retired = null
-        return buffer?.takeIf { it.size == size }
+        for (i in retired.lastIndex downTo 0) {
+            val candidate = retired[i].get()
+            if (candidate == null) retired.removeAt(i)
+            else if (candidate.size == size) {
+                retired.removeAt(i)
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun retire(previous: ByteArray?, encoded: ByteArray) {
+        var remaining = maxBytes - retainedBytes
+        val eligible = previous != null && previous.size == encoded.size && encoded.size >= 512 * 1024 &&
+            previous.size <= remaining && entries.values.none { it.encoded === previous }
+        if (eligible) remaining -= encoded.size
+        var slots = MAX_ENTRIES - if (eligible) 1 else 0
+        // A caller can recommit a previously retired buffer. Never hand a live proof to a writer.
+        for (i in retired.lastIndex downTo 0) {
+            val old = retired[i].get()
+            if (old == null || old === encoded || old.size > remaining || slots == 0 ||
+                (eligible && old.size == encoded.size)) retired.removeAt(i)
+            else {
+                remaining -= old.size
+                slots--
+            }
+        }
+        if (eligible) retired.add(java.lang.ref.WeakReference(checkNotNull(previous)))
     }
 
     fun expectedPayload(message: String): ByteArray = entries[message]?.encoded ?: EMPTY
@@ -41,10 +66,12 @@ internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 10
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray) {
         val id = checkpoint.message.id.value
-        retired = null
         val previous = entries.remove(id)?.encoded
         if (previous != null) retainedBytes -= previous.size
-        if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) return
+        if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) {
+            retired.clear()
+            return
+        }
         // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
         while (entries.size >= MAX_ENTRIES || retainedBytes > maxBytes - encoded.size) {
             val oldest = entries.entries.iterator()
@@ -53,14 +80,11 @@ internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 10
         }
         entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
         retainedBytes += encoded.size
-        if (previous != null && previous.size == encoded.size && encoded.size >= 512 * 1024 &&
-            previous.size <= maxBytes - retainedBytes && entries.values.none { it.encoded === previous }) {
-            retired = java.lang.ref.WeakReference(previous)
-        }
+        retire(previous, encoded)
     }
 
     fun clear() {
-        retired = null
+        retired.clear()
         entries.clear()
         retainedBytes = 0
     }

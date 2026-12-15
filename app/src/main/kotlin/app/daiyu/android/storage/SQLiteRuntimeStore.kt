@@ -177,6 +177,10 @@ internal class SQLiteRuntimeStore private constructor(
                     historyReceipts = messageDecodeReuse.historyReceipts)
             }
             // Message columns use this writer too; snapshot the padding before their writes.
+            if (checkpointJsonWriter.recycledFragmentBytes > 0 && RuntimeDiagnostics.enabled) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
+                    RuntimeDiagnostics.Code.FRAGMENTS_RECYCLED, size = checkpointJsonWriter.recycledFragmentBytes)
+            }
             val padding = checkpointJsonWriter.paddingBytes
             var verifiedBytes = -1
             if (checkpointJsonWriter.reusedPayload) {

@@ -256,6 +256,37 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(large, rows().last())
     }
 
+    @Test fun postWriteUsesOnlyExactHistoryBytesAndStillValidatesTriggerChanges() {
+        val blocks = listOf(MessageBlock.Text("body", "中🙂".repeat(160000) + "Aa"))
+        val large = assistant.copy(blocks = blocks, historySegments = listOf(
+            MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, large, reuse)
+            assertEquals(1L, reuse.boundHistoryHits)
+            val count = reuse.decodeCount
+            assertEquals(large, database.runtimeMessage(db, assistant, reuse))
+            assertEquals(count, reuse.decodeCount)
+            val bytes = db.rawQuery("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id='assistant'", null)
+                .use { check(it.moveToFirst()); it.getBlob(0) }
+            assertTrue(bytes.size >= SQLiteText.CHUNK_BYTES)
+            assertSame(bytes, checkNotNull(reuse.readBoundHistory(db, "assistant", bytes)).witness)
+            val tight = CommitMessageDecodeReuse(maxCharacters = 1024)
+            tight.use { assertNull(it.readBoundHistory(db, "assistant", bytes)) }
+            db.execSQL("UPDATE messages SET history_segments=replace(history_segments,'Aa','BB') WHERE id='assistant'")
+            assertNull(reuse.readBoundHistory(db, "assistant", bytes))
+            db.execSQL("UPDATE messages SET history_segments=replace(history_segments,'BB','Aa') WHERE id='assistant'")
+        }
+        val db = database.writableDatabase
+        db.execSQL("CREATE TRIGGER bad_history AFTER UPDATE OF history_segments ON messages " +
+            "WHEN NEW.id='assistant' BEGIN UPDATE messages SET history_segments=" +
+            "replace(NEW.history_segments,'message_id','message_xx') WHERE id=NEW.id; END")
+        val changedBlocks = listOf(MessageBlock.Text("body", "x".repeat(1_100_000)))
+        val changed = large.copy(blocks = changedBlocks, historySegments = listOf(
+            MessageHistorySegment(assistant.id, "assistant", changedBlocks, createdAt = assistant.createdAt)))
+        rejected { transaction { d, reuse -> database.writeRuntimeMessage(d, changed, reuse) } }
+        assertEquals(large, rows().last())
+    }
+
     @Test fun firstReadRejectsCorruptOldMessageBeforeWritingCheckpoint() {
         database.writableDatabase.execSQL("UPDATE messages SET history_segments='[{}]' WHERE id='assistant'")
         rejected { runtime.commitCheckpoint(checkpoint()) }

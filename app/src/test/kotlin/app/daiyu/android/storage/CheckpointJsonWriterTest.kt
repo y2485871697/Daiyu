@@ -305,6 +305,26 @@ open class CheckpointJsonWriterTest {
         assertEquals(0L, writer.utf8StringQuoteCalls)
     }
 
+    @Test fun evictedFullFragmentsAreOverwrittenWithoutAliasingPreviousOutputOrTail() {
+        val writer = CheckpointJsonWriter(maxEntries = 1)
+        val first = JSONObject().put("x", "h".repeat(150_001))
+        val second = JSONObject().put("x", "中🙂\n\\".repeat(11000) + "tail")
+        val a = writer.writeUtf8(first, 300_000)
+        assertEquals(0L, writer.recycledFragmentBytes)
+        val b = writer.writeUtf8(second, 300_000)
+        assertTrue(writer.recycledFragmentBytes >= 100_000L)
+        assertEquals(0L, writer.recycledFragmentBytes % CheckpointJsonWriter.UTF8_CHUNK_CHARS)
+        assertArrayEquals(first.toString().toByteArray(), a)
+        assertArrayEquals(second.toString().toByteArray(), b)
+        assertArrayEquals(b, writer.writeUtf8(second, 300_000))
+        assertEquals(0L, writer.recycledFragmentBytes)
+        assertArrayEquals(a, writer.writeUtf8(first, 300_000))
+        assertArrayEquals(second.toString().toByteArray(), b)
+        writer.clear()
+        assertEquals(0L, writer.recycledFragmentBytes)
+        assertEquals(0L, writer.retainedUtf8Bytes)
+    }
+
     @Test fun utf8ChunkCacheIsBoundedAndChangedStringsNeverReuseAnOldFragment() {
         val writer = CheckpointJsonWriter(maxEntries = 2)
         val values = listOf("x".repeat(3_000_000), "y".repeat(3_000_000), "z".repeat(3_000_000))

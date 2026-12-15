@@ -46,6 +46,8 @@ internal class CommitMessageDecodeReuse(
     internal val retainedCharacters: Long get() = characters
     internal val retainedEntries: Int get() = entries.size
 
+    internal var boundHistoryHits = 0L
+        private set
     internal var blocksHits = 0L
         private set
 
@@ -86,6 +88,38 @@ internal class CommitMessageDecodeReuse(
         entries.remove(entry)
         characters -= entry.columns.characterCount
         return null
+    }
+
+    // Only the post-UPDATE validation can supply the writer-owned, non-recycled array.
+    // A trigger can replace the column even at equal length. Prove the entire blob before
+    // reading it, then run the normal strict history decoder, not the caller's object graph.
+    internal fun readBoundHistory(db: SQLiteDatabase, id: String, bytes: ByteArray):
+        SQLiteText.Streamed<List<MessageHistorySegment>>? {
+        check(!closed && db.inTransaction())
+        if (bytes.size < SQLiteText.CHUNK_BYTES || bytes.size.toLong() > historyWitnessLimit) return null
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT CAST(history_segments AS BLOB)=? FROM messages WHERE id=?").use {
+                it.bindBlob(1, bytes)
+                it.bindString(2, id)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (!same) return null
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val source = object : java.io.ByteArrayInputStream(bytes) {
+            override fun read(target: ByteArray, off: Int, len: Int): Int {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                return super.read(target, off, len)
+            }
+        }
+        val segments = java.io.InputStreamReader(source, decoder).use { reader ->
+            MessageHistoryCodec.read(reader, historyReceipts).also { check(reader.read() == -1) }
+        }
+        boundHistoryHits++
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
+            size = bytes.size.toLong())
+        return SQLiteText.Streamed(segments, bytes)
     }
 
     internal val historyWitnessLimit: Long get() = minOf(maxCharacters, 8L * 1024 * 1024, HistoryMemoryBudget.current().pageBytes)

@@ -51,10 +51,36 @@ class RuntimeCheckpointReuseTest {
         assertNull(cache.takeRetired(first.size))
         cache.committed(checkpoint(3), "process", third)
         assertNull(cache.takeRetired(third.size + 1))
+        assertSame(second, cache.takeRetired(third.size))
         assertNull(cache.takeRetired(third.size))
         cache.committed(checkpoint(4), "process", second)
         cache.clear()
         assertNull(cache.takeRetired(third.size))
+    }
+
+    @Test fun fourAlternatingLengthsRetireWithinOneBudgetAndNeverReturnLiveProofs() {
+        val n = 512 * 1024
+        val runs = listOf("a", "b", "c", "d").map(::runFor)
+        val cache = RuntimeCheckpointReuse(20 * n)
+        val first = runs.indices.map { ByteArray((it + 1) * n) }
+        val second = first.map { ByteArray(it.size) }
+        runs.forEachIndexed { i, run -> cache.committed(run, "process", first[i]) }
+        runs.forEachIndexed { i, run -> cache.committed(run.copy(revision = 2), "process", second[i]) }
+        for (i in listOf(1, 3, 0, 2)) {
+            assertSame(first[i], cache.takeRetired(first[i].size))
+            assertNull(cache.takeRetired(first[i].size))
+            assertSame(second[i], cache.expectedPayload(runs[i].message.id.value))
+        }
+        cache.committed(runs[0], "process", first[0])
+        cache.committed(runs[1], "process", second[0])
+        assertNull(cache.takeRetired(n))
+        assertSame(second[0], cache.expectedPayload("b"))
+        val tight = RuntimeCheckpointReuse(3 * n)
+        tight.committed(runs[0], "process", first[0])
+        tight.committed(runs[0], "process", second[0])
+        tight.committed(runs[1], "process", first[1])
+        assertNull(tight.takeRetired(n))
+        assertSame(second[0], tight.expectedPayload("a"))
     }
 
     @Test fun retiredBuffersNeverDisplaceProofsOrAliasAnotherRun() {

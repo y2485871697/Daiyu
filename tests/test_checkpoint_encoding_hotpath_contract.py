@@ -65,6 +65,38 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_multi_megabyte_append_trace_reduces_wal_with_every_revision_committed(self):
+        # Real encoded size buckets only; the JSON below is entirely synthetic.
+        sizes = [5668864] * 3 + [5693440] * 2 + [5758976] * 4 + [5775360] * 6
+        prefix = b'{"history":["' + b'h' * 5400000 + b'"],"message":"'
+
+        def replay(bucket):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'big.db'
+                db = sqlite3.connect(path)
+                try:
+                    db.execute('pragma page_size=4096')
+                    self.assertEqual('wal', db.execute('pragma journal_mode=wal').fetchone()[0])
+                    db.execute('pragma wal_autocheckpoint=0')
+                    db.execute('create table cp(id text primary key,rev integer,payload text)')
+                    db.execute("insert into cp values('m',1,'')")
+                    for rev, size in enumerate(sizes, 395):
+                        suffix = b'","revision":' + str(rev).encode() + b'}'
+                        raw = prefix + b'x' * (size - 130 - len(prefix) - len(suffix)) + suffix
+                        data = raw + b' ' * (-len(raw) % bucket)
+                        db.execute("update cp set id='m',rev=?,payload=cast(? as text) where id='m'", (rev, data))
+                        db.commit()
+                        self.assertEqual((rev, 1), db.execute('select rev,cast(payload as blob)=? from cp', (data,)).fetchone())
+                        if rev == 395:
+                            self.assertEqual(0, db.execute('pragma wal_checkpoint(truncate)').fetchone()[0])
+                    return Path(str(path) + '-wal').stat().st_size
+                finally:
+                    db.close()
+
+        before, after = replay(8192), replay(128 * 1024)
+        self.assertGreater(after, 0)
+        self.assertLess(after * 2, before, (before, after))
+
     def test_stable_running_layout_reduces_wal_for_small_appends(self):
         # Isolate SQLite's overflow-page behavior. The Kotlin tests exercise the real encoder.
         with tempfile.TemporaryDirectory() as tmp:

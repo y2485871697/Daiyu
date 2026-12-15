@@ -20,6 +20,8 @@ internal class CheckpointJsonWriter(
 
     internal var reusedPayload = false
         private set
+    internal var paddingBytes = 0
+        private set
     private val quoted = LinkedHashMap<String, String>(16, 0.75f, true)
     internal val cachedEntryCount: Int get() = quoted.size
     // UTF-16 characters in BOTH retained sources and complete quoted fragments.
@@ -44,6 +46,7 @@ internal class CheckpointJsonWriter(
 
     fun clear() {
         reusedPayload = false
+        paddingBytes = 0
         utf8Strings.clear()
         retainedUtf8Bytes = 0
         utf8StringQuoteCalls = 0
@@ -85,6 +88,10 @@ internal class CheckpointJsonWriter(
         // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
         // absorbs small deltas without a second buffer or consuming the recovery reserve.
         val bucket = when {
+            // At most 1/32 of the logical size on either wider tier. Leave message
+            // columns, smaller snapshots and non-running serialization unchanged.
+            stable && size >= 4 * 1024 * 1024 -> 128 * 1024
+            stable && size >= 2 * 1024 * 1024 -> 64 * 1024
             stable -> BUCKET
             runningColumn && size >= COLUMN_MIN_BYTES -> COLUMN_BUCKET
             else -> 1
@@ -104,6 +111,7 @@ internal class CheckpointJsonWriter(
         }
         check(offset == size)
         if (padding != 0) result.fill(0x20.toByte(), size)
+        paddingBytes = padding
         utf8PayloadBytes = result.size
         return result
     }

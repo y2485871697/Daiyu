@@ -23,19 +23,31 @@ internal object CheckpointDisplayEvidence {
     }
 
     // Hash UTF-16 code units, including unpaired surrogates, without copying large strings.
-    private fun hash(text: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(8192)
-        var offset = 0
-        while (offset < text.length) {
-            val count = minOf(buffer.size / 2, text.length - offset)
-            repeat(count) { i ->
-                val c = text[offset + i].code
-                buffer[i * 2] = (c ushr 8).toByte(); buffer[i * 2 + 1] = c.toByte()
+    // One lazy instance per read/write, never shared across calls or threads.
+    internal class EvidenceHasher {
+        private val digest = MessageDigest.getInstance("SHA-256")
+        private val buffer = ByteArray(8192)
+
+        fun hash(text: String): String {
+            digest.reset()
+            var offset = 0
+            while (offset < text.length) {
+                val count = minOf(buffer.size / 2, text.length - offset)
+                repeat(count) { i ->
+                    val c = text[offset + i].code
+                    buffer[i * 2] = (c ushr 8).toByte(); buffer[i * 2 + 1] = c.toByte()
+                }
+                digest.update(buffer, 0, count * 2); offset += count
             }
-            digest.update(buffer, 0, count * 2); offset += count
+            val bytes = digest.digest()
+            val hex = "0123456789abcdef"
+            return buildString(bytes.size * 2) {
+                for (byte in bytes) {
+                    val value = byte.toInt() and 255
+                    append(hex[value ushr 4]); append(hex[value and 15])
+                }
+            }
         }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     fun write(db: SQLiteDatabase, checkpoint: RunCheckpoint, recoveryOwner: String?) {
@@ -47,10 +59,11 @@ internal object CheckpointDisplayEvidence {
             put("message_id", id); put("conversation_id", m.conversationId.value); put("run_id", m.runId.value)
             put("owner", checkpoint.owner); put("revision", checkpoint.revision); put("recovery_owner", recoveryOwner)
         }) != -1L)
+        val hasher by lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
         fun insert(position: Int, invocation: ToolInvocation, result: String?, disposition: ToolDisposition?) {
             check(db.insertOrThrow(TOOLS, null, ContentValues().apply {
                 put("message_id", id); put("position", position); put("call_id", invocation.id.value); put("name", invocation.name)
-                put("arguments_hash", hash(invocation.arguments)); put("result_hash", result?.let(::hash)); put("disposition", disposition?.name)
+                put("arguments_hash", hasher.hash(invocation.arguments)); put("result_hash", result?.let { hasher.hash(it) }); put("disposition", disposition?.name)
             }) != -1L)
         }
         RetainedToolOutcomes.outcomes(m, checkpoint.tools).forEach { (key, disposition) ->
@@ -84,6 +97,7 @@ internal object CheckpointDisplayEvidence {
                 write(db, snapshot, recoveryOwner)
                 owner = header() ?: return null
             }
+            val hasher by lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
             val matches = mutableMapOf<RetainedToolOutcomes.Result, ToolDisposition>()
             val calls = mutableListOf<ToolInvocation>()
             val questions = source.tools.filter { it.invocation.name == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME }
@@ -91,12 +105,12 @@ internal object CheckpointDisplayEvidence {
             db.rawQuery("SELECT position,call_id,name,arguments_hash,result_hash,disposition FROM $TOOLS WHERE message_id=? ORDER BY position", arrayOf(source.message)).use { c ->
                 while (c.moveToNext()) {
                     val position = c.getInt(0)
-                    fun matchesCall(call: ToolInvocation) = call.id.value == c.getString(1) && call.name == c.getString(2) && hash(call.arguments) == c.getString(3)
+                    fun matchesCall(call: ToolInvocation) = call.id.value == c.getString(1) && call.name == c.getString(2) && hasher.hash(call.arguments) == c.getString(3)
                     if (position == -1) {
                         questions[c.getString(1)].orEmpty().forEach { if (matchesCall(it.invocation)) calls.add(it.invocation) }
                     } else {
                         val block = source.tools.getOrNull(position) ?: continue
-                        if (matchesCall(block.invocation) && block.result?.let(::hash) == c.getString(4)) {
+                        if (matchesCall(block.invocation) && block.result?.let { hasher.hash(it) } == c.getString(4)) {
                             matches[RetainedToolOutcomes.Result(block.invocation, block.result, position)] = ToolDisposition.valueOf(c.getString(5))
                         }
                     }

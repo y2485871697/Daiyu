@@ -11,6 +11,28 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun largeRunningBucketsAbsorbAppendsButNeverConsumeRecoveryHeadroom() {
+        val writer = CheckpointJsonWriter()
+        for ((base, bucket) in listOf(1024 * 1024 to 8192, 2 * 1024 * 1024 to 65536, 4 * 1024 * 1024 to 131072)) {
+            val root = JSONObject().put("history", "h".repeat(base)).put("message", "x")
+            val limit = base + 2 * bucket
+            val before = writer.writeRunningUtf8(root, limit)
+            assertEquals(base + bucket, before.size)
+            root.put("message", "x".repeat(bucket / 2))
+            val after = writer.writeRunningUtf8(root, limit)
+            assertEquals(before.size, after.size)
+            val raw = writer.measureUtf8(root, limit)
+            assertEquals(after.size - raw, writer.paddingBytes)
+            assertTrue((raw until after.size).all { after[it] == 32.toByte() })
+            assertEquals(raw + 7, writer.writeRunningUtf8(root, raw + 7).size)
+            assertEquals(7, writer.paddingBytes)
+            assertEquals(raw, writer.writeUtf8(root, limit).size)
+            assertEquals(0, writer.paddingBytes)
+            try { writer.writeRunningUtf8(root, raw - 1); fail("oversized snapshot") }
+            catch (_: CheckpointJsonWriter.ByteLimitExceeded) { }
+        }
+    }
+
     private fun assertLegacy(root: JSONObject, writer: CheckpointJsonWriter): String {
         val legacy = root.toString()
         val actual = writer.write(root)

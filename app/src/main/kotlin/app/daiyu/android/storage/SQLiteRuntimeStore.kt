@@ -168,6 +168,9 @@ internal class SQLiteRuntimeStore private constructor(
                 RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                     historyReceipts = messageDecodeReuse.historyReceipts)
             }
+            // Message columns use this writer too; snapshot the padding before their writes.
+            val padding = checkpointJsonWriter.paddingBytes
+            var verifiedBytes = -1
             if (checkpointJsonWriter.reusedPayload) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
                     RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = encoded.size.toLong())
@@ -195,6 +198,9 @@ internal class SQLiteRuntimeStore private constructor(
                     preparations.transfer(db, checkpoint)
                 } else {
                     val preserved = prior.second
+                    if (preserved != null && RuntimeDiagnostics.enabled && encoded.size >= 2 * 1024 * 1024) {
+                        verifiedBytes = checkpointReuse.expectedPayload(m.id.value).size
+                    }
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
                     else preparations.preserve(requireNotNull(read(db, m.id.value)).value, checkpoint)
                 }
@@ -229,6 +235,12 @@ internal class SQLiteRuntimeStore private constructor(
             }
             }
             checkpointReuse.committed(checkpoint, processOwner, encoded)
+            // Length stability is not a count of dirty pages or physical writes.
+            if (verifiedBytes >= 0 && checkpoint.message.status == RunStatus.RUNNING) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION,
+                    if (verifiedBytes == encoded.size) RuntimeDiagnostics.Code.PAYLOAD_SAME_LENGTH
+                    else RuntimeDiagnostics.Code.PAYLOAD_RESIZED, size = encoded.size.toLong(), count = padding.toLong())
+            }
             if (checkpoint.phase == ExecutionPhase.TERMINAL) {
                 checkpointJsonWriter.clear()
                 messageDecodeReuse.clear()

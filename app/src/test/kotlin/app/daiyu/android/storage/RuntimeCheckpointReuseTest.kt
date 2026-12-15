@@ -17,6 +17,17 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun evidenceHashesKeepExactUtf16UnitsAcrossCallsAndPartialChunks() {
+        val hasher = CheckpointDisplayEvidence.EvidenceHasher()
+        for (text in listOf("", "a".repeat(4095) + "🙂", "\uD800", "\uDC00", "中\u0000", "z".repeat(8192), "")) {
+            val bytes = java.nio.ByteBuffer.allocate(2 * text.length)
+            text.forEach { bytes.putChar(it) }
+            val expected = java.security.MessageDigest.getInstance("SHA-256").digest(bytes.array())
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            assertEquals(expected, hasher.hash(text))
+        }
+    }
+
     @Test fun onlyRetiredPayloadCanBeOverwrittenAndPaddingIsReset() {
         val cache = RuntimeCheckpointReuse()
         val writer = CheckpointJsonWriter(checkpointBuffers = cache)

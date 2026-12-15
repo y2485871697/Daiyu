@@ -211,6 +211,84 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
     }
 
+    fun testRetainedRouteReturnSkipsReceivedWorkflowButKeepsNewStepsLive() {
+        val key = "retained-route-reply"
+        val text = "离开聊天页面时已经收到的正文。"
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试步骤", "", WorkStepState.OK))
+        var source by mutableStateOf(ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true))
+        var covered by mutableStateOf(false)
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val lease = trace.observe { row ->
+            if (row.optString("event") in setOf("reply_presentation_binding", "workflow_reopen_snapshot",
+                    "workflow_progress_frontier", "workflow_node_animation_start", "reply_text_draw")) rows += row
+        }
+        fun frames(n: Int) = repeat(n) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun until(label: String, condition: () -> Boolean) {
+            repeat(160) { frames(1); if (condition()) return }
+            throw ComposeTimeoutException("$label: ${rows.toList().takeLast(12)}")
+        }
+        fun events(name: String) = rows.filter { it.optString("event") == name }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        app.daiyu.android.ui.navigation.PageRetainedContent(!covered, !covered) { active ->
+                            CompositionLocalProvider(LocalChatPresentationActive provides active) {
+                                DaiyuChatScreen(ChatScreenState("保留聊天", conversationKey = "route-chat",
+                                    turns = listOf(source), composer = ComposerUi(phase = ComposerPhase.RUNNING,
+                                        controlOwnerKey = key)), ChatScreenActions())
+                            }
+                        }
+                    }
+                }
+            }
+            until("live reply mounted") { events("reply_presentation_binding").isNotEmpty() }
+            val reply = events("reply_presentation_binding").first().getLong("reply")
+            mainThread { source = source.copy(content = listOf(tool("route-first"))) }
+            until("first tool painted") { ui.onNodeWithTag("tool-step:route-first").isDisplayed() }
+            mainThread { covered = true }
+            frames(4)
+            mainThread {
+                source = source.copy(content = source.content + listOf(tool("route-second"),
+                    MessageContentUi.Text("route-body", text), tool("route-third"),
+                    MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("route-ended", "结束的摘要")),
+                    tool("route-fourth")))
+            }
+            frames(6)
+            rows.clear()
+            mainThread { covered = false }
+            until("received workflow restored") {
+                events("workflow_reopen_snapshot").any { it.optLong("reply") == reply && it.optInt("steps") == 5 } &&
+                    events("reply_text_draw").any { it.optString("lane") == "body" && it.optInt("source_chars") == text.length } &&
+                    ui.onNodeWithTag("tool-step:route-fourth").isDisplayed()
+            }
+            val first = events("workflow_progress_frontier").filter { it.optBoolean("active") }.distinctBy { it.getLong("row") }
+            assertEquals(2, first.size)
+            assertEquals(5, first.sumOf { it.optInt("admitted_entries") })
+            assertFalse(first.first { it.optInt("header_total") == 2 && !it.optBoolean("running") }.optBoolean("expanded"))
+            assertTrue(events("reply_text_draw").first { it.optString("lane") == "body" }.optInt("visible_chars") >= text.length)
+            assertTrue(events("workflow_node_animation_start").isEmpty())
+            assertTrue(events("reply_presentation_binding").isEmpty())
+            mainThread { source = source.copy(content = source.content + tool("route-new")) }
+            until("new tool admitted normally") {
+                events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
+                    it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 4 } &&
+                    ui.onNodeWithTag("tool-step:route-new").isDisplayed()
+            }
+            assertTrue(events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
+                it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 3 })
+            assertEquals(1, events("workflow_reopen_snapshot").size)
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() = assertReopenRunningReply(replacedRow = false)
 
     fun testReopenOnCacheRowMismatchRestoresBodyCardsAndEndedThought() = assertReopenRunningReply(replacedRow = true)

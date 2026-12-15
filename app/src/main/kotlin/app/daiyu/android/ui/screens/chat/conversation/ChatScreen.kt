@@ -252,6 +252,12 @@ internal fun rememberProjectedTurns(state: ChatScreenState): List<ChatTurnUi> =
         else submissionTurns(accepted, state.submissionPreview)
     }
 
+// A retained navigation page is not remounted. Keep only the last committed entry
+// snapshot; ordinary streaming recompositions must never move this baseline.
+private class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
+    var covered = false
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DaiyuChatScreen(
@@ -280,8 +286,8 @@ internal fun DaiyuChatScreen(
     presentationRetention: ChatReplyPresentationRetention? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
 ) {
-    val presentationActive = LocalChatPresentationActive.current &&
-        app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val presentationActive = LocalChatPresentationActive.current && routeActive
     val suppliedActions = actions
     val actions = if (presentationActive) suppliedActions else ChatScreenActions(
         editingMessageKey = suppliedActions.editingMessageKey,
@@ -327,7 +333,7 @@ internal fun DaiyuChatScreen(
     val runtimePhase = state.composer.phase
     var hasPresentedPage by remember(state.conversationKey) { mutableStateOf(false) }
     SideEffect { if (presentationActive) hasPresentedPage = true }
-    val (presentation, reusedPresentation, reopenedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
+    val (presentation, reusedPresentation, mountedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
         val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
         val canRestoreSnapshot = retained != null && !retained.stopped && !retained.pauseRequested &&
             reply != null && !reply.stopRequested && !reply.reasoningStopped
@@ -353,6 +359,24 @@ internal fun DaiyuChatScreen(
             !it.stopRequested && !it.reasoningStopped }
         Triple(control, retained != null, reopening)
     }
+    // A covering route takes both input and content. Activity pauses retain input;
+    // sidebar candidates lose authorization without leaving the chat route.
+    val ownsInput = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
+    val visit = remember(presentation) { ReplyRouteVisit(mountedRunningReply) }
+    val returning = visit.covered && presentationActive && ownsInput && state.historyReady
+    val returnedWorkflow = if (!returning) null else reply?.takeIf {
+        state.submissionPreview == null && state.conversationKey != null &&
+            runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
+            !it.stopRequested && !it.reasoningStopped && !presentation.pauseRequested &&
+            !presentation.stopped && !presentation.finished && it.workflowContent().steps.isNotEmpty()
+    }
+    val reopenedRunningReply = returnedWorkflow ?: visit.snapshot
+    SideEffect {
+        if (returning) {
+            visit.snapshot = reopenedRunningReply
+            visit.covered = false
+        } else if (!routeActive && !ownsInput && hasPresentedPage) visit.covered = true
+    }
     SideEffect {
         val conversation = state.conversationKey
         if (presentationActive && conversation != null && reply != null &&
@@ -373,7 +397,8 @@ internal fun DaiyuChatScreen(
                 "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
                 "scope" to presentation.workflowScope.diagnosticId, "status" to reply?.status?.name,
                 "active" to presentationActive, "history_ready" to state.historyReady,
-                "runtime_phase" to runtimePhase.name, "reopen_snapshot_captured" to (reopenedRunningReply != null))
+                "runtime_phase" to runtimePhase.name, "retained_route_return" to returning,
+                "reopen_snapshot_captured" to (reopenedRunningReply != null))
             onDispose { }
         }
     }

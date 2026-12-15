@@ -60,7 +60,9 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
     private fun field(controller: ChatController, name: String): Any? =
         ChatController::class.java.getDeclaredField(name).apply { isAccessible = true }.get(controller)
     private fun preparation(f: Fixture) = synchronized(f.controller) { field(f.controller, "preparation") }
-    private fun idleCompression(f: Fixture) = synchronized(f.controller) { field(f.controller, "idleCompression") }
+    private fun idleCompression(f: Fixture) = synchronized(f.controller) {
+        (field(f.controller, "idleCompressions") as Map<*, *>)[f.conversation.id]
+    }
     private fun await(latch: CountDownLatch) = assertTrue("worker timed out", latch.await(10, TimeUnit.SECONDS))
     private fun release() = CountDownLatch(1).also { releases.add(it) }
     override fun tearDown() {
@@ -220,6 +222,111 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         } finally { unblock.countDown(); registration.close() }
     }
 
+    fun testManualSummariesOverlapAndReleaseOnlyTheirOwnConversation() = parallelSummaries(stopBoth = false)
+    fun testGlobalStopCancelsBothManualSummariesAndWaitsForEachExit() = parallelSummaries(stopBoth = true)
+
+    private fun parallelSummaries(stopBoth: Boolean) {
+        val entered = List(2) { CountDownLatch(1) }
+        val unblock = List(2) { release() }
+        val cancelled = List(2) { CountDownLatch(1) }
+        val finished = java.util.concurrent.CopyOnWriteArrayList<ConversationId>()
+        lateinit var owners: List<ConversationId>
+        val f = fresh { context, service ->
+            object : ContextManagementBackend by ContextManagementWorker.production(context, service) {
+                override fun selectCompression(lease: ContextManagementLease, expected: ContextManagementSnapshot,
+                    selection: ContextManagementSelection) = expected
+                override fun compress(lease: ContextManagementLease, expected: ContextManagementSnapshot): ContextCompressionReceipt {
+                    val owner = lease.owner.conversationId
+                    check(owner == expected.conversationId)
+                    val index = owners.indexOf(owner)
+                    lease.cancellation.register { cancelled[index].countDown() }.use {
+                        entered[index].countDown()
+                        check(unblock[index].await(20, TimeUnit.SECONDS))
+                        lease.checkCurrent()
+                        finished.add(owner)
+                        return ContextCompressionReceipt(lease.compressionActivityId, expected.historyRevision)
+                    }
+                }
+            }
+        }
+        val other = f.copy(conversation = f.db.create("default"))
+        owners = listOf(f.conversation.id, other.conversation.id)
+        val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
+        for ((index, fixture) in listOf(f, other).withIndex()) {
+            val adapter = open(fixture, 7L + index)
+            controlMain {
+                assertTrue(adapter.submitCompression(selection))
+                f.controller.invalidateContextManagement(adapter)
+                assertNull(f.controller.openContextManagement(ContextManagementOwner(owners[index], 10)))
+            }
+            await(entered[index]) // B reaches compress while A is still blocked.
+        }
+        controlMain {
+            assertEquals(owners.map { it.value }.toSet(), f.controller.compressionActivities.map { it.conversationId }.toSet())
+            assertEquals(2, f.controller.compressionActivities.map { it.id }.distinct().size)
+            if (stopBoth) f.controller.stop()
+            for (owner in owners) {
+                assertTrue(f.controller.isMainContextCompressing(owner))
+                assertTrue(f.controller.conversationDeletionBlocked(owner))
+                assertFalse(f.controller.parallelTextAvailable(owner))
+            }
+            assertTrue(f.controller.parallelTextAvailable(null))
+        }
+        if (stopBoth) cancelled.forEach { await(it) }
+        unblock[1].countDown()
+        awaitControl("second summary drained independently") { idleCompression(other) == null }
+        controlMain {
+            assertTrue(f.controller.parallelTextAvailable(owners[1]))
+            assertFalse(f.controller.parallelTextAvailable(owners[0]))
+            assertFalse(f.controller.conversationDeletionBlocked(owners[1]))
+            assertTrue(f.controller.conversationDeletionBlocked(owners[0]))
+            assertEquals(owners[0].value, f.controller.compressionActivities.single().conversationId)
+        }
+        unblock[0].countDown()
+        awaitControl("both summaries drained") { idleCompression(f) == null && f.controller.compressionActivities.isEmpty() }
+        assertEquals(if (stopBoth) emptyList() else owners.reversed(), finished.toList())
+        assertEquals(0, f.calls.get())
+    }
+
+    fun testFifthManualSummaryWaitsForOneSlotThenStartsOnce() {
+        val entered = List(5) { CountDownLatch(1) }
+        val unblock = List(5) { release() }
+        val starts = AtomicInteger()
+        lateinit var owners: List<ConversationId>
+        val f = fresh { context, service ->
+            object : ContextManagementBackend by ContextManagementWorker.production(context, service) {
+                override fun snapshotForCompression(lease: ContextManagementLease): ContextManagementSnapshot {
+                    val index = owners.indexOf(lease.owner.conversationId)
+                    starts.incrementAndGet()
+                    entered[index].countDown()
+                    check(unblock[index].await(20, TimeUnit.SECONDS))
+                    throw java.util.concurrent.CancellationException("probe finished")
+                }
+            }
+        }
+        val fixtures = listOf(f) + List(4) { f.copy(conversation = f.db.create("default")) }
+        owners = fixtures.map { it.conversation.id }
+        val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
+        for ((index, fixture) in fixtures.withIndex()) {
+            val adapter = open(fixture, 7L + index)
+            controlMain {
+                assertTrue(adapter.submitCompression(selection))
+                f.controller.invalidateContextManagement(adapter)
+            }
+            if (index < 4) await(entered[index])
+        }
+        assertEquals(4, starts.get())
+        val waiting = f.controller.compressionActivities.single { it.waiting }
+        assertEquals(owners.last().value, waiting.conversationId)
+        assertFalse(f.controller.parallelTextAvailable(owners.last()))
+        unblock.first().countDown()
+        await(entered.last())
+        assertFalse(f.controller.compressionActivities.single { it.id == waiting.id }.waiting)
+        unblock.forEach { it.countDown() }
+        awaitControl("all queued work drained") { f.controller.compressionActivities.isEmpty() }
+        assertEquals(5, starts.get())
+    }
+
     fun testSameIdNewVisitRejectsOldInvalidationAndOldCommands() {
         val creations = AtomicInteger()
         val f = fresh { c, s -> creations.incrementAndGet(); ContextManagementWorker.production(c, s) }
@@ -244,7 +351,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         val f = fresh { c, s -> creations.incrementAndGet(); ContextManagementWorker.production(c, s) }
         val adapter = open(f)
         val queued = CountDownLatch(1); val unblock = release()
-        (field(f.controller, "contextManagementExecutor") as Executor).execute { queued.countDown(); await(unblock) }
+        (field(f.controller, "contextVisitExecutor") as Executor).execute { queued.countDown(); await(unblock) }
         await(queued)
         var token: Any? = null
         controlMain {

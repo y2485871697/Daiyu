@@ -204,6 +204,20 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         after_ime = motion.split('withTimeoutOrNull(240)', 1)[1]
         self.assertLess(after_ime.index('snapshotFlow { request.revisionReady && (!awaitPlacement || motion.positioned) }.first { it }'), after_ime.index('if (request.claim())'))
 
+    def test_detached_partial_bubble_does_not_wait_for_bottom_clearance(self):
+        rows = (CHAT / 'ChatMessageList.kt').read_text()
+        placement = rows.split('fun entrancePlacement(entrance: UserMessageEntranceMotion): String {', 1)[1].split(
+            'LaunchedEffect(userMessageEntrance, listState)', 1)[0]
+        # The top of a queued message can be on screen while its bottom is under the composer.
+        # An offscreen row must still wait, even when following is disabled.
+        guards = [line.strip() for line in placement.splitlines() if '-> "' in line]
+        self.assertEqual(guards[-4:], [
+            'item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= visibleTop(layout) -> "row_outside_viewport"',
+            'followBottom && listState.canScrollForward -> "tail_not_aligned"',
+            'followBottom && item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"',
+            'else -> "ready"',
+        ])
+
     def test_media_only_send_and_encoded_mapper_keys_cannot_stall_entrance(self):
         preview = (CHAT / 'ChatSubmissionPreview.kt').read_text()
         rows = (CHAT / 'ChatMessageList.kt').read_text()

@@ -2447,7 +2447,8 @@ private fun ChatMessageListContent(
             item == null -> "row_not_measured"
             item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= visibleTop(layout) -> "row_outside_viewport"
             followBottom && listState.canScrollForward -> "tail_not_aligned"
-            item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
+            // A detached viewport won't scroll to clear the composer. Reveal the visible part in place.
+            followBottom && item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
             else -> "ready"
         }
     }

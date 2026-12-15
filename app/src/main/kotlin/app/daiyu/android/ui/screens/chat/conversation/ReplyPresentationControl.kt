@@ -6,7 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 
 internal class ReplyPresentationControl(
     private val rowKey: String?,
@@ -261,9 +261,9 @@ internal data class ReplyPlayback(val control: ReplyPresentationControl, val run
     val paused: Boolean get() = !control.finished && (runtimePaused || control.pauseRequested)
 }
 
-internal val LocalReplyPlayback = staticCompositionLocalOf<ReplyPlayback?> { null }
+internal val LocalReplyPlayback = compositionLocalOf<ReplyPlayback?> { null }
 // Viewport ownership is not a user pause; labels and transport keep their real state.
-internal val LocalReplyCursorDetached = staticCompositionLocalOf { false }
+internal val LocalReplyCursorDetached = compositionLocalOf { false }
 
 internal fun reasoningDisplayLabel(thinking: Boolean, paused: Boolean): String = when {
     thinking && paused -> "已暂停"

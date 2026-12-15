@@ -169,7 +169,11 @@ class ChatResumeScrollContract(unittest.TestCase):
     def test_resume_preserves_body_reveal_lane_and_formatted_body(self):
         self.assertIn('val revealResetEpoch = 0L', self.chat)
         self.assertIn('var resumeFollowEpoch by remember { mutableStateOf(0L) }', self.chat)
-        self.assertEqual(2, self.chat.count('if (resumeFollowPending) resumeFollowEpoch++'))
+        self.assertEqual(1, self.chat.count('resumeFollowEpoch++'))
+        self.assertIn('if (resumeGate.open(pageActive && scrollResumed)) resumeFollowEpoch++', self.chat)
+        self.assertIn('val returned = suspended && ready', self.chat)
+        self.assertIn('suspended = !ready', self.chat)
+        self.assertIn('testCoveredReturnRestartsFollowOnceAndKeepsReaderPosition', DEVICE.read_text())
         self.assertNotIn('revealResetEpoch++', self.chat)
         self.assertIn('LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed)', self.chat)
         self.assertIn('revealResetEpoch = revealResetEpoch', self.chat)

@@ -59,6 +59,20 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('eligible && allowed && LocalChatPresentationActive.current', entrance)
         self.assertIn('} ?: return this\n    val active = allowed && LocalChatPresentationActive.current', entrance)
 
+    def test_reply_gates_invalidate_readers_and_question_baselines_skip_workflow_partitioning(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        reply = (CHAT / 'ReplyPresentationControl.kt').read_text()
+        for name in ('LocalReplyPlayback', 'LocalReplyCursorDetached', 'LocalStreamingTextClearance',
+                     'LocalChatBottomFollowIntent'):
+            self.assertIn(f'val {name} = compositionLocalOf', listing + reply)
+        baseline = listing.split('val initialQuestionContent =', 1)[1].split('val unboundedTail', 1)[0]
+        self.assertNotIn('workflowContent()', baseline)
+        self.assertIn('if (turn.content.isNotEmpty())', baseline)
+        self.assertIn('state.registerExistingQuestion(item.step)', baseline)
+        self.assertIn('turn.workProcess?.segments', baseline)
+        self.assertIn('state.registerExistingQuestion(step)', baseline)
+        self.assertIn('if (step.toolName == "ask_user") step.dedicatedKey', listing)
+
     def test_route_can_pause_the_reveal_without_recomputing_the_markdown_source_shape(self):
         reveal = (CHAT / 'MarkdownTyping.kt').read_text()
         self.assertIn('val partIds = remember(sources) { sources.map { it.id } }', reveal)

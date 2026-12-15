@@ -501,6 +501,39 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         ui.onNodeWithText("resume tail marker").assertIsDisplayed()
     }
 
+    fun testCoveredReturnRestartsFollowOnceAndKeepsReaderPosition() {
+        val epochs = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "chat_follow_collector_start") epochs.add(row.getLong("epoch"))
+        }.use {
+            mount()
+            mainThread { request = ChatScrollRequest(2, messageId = "u1", followBottom = false) }
+            ui.waitForIdle()
+            val before = top("chat-turn:u1")
+            assertEquals(listOf(0L), epochs.toList())
+            var previous = epochs.last()
+            for (pageFirst in listOf(true, false)) {
+                mainThread { contentActive = false; owner.registry.currentState = Lifecycle.State.CREATED }
+                ui.waitForIdle()
+                mainThread { height += 100.dp; epochs.clear() }
+                ui.waitForIdle()
+                mainThread {
+                    if (pageFirst) contentActive = true else owner.registry.currentState = Lifecycle.State.RESUMED
+                }
+                ui.waitForIdle()
+                mainThread {
+                    if (pageFirst) owner.registry.currentState = Lifecycle.State.RESUMED else contentActive = true
+                }
+                ui.waitUntil(5_000) { epochs.any { it > previous } }
+                ui.waitForIdle()
+                assertEquals("Duplicated return: $epochs", listOf(previous + 1L), epochs.toList())
+                assertEquals(before, top("chat-turn:u1"), 1f)
+                ui.onNodeWithText("history 1").assertIsDisplayed()
+                previous = epochs.last()
+            }
+        }
+    }
+
     fun testInactivePageGrowthPreservesManualReadingOwnership() {
         mount()
         mainThread { request = ChatScrollRequest(2, messageId = "u1", followBottom = false) }

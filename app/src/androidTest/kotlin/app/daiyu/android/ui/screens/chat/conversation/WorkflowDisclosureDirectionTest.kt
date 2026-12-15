@@ -1258,7 +1258,8 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
 
     fun testQuestionArrivalDoesNotReplayForHistoryOrTheSameQuestion() {
         val state = StreamingTailViewport(true)
-        state.registerQuestionBaseline(listOf("delayed-history"))
+        state.registerExistingQuestion(WorkStepUi("prior", "ask_user", "", dedicatedKey = "delayed-history"))
+        state.registerExistingQuestion(WorkStepUi("other", "read", "", dedicatedKey = "live"))
         state.onQuestionPresented("delayed-history", baseline = false)
         assertFalse(state.followCatchup)
         state.onQuestionPresented("history", baseline = true)

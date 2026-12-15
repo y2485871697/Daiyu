@@ -76,7 +76,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.neverEqualPolicy
@@ -134,7 +133,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val DefaultChatBottomFollowIntent: State<Boolean> = mutableStateOf(true)
 // Scroll changes the value, not the provider identity of the whole assistant row.
-internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { DefaultChatBottomFollowIntent }
+internal val LocalChatBottomFollowIntent = compositionLocalOf { DefaultChatBottomFollowIntent }
 
 internal val ChatTailClearance = 8.dp
 internal val ChatTurnSpacing = 26.dp
@@ -153,6 +152,16 @@ private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatT
 private class RegenerationPositionTrace {
     val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     var drawState: List<Any?>? = null
+}
+
+// Main-thread only. A first mount is not a return; a pause while covered is not a second exit.
+private class FollowResumeGate {
+    private var suspended = false
+    fun open(ready: Boolean): Boolean {
+        val returned = suspended && ready
+        suspended = !ready
+        return returned
+    }
 }
 
 private class FollowClearanceLayout : RemeasurementModifier {
@@ -175,7 +184,7 @@ private class FollowClearanceLayout : RemeasurementModifier {
 // Leaving and resuming the page changes initialContent, not every row in the tail.
 internal val LocalQuestionCardArrival = compositionLocalOf<(String) -> Unit> { {} }
 
-internal val LocalStreamingTextClearance = staticCompositionLocalOf<StreamingTextClearance?> { null }
+internal val LocalStreamingTextClearance = compositionLocalOf<StreamingTextClearance?> { null }
 
 internal class StreamingTextClearance {
     private data class Geometry(val list: LayoutCoordinates?, val viewport: LayoutCoordinates?, val offset: Int,
@@ -324,8 +333,8 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var scroller by mutableStateOf<ScrollableState?>(null)
     private val presentedQuestions = mutableSetOf<String>()
 
-    fun registerQuestionBaseline(keys: List<String>) {
-        presentedQuestions.addAll(keys)
+    fun registerExistingQuestion(step: WorkStepUi) {
+        if (step.toolName == "ask_user") step.dedicatedKey?.let { presentedQuestions.add(it) }
     }
 
     fun onQuestionPresented(key: String, baseline: Boolean) {
@@ -708,18 +717,25 @@ internal fun ChatMessageList(
     var resumeFollowPending by remember { mutableStateOf(false) }
     val revealResetEpoch = 0L
     var resumeFollowEpoch by remember { mutableStateOf(0L) }
+    // A covered page loses two gates in either order. Geometry may remain pending for the
+    // entire time the user reads history, so it cannot double as a one-shot resume signal.
+    val resumeGate = remember { FollowResumeGate() }
+    fun updateFollowGate() {
+        if (resumeGate.open(pageActive && scrollResumed)) resumeFollowEpoch++
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             synchronousTrace("daiyu.chat.restore-lifecycle") {
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {
                         scrollResumed = false
+                        updateFollowGate()
                         resumeFollowPending = true
                         wasDragged = false
                     }
                     Lifecycle.Event.ON_RESUME -> {
-                        if (resumeFollowPending) resumeFollowEpoch++
                         scrollResumed = true
+                        updateFollowGate()
                     }
                     else -> Unit
                 }
@@ -728,11 +744,12 @@ internal fun ChatMessageList(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(pageActive) {
+    DisposableEffect(pageActive, lifecycle) {
+        updateFollowGate()
         if (!pageActive) {
             resumeFollowPending = true
             wasDragged = false
-        } else if (resumeFollowPending) resumeFollowEpoch++
+        }
         onDispose { }
     }
     val density = LocalDensity.current
@@ -924,14 +941,23 @@ internal fun ChatMessageList(
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealed == turn
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
+    // All tool blocks belong to the workflow. A route change needs their question keys,
+    // not a fresh partition of every historical answer into sections, prose and steps.
     assistantTurns.forEach { (key, turn) ->
-        val state = nestedStates.getOrPut(key) { StreamingTailViewport(turn.status == RunStatus.RUNNING) }
-        if (initialQuestionContent) {
-            val questions = turn.workflowContent().steps.mapNotNull {
-                (it as? MessageContentUi.Tool)?.step?.takeIf { it.toolName == "ask_user" }?.dedicatedKey
+        nestedStates.getOrPut(key) { StreamingTailViewport(turn.status == RunStatus.RUNNING) }
+    }
+    if (initialQuestionContent) DisposableEffect(assistantTurns, nestedStates) {
+        assistantTurns.forEach { (key, turn) ->
+            val state = nestedStates.getValue(key)
+            if (turn.content.isNotEmpty()) {
+                for (item in turn.content) if (item is MessageContentUi.Tool) state.registerExistingQuestion(item.step)
+            } else {
+                turn.workProcess?.segments?.forEach { segment ->
+                    for (step in segment.steps) state.registerExistingQuestion(step)
+                }
             }
-            SideEffect { state.registerQuestionBaseline(questions) }
         }
+        onDispose { }
     }
     SideEffect { nestedStates.keys.retainAll(assistantTurns.keys) }
     val unboundedTail = remember { StreamingTailViewport(false) }
@@ -1906,6 +1932,9 @@ internal fun ChatMessageList(
     }
     // Keep a single motion across target-height updates instead of snapping each new line.
     LaunchedEffect(listState, resumeFollowEpoch) {
+        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("chat_follow_collector_start",
+            "epoch" to resumeFollowEpoch, "following" to followBottom,
+            "resumed" to scrollResumed, "active" to pageActive)
         clearanceLayout.followViewport = null
         clearanceLayout.viewportLoss.reset()
         val motion = BottomFollowMotion()
@@ -3015,7 +3044,7 @@ internal fun ChatMessageList(
                 if (turn is ChatTurnUi.Assistant && viewportState != null) {
                     var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
                     val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)
-                    // Dropping the static clearance provider rebuilds all text leaves. Keep
+                    // Changing the clearance invalidates its text readers. Keep
                     // the established tree for this detached fling only, not the reply gates.
                     val deferClearance = terminalRevealSettled && releasedClearanceTurn != turn &&
                         turn.status == RunStatus.COMPLETED && turn.listKey == currentTailKey &&

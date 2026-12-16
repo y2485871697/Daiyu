@@ -740,7 +740,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             println("CONTEXT_RELEASE used=${used()}")
             // Separate phase after the original comparison. No explicit GC, no sleeps.
             if (soak) {
-                repeat(12) { measure(it + 1, natural = true) }
+                repeat(36) { measure(it + 1, natural = true) }
                 println("CONTEXT_NATURAL_END used=${used()}")
                 CloudHistoryAllocation(checkNotNull(allocated)).run(db, ids.first())
             }

@@ -64,6 +64,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                 // to the full read. No partially validated result escapes the test.
                 reference.forEach { row -> controls(db, row) }
             }
+            if (round > 0) check(bytes.getValue("metadata") < bytes.getValue("materialized_metadata"))
             if (round > 0) check(bytes.getValue("proven_envelope") < bytes.getValue("envelope"))
             if (round > 0) bytes.forEach { (key, value) ->
                 println("HISTORY_PROBE round=$round rows=${reference.size} phase=$key bytes=$value ns=${ns.getValue(key)}")
@@ -119,6 +120,9 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
         val metadata = sample("metadata") {
             NativeScreenImage.verifiedInlineMetadata(tool.invocation.name, tool.invocation.arguments, result)
         }
-        check(!metadata.isNullOrEmpty())
+        val materialized = sample("materialized_metadata") {
+            NativeScreenImage.materializedInlineMetadata(tool.invocation.name, tool.invocation.arguments, result)
+        }
+        check(!metadata.isNullOrEmpty() && materialized == metadata)
     }
 }

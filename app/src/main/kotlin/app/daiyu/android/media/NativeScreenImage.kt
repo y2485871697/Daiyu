@@ -76,44 +76,73 @@ internal class NativeScreenImage private constructor(
                 header.getInt(16).toLong() == width && header.getInt(20).toLong() == height
         }
 
-        // No asset authority. Historical proof uses metadata only; validate every quartet
-        // with the same platform decoder, but never allocate the whole decoded image.
-        // Only the last group can have padding or omit it, even at a slab boundary.
-        internal fun verifiedInlineMetadata(name: String, arguments: String, output: String): String? = runCatching {
+        private const val INLINE_KEY = "\"data_base64\":\""
+        private const val SLAB = 16 * 1024
+
+        // Only the canonical final string field can be viewed in place. Round-trip
+        // the small envelope (including the marker) with the same platform JSON
+        // implementation, so a nested key, duplicate or extra field cannot be hidden.
+        private fun inlineTail(name: String, arguments: String, output: String): String? {
+            if (name != "screen" || output.length !in 65536..MAX_RESULT_CHARS || !output.endsWith("\"}")) return null
+            val key = output.indexOf(INLINE_KEY)
+            if (key !in 1..4096) return null
+            val start = key + INLINE_KEY.length
+            val end = output.length - 2
+            if (end - start <= SLAB || output.indexOf('"', start) != end) return null
+            val skeleton = output.substring(0, start) + "x\"}"
+            val data = checkedData(name, arguments, skeleton) ?: return null
+            if (data.has("image_asset") || data.opt("data_base64") != "x" || data.toString() != skeleton) return null
+            return verifyRange(data, output, start, end, escapedSlashes = true)
+        }
+
+        // No asset authority. On any unsupported spelling use the platform parser,
+        // including for JSON Unicode escapes and legacy field ordering.
+        internal fun verifiedInlineMetadata(name: String, arguments: String, output: String): String? =
+            (try { inlineTail(name, arguments, output) } catch (_: Exception) { null })
+                ?: materializedInlineMetadata(name, arguments, output)
+
+        internal fun materializedInlineMetadata(name: String, arguments: String, output: String): String? = runCatching {
             val data = checkedData(name, arguments, output) ?: return@runCatching null
             if (data.has("image_asset")) return@runCatching null
             val text = data.opt("data_base64") as? String ?: return@runCatching null
             if (text.isEmpty() || text.length > MAX_BYTES * 4 / 3 + 4) return@runCatching null
-            val decoder = Base64.getDecoder()
-            val slab = 16 * 1024
-            val width = data.getLong("width")
-            val height = data.getLong("height")
-            if (text.length <= slab) {
-                val bytes = decoder.decode(text)
-                if (!validHeader(bytes, bytes.size, width, height)) return@runCatching null
-            } else {
-                val input = ByteArray(slab)
-                val decoded = ByteArray(slab / 4 * 3)
-                var total = 0
-                var offset = 0
-                while (offset < text.length) {
-                    val size = minOf(text.length - offset, slab)
-                    val last = offset + size == text.length
-                    for (i in 0 until size) {
-                        val c = text[offset + i]
-                        if (c.code > 127 || (!last && c == '=')) return@runCatching null
-                        input[i] = c.code.toByte()
-                    }
-                    val count = decoder.decode(if (size == slab) input else input.copyOf(size), decoded)
-                    if (!last && count != decoded.size) return@runCatching null
-                    if (offset == 0 && !validHeader(decoded, count, width, height)) return@runCatching null
-                    total += count
-                    if (total > MAX_BYTES) return@runCatching null
-                    offset += size
-                }
-            }
-            stripPixels(data)
+            if (text.length <= SLAB) {
+                val bytes = Base64.getDecoder().decode(text)
+                if (!validHeader(bytes, bytes.size, data.getLong("width"), data.getLong("height"))) return@runCatching null
+                stripPixels(data)
+            } else verifyRange(data, text, 0, text.length, escapedSlashes = false)
         }.getOrNull()
+
+        // Count decoded JSON characters, not wire positions. Only the very last
+        // quartet may have padding or omit it, even at a slab boundary.
+        private fun verifyRange(data: JSONObject, text: String, start: Int, end: Int, escapedSlashes: Boolean): String? {
+            val decoder = Base64.getDecoder()
+            val input = ByteArray(SLAB)
+            val decoded = ByteArray(SLAB / 4 * 3)
+            var total = 0
+            var at = start
+            var chars = 0
+            while (at < end) {
+                var size = 0
+                while (at < end && size < SLAB) {
+                    var c = text[at++]
+                    if (escapedSlashes && c == '\\') {
+                        if (at >= end || text[at++] != '/') return null
+                        c = '/'
+                    }
+                    if (c.code > 127 || (c == '=' && at < end - 1)) return null
+                    input[size++] = c.code.toByte()
+                }
+                chars += size
+                if (chars > MAX_BYTES * 4 / 3 + 4) return null
+                val count = decoder.decode(if (size == SLAB) input else input.copyOf(size), decoded)
+                if (at < end && count != decoded.size) return null
+                if (total == 0 && !validHeader(decoded, count, data.getLong("width"), data.getLong("height"))) return null
+                total += count
+                if (total > MAX_BYTES) return null
+            }
+            return stripPixels(data)
+        }
 
         fun parse(name: String, arguments: String, output: String, readAsset: ((String) -> ByteArray?)? = null): NativeScreenImage? = runCatching {
                 val data = checkedData(name, arguments, output) ?: return@runCatching null

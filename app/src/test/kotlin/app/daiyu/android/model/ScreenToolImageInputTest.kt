@@ -375,6 +375,33 @@ class ScreenToolImageInputTest {
         verify(template.toString(), false)
     }
 
+    @Test fun largeInlineRangeMatchesPlatformAcrossEscapesPaddingAndMetadataBoundaries() {
+        val image = png()
+        fun verify(raw: String) {
+            val expected = NativeScreenImage.parse("screen", args, raw)?.metadata
+            val old = NativeScreenImage.materializedInlineMetadata("screen", args, raw)
+            check(old == expected && NativeScreenImage.verifiedInlineMetadata("screen", args, raw) == expected)
+        }
+        val bytes = ByteArray(90_001) { if (it < image.size) image[it] else (-1).toByte() }
+        val encoded = Base64.getEncoder().encodeToString(bytes)
+        val marker = "\"data_base64\":\""
+        val head = receipt(bytes).substringBefore(marker) + marker
+        fun row(body: String) = head + body + "\"}"
+        verify(row(encoded)); verify(row(encoded.trimEnd('=')))
+        verify(row(encoded.replace("/", "\\/")))
+        verify(row(encoded.replaceFirst("/", "\\u002f")))
+        for (i in listOf(0, 16383, 16384, 65535, encoded.length - 4)) {
+            for (c in listOf("!", "=", "\\", "\u0141")) verify(row(encoded.replaceRange(i, i+1, c)))
+        }
+        verify(row(encoded.take(65534) + "==" + encoded.drop(65536)))
+        verify(row(encoded + "AA"))
+        verify(row(encoded).dropLast(1) + ",\"extra\":true}")
+        verify(row(encoded).dropLast(1) + ",\"image_asset\":{}}")
+        verify(row(encoded).replace(marker, "\"data_base64\":\"bad\"," + marker))
+        verify(row(encoded).replace(marker, "\"nested\":{" + marker) + "}")
+        verify(row(encoded).replace("\"width\":4", "\"width\":5"))
+    }
+
     @Test fun inlineHistoryProofAllocatesLessThanFullDecodeForIdenticalReceipt() {
         val output = receipt(largePng())
         val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)

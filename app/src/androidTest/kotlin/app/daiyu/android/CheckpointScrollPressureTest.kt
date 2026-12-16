@@ -98,21 +98,25 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
         val position: () -> Float) : Choreographer.FrameCallback {
         var active = false
         var events = 0
+        var rejected = 0
+        var stationary = 0
+        var advances = 0
+        private var last = 0f
         var min = 0f
         var max = 0f
         private var down = 0L
         private var error: Throwable? = null
         private var at = 0f
-        private fun send(action: Int) {
+        private fun send(action: Int): Boolean {
             check(view.isAttachedToWindow && view.hasWindowFocus())
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, at, 0)
                 .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-            try { check(view.dispatchTouchEvent(event) || action == MotionEvent.ACTION_CANCEL) } finally { event.recycle() }
+            return try { view.dispatchTouchEvent(event) } finally { event.recycle() }
         }
         fun start() {
-            min = position(); max = min
+            min = position(); max = min; last = min
             down = SystemClock.uptimeMillis(); at = y
-            send(MotionEvent.ACTION_DOWN)
+            check(send(MotionEvent.ACTION_DOWN)) { "chat drag not admitted" }
             active = true
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -120,10 +124,18 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
             if (!active) return
             try {
                 val t = ((SystemClock.uptimeMillis() - down) % 1200L).toFloat()
-                at = y + travel * (1f - kotlin.math.abs(t - 600f) / 600f)
-                send(MotionEvent.ACTION_MOVE)
+                val next = y + travel * (1f - kotlin.math.abs(t - 600f) / 600f)
+                // At the turnaround two callbacks can select the same point. Do not
+                // replay a rejected sample. Keep the admission check on DOWN and
+                // independently require real list movement in every whole window.
+                if (next == at) stationary++ else {
+                    at = next
+                    if (!send(MotionEvent.ACTION_MOVE)) rejected++
+                    events++
+                }
                 val p = position(); min = minOf(min, p); max = maxOf(max, p)
-                events++
+                if (p != last) advances++
+                last = p
                 Choreographer.getInstance().postFrameCallback(this)
             } catch (failure: Throwable) { error = failure }
         }
@@ -164,7 +176,7 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
         }
         val ballast = ArrayList<ByteArray>()
         val report = JSONObject().put("api", Build.VERSION.SDK_INT).put("pid", android.os.Process.myPid())
-            .put("max", cap).put("windows", windows)
+            .put("max", cap).put("windows", windows).put("zone", java.util.TimeZone.getDefault().id)
         var attached = false
         try {
             awaitControl("visible chat list") { findList(host.window.decorView) != null }
@@ -204,7 +216,8 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
                         .put("starts", starts).put("ends", ends)
                 } finally { controlMain { drag.stop() } }
                 writer.confirm()
-                windows.put(row.put("moves", drag.events).put("range", (drag.max - drag.min).toDouble()))
+                windows.put(row.put("moves", drag.events).put("range", (drag.max - drag.min).toDouble())
+                    .put("stationary", drag.stationary).put("rejected", drag.rejected).put("changes", drag.advances))
                 Thread.sleep(300)
             }
             check(ballast.isNotEmpty() && ballast.all { it.size == slab && it[0].toInt() == 0 })
@@ -220,7 +233,13 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
             }
         }
         check(frames.isNotEmpty() && frames.size < 20000)
-        repeat(windows.length()) { val w = windows.getJSONObject(it); check(w.getInt("moves") > 0 && w.getDouble("range") > 0) }
+        check(windows.length() == 22)
+        repeat(windows.length()) {
+            val w = windows.getJSONObject(it)
+            check(w.getInt("moves") - w.getInt("rejected") >= 4 && w.getInt("changes") >= 2 && w.getDouble("range") > 0) {
+                "insufficient chat scroll in window $it"
+            }
+        }
     }
 
     fun testPairedCheckpointScroll() {

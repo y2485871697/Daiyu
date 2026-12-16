@@ -97,6 +97,71 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun navigationChecksEqualStepsOnceButAlwaysUsesTheNewBodyAndChangedTools() = runBlocking {
+        val host = Host(this)
+        var comparisons = 0
+        fun steps(detail: String): List<MessageContentUi> = object : AbstractList<MessageContentUi>() {
+            override val size = 1
+            override fun get(index: Int) = MessageContentUi.Tool(WorkStepUi("id", "tool", detail))
+            override fun equals(other: Any?): Boolean { comparisons++; return super.equals(other) }
+        }
+        val original = AssistantWorkflowContent(null, steps("old"), emptyList())
+        val same = original.copy(steps = steps("old"), body = listOf(MessageContentUi.Text("id", "new")))
+        val changed = same.copy(steps = steps("new"))
+        val source = mutableStateOf(original, androidx.compose.runtime.referentialEqualityPolicy())
+        val tick = mutableStateOf(0)
+        var rendered = original
+        var observed = -1
+        try {
+            host.composition.setContent {
+                val frame = tick.value
+                val result = source.value.withRetainedSteps()
+                SideEffect { rendered = result; observed = frame }
+            }
+            host.settle()
+            source.value = same
+            host.settle()
+            assertSame(original.steps, rendered.steps)
+            assertSame(same.body, rendered.body)
+            assertEquals(1, comparisons)
+            repeat(12) { tick.value++; host.settle() }
+            assertEquals(12, observed)
+            assertEquals(1, comparisons)
+            source.value = changed
+            host.settle()
+            assertSame(changed.steps, rendered.steps)
+            assertEquals(2, comparisons)
+            source.value = original
+            host.settle()
+            assertSame(original.steps, rendered.steps)
+            assertTrue(rendered.body.isEmpty())
+        } finally { host.close() }
+    }
+
+    @Test fun migrationKeyPreservesExactEqualityAndNullWithoutSwappingTheLiveTail() = runBlocking {
+        val host = Host(this)
+        val original = ChatTurnUi.Assistant("same", finalText = "a")
+        val source = mutableStateOf<ChatTurnUi.Assistant?>(original, androidx.compose.runtime.referentialEqualityPolicy())
+        var key: ChatTurnUi.Assistant? = null
+        var live: ChatTurnUi.Assistant? = null
+        try {
+            host.composition.setContent {
+                val tail = source.value
+                val current = rememberEqualNavigationInput(NavigationInput(tail))
+                SideEffect { key = current; live = tail }
+            }
+            host.settle()
+            source.value = original.copy(); host.settle()
+            assertSame(original, key); assertSame(source.value, live)
+            source.value = original.copy(finalText = "b"); host.settle()
+            assertSame(source.value, key)
+            source.value = null; host.settle()
+            assertNull(key)
+            source.value = original; host.settle()
+            assertSame(original, key)
+        } finally { host.close() }
+    }
+
     @Test fun coveredPageKeepsContentAcrossRoutesButForwardsOnlyCurrentBackgroundWork() = runBlocking {
         val host = Host(this)
         val route = mutableStateOf("settings")

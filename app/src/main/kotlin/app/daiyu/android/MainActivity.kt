@@ -3104,6 +3104,36 @@ class MainActivity : ComponentActivity() {
                     retainedRootScopeKey = appearance,
                     retainedRootIdentityKey = "chat",
                     retainedRootContent = rootChatContent,
+                    // Linux can originate in the local system-access stack, not the home list.
+                    retainedParentKey = if (retainedPage == "linux-settings") null else "settings",
+                    retainedParentContent = {
+                        settingsPageState.SaveableStateProvider(settingsHomeKey) {
+                            Column(Modifier.fillMaxSize()) {
+                                if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "保留会话网关",
+                                    modifier = Modifier.testTag("open-session-gateway"), onClick = { if (retainedPage == "settings") guard { openSessionGateway() } })
+                                Box(Modifier.weight(1f)) {
+                                    DaiyuSettingsScreen(
+                                        scrollBehavior = settingsScrollBehavior,
+                                        diagnostics = controller.diagnostics,
+                                        engineeringUi = engineeringUi,
+                                        onBack = { returnToChat(refreshState = false) }, onRoute = { route -> openSettingsFromPage(route) },
+                                        onOpenSubAgents = { retainedPage = "subagents" },
+                                        onOpenAssistants = { openAssistantPicker(global = true) },
+                                        onOpenAppearance = { retainedPage = "appearance" },
+                                        onOpenHaptics = {
+                                            if (activityUsable() && retainedPage == "settings") retainedPage = "haptics"
+                                        },
+                                        onOpenVoice = {
+                                            if (activityUsable() && retainedPage == "settings") retainedPage = "voice-settings"
+                                        },
+                                        onOpenPlatformTools = {
+                                            if (activityUsable() && retainedPage == "settings") retainedPage = "platform-settings"
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
                 ) {
                 BackHandler(enabled = retainedPage != "chat") {
                     when (retainedPage) {
@@ -3365,28 +3395,6 @@ class MainActivity : ComponentActivity() {
                                 if (platformPageCurrent(owner)) { platformSaf.revoke(uri); platformSettingsRevision++ }
                             })
                     } }
-                    "settings" -> settingsPageState.SaveableStateProvider(settingsHomeKey) {
-                        Column(Modifier.fillMaxSize()) {
-                        if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "保留会话网关",
-                            modifier = Modifier.testTag("open-session-gateway"), onClick = { guard { openSessionGateway() } })
-                        Box(Modifier.weight(1f)) { DaiyuSettingsScreen(
-                        scrollBehavior = settingsScrollBehavior,
-                        diagnostics = controller.diagnostics,
-                        engineeringUi = engineeringUi,
-                        onBack = { returnToChat(refreshState = false) }, onRoute = { route -> openSettingsFromPage(route) },
-                        onOpenSubAgents = { retainedPage = "subagents" },
-                        onOpenAssistants = { openAssistantPicker(global = true) },
-                        onOpenAppearance = { retainedPage = "appearance" },
-                        onOpenHaptics = {
-                            if (activityUsable() && retainedPage == "settings") retainedPage = "haptics"
-                        },
-                        onOpenVoice = {
-                            if (activityUsable() && retainedPage == "settings") retainedPage = "voice-settings"
-                        },
-                        onOpenPlatformTools = {
-                            if (activityUsable() && retainedPage == "settings") retainedPage = "platform-settings"
-                        },
-                    ) } } }
                     "offline-speech" -> app.daiyu.android.ui.screens.settings.OfflineSpeechSettingsScreen(
                         applicationContext, onBack = { if (activityUsable() && retainedPage == "offline-speech") retainedPage = offlineSpeechReturnPage },
                         ownerCurrent = { activityUsable() && retainedPage == "offline-speech" })

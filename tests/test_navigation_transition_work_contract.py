@@ -30,6 +30,24 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('fun testParentUpdatesReachTheSameVisibleAndRestoredRoot()', test)
         self.assertIn('fun testCoveredRootDoesNotMeasureUntilTheSameInstanceReturns()', test)
 
+    def test_settings_uses_one_visited_parent_outside_the_replaced_child(self):
+        source = (APP / 'navigation/PageBackGestures.kt').read_text()
+        parent = source.split('if (retainedParentContent != null', 1)[1].split('key(contentKey) { content() }', 1)[0]
+        self.assertIn('contentKey == retainedParentKey || backTargetKey == retainedParentKey', parent)
+        self.assertIn('val visible = contentKey == retainedParentKey', parent)
+        self.assertIn('PageRetainedContent(visible, active = visible) { retainedParentContent() }', parent)
+        main = (APP.parent / 'MainActivity.kt').read_text()
+        self.assertIn('retainedParentKey = if (retainedPage == "linux-settings") null else "settings"', main)
+        slot = main.split('retainedParentContent = {', 1)[1].split('BackHandler(enabled = retainedPage', 1)[0]
+        self.assertIn('settingsPageState.SaveableStateProvider(settingsHomeKey)', slot)
+        self.assertIn('DaiyuSettingsScreen(', slot)
+        self.assertEqual(1, main.count('DaiyuSettingsScreen('))
+        self.assertIn('settingsPageState.removeState(settingsHomeKey)', main)
+        host = (SETTINGS / 'SettingsDiagnosticsHost.kt').read_text()
+        before_start = host.split('var started by remember', 1)[0]
+        self.assertIn('!app.daiyu.android.ui.navigation.LocalPageContentActive.current', before_start)
+        self.assertIn('SideEffect { output.value = LoadingDiagnosticsUi }', before_start)
+
     def test_nonvisual_diagnostics_work_is_deferred_and_only_its_rows_read_the_result(self):
         navigation = (APP / 'navigation/PageBackGestures.kt').read_text()
         self.assertIn('LocalPageEntering provides (activeDeparture && departure?.forward == true)', navigation)

@@ -200,6 +200,38 @@ internal fun visibleWorkflowKeys(content: List<MessageContentUi>, handoff: Reaso
     return visible
 }
 
+/** A reference invalidates the comparison; a business ID is never a revision. */
+@androidx.compose.runtime.Stable
+internal class NavigationInput<T>(val value: T) {
+    override fun equals(other: Any?) = other is NavigationInput<*> && value === other.value
+    override fun hashCode() = System.identityHashCode(value)
+}
+
+private class LastAppliedInput<T>(var input: NavigationInput<T>)
+
+/** Preserve the structural equality of existing effect/remember keys. Compose can keep
+ * an older, equal key in its slot for many frames. Compare once per publication, not
+ * once per reader per frame. An abandoned composition must not advance the baseline. */
+@Composable
+internal fun <T> rememberEqualNavigationInput(input: NavigationInput<T>): T {
+    val applied = remember { LastAppliedInput(input) }
+    val selected = remember(input) {
+        val previous = applied.input
+        if (previous.value === input.value || previous.value == input.value) previous else input
+    }
+    if (selected !== applied.input) androidx.compose.runtime.SideEffect { applied.input = selected }
+    return selected.value
+}
+
+/** Reuse only equal steps, never the surrounding work, body or delivery state. */
+@Composable
+internal fun AssistantWorkflowContent.withRetainedSteps(): AssistantWorkflowContent {
+    val retained = rememberEqualNavigationInput(NavigationInput(steps))
+    return remember(WorkflowSnapshotKey(this)) {
+        if (retained === steps) this else copy(steps = retained)
+    }
+}
+
 /** Only a projection key, not a receipt. A replacement may change any nested section. */
 internal class WorkflowSnapshotKey(private val source: AssistantWorkflowContent) {
     override fun equals(other: Any?) = other is WorkflowSnapshotKey && source === other.source

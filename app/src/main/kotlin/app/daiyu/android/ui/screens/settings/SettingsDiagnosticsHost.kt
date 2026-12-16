@@ -32,6 +32,12 @@ private val LoadingDiagnosticsUi = SettingsDiagnosticsUi(DiagnosticLogState(), b
 @Composable
 internal fun SettingsDiagnosticsHost(store: DiagnosticLogStore?, isCurrent: () -> Boolean,
     output: MutableState<SettingsDiagnosticsUi>) {
+    // Retain the list but dispose the picker, observers and confirmation on cover.
+    // Keep this read out of the scaffold and its lazy item provider.
+    if (!app.daiyu.android.ui.navigation.LocalPageContentActive.current) {
+        SideEffect { output.value = LoadingDiagnosticsUi }
+        return
+    }
     var started by remember { mutableStateOf(false) }
     if (!started) {
         val entering = LocalPageEntering.current

@@ -265,7 +265,9 @@ internal fun DaiyuSettingsScreen(
             }
             return@PageBackStack
         }
-        MiuixScaffoldPage(title = "设置", onBack = onBack, modifier = modifier, listState = listState,
+        MiuixScaffoldPage(title = "设置", onBack = {
+            if (visit.active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onBack()
+        }, modifier = modifier, listState = listState,
             compactTitle = true,
             scrollBehavior = scrollBehavior, containerColor = settingsPageBackground(),
             listModifier = Modifier.background(settingsPageBackground())

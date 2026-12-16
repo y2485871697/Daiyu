@@ -419,6 +419,8 @@ internal fun PageBackGestureHost(
     retainedRootScopeKey: Any? = null,
     retainedRootIdentityKey: Any? = previewScopeKey,
     retainedRootContent: (@Composable (Boolean) -> Unit)? = null,
+    retainedParentKey: Any? = null,
+    retainedParentContent: (@Composable () -> Unit)? = null,
     idleRequestKey: Any? = null,
     onTransitionIdle: () -> Unit = {},
     previewCapture: suspend (PageBackPreviewLayers.Frame) -> ImageBitmap = { it.layer.toImageBitmap() },
@@ -852,6 +854,13 @@ internal fun PageBackGestureHost(
                             state.takeIf { rootActive }, stackPath.takeIf { rootActive },
                             preview = overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent },
                             retainedRootContent = retainedRootContent)
+                    }
+                    // Only a visited direct parent survives. Keep it outside the replaceable
+                    // child key, and release it as soon as we leave this branch.
+                    if (retainedParentContent != null && retainedParentKey != null &&
+                        (contentKey == retainedParentKey || backTargetKey == retainedParentKey)) key(retainedParentKey) {
+                        val visible = contentKey == retainedParentKey
+                        PageRetainedContent(visible, active = visible) { retainedParentContent() }
                     }
                     // Sibling disposal markers only: not the whole apply or detach cost.
                     DisposableEffect(contentKey, diagnosticFrameHost) {

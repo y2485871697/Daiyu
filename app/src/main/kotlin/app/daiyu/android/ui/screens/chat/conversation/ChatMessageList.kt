@@ -1609,7 +1609,8 @@ private fun ChatMessageListContent(
     }
     // Unwrap only after terminal formatting/reveal has settled. Capture the live
     // offset AFTER stopping a possible fling, never an earlier touch-up offset.
-    LaunchedEffect(nestedTail, currentTailKey, turnKeys, tailAssistant, scrollRequest?.serial,
+    val tailAssistantEffectKey = rememberEqualNavigationInput(NavigationInput(tailAssistant))
+    LaunchedEffect(nestedTail, currentTailKey, turnKeys, tailAssistantEffectKey, scrollRequest?.serial,
         consumedScrollSerial, touchEpoch, pageActive, scrollResumed) {
         val tail = tailAssistant ?: return@LaunchedEffect
         val requestSerial = currentScrollSerial
@@ -3574,7 +3575,7 @@ private fun AssistantTurnSection(
     }
     val ordered = remember(WorkflowSnapshotKey(sourceWorkflow), requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
-    }
+    }.withRetainedSteps()
     val bodySources = remember(ordered.leading, ordered.body) {
         (ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
     }

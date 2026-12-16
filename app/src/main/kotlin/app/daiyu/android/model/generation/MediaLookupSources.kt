@@ -51,19 +51,33 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         trace?.check = Check.ANSWER_CITATION_INVALID
         val domain = source.opt("domain") as? String
         val title = source.opt("title") as? String
-        if (source.length() != 2 || domain == null || domain.length !in 4..253 || title.isNullOrBlank() ||
+        val hasPath = source.has("path")
+        val path = source.opt("path") as? String
+        if (source.length() != (if (hasPath) 3 else 2) || domain == null || domain.length !in 4..253 || title.isNullOrBlank() ||
             title.length > 2048 || title.any { it.isISOControl() } || sensitive(domain) || sensitive(title))
-            throw MediaLookupFailure("引用必须只含原厂完整域名和文档原始标题", Code.LOOKUP_SOURCE)
-        val matches = citations.filter { (link, citedTitle) ->
+            throw MediaLookupFailure("引用必须只含原厂完整域名、文档原始标题和可选的原始路径", Code.LOOKUP_SOURCE)
+        if (hasPath && (path == null || path.length !in 2..1024 || !path.startsWith('/') || path.startsWith("//") ||
+                '?' in path || path.any { it.isISOControl() } || sensitive(path)))
+            throw MediaLookupFailure("引用路径必须是正文引用中以 / 开头的原始路径", Code.LOOKUP_SOURCE)
+        val sameTitle = citations.filter { (link, citedTitle) ->
             citedTitle == title && try { URI(link).host == domain } catch (_: URISyntaxException) { false }
         }
-        if (matches.isEmpty()) {
+        trace?.sameTitleLinks = sameTitle.size
+        if (sameTitle.isEmpty()) {
             trace?.check = Check.ANSWER_CITATION_MISSING
             throw MediaLookupFailure("正文引用中没有域名和完整标题都一致的文档", Code.LOOKUP_SOURCE)
         }
+        // Compare the exact suffix, including any fragment. Never build, repair or normalize a URL.
+        val matches = if (path == null) sameTitle else sameTitle.filter { (link, _) ->
+            link.startsWith("https://$domain/") && link.substring("https://".length + domain.length) == path
+        }
+        if (matches.isEmpty()) {
+            trace?.check = Check.ANSWER_CITATION_PATH_MISMATCH
+            throw MediaLookupFailure("文档路径与本次同名引用不一致，未采用其他链接", Code.LOOKUP_SOURCE)
+        }
         if (matches.size != 1) {
             trace?.check = Check.ANSWER_CITATION_AMBIGUOUS
-            throw MediaLookupFailure("同一域名下有多个同名文档，无法确定来源", Code.LOOKUP_SOURCE)
+            throw MediaLookupFailure("同一域名下有多个同名链接（${matches.size} 个），查询模型未指明路径", Code.LOOKUP_SOURCE)
         }
         val (url, citedTitle) = matches.single()
         return Match(url, citedTitle, true)

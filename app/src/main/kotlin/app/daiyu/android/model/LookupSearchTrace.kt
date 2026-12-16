@@ -11,7 +11,7 @@ internal class LookupSearchTrace {
         CONTENT, TEXT, ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_RANGE, CITATION_URL, CITATION_TITLE,
         EMPTY_ANSWER, ANSWER_RULES, ANSWER_OPTIONS, ANSWER_SOURCE_MISSING, ANSWER_SOURCE_MISMATCH, ANSWER_SOURCE_UNSAFE,
         ANSWER_SOURCE_REFERENCE, ANSWER_SOURCE_TOPIC,
-        ANSWER_CITATION_INVALID, ANSWER_CITATION_MISSING, ANSWER_CITATION_AMBIGUOUS;
+        ANSWER_CITATION_INVALID, ANSWER_CITATION_MISSING, ANSWER_CITATION_AMBIGUOUS, ANSWER_CITATION_PATH_MISMATCH;
 
         val label: String get() = when (this) {
             EMPTY_ANSWER -> "空的查询结果"
@@ -38,6 +38,7 @@ internal class LookupSearchTrace {
     var completed = 0
     var terminalItems = 0
     var receipts = 0
+    var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
     var referencePresent: Boolean? = null
     var sourceDifference: LookupSourceDifference? = null
@@ -70,6 +71,7 @@ internal class LookupSearchTrace {
             }
             if (excludedPages > 0) out.put("excluded_pages", excludedPages)
             if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)
+            sameTitleLinks?.let { out.put("same_title_links", it) }
             sourceDifference?.let { out.put("source_difference", it.name) }
             referencePresent?.let { out.put("reference_present", it) }
             if (ignoredCallFields > 0) out.put("ignored_call_fields", ignoredCallFields)

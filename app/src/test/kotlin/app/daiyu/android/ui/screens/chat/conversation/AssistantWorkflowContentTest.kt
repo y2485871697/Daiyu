@@ -88,20 +88,33 @@ class AssistantWorkflowContentTest {
             }
         }
         for (dedicated in listOf(false, true)) {
-            val turn = map(source(blocks), dedicated)
-            val sections = turn.workflowContent().presentationSections()
+            // A pending invocation alone has no dispatch receipt and is not a visible card.
+            val turn = ChatTurnMapper.map(listOf(source(blocks)),
+                dedicatedTool = { _, _ -> if (dedicated) "question" else null },
+                toolState = { _, block -> if (block.invocation.id.value == "active-10") WorkStepState.PENDING else WorkStepState.OK },
+                toolReceipt = { _, block -> if (block.invocation.id.value == "active-10")
+                    ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING) else ToolReceiptUi(WorkStepState.OK) }
+            ).single() as ChatTurnUi.Assistant
+            val snapshot = turn.workflowContent()
+            val sections = snapshot.presentationSections().map { it.withResolvedTerminalCards() }
             assertEquals(3, sections.size)
             assertEquals(listOf("text:first-body", "text:second-body"), keys(sections.take(2).flatMap { it.body }))
             val tail = sections.last()
-            assertTrue(tail.work!!.running)
+            val work = checkNotNull(tail.work)
+            assertTrue(work.running)
+            assertEquals(10, work.completedStepCount)
+            assertEquals(ToolActivityUi.RUNNING, (tail.steps.last() as MessageContentUi.Tool).step.activity)
             assertEquals(11, tail.steps.size)
             assertTrue(tail.body.isEmpty())
             assertTrue(tail.pending.isEmpty())
             assertEquals(7, turn.content.filterIsInstance<MessageContentUi.Text>().count { it.text.isBlank() })
             val scope = WorkflowVisualScope(baseline = false)
-            scope.restoreWorkflowSnapshot(turn.listKey, turn.workflowContent())
+            scope.restoreWorkflowSnapshot(turn.listKey, snapshot)
             sections.forEachIndexed { index, section ->
-                assertEquals(index < 2, scope.backgroundClosed(workflowSectionKey(turn.listKey, index), section.steps))
+                val key = workflowSectionKey(turn.listKey, index)
+                assertEquals(if (index < 2) 1 else 11, section.steps.size)
+                assertEquals(index < 2, scope.backgroundClosed(key, section.steps))
+                assertEquals(index < 2, scope.bodyWasReleased(key))
             }
         }
     }

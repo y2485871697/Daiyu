@@ -69,11 +69,10 @@ class ContextTimelineColdStartTest {
 
     private fun assertHistoryDecodeRequired(owner: ConversationId) {
         poisonMessages(owner)
-        try {
+        // The strict streaming reader rejects the poisoned blocks before archive decoding.
+        assertThrows("Timeline evidence must still validate the authoritative message anchors",
+            com.google.gson.stream.MalformedJsonException::class.java) {
             service.timeline(owner)
-            fail("Timeline evidence must still validate the authoritative message anchors")
-        } catch (_: org.json.JSONException) {
-            // Only the deliberate JSON decode failure is accepted, not an arbitrary SQL error.
         }
     }
 

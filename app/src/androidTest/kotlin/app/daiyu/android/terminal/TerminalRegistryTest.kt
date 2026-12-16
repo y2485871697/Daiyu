@@ -279,6 +279,56 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             assertTrue(registry.awaitOrdinaryTermination(2000))
         } finally { release.countDown(); registry.close(); root.deleteRecursively() }
     }
+    fun testLateRootCommandDrainsOnlyAfterProcessAndPumpAndNeverReplays() {
+        val root = File(instrumentation.targetContext.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        val registry = fakeRegistry(isolatedContext(root), UUID.randomUUID().toString())
+        val exit = CountDownLatch(1)
+        val eof = CountDownLatch(1)
+        val reading = CountDownLatch(1)
+        val started = AtomicInteger()
+        val process = FakeProcess(object : InputStream() {
+            override fun read(): Int {
+                reading.countDown()
+                eof.await(10, TimeUnit.SECONDS)
+                return -1
+            }
+        }, exit)
+        val result = AtomicReference<Boolean>()
+        val observer = Thread { result.set(registry.awaitCommandTermination(20, 5_000)) }
+        try {
+            registry.backendOverride = checkNotNull(registry.backendOverride).copy(uid = 0, root = true)
+            registry.processPidReader = { -1L }
+            registry.shellPidReader = { TerminalProcessIdentity.PidRead(-1L, "shell_pid_exited") }
+            registry.startProcess = { started.incrementAndGet(); process }
+            val first = registry.execute("terminal_exec", command(open(registry), mode = "sync").put("timeout_ms", 20))
+            val id = first.getString("job_id")
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            registry.close()
+            assertFalse(registry.awaitOrdinaryTermination(10))
+            assertFalse(registry.awaitCommandTermination(10, 30))
+            observer.start()
+            observer.join(150)
+            assertTrue(observer.isAlive)
+            exit.countDown()
+            assertTrue(process.waitFor(1, TimeUnit.SECONDS))
+            observer.join(150)
+            assertTrue(observer.isAlive)
+            assertFalse(registry.inspectJob(id).getBoolean("output_complete"))
+            eof.countDown()
+            observer.join(3000)
+            assertTrue(result.get() == true)
+            val last = registry.inspectJob(id)
+            assertEquals("exited", last.getString("state"))
+            assertTrue(last.getBoolean("output_complete"))
+            assertEquals("unknown", last.getString("execution"))
+            assertEquals(0, process.destroyAttempts)
+            assertEquals(1, started.get())
+        } finally {
+            exit.countDown(); eof.countDown(); observer.join(3000)
+            registry.close(); registry.awaitOrdinaryTermination(2000); root.deleteRecursively()
+        }
+    }
+
     fun testAsyncShellPidExitedDoesNotConfirmCleanupWhileOutputIsOpen() {
         val root = File(instrumentation.targetContext.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
         val entered = CountDownLatch(1)

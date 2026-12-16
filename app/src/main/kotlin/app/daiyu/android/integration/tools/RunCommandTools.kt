@@ -109,7 +109,7 @@ internal class RunCommandTools(
                         override fun readLinuxTmpPng(path: String, cancelled: () -> Boolean) =
                             registry.readLinuxTmpPng(path, cancelled)
                         override fun close() = registry.close()
-                        override fun awaitTermination(timeoutMillis: Long) = registry.awaitOrdinaryTermination(timeoutMillis)
+                        override fun awaitTermination(timeoutMillis: Long) = registry.awaitCommandTermination(timeoutMillis)
                     }
                 }
             }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt,

@@ -704,15 +704,25 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     internal fun inspectJobs(): JSONObject = listJobs()
     internal fun stopOwnedJob(id: String): JSONObject = stop(id)
 
+    // Only the fixed-command close worker may follow a late Android Root wrapper. Keep
+    // the original close observation pending: a published Unknown is never reversed.
+    internal fun awaitCommandTermination(timeoutMillis: Long, graceMillis: Long = 600_000L): Boolean {
+        require(graceMillis in 1..600_000L)
+        return awaitOrdinaryTermination(timeoutMillis, graceMillis)
+    }
+
     /** Worker-only physical drain of run-scoped jobs, not daemon lifetime or command success.
      * Check active dispatches FIRST: a pending/late start must never be mistaken for no process.
      * Output pumps are also resources; EOF/exit code alone does not prove their completion. */
-    internal fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean {
+    internal fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean = awaitOrdinaryTermination(timeoutMillis, 0L)
+
+    private fun awaitOrdinaryTermination(timeoutMillis: Long, rootGraceMillis: Long): Boolean {
         require(timeoutMillis in 1..30000)
         if (synchronized(dispatchLifecycle) { !closed || activeDispatches != 0 })
             return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_DISPATCH_PENDING)
         val ordinary = synchronized(jobs) { jobs.values.filter { owns(it) && it.scope == scope && it.mode != "daemon" } }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        val rootDeadline = deadline + TimeUnit.MILLISECONDS.toNanos(rootGraceMillis)
         for (cleanup in synchronized(probeCleanups) { probeCleanups.toList() }) {
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
             if (remaining <= 0 || !cleanup.awaitTermination(remaining))
@@ -732,6 +742,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_HANDLE_MISSING, job)
                 continue
             }
+            // The pump retains the original Process through EOF and waitFor. Never reconstruct
+            // it from a PID, re-signal it, or treat the shell's disappearance as completion.
+            val followRoot = rootGraceMillis > 0 && job.mode == "sync" && job.backend.name == "android" &&
+                job.backend.root && handle.process !is RootScopeCommandProcess && reader != null && job.dispatchFinished
             val waitStarted = System.nanoTime()
             val remaining = deadline - waitStarted
             if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) {
@@ -741,14 +755,25 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     RuntimeDiagnostics.androidRootWrapperDrainWait(
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted), job.outputComplete)
                 }
-                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
+                if (!followRoot) return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
             }
             if (reader == null) return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_OUTPUT_WAIT, job)
             val left = deadline - System.nanoTime()
             if (reader.isAlive && left > 0) TimeUnit.NANOSECONDS.timedJoin(reader, left)
+            val late = followRoot && reader.isAlive
+            if (late) {
+                val grace = rootDeadline - System.nanoTime()
+                if (grace > 0) TimeUnit.NANOSECONDS.timedJoin(reader, grace)
+            }
+            if (followRoot && handle.process.isAlive)
+                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
             if (reader.isAlive || !job.outputComplete)
                 return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_OUTPUT_WAIT, job)
             releaseFinishedResources(job)
+            if (followRoot && job.completion?.exitCode == null)
+                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_HANDLE_MISSING, job)
+            if (late) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP,
+                Code.TERMINAL_DRAIN_ANDROID_ROOT_LATE_EXIT, count = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted))
         }
         return synchronized(dispatchLifecycle) { activeDispatches == 0 } ||
             ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_DISPATCH_PENDING)

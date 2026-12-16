@@ -49,26 +49,47 @@ internal class RuntimeCheckpointReuse(
 
     private fun retire(previous: ByteArray?, encoded: ByteArray) {
         var remaining = maxBytes - retainedBytes
-        val sameSize = previous != null && previous.size == encoded.size && encoded.size >= 512 * 1024
-        if (sameSize && encoded.size > remaining) pressure()?.retireBudgetRejected()
-        val eligible = sameSize && encoded.size <= remaining && entries.values.none { it.encoded === previous }
-        if (eligible) remaining -= encoded.size
-        var slots = MAX_ENTRIES - if (eligible) 1 else 0
-        // A caller can recommit a previously retired buffer. Never hand a live proof to a writer.
+        val candidate = previous?.takeIf { it.size == encoded.size && it.size >= 512 * 1024 &&
+            entries.values.none { live -> live.encoded === it } }
+        // Only keep lengths still in use. Sorted largest first: a smaller, newer
+        // buffer must not repeatedly displace a more expensive active size class.
+        // Remove stale references before inserting; at most one slot per active length.
         for (i in retired.lastIndex downTo 0) {
             val old = retired[i].get()
             if (old == null) pressure()?.retireReferenceCleared()
-            if (old == null || old === encoded || old.size > remaining || slots == 0 ||
-                (eligible && old.size == encoded.size)) retired.removeAt(i)
+            if (old == null || old === encoded || (candidate != null && old.size == candidate.size) ||
+                entries.values.none { it.encoded.size == old.size }) retired.removeAt(i)
+        }
+        fun insert(buffer: ByteArray, at: Int): Int {
+            if (buffer.size > remaining) {
+                pressure()?.retireBudgetRejected()
+                return at
+            }
+            retired.add(at, java.lang.ref.WeakReference(buffer))
+            remaining -= buffer.size
+            pressure()?.retirePublished()
+            return at + 1
+        }
+        var pending = candidate
+        var index = 0
+        while (index < retired.size) {
+            val old = retired[index].get()
+            if (old == null) {
+                retired.removeAt(index)
+                pressure()?.retireReferenceCleared()
+                continue
+            }
+            if (pending != null && pending.size > old.size) {
+                index = insert(pending, index)
+                pending = null
+            }
+            if (old.size > remaining) retired.removeAt(index)
             else {
                 remaining -= old.size
-                slots--
+                index++
             }
         }
-        if (eligible) {
-            retired.add(java.lang.ref.WeakReference(checkNotNull(previous)))
-            pressure()?.retirePublished()
-        }
+        if (pending != null) insert(pending, index)
     }
 
     fun expectedPayload(message: String): ByteArray = entries[message]?.encoded ?: EMPTY
@@ -86,14 +107,20 @@ internal class RuntimeCheckpointReuse(
             return
         }
         // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
+        // At capacity a cold insertion can displace an equally sized proof even
+        // though it has no previous row in the cache. Only recycle its byte storage,
+        // never its stamp/facts. retire() excludes aliases of every surviving proof.
+        var reusable = previous
         while (entries.size >= MAX_ENTRIES || retainedBytes > maxBytes - encoded.size) {
             val oldest = entries.entries.iterator()
-            retainedBytes -= oldest.next().value.encoded.size
+            val evicted = oldest.next().value.encoded
+            if (reusable == null && evicted.size == encoded.size) reusable = evicted
+            retainedBytes -= evicted.size
             oldest.remove()
         }
         entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
         retainedBytes += encoded.size
-        retire(previous, encoded)
+        retire(reusable, encoded)
     }
 
     fun clear() {

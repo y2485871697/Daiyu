@@ -94,6 +94,49 @@ class RuntimeCheckpointReuseTest {
         }
     }
 
+    @Test fun capacityEvictionRetiresOnlyUnaliasedMatchingArraysWithinBudget() {
+        val size = 512 * 1024
+        val runs = (0..4).map { runFor("rotation-$it") }
+        val payloads = runs.map { ByteArray(size) }
+        fun fill(capacity: Int, arrays: List<ByteArray>): RuntimeCheckpointReuse {
+            val reuse = RuntimeCheckpointReuse(capacity)
+            runs.forEachIndexed { i, run -> reuse.committed(run, "process", arrays[i]) }
+            return reuse
+        }
+        val cache = fill(5 * size, payloads)
+        assertTrue(cache.expectedPayload(runs.first().message.id.value).isEmpty())
+        val old = cache.takeRetired(size)
+        assertSame(payloads.first(), old)
+        assertNull(cache.takeRetired(size))
+        checkNotNull(old).fill(1)
+        for (i in 1..4) {
+            assertSame(payloads[i], cache.expectedPayload(runs[i].message.id.value))
+            assertEquals(0, payloads[i][0].toInt())
+        }
+        assertNull(fill(4 * size, payloads).takeRetired(size))
+        assertNull(fill(5 * size, payloads.toMutableList().apply { this[1] = first() }).takeRetired(size))
+        assertNull(fill(5 * size, payloads.toMutableList().apply { this[4] = first() }).takeRetired(size))
+        assertNull(fill(6 * size, payloads.toMutableList().apply { this[4] = ByteArray(size + 1) }).takeRetired(size))
+    }
+
+    @Test fun smallAppendsDoNotForceEvictionOfALargerActiveBucket() {
+        val n = 512 * 1024
+        val a = runFor("big")
+        val b = runFor("small")
+        val cache = RuntimeCheckpointReuse(5 * n)
+        val big = ByteArray(2 * n)
+        val small = ByteArray(n)
+        cache.committed(a, "process", big)
+        cache.committed(b, "process", small)
+        cache.committed(a.copy(revision = 2), "process", ByteArray(2 * n))
+        cache.committed(b.copy(revision = 2), "process", ByteArray(n))
+        assertNull(cache.takeRetired(n))
+        assertSame(big, cache.takeRetired(2 * n))
+        cache.committed(a.copy(revision = 3), "process", big)
+        cache.committed(a.copy(revision = 4), "process", ByteArray(n))
+        assertNull(cache.takeRetired(2 * n))
+    }
+
     @Test fun onlyRetiredPayloadCanBeOverwrittenAndPaddingIsReset() {
         val cache = RuntimeCheckpointReuse()
         val writer = CheckpointJsonWriter(checkpointBuffers = cache)

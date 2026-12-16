@@ -19,7 +19,8 @@ internal class LinuxInstallTrace private constructor(
     distribution: String?,
 ) {
     enum class Step {
-        SETTINGS, RECOVER, PREPARE, DISCARD, INSTALL, DOWNLOAD, VERIFY, EXTRACT, SHELL, PROBE,
+        SETTINGS, RECOVER, PREPARE, DISCARD, INSTALL, DOWNLOAD, DOWNLOAD_HEADERS, DOWNLOAD_BODY, DOWNLOAD_FIRST_WRITE, DOWNLOAD_SYNC,
+        VERIFY, EXTRACT, SHELL, PROBE,
         PUBLISH, CONFIRM, CLEANUP, FREEZE, REGISTER, SELECT, COMPLETE
     }
     private val distro = when (distribution) {
@@ -35,6 +36,17 @@ internal class LinuxInstallTrace private constructor(
     private var protocolUnknown = false
     private var readFailure: String? = null
     private var revoked = false
+    private var retainedUnknown: Boolean? = null
+    private var diskUnknown: Boolean? = null
+    private var published: Boolean? = null
+    private var residue: InstallResidue? = null
+
+    fun recoverySnapshot(value: RecoveredLinuxInstall?, retained: Boolean) {
+        retainedUnknown = retained
+        diskUnknown = value?.unknown
+        published = value?.published
+        residue = value?.residue
+    }
 
     fun enter(next: Step) {
         if (step == next) return
@@ -81,6 +93,13 @@ internal class LinuxInstallTrace private constructor(
                 .put("elapsed_ms", (System.nanoTime() - start) / 1_000_000L)
                 .put("mode", mode.name).put("distribution", distro).put("action", action.name)
                 .put("step", step.name).put("outcome", outcome)
+            retainedUnknown?.let { row.put("retained_unknown", it) }
+            diskUnknown?.let { row.put("disk_unknown", it) }
+            published?.let { row.put("published_seen", it) }
+            residue?.let {
+                row.put("writer_lock", it.lock.name).put("staging", it.staging.name)
+                    .put("archive_size", it.archive.name).put("other_residue", it.other)
+            }
             if (step == Step.PROBE) {
                 row.put("wait_seen", waitSeen).put("output_limit", truncated).put("protocol_unknown", protocolUnknown)
                 readFailure?.let { row.put("read_failure", it) }

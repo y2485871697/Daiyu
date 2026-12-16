@@ -70,11 +70,13 @@ class VerifiedArtifactDownloader internal constructor(
                 activeConnection.compareAndSet(current, null)
                 uri = next
             }
+            cancellation.trace?.enter(LinuxInstallTrace.Step.DOWNLOAD_HEADERS)
             val declared = connection.contentLengthLong
             check(declared == -1L || declared == artifact.compressedBytes) { "linux_download_size" }
             val encoding = connection.contentEncoding
             check(encoding == null || encoding.equals("identity", true)) { "linux_download_encoding" }
             cancellation.check()
+            cancellation.trace?.enter(LinuxInstallTrace.Step.DOWNLOAD_BODY)
             val body = connection.inputStream
             input.set(body)
             cancellation.check()
@@ -91,6 +93,7 @@ class VerifiedArtifactDownloader internal constructor(
                         if (count < 0) break
                         if (count == 0) continue
                         check(count.toLong() <= artifact.compressedBytes - total) { "linux_download_size" }
+                        if (total == 0L) cancellation.trace?.enter(LinuxInstallTrace.Step.DOWNLOAD_FIRST_WRITE)
                         output.write(bytes, 0, count)
                         digest.update(bytes, 0, count)
                         total += count
@@ -100,6 +103,7 @@ class VerifiedArtifactDownloader internal constructor(
                 val actual = digest.digest().joinToString("") { "%02x".format(it) }
                 check(actual == artifact.sha256) { "linux_download_hash" }
                 cancellation.check()
+                cancellation.trace?.enter(LinuxInstallTrace.Step.DOWNLOAD_SYNC)
                 output.flush()
                 channel.force(true)
             }

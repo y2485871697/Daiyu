@@ -622,9 +622,11 @@ class LinuxProductionCompositionTest : TestCase() {
             val coordinator = LinuxInstallCoordinator(transactions, ::helpers, File("/private/linux"), catalog,
                 this, executionMode = mode, chrootAbi = { "arm64-v8a" })
             runCurrent()
+            assertTrue(coordinator.state.value.notice!!.contains("已发现环境文件"))
             transactions.recovered = transactions.recovered!!.copy(unknown = false)
             assertTrue(coordinator.recover())
             runCurrent()
+            assertTrue(coordinator.state.value.notice!!.contains("无法确认原任务已结束"))
             assertTrue(coordinator.state.value.unknown)
             assertSame(prepared, coordinator.state.value.prepared)
             assertSame(approval, coordinator.state.value.registration)

@@ -93,16 +93,17 @@ class LinuxInstallCoordinator internal constructor(
     init { recover() }
 
     /** Rebuild descriptions and retire recorded requests. Probes require fresh approval. */
-    internal fun recover(): Boolean = submit(Step.RECOVER, recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) {
+    internal fun recover(): Boolean = submit(Step.RECOVER, recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) { trace ->
         val original = synchronized(lock) { mutable.value }
         val recovered = if (executionMode == LinuxExecutionMode.CHROOT) installer.recoverChroot(chrootAbi())
             else installer.recover(helpers())
+        trace?.recoverySnapshot(recovered, original.unknown)
         if (original.unknown) {
             val previous = checkNotNull(original.prepared)
             check(recovered != null && previous.installation == recovered.prepared.installation &&
                 previous.artifact.id == recovered.prepared.artifact.id && previous.mirror == recovered.prepared.mirror) { "linux_install_unknown_request_changed" }
             // A clean disk scan is not termination evidence for the retained probe.
-            original.copy(notice = "原请求状态仍为 UNKNOWN。")
+            original.copy(notice = recoveryNotice(recovered, trace != null))
         } else if (recovered == null) LinuxInstallState(notice = "未发现待恢复请求；未下载、执行或注册。")
         else if (!recovered.unknown && recovered.registration != null &&
             catalog.registrationRecorded(recovered.registration) &&
@@ -115,8 +116,22 @@ class LinuxInstallCoordinator internal constructor(
             receipt = if (recovered.published && !recovered.unknown)
                 LinuxInstallReceipt(recovered.prepared.installation, false) else null,
             registration = recovered.registration, unknown = recovered.unknown,
-            notice = if (recovered.unknown) "恢复状态未知，仍有写入锁或残留文件。请先确认探针是否已退出，保留写入锁。"
+            notice = if (recovered.unknown) recoveryNotice(recovered, trace != null)
                 else "已只读重建原请求；未授予任何授权。请核对原路径、代次及 helper，并重新明确确认。")
+    }
+
+    private fun recoveryNotice(recovered: RecoveredLinuxInstall, tracing: Boolean): String {
+        val residue = recovered.residue
+        val finding = when {
+            !recovered.unknown -> "本次未发现残留，但无法确认原任务已结束。"
+            recovered.published -> "已发现环境文件，但仍有安装残留。"
+            residue?.archive == InstallResidue.Archive.SHORT || residue?.archive == InstallResidue.Archive.EMPTY ->
+                "临时下载包小于预期大小，无法确认原任务已结束。"
+            residue?.lock == InstallResidue.Directory.PRESENT -> "检测到安装写入锁，无法确认原任务已结束。"
+            else -> "检测到安装残留，无法确认原任务已结束。"
+        }
+        val next = if (tracing) "请导出诊断日志。" else "请开启诊断日志，点一次「恢复安装」后导出日志。"
+        return "${finding}已保留原请求和文件。$next"
     }
 
     val blocksManual: Boolean get() = synchronized(lock) {

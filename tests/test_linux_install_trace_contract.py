@@ -38,3 +38,21 @@ class LinuxInstallTraceContract(unittest.TestCase):
         for unsafe in ('.stdout', '.rootfs', '.path', '.uri', '.stackTrace', 'put("reason", failure.message',
                        'put("distribution", distribution)', 'put("startup", startup)'):
             self.assertNotIn(unsafe, trace)
+
+    def test_download_milestones_and_bounded_read_only_recovery(self):
+        source = (INSTALL / 'VerifiedArtifactDownloader.kt').read_text()
+        order = [source.index(item) for item in (
+            'current.responseCode', 'Step.DOWNLOAD_HEADERS', 'connection.contentLengthLong',
+            'Step.DOWNLOAD_BODY', 'connection.inputStream', 'if (total == 0L) cancellation.trace?.enter',
+            'Step.DOWNLOAD_FIRST_WRITE', 'output.write(bytes', 'Step.DOWNLOAD_SYNC', 'channel.force(true)')]
+        self.assertEqual(order, sorted(order))
+        trace = (INSTALL / 'LinuxInstallTrace.kt').read_text()
+        for key, value in [('retained_unknown', 'it'), ('disk_unknown', 'it'), ('published_seen', 'it'),
+                           ('writer_lock', 'it.lock.name'), ('staging', 'it.staging.name'),
+                           ('archive_size', 'it.archive.name'), ('other_residue', 'it.other')]:
+            self.assertIn(f'put("{key}", {value})', trace)
+        source = (INSTALL / 'RootlessLinuxInstaller.kt').read_text()
+        observer = source.split('private fun describeResidue(')[1].split('private fun checkGeneration(')[0]
+        self.assertIn('BasicFileAttributes::class.java, NOFOLLOW_LINKS', observer)
+        for effect in ('delete', 'mkdir', 'readBytes(', 'readText(', 'walkFileTree', 'directorySync(', 'publishRequest('):
+            self.assertNotIn(effect, observer)

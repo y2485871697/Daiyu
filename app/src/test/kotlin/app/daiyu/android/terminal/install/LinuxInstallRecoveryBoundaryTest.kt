@@ -450,6 +450,58 @@ class LinuxInstallRecoveryBoundaryTest : TestCase() {
         assertTrue(File(f.target.parentFile, ".install-lock").isDirectory)
     }
 
+    fun testChrootRecoveryObservesOnlyMetadataAndNeverReplaysAnIncompleteDownload() = fixture { f ->
+        val mode = app.daiyu.android.terminal.LinuxExecutionMode.CHROOT
+        fun instance() = RootlessLinuxInstaller(f.managed,
+            LinuxRootfsExtraction { _, _, _, _ -> error("unexpected extraction") },
+            LinuxInstallProbeRunner { _, _, _ -> error("unexpected probe") },
+            LinuxArtifactDownload { _, _, _, _ -> error("unexpected download") },
+            directorySync = {}, fileOps = HostInstallFileOps, executionMode = mode, requireChrootTransport = {})
+        val first = instance()
+        first.rememberRequest(first.prepare(f.artifact, "primary", LinuxInstallation("alpine", "environment",
+            "generation", f.target, executionMode = mode)))
+        val parent = f.target.parentFile!!
+        val lock = File(parent, ".install-lock").apply { check(mkdir()) }
+        val stage = File(parent, ".staging-1234").apply { check(mkdir()) }
+        val archive = File(parent, ".staging-1234.archive")
+        fun inspect(): InstallResidue {
+            val before = f.tree()
+            val recovery = checkNotNull(instance().recoverChrootRequest(f.artifact.abi, listOf(f.artifact)))
+            assertTrue(recovery.unknown)
+            assertFalse(recovery.published)
+            assertTrue(lock.isDirectory && stage.isDirectory)
+            assertEquals(before, f.tree())
+            return checkNotNull(recovery.residue)
+        }
+        val cleanPair = InstallResidue(InstallResidue.Directory.PRESENT, InstallResidue.Directory.PRESENT,
+            InstallResidue.Archive.ABSENT, false)
+        assertEquals(cleanPair, inspect())
+        for ((count, kind) in listOf(0 to InstallResidue.Archive.EMPTY, 1 to InstallResidue.Archive.SHORT,
+            f.payload.size to InstallResidue.Archive.EXPECTED_SIZE, f.payload.size + 1 to InstallResidue.Archive.OVERSIZE)) {
+            archive.writeBytes(ByteArray(count))
+            assertEquals(cleanPair.copy(archive = kind), inspect())
+        }
+        File(parent, "other").writeText("retain")
+        File(parent, ".staging-4321.archive").writeText("retain")
+        assertEquals(cleanPair.copy(archive = InstallResidue.Archive.MULTIPLE, other = true), inspect())
+    }
+
+    fun testRecoveryDoesNotFollowArchiveLinkOrInferAValidDownloadFromItsTarget() = fixture { f ->
+        if (File.separatorChar != '/') return@fixture
+        val first = f.installer()
+        first.rememberRequest(first.prepare(f.artifact, "primary", f.installation))
+        val parent = f.target.parentFile!!
+        assertTrue(File(parent, ".staging-11").mkdir())
+        val link = File(parent, ".staging-11.archive").toPath()
+        Files.createSymbolicLink(link, f.proot.toPath())
+        val recovered = f.installer { error("read-only") }.recoverRequest(f.packaged(), listOf(f.artifact))!!
+        assertTrue(recovered.unknown)
+        assertEquals(InstallResidue.Archive.UNCONFIRMED, recovered.residue?.archive)
+        assertTrue(Files.isSymbolicLink(link))
+        assertEquals(0, f.requests)
+        assertEquals(0, f.probes)
+    }
+
     fun testUnexplainedWriterLockAloneIsUnknownAndNeverDeleted() = fixture { f ->
         val first = f.installer()
         val request = first.prepare(f.artifact, "primary", f.installation)
@@ -460,6 +512,8 @@ class LinuxInstallRecoveryBoundaryTest : TestCase() {
         assertTrue(recovered.unknown)
         assertFalse(recovered.published)
         assertTrue(lock.isDirectory)
+        assertEquals(InstallResidue(InstallResidue.Directory.PRESENT, InstallResidue.Directory.ABSENT,
+            InstallResidue.Archive.ABSENT, false), recovered.residue)
         assertEquals(0, f.requests)
         assertEquals(0, f.probes)
         assertEquals(0, f.moves)

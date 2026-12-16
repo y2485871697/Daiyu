@@ -128,7 +128,19 @@ internal data class RecoveredLinuxInstall(
     val published: Boolean,
     val unknown: Boolean,
     val registration: app.daiyu.android.terminal.FrozenLinuxApproval?,
+    val residue: InstallResidue? = null,
 )
+
+/** Display/diagnostics only. Neither a writer lease nor evidence of process termination. */
+internal data class InstallResidue(
+    val lock: Directory,
+    val staging: Directory,
+    val archive: Archive,
+    val other: Boolean,
+) {
+    enum class Directory { ABSENT, PRESENT, UNCONFIRMED, MULTIPLE }
+    enum class Archive { ABSENT, EMPTY, SHORT, EXPECTED_SIZE, OVERSIZE, UNCONFIRMED, MULTIPLE }
+}
 
 /** Files only. This receipt is NOT catalog approval, selection, or an execution lease. */
 data class LinuxInstallReceipt(val installation: LinuxInstallation, val directorySyncConfirmed: Boolean)

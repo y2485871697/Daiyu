@@ -296,7 +296,40 @@ class RootlessLinuxInstaller internal constructor(
         check(registration == null || published) { "linux_install_registered_target_missing" }
         val names = checkNotNull(prepared.targetRootfs.parentFile!!.list()) { "linux_install_parent_unreadable" }
         val unknown = names.any { it != "rootfs" && it != REGISTRATION }
-        return RecoveredLinuxInstall(prepared, published, unknown, registration)
+        return RecoveredLinuxInstall(prepared, published, unknown, registration,
+            if (unknown) describeResidue(prepared, names) else null)
+    }
+
+    // Reuse the recovery listing. Never open the archive, traverse staging, or infer ownership.
+    private fun describeResidue(prepared: PreparedLinuxInstall, names: Array<out String>): InstallResidue {
+        val parent = prepared.targetRootfs.parentFile!!
+        val stagePattern = Regex("[.]staging-[0-9]{1,20}")
+        val stages = names.filter { stagePattern.matches(it) }
+        val archives = names.filter { it.endsWith(".archive") && stagePattern.matches(it.removeSuffix(".archive")) }
+        fun attributes(name: String) = try {
+            Files.readAttributes(File(parent, name).toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        } catch (_: Exception) { null } // A racing writer or unavailable metadata must not alter recovery.
+        fun directory(name: String?) = when {
+            name == null -> InstallResidue.Directory.ABSENT
+            attributes(name)?.isDirectory == true -> InstallResidue.Directory.PRESENT
+            else -> InstallResidue.Directory.UNCONFIRMED
+        }
+        val archive = archives.singleOrNull()
+        val bytes = archive?.let { attributes(it) }?.takeIf { it.isRegularFile }?.size()
+        val expected = prepared.artifact.compressedBytes
+        val size = when {
+            archives.isEmpty() -> InstallResidue.Archive.ABSENT
+            archives.size > 1 -> InstallResidue.Archive.MULTIPLE
+            bytes == null || bytes < 0 -> InstallResidue.Archive.UNCONFIRMED
+            bytes == 0L -> InstallResidue.Archive.EMPTY
+            bytes < expected -> InstallResidue.Archive.SHORT
+            bytes == expected -> InstallResidue.Archive.EXPECTED_SIZE
+            else -> InstallResidue.Archive.OVERSIZE
+        }
+        val other = names.count { it != "rootfs" && it != REGISTRATION && it != ".install-lock" } !=
+            stages.size + archives.size || (archive != null && archive.removeSuffix(".archive") !in stages)
+        return InstallResidue(directory(names.firstOrNull { it == ".install-lock" }),
+            if (stages.size > 1) InstallResidue.Directory.MULTIPLE else directory(stages.singleOrNull()), size, other)
     }
 
     private fun checkGeneration(generation: String) {

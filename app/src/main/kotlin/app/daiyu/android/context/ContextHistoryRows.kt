@@ -49,9 +49,22 @@ internal class ContextHistoryRows(
 
     fun all(frozen: List<Message>? = null): List<Message> {
         var adjacent = emptyList<MessageHistorySegment>()
+        // The writer publishes a new spelling at every commit. Check the hot
+        // tail against this snapshot immediately after reading the keys, not
+        // after traversing all older receipts. A miss still decodes in order.
+        fun proven(key: Key) = evidence?.reuse(owner, key.id, key.run, key.role, key.status, key.time)
+        val tail = if (frozen == null && evidence != null) keys.lastOrNull()?.takeIf {
+            it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING
+        } else null
+        val verifiedTail = tail?.let { proven(it) }
         return keys.mapIndexed { index, key ->
             signal?.throwIfCanceled()
-            if (frozen == null) evidence?.reuse(owner, key.id, key.run, key.role, key.status, key.time)?.let {
+            val hit = when {
+                frozen != null -> null
+                key === tail -> verifiedTail
+                else -> proven(key)
+            }
+            hit?.let {
                 adjacent = emptyList()
                 return@mapIndexed it
             }

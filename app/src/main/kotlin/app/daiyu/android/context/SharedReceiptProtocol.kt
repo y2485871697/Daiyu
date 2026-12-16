@@ -28,9 +28,12 @@ internal class SharedReceiptProtocol private constructor(
     internal class Body private constructor(private val packed: PackedSqlBytes, original: String) {
         private var current = WeakReference(original)
         val charge get() = packed.charge
-        @Synchronized fun value(): String = current.get() ?: String(ByteArray(packed.size).also {
-            packed.restore(it)
-        }, Charsets.UTF_8).also { current = WeakReference(it) }
+        // make() has already checked the UTF-8 round trip. On that domain
+        // each non-ASCII code point strictly increases the byte count over
+        // UTF-16 units, so equality proves single-byte ASCII (including NUL).
+        private val ascii = packed.size == original.length
+        @Synchronized fun value(): String = current.get() ?: HistoryReceiptEvidence.restoreBody(packed, ascii)
+            .also { current = WeakReference(it) }
         companion object {
             fun make(text: String, encoder: PackedSqlBytes.Encoder): Body? {
                 if (text.length !in 524288..2097152) return null

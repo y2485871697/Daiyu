@@ -196,6 +196,12 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             }
         }
         fun clear(db: SQLiteDatabase) { synchronized(lock) { stores.remove(db); scratch.clear() } }
+        // Only the temporary byte array is shared. The returned immutable
+        // String never aliases the buffer, which is wiped on every exit.
+        internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size) { bytes ->
+            packed.restore(bytes)
+            String(bytes, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
+        }
         private inline fun <T> buffer(size: Int, work: (ByteArray) -> T): T {
             val raw = synchronized(lock) {
                 val i = scratch.indexOfLast { it.size == size }

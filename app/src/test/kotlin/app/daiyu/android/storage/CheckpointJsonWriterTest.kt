@@ -159,6 +159,34 @@ open class CheckpointJsonWriterTest {
         assertLegacy(root, CheckpointJsonWriter())
     }
 
+    @Test fun plainAsciiRunsKeepExactSlabSizesCountsAndFullSqlComparison() {
+        val edge = CheckpointJsonWriter.UTF8_CHUNK_CHARS
+        val alphabet = (32..126).map { it.toChar() }.joinToString("")
+        val comparison = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        for (delta in -4..4) {
+            val text = "x".repeat(edge + delta) + "</a>\n中🙂\u007f\u0000\u2028" +
+                "a".repeat(2 * edge - delta) + alphabet + "b".repeat(edge)
+            val root = JSONObject().put("text", text)
+            val expected = root.toString().toByteArray(Charsets.UTF_8)
+            val writer = CheckpointJsonWriter()
+            assertEquals(expected.size, writer.measureUtf8(root, expected.size))
+            assertArrayEquals(expected, writer.writeUtf8(root, expected.size))
+            assertArrayEquals(expected, writer.writeUtf8(root, expected.size))
+            assertThrows(CheckpointJsonWriter.ByteLimitExceeded::class.java) {
+                writer.measureUtf8(root, expected.size - 1)
+            }
+            assertTrue(comparison.matchesUtf8(root, expected.inputStream()) {})
+            for (position in listOf(edge - 1, edge, edge + 1, expected.lastIndex - 2)) {
+                val changed = expected.copyOf()
+                changed[position] = (changed[position].toInt() xor 1).toByte()
+                assertFalse(comparison.matchesUtf8(root, changed.inputStream()) {})
+            }
+        }
+        val broken = JSONObject().put("text", "x".repeat(edge) + "\ud800")
+        val replacement = comparison.writeUtf8(broken, edge + 64)
+        assertFalse(comparison.matchesUtf8(broken, replacement.inputStream()) {})
+    }
+
     @Test fun screenshotSizedUtf8OutputReusesBoundedFragmentsAndOneExactBuffer() {
         val image = "x".repeat(1_800_000) + "中"
         val imageBytes = image.toByteArray(Charsets.UTF_8)

@@ -317,6 +317,9 @@ internal class CheckpointJsonWriter(
 
     private val utf8Scratch = ByteArray(UTF8_CHUNK_CHARS)
 
+    private fun plainAscii(c: Char): Boolean =
+        c in ' '..'~' && c != '"' && c != '\\' && c != '/'
+
     /** Count and write share exactly the same escaping and malformed-surrogate policy. */
     private fun scanStringUtf8(source: String, exact: Boolean = false, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
         var count = 0L
@@ -332,6 +335,27 @@ internal class CheckpointJsonWriter(
         }
         var offset = 0
         while (offset < source.length) {
+            // Measure or copy ordinary ASCII runs directly in the existing slab. Stop
+            // before even a potentially contextual slash; the common scalar path below
+            // remains authoritative for escaping, surrogate pairs and invalid input.
+            if (source.length >= UTF8_CHUNK_CHARS && plainAscii(source[offset])) {
+                val start = offset
+                if (emit == null) {
+                    do { offset++ } while (offset < source.length && plainAscii(source[offset]))
+                } else {
+                    val end = offset + minOf(source.length - offset, utf8Scratch.size - used)
+                    var dest = used
+                    do { utf8Scratch[dest++] = source[offset++].code.toByte() }
+                    while (offset < end && plainAscii(source[offset]))
+                    if (dest == utf8Scratch.size) {
+                        emit(utf8Scratch, 0, dest)
+                        dest = 0
+                    }
+                    used = dest
+                }
+                count += (offset - start).toLong()
+                continue
+            }
             val char = source[offset++]
             val shortEscape = when (char) {
                 '"', '\\' -> char

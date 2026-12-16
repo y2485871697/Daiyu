@@ -57,6 +57,10 @@ internal class CommitMessageDecodeReuse(
     internal fun publishedRow(id: String): PackedRow? = packedRows[id]
     private var packer: PackedSqlBytes.Encoder? = null
     private var packing = false
+    private class Prefix(val id: String, val proof: CheckpointJsonWriter.Accepted,
+        val pages: PackedSqlBytes)
+    private var prefix: Prefix? = null
+    private var bodySpan: CheckpointJsonWriter.Spelling? = null
     private var ownedSpelling: CheckpointJsonWriter.Spelling? = null
     private var ownedHistory: ByteArray? = null
     private var ownedBody: ByteArray? = null
@@ -84,6 +88,10 @@ internal class CommitMessageDecodeReuse(
         if (!packing) return
         removePacked(id)
         val spelling = ownedSpelling
+        val previous = prefix
+        val span = bodySpan
+        prefix = null; bodySpan = null
+        historyReceipts.forgetPrefix()
         ownedSpelling = null
         val h = ownedHistory; val b = ownedBody
         ownedHistory = null; ownedBody = null
@@ -99,8 +107,17 @@ internal class CommitMessageDecodeReuse(
         val fields = entry.columns.copy(historyWitness = null, blocksWitness = null)
         if (fields.characterCount > 4096) return
         val codec = packer ?: PackedSqlBytes.Encoder()
-        val history = codec.pack(h, 512 * 1024) ?: return
-        val body = codec.pack(b, 512 * 1024) ?: return
+        // The SQL proof and independent canonical checks of both NEW columns
+        // have already completed. A missing span always uses ordinary packing.
+        fun pack(raw: ByteArray, current: CheckpointJsonWriter.Spelling?): PackedSqlBytes? {
+            if (previous != null && previous.id == id && previous.proof.next === text.text &&
+                current != null) {
+                previous.pages.reframe(previous.proof, current, raw, 512 * 1024)?.let { return it }
+            }
+            return codec.pack(raw, 512 * 1024)
+        }
+        val history = pack(h, spelling) ?: return
+        val body = pack(b, span) ?: return
         val charge = fields.characterCount + history.charge + body.charge + text.text.length + 1024L
         entries.remove(entry)
         characters -= entry.columns.characterCount
@@ -115,6 +132,8 @@ internal class CommitMessageDecodeReuse(
     // Unpack a single candidate before the first read. Both reads must still
     // pass verifiedHistory's complete SQL equality and the scalar checks.
     internal fun prepare(id: String, writer: CheckpointJsonWriter? = null, next: Message? = null) {
+        prefix = null; bodySpan = null
+        historyReceipts.forgetPrefix()
         val row = removePacked(id) ?: return
         val h = recycleHistory?.takeIf { it.size == row.history.size } ?: ByteArray(row.history.size)
         val b = recycleBody?.takeIf { it.size == row.body.size } ?: ByteArray(row.body.size)
@@ -129,6 +148,10 @@ internal class CommitMessageDecodeReuse(
             if (writer != null && next != null && next.id.value == id && row.spelling != null) {
                 val text = next.blocks.singleOrNull() as? MessageBlock.Text ?: return
                 writer.beginAppend(text.text, row.spelling, h)
+                CheckpointJsonWriter.Accepted.from(writer)?.let { proof ->
+                    historyReceipts.rememberPrefix(proof)
+                    prefix = Prefix(id, proof, row.history)
+                }
             }
         }
     }
@@ -264,7 +287,8 @@ internal class CommitMessageDecodeReuse(
             message.role, message.status.name, message.createdAt, "", null, "[]", "", history, body)
         if (!sameRunning(db, c, body, history)) return null
         val blocks = encodeBlocks(listOf(text))
-        if (!writer.matchesColumn(blocks, body)) return null
+        var verifiedBody: CheckpointJsonWriter.Spelling? = null
+        if (!writer.matchesColumn(blocks, body, text.text) { verifiedBody = it }) return null
         val array = MessageHistoryCodec.encode(listOf(MessageHistorySegment(part.messageId, part.role,
             listOf(text), createdAt = part.createdAt)), historyReceipts)
         var spelling: CheckpointJsonWriter.Spelling? = null
@@ -277,7 +301,7 @@ internal class CommitMessageDecodeReuse(
             MessageHistoryCodec.validate(it, historyReceipts)
             app.daiyu.android.domain.MessageImages.validate(it)
         })
-        ownedHistory = history; ownedBody = body; ownedSpelling = spelling
+        ownedHistory = history; ownedBody = body; ownedSpelling = spelling; bodySpan = verifiedBody
         boundHistoryHits++; boundBlocksHits++; pairHits++
         RuntimeDiagnostics.checkpointPressure?.let { it.transferredBlock(body.size); it.boundBlocks(body.size) }
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
@@ -560,6 +584,7 @@ internal class CommitMessageDecodeReuse(
     }
 
     fun clear() {
+        prefix = null; bodySpan = null
         ownedSpelling = null
         packedRows.clear(); packedCost = 0L; packer = null; credit = 0L
         recycleHistory = null; recycleBody = null; ownedHistory = null; ownedBody = null

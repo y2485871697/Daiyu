@@ -75,7 +75,18 @@ internal class ScreenHistoryReceiptReuse(
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CACHE_HIT)
         return true
     }
+    // Limited to the serialized encoding pass. A verified lossless spelling
+    // ends on a code point boundary. No caller lists or SQL proofs are cached.
+    private var extended: String? = null
+    private var validUnits = 0
+    internal fun rememberPrefix(proof: CheckpointJsonWriter.Accepted) {
+        extended = proof.next
+        validUnits = proof.old.source.length
+    }
+    internal fun checkedUnits(text: String): Int = if (text === extended) validUnits else 0
+    internal fun forgetPrefix() { extended = null; validUnits = 0 }
     fun clear() {
+        forgetPrefix()
         entries.clear()
         retainedCharacters = 0
     }

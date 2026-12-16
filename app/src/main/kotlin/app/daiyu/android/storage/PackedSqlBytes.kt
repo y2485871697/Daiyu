@@ -27,6 +27,41 @@ internal class PackedSqlBytes private constructor(
         }
     }
 
+    // Only for two independently matched, canonical, lossless string spans.
+    // Keep complete immutable middle pages. Copy both ends from this exact
+    // column (including padding), never chain snapshots or retain raw buffers.
+    internal fun reframe(proof: CheckpointJsonWriter.Accepted, now: CheckpointJsonWriter.Spelling,
+        raw: ByteArray, limit: Int): PackedSqlBytes? {
+        val parts = pages ?: return null
+        val old = proof.old
+        if (now.source !== proof.next || old.start < 0 || old.bytes < 4 * PAGE || old.start > size - old.bytes ||
+            now.start < 0 || now.bytes < old.bytes || now.start > raw.size - now.bytes ||
+            limit !in PAGE..512 * 1024) return null
+        var offset = 0
+        var start = -1
+        var end = -1
+        var cost = 64
+        val result = ArrayList<ByteArray>(parts.size + 2)
+        for (part in parts) {
+            val next = offset + part.size
+            if (offset >= old.start && next <= old.start + old.bytes && part.size == PAGE) {
+                if (start < 0) start = now.start + (offset - old.start)
+                if (end >= 0 && end != now.start + (offset - old.start)) break
+                if (result.lastOrNull() !== part) cost += part.size + 24
+                cost += 16
+                result.add(part)
+                end = now.start + (next - old.start)
+            }
+            offset = next
+        }
+        if (start < 0 || result.size < 4 || start > PAGE * 2 || raw.size - end > PAGE * 3) return null
+        cost += start + raw.size - end + 80
+        if (cost > limit) return null
+        result.add(0, raw.copyOfRange(0, start))
+        result.add(raw.copyOfRange(end, raw.size))
+        return PackedSqlBytes(raw.size, cost, result, null)
+    }
+
     internal class Encoder {
         private val page = ByteArray(PAGE)
         private var temp = ByteArray(0)

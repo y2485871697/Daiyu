@@ -191,7 +191,7 @@ object ArchiveCodec {
     internal fun checkpointArray(messages: List<Message>,
         historyReceipts: app.daiyu.android.storage.ScreenHistoryReceiptReuse? = null): JSONArray {
         val value = buildArray(messages, historyReceipts)
-        return if (hasUnpairedSurrogate(value))
+        return if (hasUnpairedSurrogate(value, historyReceipts))
             JSONArray(String(archiveBytes(value), Charsets.UTF_8)) else value
     }
 
@@ -231,11 +231,12 @@ object ArchiveCodec {
     // A single traversal often sees the same immutable long answer as the
     // owner and its segment. Only memoize a successful scan, by reference.
     // Never share the memo across documents or use length/hash as evidence.
-    private fun hasUnpairedSurrogate(value: Any?): Boolean {
+    private fun hasUnpairedSurrogate(value: Any?,
+        receipts: app.daiyu.android.storage.ScreenHistoryReceiptReuse? = null): Boolean {
         var valid: String? = null
         fun malformed(text: String): Boolean {
             if (text === valid) return false
-            var index = 0
+            var index = receipts?.checkedUnits(text) ?: 0
             while (index < text.length) {
                 val char = text[index++]
                 if (Character.isHighSurrogate(char)) {

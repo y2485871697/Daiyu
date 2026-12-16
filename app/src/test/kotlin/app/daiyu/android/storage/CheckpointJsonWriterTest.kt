@@ -11,6 +11,54 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun extremeReframedEvidenceOwnsBothEdgesAndScansNewSurrogates() {
+        val writer = CheckpointJsonWriter()
+        val storage = PackedSqlBytes.Encoder()
+        val memo = ScreenHistoryReceiptReuse()
+        val limit = 512 * 1024
+        var text = "p".repeat(220000) + "中🙂<"
+        fun column(head: String) = JSONArray().put(head).put(text).put("after")
+        fun span(root: JSONArray, raw: ByteArray): CheckpointJsonWriter.Spelling {
+            var result: CheckpointJsonWriter.Spelling? = null
+            check(writer.matchesColumn(root, raw, text) { result = it })
+            return checkNotNull(result)
+        }
+        var root = column("before")
+        var raw = writer.writeRunningColumnUtf8(root, limit)
+        var saved = span(root, raw)
+        var packed = checkNotNull(storage.pack(raw, limit))
+        repeat(16) { n ->
+            val old = text
+            text += "/中文🙂$n"
+            writer.beginAppend(text, saved, raw)
+            val proof = checkNotNull(CheckpointJsonWriter.Accepted.from(writer))
+            memo.rememberPrefix(proof)
+            assertEquals(old.length, memo.checkedUnits(text))
+            assertEquals(0, memo.checkedUnits(text.toCharArray().concatToString()))
+            root = column("header".repeat(n + 1))
+            val bytes = writer.writeRunningColumnUtf8(root, limit)
+            writer.endAppend()
+            val current = span(root, bytes)
+            assertNull(packed.reframe(proof, saved, bytes, limit))
+            packed = checkNotNull(packed.reframe(proof, current, bytes, limit))
+            saved = current
+            raw.fill(0)
+            raw = ByteArray(bytes.size).also(packed::restore)
+            assertArrayEquals(bytes, raw)
+            bytes.fill(0)
+            assertArrayEquals(CheckpointJsonWriter().writeRunningColumnUtf8(root, limit), raw)
+        }
+        val invalid = text + "\ud800"
+        writer.beginAppend(invalid, saved, raw)
+        memo.rememberPrefix(checkNotNull(CheckpointJsonWriter.Accepted.from(writer)))
+        assertEquals(text.length, memo.checkedUnits(invalid))
+        memo.clear()
+        assertEquals(0, memo.checkedUnits(invalid))
+        writer.endAppend()
+        writer.beginAppend(text.replaceRange(10003,10004,"z") + "x", saved, raw)
+        assertNull(CheckpointJsonWriter.Accepted.from(writer))
+    }
+
     @Test fun extremeVerifiedAppendMatchesColdEncodingAndRejectsChangedOrLossyPrefixes() {
         val limit = 2 * 1024 * 1024
         for (n in listOf(65536, 65537, 69631)) {

@@ -74,6 +74,11 @@ internal class CheckpointJsonWriter(
             next.length <= old.source.length || !next.startsWith(old.source)) return
         append = Append(next, old, raw)
     }
+    internal class Accepted private constructor(val next: String, val old: Spelling) {
+        companion object {
+            fun from(writer: CheckpointJsonWriter): Accepted? = writer.append?.let { Accepted(it.next, it.old) }
+        }
+    }
     internal fun endAppend() { append = null }
 
     private var firstColumn: ByteArray? = null

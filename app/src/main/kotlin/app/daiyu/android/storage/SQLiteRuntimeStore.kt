@@ -195,6 +195,7 @@ internal class SQLiteRuntimeStore private constructor(
                     historyReceipts = messageDecodeReuse.historyReceipts))
             }
             checkpointJsonWriter.endAppend()
+            messageDecodeReuse.historyReceipts.forgetPrefix()
             lateinit var encoded: ByteArray
             lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)

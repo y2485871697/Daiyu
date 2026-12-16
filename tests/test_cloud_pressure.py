@@ -1,0 +1,125 @@
+import copy
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from xml.etree import ElementTree as ET
+
+from scripts.diagnostics import cloud_pressure as cp
+
+
+class CloudPressureTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.log = self.path / 'gradle.log'
+        self.log.write_text('> Task :app:testDebugUnitTest\nTest JVM: task=:app:testDebugUnitTest version=21\n'
+                            '> Task :app:testDebugUnitTest\n')
+        for cls, methods in cp.CASES.items():
+            suite = ET.Element('testsuite', name=cls, tests=str(len(methods)), skipped='0', failures='0', errors='0')
+            for method in methods:
+                ET.SubElement(suite, 'testcase', classname=cls, name=method)
+            stdout = ['unrelated raw output']
+            common = dict(cp_mismatch_total=0, cp_retire_hit_total=0, cp_absent_total=0, private='not a metric')
+            if cls == cp.DB:
+                for w in cp.WIDTHS:
+                    stdout.append('CP_BURST ' + json.dumps(dict(common, writers=w, cp_admitted_total=w*6,
+                        cp_wait_us_total=4, cp_proven_total=5*w, cp_bound_blocks_bytes_total=13,
+                        cp_history_read_bytes_total=14, recovered=w, cp_pending=0, p50_us=1, p95_us=2, max_us=3)))
+            if cls == cp.ROT:
+                for group, kib in cp.ROTATIONS.items():
+                    w = 4 if group == 'mixed' else int(group)
+                    stdout.append('CP_ROTATION ' + json.dumps(dict(common, writers=w, cp_proven_total=w*7,
+                        largest_kib=7296 if group == 'mixed' else 1152, writes=8*w, output_bytes=8192*kib,
+                        new_payload_bytes=2048)))
+            for label in cp.LABELS:
+                if cls == (cp.CARD if label.startswith('card_') else cp.PROJ):
+                    stdout.append('CLOUD_NS ' + label + ' ' + ','.join(str(i) for i in range(100, 0, -1)))
+            ET.SubElement(suite, 'system-out').text = '\n'.join(stdout)
+            ET.ElementTree(suite).write(self.xml(cls))
+
+    def xml(self, cls):
+        return self.path / f'TEST-{cls}.xml'
+
+    def sample(self):
+        return dict(rounds=[cp.collect(self.path) for _ in range(3)], schema=cp.SCHEMA,
+                    workload_id='a', source_sha='a'*40, run_id='123', attempt=1, environment={'cpu': 'one'})
+
+    def test_nearest_rank_and_median_of_rounds(self):
+        data = self.sample()
+        row = data['rounds'][0]['operations']['history_50']
+        self.assertEqual(row, dict(p50_ns=50, p95_ns=95, p99_ns=99, max_ns=100))
+        row['p95_ns'] = 10_000
+        self.assertEqual(95, cp.med(data, 'operations', 'history_50', 'p95_ns'))
+        self.assertNotIn('not a metric', json.dumps(data))
+        self.assertNotIn('unrelated raw output', cp.report(data))
+        self.assertIn('本次建立基线', cp.report(data))
+
+    def test_no_cached_or_skipped_tests(self):
+        good = self.log.read_text()
+        for status in ['FROM-CACHE', 'SKIPPED', 'UP-TO-DATE', 'NO-SOURCE']:
+            self.log.write_text(good + '> Task :app:testDebugUnitTest ' + status)
+            with self.assertRaises(ValueError):
+                cp.collect(self.path)
+        self.log.write_text(good)
+        xml = self.xml(cp.CARD)
+        xml.write_text(xml.read_text().replace('skipped="0"', 'skipped="1"'))
+        with self.assertRaises(ValueError):
+            cp.collect(self.path)
+
+    def test_no_missing_repeated_or_short_samples(self):
+        xml = self.xml(cp.PROJ)
+        original = xml.read_text()
+        for bad in [original.replace('history_50', 'history_1000'), original.replace('100,99,98', '98'),
+                    original.replace('100,99,98', '100,0,98')]:
+            xml.write_text(bad)
+            with self.assertRaises(ValueError):
+                cp.collect(self.path)
+        xml.unlink()
+        with self.assertRaises(ValueError):
+            cp.collect(self.path)
+
+    def test_bad_recovery_or_missing_time_is_not_a_zero(self):
+        xml = self.xml(cp.DB)
+        original = xml.read_text()
+        for bad in [original.replace('"recovered": 8', '"recovered": 4'), original.replace('p95_us', 'p99_us'),
+                    original.replace('"cp_pending": 0', '"cp_pending": true')]:
+            xml.write_text(bad)
+            with self.assertRaises(ValueError):
+                cp.collect(self.path)
+
+    def test_allow_only_compatible_references(self):
+        data = self.sample()
+        prior = copy.deepcopy(data)
+        prior.update(run_id='122', source_sha='b'*40)
+        cp.check_baseline(data, prior, '122')
+        for r in prior['rounds']:
+            r['operations']['history_50']['p95_ns'] = 190
+        self.assertIn('-50.0%', cp.report(data, prior))
+        for key in ['schema', 'workload_id', 'environment', 'run_id', 'source_sha']:
+            with self.assertRaises(ValueError):
+                cp.check_baseline(data, dict(prior, **{key: 'other'}), '122')
+        with self.assertRaises(ValueError):
+            cp.check_baseline(data, data, '123')
+
+    def test_only_manual_fixed_scope_and_summary_artifacts(self):
+        source = Path('.github/workflows/cloud-pressure.yml').read_text()
+        self.assertIn('workflow_dispatch:', source)
+        self.assertIn('checks_only.init.gradle', source)
+        self.assertIn(':app:testDebugUnitTest --rerun', source)
+        self.assertNotIn('secrets.', source)
+        self.assertNotIn('pull_request:', source)
+        self.assertNotIn('push:', source)
+        self.assertNotIn('test-results', source.split('uses: actions/upload-artifact@')[1])
+        for section in source.split('        run: |\n')[1:]:
+            script = textwrap.dedent(section.split('\n      - ', 1)[0])
+            subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+        self.assertEqual(len(cp.workload_id()), 64)
+        for cls, methods in cp.CASES.items():
+            file = cp.PROJ if cls == cp.CARD else cls
+            src = Path('app/src/test/kotlin', file.replace('.', '/') + '.kt').read_text()
+            for method in methods:
+                self.assertIn('fun ' + method + '(', src)

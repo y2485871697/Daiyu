@@ -1,0 +1,222 @@
+"""Synthetic host checks only. Do not ingest device traces, UI text or arbitrary test output."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from statistics import median
+import sys
+import xml.etree.ElementTree as ET
+
+CHAT = 'app.daiyu.android.ui.screens.chat.conversation.'
+STORE = 'app.daiyu.android.storage.'
+DB = STORE + 'ConversationMessageDecodeReuseSQLiteTest'
+ROT = STORE + 'RuntimeCheckpointReuseTest'
+PROJ = CHAT + 'CloudProjectionStressTest'
+CARD = CHAT + 'CloudCardStressTest'
+CASES = {
+    DB: ('stressOneCheckpointWriter', 'stressFourCheckpointWriters', 'stressEightCheckpointWriters'),
+    ROT: ('stressEqualBucketRotationAndMixedBudget',),
+    PROJ: ('markdownWithNewAndReusedCaches', 'smallAndLargeHistoryWindows'),
+    CARD: ('pairLiveHandoffWithMismatchedControl', 'rotateFiveLiveCaches'),
+    CHAT + 'AssistantWorkflowCompositionTest': (
+        'finalAnswerAppendsRetainWorkflowButStepChangesStillInvalidateIt',
+        'mixedFinalAnswerAppendsRetainWorkflowButStepChangesStillInvalidateIt',
+        'equalToolSnapshotsRetainTheirRowWhileReasoningAppends'),
+    CHAT + 'MarkdownRevealInvalidationTest': (
+        'onlyThePartWhoseVisibleLimitChangesInvalidatesItsLeaf',
+        'longWorkflowAnimationFramesDoNotRescanCompletedSources'),
+    CHAT + 'ToolPresentationCacheTest': ('refreshPreparesLiveTerminalBlocksBeforeExpansionAndNeverPinsStaleResults',),
+}
+LABELS = {
+    'prose_cold': '长文和 500 个代码块 · 新缓存', 'prose_hit': '长文 · 缓存命中',
+    'tables_cold': '100 张四列表格 · 新缓存', 'tables_hit': '100 张表格 · 缓存命中',
+    'history_50': '50 条消息映射', 'history_1000': '1000 条消息映射',
+    'card_live': '同一实时块 · 接收与映射', 'card_control': '错位对照 · 接收与映射',
+    'card_rotate': '5 会话轮转 · 单次尾部更新',
+}
+WIDTHS = (1, 4, 8)
+ROTATIONS = {'1': 1152, '4': 4608, '8': 9216, 'mixed': 12208}
+ROUNDS = 3
+SCHEMA = 'cloud-pressure-v1'
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def natural(n):
+    return type(n) is int and 0 <= n <= 2**63 - 1
+
+
+def percentiles(values):
+    """Nearest ranks; the distribution is for one operation, never pooled across scenarios."""
+    nums = sorted(values)
+    return {f'p{p}_ns': nums[(len(nums) * p - 1) // 100] for p in (50, 95, 99)} | {'max_ns': nums[-1]}
+
+
+def storage(key, text):
+    fields = ('writers', 'cp_proven_total', 'cp_absent_total', 'cp_mismatch_total', 'cp_retire_hit_total')
+    if key == 'CP_BURST':
+        fields += ('cp_admitted_total', 'cp_pending', 'cp_wait_us_total', 'recovered', 'p50_us', 'p95_us',
+                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total')
+    else:
+        fields += ('largest_kib', 'writes', 'new_payload_bytes', 'output_bytes')
+    raw = json.loads(text)
+    require(all(natural(raw.get(k)) for k in fields), 'missing or invalid storage counters')
+    row = {k: raw[k] for k in fields}
+    width = row['writers']
+    require(width in WIDTHS and row['cp_mismatch_total'] == 0, 'storage integrity')
+    if key == 'CP_BURST':
+        require(row['cp_admitted_total'] == width * 6 and row['recovered'] == width and row['cp_pending'] == 0,
+                'incomplete SQLite burst')
+        require(0 < row['p50_us'] <= row['p95_us'] <= row['max_us'], 'invalid SQLite distribution')
+        return str(width), row
+    group = 'mixed' if width == 4 and row['largest_kib'] == 7296 else str(width)
+    require((group == 'mixed' or row['largest_kib'] == 1152) and row['writes'] == width * 8 and
+            row['new_payload_bytes'] <= row['output_bytes'] == ROTATIONS[group] * 1024 * 8 and
+            row['cp_proven_total'] + row['cp_absent_total'] == width * 7, 'invalid rotation')
+    return group, row
+
+
+def collect(directory):
+    log = (directory / 'gradle.log').read_text()
+    outcomes = re.findall(r'^> Task :app:testDebugUnitTest(.*)$', log, re.M)
+    require(set(outcomes) == {''} and 'Test JVM: task=:app:testDebugUnitTest version=21' in log,
+            'expected a fresh test task on JDK 21')
+    seen, ops, bursts, rotations = set(), {}, {}, {}
+    for path in directory.glob('TEST-*.xml'):
+        suite = ET.parse(path).getroot()
+        cls = suite.get('name')
+        require(cls in CASES and cls not in seen, 'unexpected suite')
+        seen.add(cls)
+        cases = suite.findall('testcase')
+        require(int(suite.attrib['tests']) == len(cases) == len(CASES[cls]) and
+                {c.get('name') for c in cases} == set(CASES[cls]) and
+                all(int(suite.attrib[k]) == 0 for k in ('skipped', 'errors', 'failures')) and
+                all(c.get('classname') == cls and not list(c) for c in cases), 'failed, skipped or wrong cases: ' + cls)
+        for line in (suite.findtext('system-out') or '').splitlines():
+            key, _, rest = line.partition(' ')
+            if key == 'CLOUD_NS':
+                label, _, csv = rest.partition(' ')
+                require(label in LABELS and label not in ops and cls == (CARD if label.startswith('card_') else PROJ),
+                        'unexpected operation')
+                require(re.fullmatch(r'[1-9][0-9]{0,12}(,[1-9][0-9]{0,12}){99}', csv), 'invalid operation samples')
+                ops[label] = percentiles([int(n) for n in csv.split(',')])
+            elif key in ('CP_BURST', 'CP_ROTATION'):
+                expected, result = (DB, bursts) if key == 'CP_BURST' else (ROT, rotations)
+                group, row = storage(key, rest)
+                require(cls == expected and group not in result, 'duplicate or misplaced storage row')
+                result[group] = row
+    require(seen == CASES.keys() and ops.keys() == LABELS.keys() and bursts.keys() == set(map(str, WIDTHS)) and
+            rotations.keys() == ROTATIONS.keys(), 'incomplete coverage')
+    return dict(operations=ops, sqlite=bursts, buffers=rotations)
+
+
+def workload_id():
+    root = Path('app/src/test/kotlin')
+    # Include the actual fixtures, not the production source under test.
+    digest = hashlib.sha256(json.dumps(CASES, sort_keys=True).encode())
+    for name in sorted(CASES.keys() - {CARD}):  # both cloud classes live in one file
+        digest.update((root / (name.replace('.', '/') + '.kt')).read_bytes())
+    return digest.hexdigest()
+
+
+def environment():
+    cpu = next(line.split(':', 1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines()
+               if line.startswith('model name'))
+    jdk = (Path(os.environ['JAVA_HOME_21_X64']) / 'release').read_text()
+    return dict(cpu=cpu, cores=os.cpu_count(), image=os.environ.get('ImageOS', 'ubuntu-26.04'), arch=os.environ['RUNNER_ARCH'],
+                java=re.search(r'(?m)^JAVA_VERSION="([^"]+)"', jdk)[1])
+
+
+def med(record, group, label, metric):
+    values = [r[group][label][metric] for r in record['rounds']]
+    require(len(values) == ROUNDS and all(natural(x) for x in values), 'invalid replicate values')
+    return median(values)
+
+
+def check_baseline(now, previous, expected_run):
+    require(re.fullmatch('[1-9][0-9]{0,19}', expected_run) and previous['run_id'] == expected_run and
+            re.fullmatch('[a-f0-9]{40}', previous['source_sha']) and previous['run_id'] != now['run_id'],
+            'wrong reference run')
+    require(all(previous[k] == now[k] for k in ('schema', 'workload_id', 'environment')), 'incompatible reference')
+
+
+def report(now, prior=None):
+    def current(*args):
+        return med(now, *args)
+
+    def delta(*args):
+        if not prior:
+            return '—'
+        before = med(prior, *args)
+        return f'{(current(*args) / before - 1) * 100:+.1f}%' if before else '—'
+
+    def ms(ns):
+        return f'{ns / 1e6:.4f}' if ns >= 100 else '<0.0001'
+
+    lines = ['# 代鱼 · 云端合成压力巡检', '', f"提交 `{now['source_sha']}` · 运行 {now['run_id']} / {now['attempt']}",
+             f"每轮 {sum(map(len, CASES.values()))} 项测试，{ROUNDS} 个独立测试 JVM，无跳过。",
+             ('对照提交 `' + prior['source_sha'] + '` · 运行 ' + prior['run_id']) if prior else '本次建立基线，不报告跨版本提升。',
+             '', '**这不是手机帧率。** 表中耗时是主机操作墙钟时间；不含真实触屏、显示、GPU 或厂商调度。',
+             '各轮分别计算分位，再取三轮中位数。末列是与指定同配置基线的相对变化；仅供复核，不按耗时判失败。',
+             '', '## 消息、卡片与 Markdown（毫秒）', '',
+             '单项每轮预热 10 次，实测 100 次。新缓存指投影缓存为空，不是进程冷启动。按 P95 降序列出，不可相加。', '',
+             '|场景|P50|P95|P99|三轮 P95 范围|P95 变化|', '|---|---:|---:|---:|---:|---:|']
+    for op in sorted(LABELS, key=lambda x: current('operations', x, 'p95_ns'), reverse=True):
+        spans = [r['operations'][op]['p95_ns'] for r in now['rounds']]
+        values = [ms(current('operations', op, f'p{q}_ns')) for q in (50, 95, 99)]
+        lines.append('|'.join(['', LABELS[op], *values, f'{ms(min(spans))}–{ms(max(spans))}',
+                               delta('operations', op, 'p95_ns'), '']))
+    lines += ['', '同一代码中交替测试工具块匹配与故意错位；不含预处理时间。每轮 100 对结果逐一等价，消费侧分别重建 0 / 100 次。',
+              '5 会话为交替更新而非 5 个真实模型。Compose 校验正文追加不重复提交未变工作流、变化仍生效及文本局部失效，不计上屏帧。',
+              '', '## 原生 SQLite 并发检查点（毫秒）', '',
+              '每个写入者同步起跑 6 轮，正文前缀 112 万字符。入口等待为本轮累计等待除以进入次数，不可再加到保存耗时。单写者 P95 等于最大值。', '',
+              '|写入者|每轮提交|保存 P50|保存 P95|平均入口等待|三轮 P95 范围|P95 变化|', '|---:|---:|---:|---:|---:|---:|---:|']
+    for w in WIDTHS:
+        width = str(w)
+        p50, p95, wait = (current('sqlite', width, k) / 1000 for k in ('p50_us', 'p95_us', 'cp_wait_us_total'))
+        spans = [r['sqlite'][width]['p95_us'] / 1000 for r in now['rounds']]
+        change = delta('sqlite', width, 'p95_us')
+        lines.append(f'|{w}|{6*w}|{p50:.2f}|{p95:.2f}|{wait/(6*w):.2f}|{min(spans):.2f}–{max(spans):.2f}|{change}|')
+    lines += ['', '每轮均验证写入、故障回滚、重获存储租约后的恢复。这里只测后台保存，不能换算为主线程等待。', '',
+              '## 固定顺序轮转（MiB）', '', '每组各轮转 8 次。新数组是累计分配的输出数组，不是峰值内存、GC 或磁盘写入量。', '',
+              '|组别|总输出|新数组|校验证据命中/机会|新数组变化|', '|---|---:|---:|---:|---:|']
+    for group in ROTATIONS:
+        total, alloc, hits = (current('buffers', group, k) for k in ('output_bytes', 'new_payload_bytes', 'cp_proven_total'))
+        width = 4 if group == 'mixed' else int(group)
+        name = '4 路混合' if group == 'mixed' else f'{width} 路等长'
+        change = delta('buffers', group, 'new_payload_bytes')
+        lines.append(f'|{name}|{total/2**20:.3f}|{alloc/2**20:.3f}|{hits}/{width*7}|{change}|')
+    return '\n'.join(lines) + '\n'
+
+
+def main():
+    if sys.argv[1:] == ['filters']:
+        for cls, methods in CASES.items():
+            for method in methods:
+                print(cls + '.' + method)
+        return
+    root, out = map(Path, sys.argv[1:3])
+    data = dict(schema=SCHEMA, source_sha=os.environ['GITHUB_SHA'], run_id=os.environ['GITHUB_RUN_ID'],
+                attempt=int(os.environ['GITHUB_RUN_ATTEMPT']), workload_id=workload_id(), environment=environment(),
+                rounds=[collect(root / str(n)) for n in range(1, ROUNDS + 1)])
+    prior = None
+    reference = os.environ.get('BASELINE_RUN_ID')
+    if reference:
+        path = root / 'base/report.json'
+        require(path.stat().st_size <= 128 * 1024, 'oversize report')
+        prior = json.loads(path.read_text())
+        check_baseline(data, prior, reference)
+        data['reference'] = dict(run_id=reference, source_sha=prior['source_sha'])
+    text = report(data, prior)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'report.json').write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
+    (out / 'report.md').write_text(text)
+    print(text)
+
+
+if __name__ == '__main__':
+    main()

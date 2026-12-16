@@ -1,0 +1,98 @@
+name: 代鱼云端性能巡检
+run-name: 代鱼云端性能巡检 ${{ inputs.check_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: main 完整提交 SHA
+        required: true
+        type: string
+      check_id:
+        description: 本次标识（不含凭据）
+        required: true
+        type: string
+      baseline_run_id:
+        description: 可选，同配置的既有云端性能巡检运行 ID
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: daiyu-cloud-pressure-${{ github.sha }}-${{ inputs.baseline_run_id }}
+  cancel-in-progress: false
+jobs:
+  pressure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+      SKIP_JDK_VERSION_CHECK: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对源码与报告契约
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$EXPECTED_SHA"
+          python3 -B scripts/cooperation/cloud_checks.py --verify-revision-only
+          [[ -z "$BASELINE_RUN_ID" || "$BASELINE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          python3 -B -m unittest discover -s tests -p test_cloud_pressure.py -v
+          python3 -B scripts/verify_boundaries.py
+      - name: 读取指定基线（只读数据）
+        if: inputs.baseline_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cloud-pressure
+          run-id: ${{ inputs.baseline_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/pressure/base
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            27
+          check-latest: true
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 准备既有离线语音依赖（不打包）
+        run: ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
+      - name: 三轮独立执行定向用例（不复用测试结果）
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/pressure"
+          mkdir -p "$root"
+          python3 -B scripts/diagnostics/cloud_pressure.py filters > "$root/filters"
+          test -s "$root/filters"
+          filters=()
+          while read -r name; do filters+=(--tests "$name"); done < "$root/filters"
+          for n in 1 2 3; do
+            mkdir "$root/$n"
+            ./gradlew --no-daemon --build-cache --console=plain -I scripts/cooperation/checks_only.init.gradle \
+              :app:testDebugUnitTest --rerun "${filters[@]}" 2>&1 | tee "$root/$n/gradle.log"
+            cp app/build/test-results/testDebugUnitTest/TEST-*.xml "$root/$n/"
+          done
+      - name: 核对逐项执行证据、生成数值报告
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/diagnostics/cloud_pressure.py "$RUNNER_TEMP/pressure" cloud-pressure
+          cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cloud-pressure
+          path: |
+            cloud-pressure/report.json
+            cloud-pressure/report.md
+          if-no-files-found: error

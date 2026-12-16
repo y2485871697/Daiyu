@@ -27,6 +27,8 @@ internal class RuntimeCheckpointReuse(
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
     private val entries = LinkedHashMap<String, Entry>()
     private var retainedBytes = 0
+    // Count only full-cache misses with identical large buckets. No extra stamps or data.
+    private var scanMisses = 0
     // Interleaved writers can need different lengths. At most one weak candidate per
     // length; live proofs always take priority within the same lease byte budget.
     private val retired = ArrayList<java.lang.ref.WeakReference<ByteArray>>(MAX_ENTRIES)
@@ -103,6 +105,7 @@ internal class RuntimeCheckpointReuse(
         val previous = entries.remove(id)?.encoded
         if (previous != null) retainedBytes -= previous.size
         if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) {
+            scanMisses = 0
             retired.clear()
             return
         }
@@ -110,13 +113,25 @@ internal class RuntimeCheckpointReuse(
         // At capacity a cold insertion can displace an equally sized proof even
         // though it has no previous row in the cache. Only recycle its byte storage,
         // never its stamp/facts. retire() excludes aliases of every surviving proof.
+        // A whole pass of cold replacements with no intervening hit suggests a scan.
+        // In that case keep the older slots long enough for a rotating writer to return.
+        // Force a full FIFO pass again after at most three more cache widths of misses.
+        // Ordinary updates, unequal sizes and byte pressure always evict oldest first.
+        val uniform = encoded.size >= 512 * 1024 && entries.size + (if (previous == null) 0 else 1) == MAX_ENTRIES &&
+            entries.values.all { it.encoded.size == encoded.size } && (previous == null || previous.size == encoded.size)
+        val scan = uniform && previous == null && scanMisses >= MAX_ENTRIES
+        scanMisses = when {
+            !uniform -> 0
+            previous != null -> if (scanMisses > MAX_ENTRIES) scanMisses else 0
+            else -> (scanMisses + 1) % (4 * MAX_ENTRIES)
+        }
         var reusable = previous
         while (entries.size >= MAX_ENTRIES || retainedBytes > maxBytes - encoded.size) {
-            val oldest = entries.entries.iterator()
-            val evicted = oldest.next().value.encoded
+            // A full uniform set always has room after exactly one replacement.
+            val victim = if (scan) entries.keys.last() else entries.keys.first()
+            val evicted = checkNotNull(entries.remove(victim)).encoded
             if (reusable == null && evicted.size == encoded.size) reusable = evicted
             retainedBytes -= evicted.size
-            oldest.remove()
         }
         entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
         retainedBytes += encoded.size
@@ -124,6 +139,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     fun clear() {
+        scanMisses = 0
         retired.clear()
         entries.clear()
         retainedBytes = 0

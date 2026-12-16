@@ -27,6 +27,52 @@ class SQLiteRuntimeSnapshotTest {
         return RunCheckpoint(message, emptyList(), ExecutionPhase.STREAMING,
             tools = listOf(ToolRecord(call, ToolDisposition.SUCCEEDED, tool.result)), owner = "owner", revision = revision)
     }
+    @Test fun rotatingProofsSurviveOneScanButExpireAndCannotCrossOwners() {
+        val n = 512 * 1024
+        val base = checkpoint(1)
+        val cache = RuntimeCheckpointReuse(5 * n)
+        val rows = List(8) { i -> base.copy(message = base.message.copy(id = MessageId("slot-$i"))) }
+        var hits = 0
+        repeat(8) { round ->
+            for (row in rows) {
+                val id = row.message.id.value
+                if (round > 0) {
+                    val stamp = RuntimeCheckpointStamp.of(row.copy(revision = round.toLong()), "process")
+                    val prior = cache.expectedPayload(id)
+                    if (prior.isNotEmpty()) {
+                        assertEquals(round, prior[0].toInt())
+                        assertNotNull(cache.preservation(stamp, true))
+                        assertNull(cache.preservation(stamp.copy(owner = "different"), true))
+                        assertNull(cache.preservation(stamp, false))
+                        hits++
+                    }
+                }
+                val buffer = cache.takeRetired(n) ?: ByteArray(n)
+                assertTrue(rows.none { cache.expectedPayload(it.message.id.value) === buffer })
+                buffer[0] = (round + 1).toByte()
+                cache.committed(row.copy(revision = round + 1L), "process", buffer)
+                assertTrue(rows.count { cache.expectedPayload(it.message.id.value).isNotEmpty() } <= 4)
+            }
+        }
+        assertTrue(hits >= 14)
+        repeat(20) { i ->
+            val other = base.copy(message = base.message.copy(id = MessageId("other-$i")))
+            cache.committed(other, "process", cache.takeRetired(n) ?: ByteArray(n))
+        }
+        assertTrue(rows.all { cache.expectedPayload(it.message.id.value).isEmpty() })
+        cache.clear()
+        assertNull(cache.takeRetired(n))
+        // A change of active set fits in one pass. Reversed scheduling must retain all four.
+        repeat(6) { round ->
+            var healthy = 0
+            for (row in if (round % 2 == 0) rows else rows.asReversed()) {
+                if (cache.expectedPayload(row.message.id.value).isNotEmpty()) healthy++
+                cache.committed(row.copy(revision = round + 1L), "process", cache.takeRetired(n) ?: ByteArray(n))
+            }
+            assertEquals(if (round == 0) 0 else 4, healthy)
+        }
+    }
+
     private fun write(db: SQLiteDatabase, checkpoint: RunCheckpoint) {
         db.insertWithOnConflict("runtime_checkpoints", null, ContentValues().apply {
             put("message_id", checkpoint.message.id.value); put("conversation_id", checkpoint.message.conversationId.value)

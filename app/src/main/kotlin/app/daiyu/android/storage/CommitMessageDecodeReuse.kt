@@ -21,10 +21,14 @@ internal data class StoredMessageColumns(
     val protocol: String,
     val history: String,
     val historyWitness: ByteArray? = null,
+    // Replaces (never supplements) the raw blocks string for a proven large
+    // running column. A distinct ByteArray is a miss even for equal content.
+    val blocksWitness: ByteArray? = null,
 ) {
     // Charge one unit per retained UTF-16 code unit or byte of a streamed SQL witness.
     val characterCount: Long get() = listOf(messageId, conversationId, runId, role, status,
-        blocks, error, protocol, history).sumOf { it?.length?.toLong() ?: 0L } + (historyWitness?.size ?: 0)
+        blocks, error, protocol, history).sumOf { it?.length?.toLong() ?: 0L } +
+        (historyWitness?.size ?: 0) + (blocksWitness?.size ?: 0)
 }
 
 /** 当前存储租约内的有界解析缓存，写入失败、终态提交或租约释放时清空。
@@ -77,9 +81,18 @@ internal class CommitMessageDecodeReuse(
 
     // Only the private, non-recycled array bound by this UPDATE is eligible. Keep
     // the original JSON decode and all validations. Never retain the input array.
-    internal fun readBoundBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): String? {
+    internal fun readBoundBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): String? =
+        if (proveBlocks(db, id, bytes)) SQLiteText.decodeBoundUtf8(bytes) else null
+
+    internal fun copyBoundBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): ByteArray? {
+        if (bytes.size < SQLiteText.CHUNK_BYTES || bytes.size.toLong() > historyWitnessLimit) return null
+        val copy = bytes.copyOf()
+        return copy.takeIf { proveBlocks(db, id, it) }
+    }
+
+    private fun proveBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): Boolean {
         check(!closed && db.inTransaction())
-        if (bytes.size < 64 * 1024 || bytes.size.toLong() > historyWitnessLimit) return null
+        if (bytes.size < 64 * 1024 || bytes.size.toLong() > historyWitnessLimit) return false
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, bytes)
@@ -87,27 +100,33 @@ internal class CommitMessageDecodeReuse(
                 it.simpleQueryForLong() == 1L
             }
         }
-        if (!same) return null
-        val text = SQLiteText.decodeBoundUtf8(bytes)
+        if (!same) return false
         boundBlocksHits++
         RuntimeDiagnostics.checkpointPressure?.boundBlocks(bytes.size)
-        return text
+        return true
     }
 
-    internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>)
+    internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>,
+        val blocks: ByteArray?)
 
     internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {
         check(!closed && db.inTransaction())
         val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
         val witness = entry.columns.historyWitness ?: return null
+        val blocks = entry.columns.blocksWitness
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
-            db.compileStatement("SELECT CAST(history_segments AS BLOB)=? FROM messages WHERE id=?").use {
+            val extra = if (blocks == null) "" else " AND CAST(blocks AS BLOB)=?"
+            db.compileStatement("SELECT CAST(history_segments AS BLOB)=?$extra FROM messages WHERE id=?").use {
                 it.bindBlob(1, witness)
-                it.bindString(2, id)
+                if (blocks != null) it.bindBlob(2, blocks)
+                it.bindString(if (blocks != null) 3 else 2, id)
                 it.simpleQueryForLong() == 1L
             }
         }
-        if (same) return VerifiedHistory(witness, entry.message.historySegments)
+        if (same) {
+            if (blocks != null) blocksHits++
+            return VerifiedHistory(witness, entry.message.historySegments, blocks)
+        }
         entries.remove(entry)
         characters -= entry.columns.characterCount
         return null

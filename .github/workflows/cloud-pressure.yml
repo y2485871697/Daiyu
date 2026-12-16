@@ -121,7 +121,9 @@ jobs:
           text.append(f'\n末轮释放结果并请求 GC 后：{int(after)/2**20:.1f} MiB。')
           natural = re.findall(r'CONTEXT_NATURAL round=(\d+) cap=(\d+) before=(\d+) sampled=(\d+) held=(\d+) ms=(\d+) shared_chars=(\d+)', out)
           allocations = re.findall(r'CONTEXT_ALLOC round=(\d+) reader_bytes=(\d+)', out)
-          assert len(natural) == len(allocations) == 36
+          gc = re.findall(r'CONTEXT_GC round=(\d+) cycles=(\d+)', out)
+          assert len(natural) == len(allocations) == len(gc) == 36
+          assert all(int(i) == n for n,(i,_) in enumerate(gc,1))
           text += ['\n### 连续读取（轮间不请求 GC）', '同一进程继续读取，前轮结果在返回后不再保留。采样包含尚未回收的垃圾，不能当作存活集。', '', '累计分配仅统计四个读取线程在读取区间内分配的 JVM 字节，不等于峰值或常驻内存，不含 SQLite 原生分配。', '', '|轮|开始 MiB|采样最高 MiB|持有时 MiB|耗时 ms|累计分配 MiB|', '|---|---|---|---|---|---|']
           for n, row in enumerate(natural, 1):
               i, cap, before, peak, held, ms, chars = map(int, row)
@@ -131,6 +133,7 @@ jobs:
               text.append(f'|{n}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{allocated/2**20:.1f}|')
           [end] = re.findall(r'CONTEXT_NATURAL_END used=(\d+)', out)
           text.append(f'\n末轮返回后立即采样：{int(end)/2**20:.1f} MiB（未请求回收）。')
+          text.append(f'\n整台测试 JVM 在各读取窗口内的 GC 计数增量合计 {sum(int(c) for _,c in gc)}，未发生 GC 的轮数 {sum(int(c)==0 for _,c in gc)}；不代表存活量。')
           from scripts.diagnostics.cloud_pressure import history_profile
           text += history_profile(out)
           with Path('cloud-pressure/report.md').open('a') as f: print('\n'.join(text), file=f)

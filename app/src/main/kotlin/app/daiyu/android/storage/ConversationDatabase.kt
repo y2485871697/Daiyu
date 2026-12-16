@@ -580,13 +580,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
             RuntimeDiagnostics.checkpointPressure?.historyReread(metadata.historyBytes)
         fun text(column: String) = if (decodeReuse == null) SQLiteText.read(db, "messages", column, "id", messageId)
             else decodeReuse.textReads.read(db, messageId, column)
+        // A private byte copy replaces the retained raw String, within the
+        // existing charge. Decode and validate it normally on every cache miss.
+        val copyEligible = bound != null && boundBlocks != null && boundBlocks.size >= SQLiteText.CHUNK_BYTES &&
+            metadata.status == RunStatus.RUNNING.name && !strictBlocks
+        val blockBytes = if (copyEligible) decodeReuse?.copyBoundBlocks(db, messageId, checkNotNull(boundBlocks))
+            else verified?.blocks
         // Reuse only after proving all persisted fields at this read, including changes made by triggers.
         val columns = StoredMessageColumns(messageId, conversation.value, metadata.runId, metadata.role,
             metadata.status, metadata.createdAt,
-            boundBlocks?.let { decodeReuse?.readBoundBlocks(db, messageId, it) }
-                ?: decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks")), text("error"),
+            if (blockBytes != null) "" else (if (copyEligible) null else boundBlocks?.let {
+                decodeReuse?.readBoundBlocks(db, messageId, it)
+            }) ?: decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks")), text("error"),
             requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
-            verified?.witness ?: history?.witness)
+            verified?.witness ?: history?.witness, blockBytes)
         fun decodeColumns() = decodeStoredMessage(columns, strictBlocks,
             verified?.segments ?: history?.value, decodeReuse?.historyReceipts)
         fun validateRead(message: Message) {
@@ -621,18 +628,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     private fun storedBlockArray(columns: StoredMessageColumns, strict: Boolean,
         segments: List<MessageHistorySegment>?): JSONArray {
+        val raw = columns.blocksWitness?.let { SQLiteText.decodeBoundUtf8(it) } ?: columns.blocks
         // Only the strict streamed history read (or its byte-proven witness) can
         // lend a string. The actual owner column must match independently. Do
         // not borrow parser objects or cache an additional body or witness.
         if (!strict && columns.role == Message.ASSISTANT_ROLE && columns.status == RunStatus.RUNNING.name &&
-            columns.blocks.length >= 65536) {
+            raw.length >= 65536) {
             val segment = segments?.singleOrNull()
             if (segment != null && segment.messageId.value == columns.messageId && segment.role == columns.role) {
                 val block = segment.blocks.singleOrNull() as? MessageBlock.Text
-                if (block != null) provenPlainText(columns.blocks, block)?.let { return it }
+                if (block != null) provenPlainText(raw, block)?.let { return it }
             }
         }
-        return JSONArray(columns.blocks)
+        return JSONArray(raw)
     }
 
     private fun decodeStoredMessage(columns: StoredMessageColumns, strictBlocks: Boolean,

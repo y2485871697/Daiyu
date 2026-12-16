@@ -693,6 +693,35 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(large, rows().last())
     }
 
+    @Test fun pairedRawWitnessRechecksBothColumnsChargesBytesAndRejectsCorruption() {
+        val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "🙂中Aa"))
+        val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)
+        val row = assistant.copy(blocks = blocks, historySegments = listOf(history))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, row, reuse)
+            check(reuse.retainedCharacters >= 2L * 1_120_000)
+            val proof = checkNotNull(reuse.verifiedHistory(db, assistant.id.value))
+            val copy = checkNotNull(proof.blocks)
+            val bytes = copy.copyOf()
+            val isolated = checkNotNull(reuse.copyBoundBlocks(db, assistant.id.value, bytes))
+            bytes[0] = 0
+            check(isolated !== bytes && isolated.contentEquals(copy))
+            val count = reuse.decodeCount
+            check(database.runtimeMessage(db, assistant, reuse) == row && reuse.decodeCount == count)
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'Aa','BB') WHERE id='assistant'")
+            check(reuse.verifiedHistory(db, assistant.id.value) == null)
+            val changed = database.runtimeMessage(db, assistant, reuse)
+            check((changed.blocks.single() as MessageBlock.Text).text.endsWith("BB"))
+            check(changed.historySegments == row.historySegments)
+            db.execSQL("UPDATE messages SET blocks=CAST(x'ff' AS TEXT) WHERE id='assistant'")
+            rejected { database.runtimeMessage(db, assistant, reuse) }
+            db.execSQL("UPDATE messages SET blocks=CAST(? AS TEXT) WHERE id='assistant'", arrayOf(copy))
+            check(database.runtimeMessage(db, assistant, reuse) == row)
+            reuse.clear()
+            check(reuse.retainedCharacters == 0L)
+        }
+    }
+
     @Test fun postWriteUsesOnlyExactHistoryBytesAndStillValidatesTriggerChanges() {
         val blocks = listOf(MessageBlock.Text("body", "中🙂".repeat(160000) + "Aa"))
         val large = assistant.copy(blocks = blocks, historySegments = listOf(
@@ -862,7 +891,16 @@ class ConversationMessageDecodeReuseSQLiteTest {
             val read = { (readBytes.invoke(bean) as Long).also { check(it >= 0) } }
             read
         }
+        val collections: (() -> Long)? = if (!soak) null else {
+            val beans = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getGarbageCollectorMXBeans").invoke(null) as List<*>
+            val count = Class.forName("java.lang.management.GarbageCollectorMXBean").getMethod("getCollectionCount")
+            check(beans.isNotEmpty())
+            val read = { beans.sumOf { (count.invoke(it) as Long).also { value -> check(value >= 0L) } } }
+            read
+        }
         fun measure(round: Int, natural: Boolean = false) {
+            val gcBefore = collections?.invoke() ?: 0L
             val before = used()
             val peak = java.util.concurrent.atomic.AtomicLong(before)
             val task = sampler.scheduleAtFixedRate({ peak.accumulateAndGet(used()) { a, b -> maxOf(a, b) } }, 0, 5, unit)
@@ -896,6 +934,9 @@ class ConversationMessageDecodeReuseSQLiteTest {
             if (natural) {
                 check(allocations.all { it > 0 })
                 println("CONTEXT_ALLOC round=$round reader_bytes=${allocations.sum()}")
+                val delta = checkNotNull(collections).invoke() - gcBefore
+                check(delta >= 0)
+                println("CONTEXT_GC round=$round cycles=$delta")
             }
             val label = if (natural) "CONTEXT_NATURAL" else "CONTEXT_HEAP"
             println("$label round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")

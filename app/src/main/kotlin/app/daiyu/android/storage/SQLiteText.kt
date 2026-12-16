@@ -118,6 +118,31 @@ internal object SQLiteText {
         else -> 0L
     }
 
+    // Decode a whole, SQL-proven writer buffer. Increase the readable limit, not
+    // the array: a split code point remains at the original decoder position.
+    internal fun decodeBoundUtf8(bytes: ByteArray): String {
+        fun checkCancelled() {
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        }
+        checkCancelled()
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val input = java.nio.ByteBuffer.wrap(bytes)
+        val output = java.nio.CharBuffer.allocate(bytes.size)
+        var end = 0
+        do {
+            checkCancelled()
+            end += minOf(8192, bytes.size - end)
+            input.limit(end)
+            val result = decoder.decode(input, output, end == bytes.size)
+            if (!result.isUnderflow) result.throwException()
+        } while (end < bytes.size)
+        check(!input.hasRemaining() && decoder.flush(output).isUnderflow)
+        checkCancelled()
+        output.flip()
+        return output.toString().also { checkCancelled() }
+    }
+
     internal fun decodeChunks(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): String {
         check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))

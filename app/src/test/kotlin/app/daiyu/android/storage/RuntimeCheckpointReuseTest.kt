@@ -357,7 +357,7 @@ class RuntimeCheckpointReuseTest {
         assertEquals(16L, row.getLong("cp_absent_total"))
         assertEquals(1L, row.getLong("cp_proven_total"))
         assertEquals(1L, row.getLong("cp_mismatch_total"))
-        assertEquals(11, row.length())
+        assertEquals(13, row.length())
         assertTrue(row.keys().asSequence().all { row.get(it) is Number })
         assertFalse(row.toString().contains("fixture"))
         val fresh = JSONObject().also { CheckpointPressure().appendTo(it) }

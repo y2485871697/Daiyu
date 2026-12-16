@@ -19,6 +19,11 @@ internal class CheckpointPressure {
     private val retireCleared = AtomicLong()
     private val retireOtherSize = AtomicLong()
     private val retireHit = AtomicLong()
+    private val boundBlocksBytes = AtomicLong()
+    private val historyReadBytes = AtomicLong()
+
+    fun boundBlocks(bytes: Int) { boundBlocksBytes.addAndGet(bytes.toLong()) }
+    fun historyReread(bytes: Long) { historyReadBytes.addAndGet(bytes) }
 
     // Lifecycle counters, not mutually exclusive reasons for a single allocation.
     fun retireBudgetRejected() { retireBudget.incrementAndGet() }
@@ -50,6 +55,8 @@ internal class CheckpointPressure {
             .put("cp_retire_budget_total", retireBudget.get()).put("cp_retire_added_total", retireAdded.get())
             .put("cp_retire_cleared_total", retireCleared.get()).put("cp_retire_other_size_total", retireOtherSize.get())
             .put("cp_retire_hit_total", retireHit.get())
+            .put("cp_bound_blocks_bytes_total", boundBlocksBytes.get())
+            .put("cp_history_read_bytes_total", historyReadBytes.get())
     }
 }
 

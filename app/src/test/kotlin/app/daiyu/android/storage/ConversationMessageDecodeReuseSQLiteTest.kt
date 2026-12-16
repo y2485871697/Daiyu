@@ -62,6 +62,12 @@ class ConversationMessageDecodeReuseSQLiteTest {
     @Test fun stressFourCheckpointWriters() = stressWriters(4)
     @Test fun stressEightCheckpointWriters() = stressWriters(8)
 
+    // Independent database and lease for each replicate, including cold starts.
+    @Test fun repeatFourWritersA() = stressWriters(4)
+    @Test fun repeatFourWritersB() = stressWriters(4)
+    @Test fun repeatEightWritersA() = stressWriters(8)
+    @Test fun repeatEightWritersB() = stressWriters(8)
+
     private fun stressWriters(width: Int) {
         val steps = 6
         val inputs = List(width) { index ->
@@ -107,6 +113,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
         val samples = times.flatMap { it.toList() }.sorted()
         assertEquals(width * steps, stats.getInt("cp_admitted_total"))
+        check(stats.getLong("cp_bound_blocks_bytes_total") >= 1_120_000L * width * steps)
         assertEquals(0, stats.getInt("cp_pending"))
         assertEquals(0, stats.getInt("cp_mismatch_total"))
         val db = database.writableDatabase
@@ -132,6 +139,46 @@ class ConversationMessageDecodeReuseSQLiteTest {
         stats.put("writers", width).put("recovered", width).put("p50_us", samples[(samples.size - 1) / 2])
             .put("p95_us", samples[(95 * samples.size - 1) / 100]).put("max_us", samples.last())
         println("CP_BURST $stats")
+    }
+
+    @Test fun boundBodyChecksEveryByteAndRollsBackCorruption() {
+        val body = "a".repeat(8191) + "🙂中".repeat(160000) + "Aa"
+        val next = assistant.copy(blocks = listOf(MessageBlock.Text("body", body)))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, next, reuse)
+            assertEquals(1L, reuse.boundBlocksHits)
+            val bytes = db.rawQuery("SELECT CAST(blocks AS BLOB) FROM messages WHERE id='assistant'", null)
+                .use { check(it.moveToFirst()); it.getBlob(0) }
+            check(reuse.readBoundBlocks(db, "assistant", bytes) == String(bytes, Charsets.UTF_8))
+            CommitMessageDecodeReuse(maxCharacters = 100).use { assertNull(it.readBoundBlocks(db, "assistant", bytes)) }
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'Aa','BB') WHERE id='assistant'")
+            assertNull(reuse.readBoundBlocks(db, "assistant", bytes))
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'BB','Aa') WHERE id='assistant'")
+        }
+        val db = database.writableDatabase
+        db.execSQL("CREATE TRIGGER bad_body AFTER UPDATE OF blocks ON messages WHEN NEW.id='assistant' " +
+            "BEGIN UPDATE messages SET blocks=CAST(x'ff' AS TEXT) WHERE id=NEW.id; END")
+        rejected { transaction { d, reuse ->
+            database.writeRuntimeMessage(d, next.copy(blocks = listOf(MessageBlock.Text("body", body + "x"))), reuse)
+        } }
+        check(rows().last() == next)
+    }
+
+    @Test fun boundBodyUtf8ChecksBoundariesErrorsAndCancellation() {
+        for (cut in 0..3) {
+            val text = "x".repeat(8192 - cut) + "🙂中" + "a".repeat(9000)
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            check(SQLiteText.decodeBoundUtf8(bytes) == text)
+            bytes[8192] = 0xff.toByte()
+            assertThrows(java.nio.charset.CharacterCodingException::class.java) { SQLiteText.decodeBoundUtf8(bytes) }
+        }
+        assertThrows(java.nio.charset.CharacterCodingException::class.java) {
+            SQLiteText.decodeBoundUtf8(ByteArray(8192).apply { this[lastIndex] = 0xf0.toByte() })
+        }
+        Thread.currentThread().interrupt()
+        try {
+            assertThrows(java.util.concurrent.CancellationException::class.java) { SQLiteText.decodeBoundUtf8(ByteArray(9)) }
+        } finally { Thread.interrupted() }
     }
 
     @Test fun largeBlocksReuseRequiresExactFreshBytesEvenForEqualLengthChanges() {

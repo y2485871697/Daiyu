@@ -71,6 +71,28 @@ internal class CommitMessageDecodeReuse(
         return candidate
     }
 
+    internal var boundBlocksHits = 0L
+        private set
+
+    // Only the private, non-recycled array bound by this UPDATE is eligible. Keep
+    // the original JSON decode and all validations. Never retain the input array.
+    internal fun readBoundBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): String? {
+        check(!closed && db.inTransaction())
+        if (bytes.size < 64 * 1024 || bytes.size.toLong() > historyWitnessLimit) return null
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
+                it.bindBlob(1, bytes)
+                it.bindString(2, id)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (!same) return null
+        val text = SQLiteText.decodeBoundUtf8(bytes)
+        boundBlocksHits++
+        RuntimeDiagnostics.checkpointPressure?.boundBlocks(bytes.size)
+        return text
+    }
+
     internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>)
 
     internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {

@@ -545,7 +545,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
-        boundHistory: ByteArray?): Message {
+        boundHistory: ByteArray?, boundBlocks: ByteArray? = null): Message {
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
@@ -576,12 +576,15 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
         val history = bound ?: if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
             "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, decodeReuse?.historyReceipts) }) else null
+        if (streamed && decodeReuse != null && bound == null && verified == null)
+            RuntimeDiagnostics.checkpointPressure?.historyReread(metadata.historyBytes)
         fun text(column: String) = if (decodeReuse == null) SQLiteText.read(db, "messages", column, "id", messageId)
             else decodeReuse.textReads.read(db, messageId, column)
         // Reuse only after proving all persisted fields at this read, including changes made by triggers.
         val columns = StoredMessageColumns(messageId, conversation.value, metadata.runId, metadata.role,
             metadata.status, metadata.createdAt,
-            decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks")), text("error"),
+            boundBlocks?.let { decodeReuse?.readBoundBlocks(db, messageId, it) }
+                ?: decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks")), text("error"),
             requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
             verified?.witness ?: history?.witness)
         fun decodeColumns() = decodeStoredMessage(columns, strictBlocks,
@@ -633,12 +636,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally { db.endTransaction() }
     }
     private fun validateRunHistory(db: SQLiteDatabase, id: ConversationId, run: RunId,
-        decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null) {
+        decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null,
+        boundBlocks: ByteArray? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
         MessageHistory.validate(ids.map {
-            if (boundHistory != null && it == writtenId)
-                readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false, boundHistory = boundHistory)
+            if ((boundHistory != null || boundBlocks != null) && it == writtenId)
+                readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false,
+                    boundHistory = boundHistory, boundBlocks = boundBlocks)
             else storedMessage(db, id, it, decodeReuse = decodeReuse)
         })
     }
@@ -826,9 +831,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 statement.bindString(changed.size + 5, message.runId.value)
                 check(statement.executeUpdateDelete() == 1) { "运行消息已结束，拒绝迟到检查点" }
             }
-            // Only running history columns use a fresh, private writer array, never a recycled checkpoint.
+            // Only borrow fresh running column arrays, never a recyclable checkpoint payload.
             val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
-            validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value, writtenHistory)
+            val writtenBlocks = if (running && decodeReuse != null) changed.firstOrNull { it.first == "blocks" }?.second else null
+            validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value, writtenHistory, writtenBlocks)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },
                 count = changed.size.toLong())

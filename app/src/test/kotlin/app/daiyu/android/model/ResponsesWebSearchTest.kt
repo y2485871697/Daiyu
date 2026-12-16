@@ -287,9 +287,9 @@ class ResponsesWebSearchTest {
         }
         reject { options.copy(customBody = """{"tools":[]}""").validate(ProviderProtocol.RESPONSES) }
     }
-    @Test fun hostedSearchAcceptsConfiguredHttpsResponsesGatewaysWithoutRewritingEndpoints() {
+    @Test fun hostedSearchPreservesConfiguredGatewaySchemeButLookupEvidenceRequiresHttps() {
         settings.validate()
-        for (endpoint in listOf("https://API.OPENAI.COM:443/v1/responses", "https://gateway.invalid/v1/responses",
+        for (endpoint in listOf("http://gateway.invalid/v1/responses", "https://API.OPENAI.COM:443/v1/responses", "https://gateway.invalid/v1/responses",
             "https://gateway.invalid:8443/custom/responses")) {
             val configured = settings.copy(endpoint = endpoint)
             configured.validate()
@@ -300,7 +300,10 @@ class ResponsesWebSearchTest {
         customPath.validate()
         customPath.copy(model = "").validateConnection()
         assertEquals("https://gateway.invalid/api/openai/responses", customPath.requestEndpoint())
-        for (endpoint in listOf("http://gateway.invalid/v1/responses", "https://user@gateway.invalid/v1/responses",
+        val insecure = lookupSource.replace("https:", "http:")
+        val result = runCatching { lookupResult(search(), lookupMessage(insecure, insecure)) }.exceptionOrNull()
+        assertTrue(result is MediaLookupFailure && result.message.orEmpty().contains("可信校验"))
+        for (endpoint in listOf("ftp://gateway.invalid/v1/responses", "http://gateway.invalid:0/v1/responses", "https://user@gateway.invalid/v1/responses",
             "https://gateway.invalid:0/v1/responses", "https://gateway.invalid/v1/responses?tenant=x",
             "https://gateway.invalid/v1/responses#tail", "https://gateway.invalid/v1/chat/completions")) {
             reject { settings.copy(endpoint = endpoint).validate() }

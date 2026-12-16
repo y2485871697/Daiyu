@@ -77,6 +77,46 @@ class MediaCitationPathTest {
         override fun getContentType() = "text/event-stream"
     }
 
+    @Test fun responses26Citations21LinksUseOnlyExplicitTitleAndRejectForeignUrlInAllModes() {
+        val links = JSONArray()
+        repeat(20) { links.put(link("https://vendor-$it.org/video/guide", "Guide $it")) }
+        repeat(6) { links.put(link(url)) }
+        checkReceipt(links, JSONObject().put("title", title), 21, 1)
+        checkReceipt(links, "https://missing.org/models/prism-8", 21, null, mismatch = true)
+    }
+
+    @Test fun titleOnlyRequiresUniqueExactCitationBeforeAnyFiltering() {
+        val trace = LookupSearchTrace()
+        val sources = MediaLookupSources(trace)
+        val ref = JSONObject().put("title", title)
+        fun denied(value: Any) {
+            assertTrue(runCatching { sources.match(value) { "private-key" in it } }.exceptionOrNull() is MediaLookupFailure)
+        }
+        sources.add(link(url), MediaLookupSources.Origin.SEARCH)
+        sources.add(link(url), MediaLookupSources.Origin.PAGE)
+        denied(ref)
+        repeat(2) { sources.add(link(url), MediaLookupSources.Origin.CITATION) }
+        val match = sources.match(ref) { false }
+        assertTrue(match.byCitation); assertEquals(url, match.url)
+        assertEquals("TITLE", trace.json().getString("source_form"))
+        denied(JSONObject().put("title", "$title "))
+        denied(JSONObject().put("title", "private-key"))
+        denied(JSONObject().put("title", title).put("domain", JSONObject.NULL))
+        denied(JSONObject().put("title", title).put("path", path))
+        denied(JSONObject().put("title", title).put("url", url))
+        denied(JSONObject().put("title", title).put("domain", "missing.org"))
+        denied("https://missing.org/models/prism-8")
+        sources.add(link("https://other.org/video/guide"), MediaLookupSources.Origin.CITATION)
+        denied(ref)
+        assertEquals(LookupSearchTrace.Check.ANSWER_CITATION_AMBIGUOUS, trace.check)
+        assertEquals(2, trace.sameTitleLinks)
+        assertEquals(url, sources.match(selector()) { false }.url)
+        sources.add(link("https://$domain/private?token=hidden"), MediaLookupSources.Origin.CITATION)
+        denied(ref); denied(selector())
+        assertEquals(url, sources.match(selector().put("path", path)) { false }.url)
+        assertFalse(listOf(title, domain, "missing.org", "hidden").any { it in trace.json().toString() })
+    }
+
     @Test fun responses23Citations16LinksResolveOnlyTheExactReviewedPathInAllModes() {
         val links = JSONArray()
         repeat(15) { links.put(link("https://$domain/models/other-$it", if (it == 0) title else "Guide $it")) }
@@ -111,7 +151,7 @@ class MediaCitationPathTest {
         }
     }
 
-    private fun checkReceipt(links: JSONArray, ref: JSONObject, distinct: Int, sameTitle: Int, mismatch: Boolean = false) {
+    private fun checkReceipt(links: JSONArray, ref: Any, distinct: Int, sameTitle: Int?, mismatch: Boolean = false) {
         val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
             requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
         for (video in listOf(true, false)) for (image in listOf(true, false)) {
@@ -131,7 +171,9 @@ class MediaCitationPathTest {
             val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
             val prompt = MediaCapabilityLookup.instructions(video, image)
             assertTrue("只有一个引用网址时不要写路径" in prompt && "\"path\"" in prompt)
-            assertFalse("\"path\"" in prompt.substringAfter("source 默认只写").substringBefore("。"))
+            val default = prompt.substringAfter("source 默认只写").substringBefore("。")
+            assertTrue("\"title\"" in default && "\"domain\"" !in default && "\"path\"" !in default)
+            assertTrue("不要返回网址字符串" in prompt && "完整 HTTPS URL 字符串" !in prompt)
             val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
                 listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
             var requests = 0
@@ -141,13 +183,27 @@ class MediaCitationPathTest {
                 settings, image, protocol = t.protocol, cacheKey = t.cacheKey) {} } }
             val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
             assertEquals(links.length(), log.getInt("citation_links")); assertEquals(distinct, log.getInt("source_count"))
-            assertEquals(sameTitle, log.getInt("same_title_links"))
+            if (sameTitle == null) assertFalse(log.has("same_title_links"))
+            else assertEquals(sameTitle, log.getInt("same_title_links"))
+            val form = when {
+                ref !is JSONObject -> "URL"
+                ref.has("path") -> "DOMAIN_TITLE_PATH"
+                ref.has("domain") -> "DOMAIN_TITLE"
+                else -> "TITLE"
+            }
+            assertEquals(form, log.getString("source_form"))
             assertFalse(listOf(title, domain, "prism-8").any { it in log.toString() })
             assertEquals(1, requests)
             if (mismatch) {
                 assertTrue(result.exceptionOrNull() is MediaLookupFailure)
-                assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
-                assertEquals("PATH", log.getString("source_difference"))
+                if (ref is String) {
+                    assertEquals("ANSWER_SOURCE_MISMATCH", log.getString("validation_site"))
+                    assertEquals("HOST", log.getString("source_difference"))
+                    assertFalse("missing.org" in log.toString() + result.exceptionOrNull()?.message)
+                } else {
+                    assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
+                    assertEquals("PATH", log.getString("source_difference"))
+                }
                 continue
             }
             val evidence = result.getOrThrow()

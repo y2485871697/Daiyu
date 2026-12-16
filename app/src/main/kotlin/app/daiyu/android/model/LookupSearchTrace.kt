@@ -38,6 +38,8 @@ internal class LookupSearchTrace {
     var completed = 0
     var terminalItems = 0
     var receipts = 0
+    enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH }
+    var sourceForm: SourceForm? = null
     var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
     var referencePresent: Boolean? = null
@@ -71,6 +73,7 @@ internal class LookupSearchTrace {
             }
             if (excludedPages > 0) out.put("excluded_pages", excludedPages)
             if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)
+            sourceForm?.let { out.put("source_form", it.name) }
             sameTitleLinks?.let { out.put("same_title_links", it) }
             sourceDifference?.let { out.put("source_difference", it.name) }
             referencePresent?.let { out.put("reference_present", it) }

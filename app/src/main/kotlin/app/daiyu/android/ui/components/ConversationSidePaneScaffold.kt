@@ -58,6 +58,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
@@ -124,6 +125,7 @@ import app.daiyu.android.ui.haptics.TouchHaptics
 import app.daiyu.android.ui.navigation.pageBackPreviewSource
 import app.daiyu.android.ui.model.ConversationSummaryUi
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import app.daiyu.android.ui.haptics.material.DropdownMenuItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -167,6 +169,26 @@ private object DrawerMetrics {
     val AssistantBarHeight @Composable get() = 48.dp * conversationPanePreviewScale()
 }
 
+// Observe the actual drawer only when a prepared page needs to be installed. Reading its
+// offset in composition would invalidate the panel and its lazy list on every drag frame.
+internal class SidebarPublicationGate {
+    private var moving by mutableStateOf<(() -> Boolean)?>(null)
+
+    fun attach(probe: () -> Boolean): () -> Unit {
+        moving = probe
+        return { if (moving === probe) moving = null }
+    }
+
+    suspend fun awaitRest() {
+        while (moving?.invoke() == true) {
+            snapshotFlow { moving?.invoke() == true }.first { !it }
+            // Don't do the handoff inline in the last animation callback. Recheck in case
+            // another drag started or the host was replaced while yielding the main thread.
+            kotlinx.coroutines.yield()
+        }
+    }
+}
+
 @Composable
 internal fun ConversationSidePaneScaffold(
     state: ConversationPaneUiState,
@@ -203,6 +225,7 @@ internal fun ConversationSidePaneScaffold(
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     dataProgress: String? = null,
+    publicationGate: SidebarPublicationGate? = null,
     content: @Composable () -> Unit,
 ) {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -223,6 +246,14 @@ internal fun ConversationSidePaneScaffold(
     val currentVisible by rememberUpdatedState(visible)
     val currentOnOpen by rememberUpdatedState(onOpen)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    if (publicationGate != null) DisposableEffect(publicationGate, drawerState) {
+        val detach = publicationGate.attach {
+            // The logical owner remains visible through drag, settle and the final
+            // dismiss callback. A cancelled swipe returns to the open anchor (0 px).
+            drawerState.isAnimationRunning || (currentVisible && drawerState.currentOffset < -0.5f)
+        }
+        onDispose { detach() }
+    }
     val drawerBlocksIme = visible || drawerState.targetValue == DrawerValue.Open ||
         drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
     var searchImeClaimed by remember { mutableStateOf(false) }

@@ -153,6 +153,28 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('hit.segmentIndex, ownerMessageId = hit.ownerMessageId', ' '.join(hit.split()))
         self.assertNotIn('shown =', hit)
 
+    def test_drawer_waits_only_on_publication_then_rechecks_identity_and_revisions(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
+        self.assertIn('publicationGate = sidebarPublicationGate', host)
+        self.assertIn('drawerState.isAnimationRunning || (currentVisible && drawerState.currentOffset < -0.5f)', pane)
+        self.assertIn('onDispose { detach() }', pane)
+        switch = host.split('private fun selectPaneConversation(id: String, target:', 1)[1]
+        order = ['preparePaneSnapshot(', 'sidebarPublicationGate.awaitRest()', 'paneSelectionRequest !== request',
+                 'revision != currentPaneRevision()', 'snapshot.timelineRevision != controller.timelineVersion',
+                 'select(snapshot.conversation, snapshot)', 'val asyncIndex', 'sidebarPublicationGate.awaitRest()',
+                 'historyTimeline == controller.timelineVersion', 'indexedHistory = asyncIndex', 'val expanded =',
+                 'sidebarPublicationGate.awaitRest()', 'displayWindow === firstWindow', 'displayWindow = expanded.display']
+        pos = 0
+        for step in order:
+            pos = switch.index(step, pos) + len(step)
+        dismissed = host.split('private fun onDrawerDismissed()', 1)[1].split('private fun dismissSidebar()', 1)[0]
+        self.assertIn('dismissSidebarState()', dismissed)
+        self.assertIn('displayWindow != null', dismissed)
+        self.assertIn('chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, full)', dismissed)
+        self.assertIn('withComposerAdmission(chatState.composer)', dismissed)
+        self.assertNotIn('refresh()', dismissed)
+
     def test_drawer_back_scrim_gestures_and_management_are_unchanged(self):
         pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
         self.assertIn('onBackCompleted = { currentOnDismiss() }', pane)
@@ -161,7 +183,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('if (managing) selectedIds =', pane)
         self.assertIn('else onConversationSelected(conversation.id)', pane)
         host = (SRC / 'MainActivity.kt').read_text()
-        self.assertIn('onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) dismissSidebar() }', host)
+        self.assertIn('onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) onDrawerDismissed() }', host)
         self.assertIn('val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }', host)
         self.assertIn('onOpenModelProviders = { dismissSidebarState(); guard { modelSettings() } }', host)
         self.assertIn(

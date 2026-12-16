@@ -322,6 +322,23 @@ class PageBackStackActivityTest : WiredActivityTestCase() {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun testUncoveringRootNeverReadsBackDiscardedDrawer() {
+        withFrozenCopies { layers, _, copies ->
+            layers.setActive(true)
+            val size = IntSize(2, 2)
+            layers.enter("drawer", "chat")
+            val overlay = layers.frame("drawer", "chat", "chat").apply { recorded(size); animateReturn = true }
+            assertNull(layers.transition("chat", null, true, size))
+            assertNull(overlay.capture)
+            assertEquals(0, copies.size)
+            val root = layers.frame("chat").apply { recorded(size); animateReturn = true }
+            layers.transition("settings", "chat", true, size)
+            assertNotNull(root.capture)
+            assertEquals("the real root still freezes on a later push", 1, copies.size)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun testDrawerPushCapturesOnlyTheRealPredecessorAndNeverDropsARequiredCopy() {
         withFrozenCopies { layers, scheduler, copies ->
             layers.setActive(true)

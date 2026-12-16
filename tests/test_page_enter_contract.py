@@ -23,11 +23,13 @@ class PageEnterContractTest(unittest.TestCase):
         self.assertIn('layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)', self.host)
         self.assertIn('frame.sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey', self.host)
 
-    def test_overlay_copy_is_elided_only_for_a_push_which_returns_to_its_source(self):
-        enter = self.layers.split('val discardedOverlay = ', 1)[1].split('currentKey = key', 1)[0]
+    def test_overlay_copy_is_elided_only_for_uncover_or_push_from_its_source(self):
+        enter = self.layers.split('val uncoveringRoot = ', 1)[1].split('currentKey = key', 1)[0]
         for gate in ('!returning && pending == null && it.backTargetKey == null',
-                     'it.key != it.sourceKey && it.contentKey == it.sourceKey && it.sourceKey == nextBackTarget',
-                     'key != nextBackTarget && !it.holdingForChild && it.childChangeCaptured == null',
+                     'nextBackTarget == null && key == it.sourceKey && contentKey == key',
+                     'val pushingFromRoot = it.sourceKey == nextBackTarget && key != nextBackTarget',
+                     'it.key != it.sourceKey && it.contentKey == it.sourceKey && (uncoveringRoot || pushingFromRoot)',
+                     '!it.holdingForChild && it.childChangeCaptured == null',
                      'if (!discardedOverlay)', 'if (returning) freeze(it) else freezeForNavigation(it)'):
             self.assertIn(gate, enter)
 

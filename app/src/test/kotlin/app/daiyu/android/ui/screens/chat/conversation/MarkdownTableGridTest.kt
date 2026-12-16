@@ -1,9 +1,51 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.MarkdownBlock
+import app.daiyu.android.MarkdownBlock.Alignment.LEFT
+import app.daiyu.android.MarkdownBlock.Alignment.RIGHT
+import app.daiyu.android.MarkdownInline
 import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    private fun plain(text: String) = listOf(MarkdownInline.Text(text))
+
+    @Test fun batchesTablesAndDeduplicatesOnlyEqualPlainCellInputs() {
+        val header = listOf(plain("重复内容"), plain("重复内容"))
+        val row = listOf(plain("重复内容"), plain("重复内容"))
+        val rich = listOf(listOf(MarkdownInline.Link(plain("链接文字"), "https://example.org")), emptyList())
+        val table = MarkdownBlock.Table(header, listOf(row, rich, row), listOf(LEFT, RIGHT))
+        val second = table.copy(header = listOf(plain("Next head"), plain("x")))
+        assertEquals(listOf(
+            MarkdownTableWarmCell("重复内容", LEFT, true), MarkdownTableWarmCell("重复内容", RIGHT, true),
+            MarkdownTableWarmCell("重复内容", LEFT, false), MarkdownTableWarmCell("重复内容", RIGHT, false),
+            MarkdownTableWarmCell("Next head", LEFT, true),
+        ), markdownTableWarmCells(listOf(table, second)).toList())
+    }
+
+    @Test fun skipsGroupedSmallAndContinuationTablesAndBoundsLargeBursts() {
+        val header = listOf(plain("first column"))
+        val rows = (1..400).map { listOf(plain("row $it")) }
+        val table = MarkdownBlock.Table(header, rows, listOf(LEFT))
+        assertTrue(markdownTableWarmCells(listOf(table.copy(headerVisible = false), table.copy(widthHeader = header),
+            table.copy(rows = rows.take(2)), table.copy(header = List(33) { header.single() }))).isEmpty())
+        val cells = markdownTableWarmCells(listOf(table)).toList()
+        assertEquals(128, cells.size)
+        assertEquals("first column", cells.first().text)
+        assertEquals("row 127", cells.last().text)
+        val longRows = (1..400).map { listOf(plain("a".repeat(248) + " $it")) }
+        val bounded = markdownTableWarmCells(listOf(table.copy(rows = longRows)))
+        assertTrue(bounded.size < 128 && bounded.sumOf { it.text.length } <= 4096)
+    }
+
+    @Test fun sameBudgetsDriveHiddenHeaderRichAndEmptyCellOffsets() {
+        val row = listOf(listOf(MarkdownInline.Emphasis(plain("abc"), true, false)), emptyList())
+        val table = MarkdownBlock.Table(listOf(plain("A"), plain("B")), listOf(row, row), listOf(LEFT, RIGHT), headerVisible = false)
+        val lengths = markdownTableCellLengths(table)
+        assertEquals(listOf(listOf(1, 1), listOf(3, 1), listOf(3, 1)), lengths)
+        assertEquals(listOf(listOf(0, 0), listOf(0, 3), listOf(4, 7)), markdownTableCellOffsets(table, lengths))
+    }
+
     @Test fun strokeUsesTheSameWholePixelCeilingAsTheFixedBorder() {
         for ((density, pixels) in listOf(1f to 1, 1.25f to 2, 1.5f to 2, 2f to 2, 2.625f to 3, 3.5f to 4)) {
             assertEquals(pixels, markdownTableGridStrokePx(density))

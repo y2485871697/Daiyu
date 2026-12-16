@@ -73,6 +73,53 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.getLong(activity)
     }
 
+    fun testDrawerMotionDefersOnlyPublicationAndSupersededRequestCannotLand() {
+        val (first, second, third) = prepareConversations()
+        val moving = androidx.compose.runtime.mutableStateOf(true)
+        val checked = CountDownLatch(1)
+        lateinit var detach: () -> Unit
+        mainThread {
+            detach = activity.sidebarPublicationGate.attach {
+                checked.countDown()
+                moving.value
+            }
+        }
+        try {
+            click(second)
+            assertTrue("prepared while moving", checked.await(10, TimeUnit.SECONDS))
+            lateinit var old: Job
+            mainThread {
+                old = selectionJob()
+                assertEquals(first.id, selectedConversation()?.id)
+                assertEquals(second.id.value, paneState().selectedConversationId)
+                assertEquals("draft-0", hostValue("getDraft"))
+            }
+            click(third)
+            mainThread {
+                assertTrue(old.isCancelled)
+                assertEquals(first.id, selectedConversation()?.id)
+                moving.value = false
+            }
+            assertSelected(third, "draft-2")
+        } finally { mainThread { detach() } }
+    }
+
+    fun testDrawerDetachReleasesPreparedSelectionAndKeepsItsDraft() {
+        val (first, second) = prepareConversations()
+        val checked = CountDownLatch(1)
+        lateinit var detach: () -> Unit
+        mainThread { detach = activity.sidebarPublicationGate.attach { checked.countDown(); true } }
+        try {
+            click(second)
+            assertTrue(checked.await(10, TimeUnit.SECONDS))
+            mainThread {
+                assertEquals(first.id, selectedConversation()?.id)
+                detach()
+            }
+            assertSelected(second, "draft-1")
+        } finally { mainThread { detach() } }
+    }
+
     fun testRepeatedDrawerClickKeepsVisibleReplyAndCurrentVisit() {
         val (_, second) = prepareConversations()
         seedToolHistory(second)
@@ -821,7 +868,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             mainThread {
                 assertEquals(2, displayWindow()!!.deferredRows)
                 assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
-                MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(activity)
+                hostValue("onDrawerDismissed")
             }
             awaitControl("fallback authority includes deferred rows") { displayWindow() == null }
             mainThread { assertEquals(14, chatState().turns.size); assertEquals("draft-1", hostValue("getDraft")) }

@@ -1705,6 +1705,7 @@ class MainActivity : ComponentActivity() {
     }
     private var paneSelectionJob: Job? = null
     private var sidebarSwitchTrace: SidebarSwitchTrace? = null
+    internal val sidebarPublicationGate = SidebarPublicationGate()
     private var paneSelectionRequest: Any? = null
     private var pendingPaneConversationId: String? = null
     private var paneRefreshSerial = 0L
@@ -2797,10 +2798,11 @@ class MainActivity : ComponentActivity() {
                         listState = conversationDrawerListState,
                         state = paneState, visible = chatRouteSelected && sidebarVisible, backHandlerEnabled = routeActive,
                         assistants = projectedAssistants, selectedAssistantId = if (selected == null) activeAssistant else selected?.assistantId.orEmpty(),
+                        publicationGate = sidebarPublicationGate,
                         // snapTo(Closed) also reports a close through snapshotFlow. After a page
                         // action the drawer has already been dismissed; the old composition's
                         // visible flag may still be true. Only a live chat owns a close refresh.
-                        onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) dismissSidebar() },
+                        onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) onDrawerDismissed() },
                         onSearchChange = { paneState = paneState.copy(searchQuery = it) },
                         onConversationSelected = { id -> selectPaneConversation(id) },
                         onConversationRename = { item -> editRetainedConversation(item, false) },
@@ -7618,6 +7620,22 @@ class MainActivity : ComponentActivity() {
         imageHost.setVisible(retainedPage == "chat", selected?.id?.value,
             keepThumbnails = retainsChatThumbnails(retainedPage))
     }
+    // Only the drawer's own dismiss callback returns to the same chat. Programmatic
+    // dismissals also serve other routes and retain their synchronous refresh below.
+    private fun onDrawerDismissed() {
+        if (!sidebarVisible || retainedPage != "chat") return
+        dismissSidebarState()
+        if (!activityUsable() || !voiceForeground) return
+        // Restore input immediately, but don't remap a hydrated, unchanged conversation
+        // in the drawer's final frame. Display-only windows still need authoritative rows.
+        val full = displayWindow != null || refreshHistoryTailConversation != null ||
+            dataRevision != controller.dataRevision || titleRevision != controller.titleRevision ||
+            modelDeletionRevision != controller.modelDeletionRevision || controlOwner != null ||
+            !selectionReady || !controller.ready || controller.dataBusy || pendingTextSend != null ||
+            controller.textSendState() != null || controller.activeFor(selected?.id) != null || chatReturnRefresh?.full == true
+        chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, full)
+        chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))
+    }
     private fun dismissSidebar() {
         dismissSidebarState()
         if (activityUsable()) refresh()
@@ -7867,6 +7885,9 @@ class MainActivity : ComponentActivity() {
                         prepared
                     }?.forPanePresentation()
                     if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)
+                    // The read and preparation run during the gesture. Only the main-thread
+                    // install waits, before checking the request, owner and revisions again.
+                    if (sidebarSwitch && snapshot != null) sidebarPublicationGate.awaitRest()
                     val routeCurrent = if (historyPage == null) initial || retainedPage == "chat"
                     else searchPage === historyPage && retainedPage == historyPage.route &&
                         lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -7937,6 +7958,7 @@ class MainActivity : ComponentActivity() {
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
                     } else null
+                    if (sidebarSwitch) sidebarPublicationGate.awaitRest()
                     if (asyncIndex != null && asyncIndex.index.conversation == snapshot.conversation.id &&
                         chatState.conversationKey == id && paneSelectionRequest === request && activityUsable() &&
                         paneRefreshAllowed() && retainedPage == "chat" && selected?.id == snapshot.conversation.id && editorGeneration == generation &&
@@ -7971,6 +7993,7 @@ class MainActivity : ComponentActivity() {
                             }
                         } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
+                        if (sidebarSwitch) sidebarPublicationGate.awaitRest()
                         if (expanded != null && expanded.display?.rows?.lastOrNull()?.first == firstWindow.rows.lastOrNull()?.first &&
                             paneSelectionRequest === request && activityUsable() &&
                             controller.ready && !controller.dataBusy && retainedPage == "chat" &&

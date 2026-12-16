@@ -95,13 +95,14 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         val previous = frames[currentKey]?.takeIf { currentKey != key }
         val returning = pending?.let { it.target == key && it.frame === previous } == true || previous?.backTargetKey == key
         if (currentKey != key) frames[currentKey]?.let {
-            // A drawer and its uncovered root are distinct frames. On a push targeting the
-            // root, transition() below uses only the root. Never read back the discarded
-            // overlay as well. A pop, a local stack or a route targeting the drawer itself
-            // must still freeze the exact outgoing visit.
+            // Neither uncovering the same root nor pushing a child of that root can
+            // display the discarded overlay. A pop, a local stack or a route targeting
+            // the drawer itself must still freeze the exact outgoing visit.
+            val uncoveringRoot = nextBackTarget == null && key == it.sourceKey && contentKey == key
+            val pushingFromRoot = it.sourceKey == nextBackTarget && key != nextBackTarget
             val discardedOverlay = !returning && pending == null && it.backTargetKey == null &&
-                it.key != it.sourceKey && it.contentKey == it.sourceKey && it.sourceKey == nextBackTarget &&
-                key != nextBackTarget && !it.holdingForChild && it.childChangeCaptured == null
+                it.key != it.sourceKey && it.contentKey == it.sourceKey && (uncoveringRoot || pushingFromRoot) &&
+                !it.holdingForChild && it.childChangeCaptured == null
             if (!discardedOverlay) JankDiagnostics.section("daiyu.back-preview=route-change") {
                 if (returning) freeze(it) else freezeForNavigation(it)
             }

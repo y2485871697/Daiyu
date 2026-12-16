@@ -23,6 +23,7 @@ import app.daiyu.android.MarkdownParser
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.util.concurrent.CopyOnWriteArrayList
@@ -59,19 +60,25 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
             .config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() > 0f)
     }
 
-    private fun mount(segmented: Boolean, assistant: Boolean, source: String = body) {
+    private fun mount(segmented: Boolean, assistant: Boolean, source: String = body, restored: Boolean = false) {
         var viewport: LayoutCoordinates? = null
         val segments = if (segmented) ReplySegments { viewport } else null
         val blocks = MarkdownParser.parse(source)
+        val projection = if (restored) MarkdownProjection(listOf(source), mapOf(source to blocks), defaultMarkdownParser) else null
         val reply = ChatTurnUi.Assistant("table-selection", status = RunStatus.COMPLETED, finalText = source)
         mainThread {
             activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     Box(Modifier.safeDrawingPadding()) {
-                        CompositionLocalProvider(LocalDensity provides Density(2.625f), LocalReplySegments provides segments) {
+                        CompositionLocalProvider(LocalDensity provides Density(2.625f), LocalReplySegments provides segments,
+                            LocalEarlierHistory provides restored) {
                             key(generation.intValue) {
                                 Column(Modifier.size(366.dp, 610.dp).onPlaced { viewport = it }.verticalScroll(rememberScrollState())) {
-                                    if (assistant) AssistantTurn(reply, ChatScreenActions(), showIdentity = false, showActions = false)
+                                    if (restored) {
+                                        val reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", source)),
+                                            projection, streaming = false, terminal = true, streamSnapshot = true)
+                                        RevealedMessageMarkdown(source, blocks, reveal, "final", bodyPaintFeedback = true)
+                                    } else if (assistant) AssistantTurn(reply, ChatScreenActions(), showIdentity = false, showActions = false)
                                     else ParsedMessageMarkdown(source, blocks)
                                 }
                             }
@@ -88,7 +95,8 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         awaitBody()
     }
 
-    private fun checkPress(label: String, text: String, segmented: Boolean? = null, sustained: Boolean = false) {
+    private fun checkPress(label: String, text: String, segmented: Boolean? = null, sustained: Boolean = false,
+        afterTable: Boolean = text != before) {
         val target = textLeaf(text)
         target.performScrollTo()
         ui.waitForIdle()
@@ -124,7 +132,75 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         assertTrue(report, leaf?.optBoolean("hit") == true && leaf.optBoolean("inside"))
         assertTrue(report, leaf?.optBoolean("selected_after") == true && count == 2)
         if (segmented != null) assertEquals(report, segmented, leaf?.isNull("force_before") == false)
-        assertEquals(report, text != before, leaf?.optBoolean("after_table"))
+        assertEquals(report, afterTable, leaf?.optBoolean("after_table"))
+    }
+
+    fun testColdRestoredTableCellKeepsNativeTextAndSelection() {
+        val mounts = CopyOnWriteArrayList<JSONObject>()
+        ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "history_table_mount") mounts += row
+        }.use {
+            mount(segmented = true, assistant = false, restored = true)
+            assertTrue("expected cold restored table: $mounts", mounts.any {
+                it.optBoolean("restored") && it.optBoolean("direct")
+            })
+        }
+        checkPress("cold-restored-cell", "版本三（当前安装）", segmented = true, afterTable = false)
+    }
+
+    fun testRestoredTableBurstMeasuresEveryColdCellWithAndWithoutWarmup() {
+        // Same three table shapes and native selection path, fresh values on each mount.
+        // Log timing rather than asserting emulator speed; either arm must still lay out all cells.
+        val dimensions = listOf(9 to 5, 5 to 4, 10 to 2)
+        val expected = dimensions.sumOf { (rows, columns) -> (rows + 1) * columns }
+        val sources = List(10) { trial ->
+            dimensions.mapIndexed { tableIndex, (rows, columns) ->
+                fun line(row: Int) = (1..columns).joinToString("|", "|", "|") { col ->
+                    if (row < 0) "---" else "内容$trial$tableIndex-$row-$col 排版示例"
+                }
+                (listOf(line(0), line(-1)) + (1..rows).map(::line)).joinToString("\n")
+            }.joinToString("\n\n")
+        }
+        val parsed = sources.map { text -> MarkdownProjection(listOf(text), mapOf(text to MarkdownParser.parse(text)), defaultMarkdownParser) }
+        val previous = ScrollTextTiming.active
+        val trial = mutableIntStateOf(-1)
+        fun warm(index: Int) = index % 4 == 1 || index % 4 == 2
+        try {
+            mainThread {
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val index = trial.intValue
+                        if (index >= 0) key(index) {
+                            val segments = androidx.compose.runtime.remember { ReplySegments { null } }
+                            CompositionLocalProvider(LocalReplySegments provides segments, LocalEarlierHistory provides true,
+                                LocalTableTextWarmup provides warm(index)) {
+                                val text = sources[index]
+                                val reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", text)), parsed[index],
+                                    streaming = false, terminal = true, streamSnapshot = true)
+                                Column(Modifier.size(366.dp, 610.dp).verticalScroll(rememberScrollState())) {
+                                    RevealedMessageMarkdown(text, parsed[index].blocks.getValue(text), reveal, "final", bodyPaintFeedback = true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitForIdle()
+            sources.indices.forEach { index ->
+                val timing = ScrollTextTiming()
+                val start = System.nanoTime()
+                mainThread { ScrollTextTiming.active = timing; trial.intValue = index }
+                ui.waitForIdle()
+                ui.onAllNodesWithTag("markdown-table", useUnmergedTree = true).assertCountEquals(dimensions.size)
+                val sample = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
+                val count = checkNotNull(sample.measureCounts)[0]
+                val ns = checkNotNull(sample.measureNsByInput)[0]
+                android.util.Log.i("TableBurst", "trial=$index warm=${warm(index)} first=$count ns=$ns")
+                assertEquals(0L, sample.totals.last())
+                assertTrue("missing first layouts: $count of $expected", count >= expected)
+                assertTrue(ns > 0L)
+            }
+        } finally { mainThread { ScrollTextTiming.active = previous } }
     }
 
     fun testUnsegmentedBeforeAndAfterWideTable() {

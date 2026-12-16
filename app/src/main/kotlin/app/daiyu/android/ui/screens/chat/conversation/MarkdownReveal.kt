@@ -60,14 +60,22 @@ internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = buildLis
 }
 
 /** Cell offsets stay row-major even when the renderer splits a wide table into groups. */
-internal fun markdownTableCellOffsets(table: MarkdownBlock.Table): List<List<Int>> {
+internal fun markdownTableCellOffsets(table: MarkdownBlock.Table,
+    lengths: List<List<Int>> = markdownTableCellLengths(table),
+): List<List<Int>> {
     var offset = 0L
-    return (listOf(table.header) + table.rows).mapIndexed { rowIndex, row -> row.map { cell ->
+    return lengths.mapIndexed { rowIndex, row -> row.map { length ->
         val start = offset.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        if (rowIndex != 0 || table.headerVisible) offset += markdownInlineLength(cell).coerceAtLeast(1)
+        if (rowIndex != 0 || table.headerVisible) offset += length
         start
     } }
 }
+
+internal fun markdownTableCellLengths(table: MarkdownBlock.Table): List<List<Int>> =
+    List(table.rows.size + 1) { index ->
+        val row = if (index == 0) table.header else table.rows[index - 1]
+        row.map { markdownInlineLength(it).coerceAtLeast(1) }
+    }
 
 /** The same display coordinate space as the leaf budgets; empty structures consume one slot. */
 internal fun markdownBlocksDisplayText(blocks: List<MarkdownBlock>): String = buildString {

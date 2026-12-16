@@ -80,7 +80,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -307,6 +306,10 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
             // projection can borrow previous measurements. Keep native selection per body.
             val eligible = clearance == null && generationComplete && leafEnds.size >= 8 &&
                 LocalReplySegments.current != null && visible.value >= (leafEnds.lastOrNull() ?: Int.MAX_VALUE)
+            if (eligible && restored && LocalReplyPlayback.current == null &&
+                (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0)) {
+                WarmRestoredMarkdownTableText(blocks, messageBodyStyle())
+            }
             val selection = if (eligible) remember(blocks) { mutableStateOf(false) } else null
             CompositionLocalProvider(LocalTableSelection provides selection) {
                 Column(modifier.prepareSegmentSelection(selection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -840,7 +843,9 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
 private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit,
     visibility: State<Int>, cellOffsets: List<List<Int>>? = null, paintOffset: Int = 0,
 ) {
-    val offsets = cellOffsets ?: remember(table) { markdownTableCellOffsets(table) }
+    // Offsets and reveal budgets must agree. Walk each cell's inline tree only once.
+    val cellLengths = remember(table) { markdownTableCellLengths(table) }
+    val offsets = cellOffsets ?: remember(table) { markdownTableCellOffsets(table, cellLengths) }
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0][0] } }
     if (!shown.value) return
     if (table.header.size > 32) {
@@ -864,9 +869,6 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     val columnEms = remember(table.widthHeader ?: table.header) { MarkdownText.tableColumnWidthEms(table.widthHeader ?: table.header) }
     val em = with(LocalDensity.current) { style.fontSize.toDp() }
     val minimumWidths = remember(columnEms, em) { columnEms.map { (em * it + 24.dp).coerceIn(120.dp, 248.dp) } }
-    val cellLengths = remember(table) { (listOf(table.header) + table.rows).map { row ->
-        row.map { markdownInlineLength(it).coerceAtLeast(1) }
-    } }
     val gridColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     val gridWidth = 0.5.dp
     val tableShape = RoundedCornerShape(8.dp)
@@ -883,14 +885,10 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         // never the selectable text node, draw receipt, or a measured paragraph.
         val columns = remember(widths, style, table.alignment) {
             widths.mapIndexed { index, width ->
-                val align = when (table.alignment[index]) {
-                    MarkdownBlock.Alignment.LEFT -> TextAlign.Left
-                    MarkdownBlock.Alignment.CENTER -> TextAlign.Center
-                    MarkdownBlock.Alignment.RIGHT -> TextAlign.Right
-                }
+                val alignment = table.alignment[index]
                 MarkdownTableColumn(Modifier.width(width).padding(horizontal = 10.dp, vertical = 7.dp),
-                    style.copy(textAlign = align, fontWeight = FontWeight.Bold),
-                    style.copy(textAlign = align, fontWeight = FontWeight.Normal))
+                    markdownTableCellStyle(style, alignment, header = true),
+                    markdownTableCellStyle(style, alignment, header = false))
             }
         }
         val outerWidth = constraints.maxWidth

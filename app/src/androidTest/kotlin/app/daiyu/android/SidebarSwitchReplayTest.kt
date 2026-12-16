@@ -377,10 +377,26 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         awaitControl("previous hosts finished") { existing.all { it.isDestroyed } }
         RunControlFixture(context, beforeController = { db, prefs ->
             pair += seed(db, 0, deferred)
-            pair += if (running) db.create("default") else seed(db, 1, deferred)
+            if (!running) pair += seed(db, 1, deferred)
             check(prefs.edit().putString("selected", pair.first().id.value).commit())
         }).use { fixture ->
             awaitControl("fixture controller ready") { fixture.controller.ready }
+            // Use the fixture's normal new-conversation path *after* controller setup.
+            // No activity is mounted yet. Restore A only after the held run has opened B.
+            if (running) {
+                check(Looper.myLooper() != Looper.getMainLooper())
+                val session = fixture.session(holdSeconds = 240)
+                val other = checkNotNull(fixture.controller.send(null, "合成运行中问题")) { "synthetic send not accepted" }
+                check(other.id != pair.first().id)
+                check(session.entered.await(15, TimeUnit.SECONDS)) { "synthetic session did not open" }
+                checkNotNull(session.sink.get())(ModelEvent.TextDelta("body", "合成回复，保留运行状态。\n".repeat(80)))
+                awaitControl("synthetic reply active") {
+                    fixture.controller.activeFor(other.id)?.status == RunStatus.RUNNING
+                }
+                pair += other
+                check(fixture.controller.preferences.edit().putString("selected", pair.first().id.value).commit())
+                // Fixture.close releases its held sessions on every exit, after host teardown.
+            }
             val original = app.controller
             var host: MainActivity? = null
             try {
@@ -389,26 +405,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                // A held in-process fake session, never the user's model or history. Start
-                // only after A is restored, and inject a single fixed body outside timing.
-                val session = if (running) fixture.session(holdSeconds = 180) else null
-                try {
-                    if (session != null) {
-                        val selection = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
-                        awaitControl("initial page before synthetic run") {
-                            activity.hasWindowFocus() && selection.get(activity) == null &&
-                                fixture.controller.preferences.getString("selected", null) == pair[0].id.value
-                        }
-                        val other = pair[1]
-                        check(fixture.controller.send(other, "合成运行中问题")?.id == other.id)
-                        check(session.entered.await(15, TimeUnit.SECONDS))
-                        checkNotNull(session.sink.get())(ModelEvent.TextDelta("body", "合成回复，保留运行状态。\n".repeat(80)))
-                        awaitControl("synthetic reply active") {
-                            fixture.controller.activeFor(other.id)?.status == RunStatus.RUNNING
-                        }
-                    }
-                    measure(activity, fixture, pair, deferred, compareOrder, running)
-                } finally { session?.release?.countDown() }
+                measure(activity, fixture, pair, deferred, compareOrder, running)
             } finally {
                 try {
                     controlMain { host?.finish() }

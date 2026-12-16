@@ -179,6 +179,19 @@ class ChatInitialPositionContract(unittest.TestCase):
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw', device)
 
+    def test_sidebar_window_expansion_only_reanchors_an_aligned_unchanged_tail(self):
+        chat = CHAT.read_text()
+        gate = chat.split('if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) {', 1)[1]
+        gate = gate.split('disclosureViewport.diagnostics =', 1)[0]
+        for token in ('SideEffect {', 'turns.size > appliedTurnCount[0]', 'touchEpoch == requestTouchEpoch',
+                      '!exactNavigationOwnsScroll', 'canFollowBottom()', '!listState.isScrollInProgress',
+                      'last.index == layout.totalItemsCount - 1', 'last.key == currentTailKey',
+                      'last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset',
+                      'listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)'):
+            self.assertIn(token, gate)
+        for token in ('withFrameNanos', 'chatView.post', 'followBottom =', 'dispatchRawDelta'):
+            self.assertNotIn(token, gate)
+
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()
         self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,', chat)

@@ -234,6 +234,58 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
+    fun testSidebarArchiveExpansionKeepsRunningTailStillOnEveryDraw() {
+        val id = app.daiyu.android.domain.ConversationId("sidebar-expansion")
+        val recent = listOf(ChatTurnUi.User("question", "Recent"),
+            ChatTurnUi.Assistant("answer", status = RunStatus.RUNNING, isStreaming = true))
+        // The last indexed key survives as the first of several ordinary items. Its
+        // content height changes, so preserving that item's offset would move the tail.
+        val older = List(14) { ChatTurnUi.User("old-$it", "Earlier $it") }
+        val rows = List(10) { i ->
+            app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), older[i].id, "run-$i", "user",
+                0L, emptyList(), older[i].listKey)
+        }
+        val archive = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, rows), rows.size, {},
+            load = { row ->
+                val i = row.seq.toInt()
+                val group = if (i == rows.lastIndex) older.drop(i) else listOf(older[i])
+                IndexedChatHistory.Content(group, emptyList(), emptyMap(), emptyList(), 0L)
+            }, detail = { _, _ -> null })
+        val full = older + recent
+        var stage by mutableStateOf(0)
+        val frames = CopyOnWriteArrayList<String>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 380.dp)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            ChatMessageList(if (stage == 2) full else recent, ChatScreenActions(),
+                                scrollRequest = ChatScrollRequest(1L, allowPendingProjection = true,
+                                    bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                                indexedHistory = archive.takeIf { stage > 0 }, indexedPrefixSize = if (stage == 1) 10 else 0,
+                                turnExtras = { Box(Modifier.fillMaxWidth().height(64.dp)) }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { "total=2 " in it } }
+        ui.waitForIdle()
+        val baseline = frames.last().substringAfter("rows=").substringBefore(' ')
+        assertTrue(baseline, baseline.startsWith("u0:") && ",a1:" in baseline)
+        mainThread { stage = 1 }
+        ui.waitUntil(5_000) { frames.any { "total=12 " in it && "x9:" in it } }
+        ui.waitForIdle()
+        mainThread { stage = 2 }
+        ui.waitUntil(5_000) { frames.any { "total=16 " in it } }
+        ui.waitForIdle()
+        val expected = baseline.replace("u0:", "u14:").replace("a1:", "a15:")
+        frames.filter { "total=16 " in it }.forEach { frame ->
+            assertTrue("Expansion moved the running reply: $frame", "tailOverflow=0 " in frame &&
+                frame.substringAfter("rows=").substringBefore(' ').endsWith(expected))
+        }
+    }
+
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
         val archived = 150
         val id = app.daiyu.android.domain.ConversationId("async-archive")

@@ -1313,6 +1313,26 @@ private fun ChatMessageListContent(
         currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
+    // Expanding the recent window can split a single indexed item into several live rows.
+    // Its first key may survive, but its old pixel offset is no longer a stable anchor. Use
+    // the already aligned last row for this measure, not a correction after the next draw.
+    if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) {
+        val appliedTurnCount = remember(listState, scrollRequest.serial) { intArrayOf(turns.size) }
+        SideEffect {
+            val expanded = turns.size > appliedTurnCount[0]
+            appliedTurnCount[0] = turns.size
+            if (expanded && touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll &&
+                canFollowBottom() && !listState.isScrollInProgress && currentTailKey == turns.lastOrNull()?.listKey) {
+                val layout = listState.layoutInfo
+                val last = layout.visibleItemsInfo.lastOrNull()
+                if (last != null && last.index == layout.totalItemsCount - 1 && last.key == currentTailKey &&
+                    last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset) {
+                    listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
+                }
+            }
+        }
+    }
+
     SideEffect {
         disclosureViewport.diagnostics = {
             val layout = listState.layoutInfo

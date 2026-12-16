@@ -18,7 +18,9 @@ object SkillZipArchive {
         require(skills.size == 1) { "single_skill_required" }
         val prefix = skills.single().removeSuffix("SKILL.md")
         require(prefix.count { it == '/' } <= 1 && files.keys.all { it.startsWith(prefix) }) { "invalid_skill_layout" }
-        return files.mapKeys { (path, _) -> path.removePrefix(prefix) }
+        // Validate and count the whole ZIP first. Skip only these exact skill-root files, never a subtree.
+        require(files.size <= SkillStore.MAX_FILES) { "skill_too_large" }
+        return files.mapKeys { (path, _) -> path.removePrefix(prefix) } - setOf(".gitignore", ".gitattributes")
     }
 
     private fun readArchive(bytes: ByteArray, commit: String?, checkpoint: () -> Unit): Map<String, ByteArray> {

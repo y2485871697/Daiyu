@@ -337,6 +337,73 @@ class ScreenToolImageInputTest {
         }.toByteArray()
         return image.copyOfRange(0, image.size - 12) + chunk + image.copyOfRange(image.size - 12, image.size)
     }
+    @Test fun inlineProofMatchesFullDecodeAcrossSlabsAndRejectsMalformedTails() {
+        val image = png()
+        fun verify(raw: String, accepted: Boolean) {
+            val full = NativeScreenImage.parse("screen", args, raw)?.metadata
+            assertEquals(accepted, full != null)
+            val proof = NativeScreenImage.verifiedInlineMetadata("screen", args, raw)
+            check(full == proof)
+        }
+        val slab = 16 * 1024
+        val template = JSONObject(receipt(image))
+        fun row(encoded: String) = template.put("data_base64", encoded).toString()
+        for (delta in -4..4) {
+            val bytes = image.copyOf(3 * slab / 2 + delta)
+            val encoded = Base64.getEncoder().encodeToString(bytes)
+            verify(row(encoded), true)
+            verify(row(encoded.trimEnd('=')), true)
+        }
+        val original = image.copyOf(3 * slab / 2 + 7)
+        val valid = Base64.getEncoder().encodeToString(original)
+        for (i in listOf(0, slab - 1, slab, slab + 1, 2 * slab - 1, valid.lastIndex)) {
+            for (invalid in listOf("!", "\u0141", "\n")) verify(row(valid.replaceRange(i, i+1, invalid)), false)
+        }
+        verify(row(valid.replaceRange(slab - 1, slab, "=")), false)
+        verify(row(valid.take(slab + 1)), false)
+        verify(row(valid.take(slab) + "=="), false)
+        verify(row(valid + "AA"), false)
+        for (i in listOf(0, 8, 12, 16, 20)) {
+            val changed = original.copyOf()
+            changed[i] = (changed[i].toInt() xor 1).toByte()
+            verify(receipt(changed), false)
+        }
+        verify(row(valid), true)
+        template.put("image_asset", JSONObject())
+        verify(template.toString(), false)
+        template.remove("data_base64")
+        verify(template.toString(), false)
+    }
+
+    @Test fun inlineHistoryProofAllocatesLessThanFullDecodeForIdenticalReceipt() {
+        val output = receipt(largePng())
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val api = Class.forName("com.sun.management.ThreadMXBean")
+        check(api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true)
+        val readBytes = api.getMethod("getCurrentThreadAllocatedBytes")
+        fun used() = (readBytes.invoke(bean) as Long).also { check(it >= 0) }
+        fun proof() = checkNotNull(NativeScreenImage.verifiedInlineMetadata("screen", args, output))
+        fun full() = checkNotNull(NativeScreenImage.parse("screen", args, output)).metadata
+        val expected = full()
+        check(proof() == expected)
+        fun measure(work: () -> String): Long {
+            val before = used()
+            check(work() == expected)
+            return used() - before
+        }
+        val prior = LongArray(3)
+        val bounded = LongArray(3)
+        repeat(3) { i ->
+            if (i % 2 == 0) prior[i] = measure(::full)
+            bounded[i] = measure(::proof)
+            if (i % 2 != 0) prior[i] = measure(::full)
+        }
+        val old = prior.sorted()[1]
+        val now = bounded.sorted()[1]
+        check(now > 0 && now < old)
+        println("INLINE_ALLOC full=$old bounded=$now")
+    }
+
     @Test fun largeInlineAndAssetReceiptsKeepExactlyTheSameMetadataAndReadAuthority() {
         val bytes = largePng()
         val inline = receipt(bytes)

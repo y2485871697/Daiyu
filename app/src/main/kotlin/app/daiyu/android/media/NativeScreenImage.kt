@@ -69,6 +69,52 @@ internal class NativeScreenImage private constructor(
             checkedData(name, arguments, output)?.let(::stripPixels)
         }.getOrNull()
 
+        private fun validHeader(bytes: ByteArray, size: Int, width: Long, height: Long): Boolean {
+            if (size !in 33..MAX_BYTES || !bytes.copyOfRange(0, 8).contentEquals(signature)) return false
+            val header = ByteBuffer.wrap(bytes)
+            return header.getInt(8) == 13 && header.getInt(12) == 0x49484452 &&
+                header.getInt(16).toLong() == width && header.getInt(20).toLong() == height
+        }
+
+        // No asset authority. Historical proof uses metadata only; validate every quartet
+        // with the same platform decoder, but never allocate the whole decoded image.
+        // Only the last group can have padding or omit it, even at a slab boundary.
+        internal fun verifiedInlineMetadata(name: String, arguments: String, output: String): String? = runCatching {
+            val data = checkedData(name, arguments, output) ?: return@runCatching null
+            if (data.has("image_asset")) return@runCatching null
+            val text = data.opt("data_base64") as? String ?: return@runCatching null
+            if (text.isEmpty() || text.length > MAX_BYTES * 4 / 3 + 4) return@runCatching null
+            val decoder = Base64.getDecoder()
+            val slab = 16 * 1024
+            val width = data.getLong("width")
+            val height = data.getLong("height")
+            if (text.length <= slab) {
+                val bytes = decoder.decode(text)
+                if (!validHeader(bytes, bytes.size, width, height)) return@runCatching null
+            } else {
+                val input = ByteArray(slab)
+                val decoded = ByteArray(slab / 4 * 3)
+                var total = 0
+                var offset = 0
+                while (offset < text.length) {
+                    val size = minOf(text.length - offset, slab)
+                    val last = offset + size == text.length
+                    for (i in 0 until size) {
+                        val c = text[offset + i]
+                        if (c.code > 127 || (!last && c == '=')) return@runCatching null
+                        input[i] = c.code.toByte()
+                    }
+                    val count = decoder.decode(if (size == slab) input else input.copyOf(size), decoded)
+                    if (!last && count != decoded.size) return@runCatching null
+                    if (offset == 0 && !validHeader(decoded, count, width, height)) return@runCatching null
+                    total += count
+                    if (total > MAX_BYTES) return@runCatching null
+                    offset += size
+                }
+            }
+            stripPixels(data)
+        }.getOrNull()
+
         fun parse(name: String, arguments: String, output: String, readAsset: ((String) -> ByteArray?)? = null): NativeScreenImage? = runCatching {
                 val data = checkedData(name, arguments, output) ?: return@runCatching null
                 val asset = data.has("image_asset")
@@ -84,10 +130,7 @@ internal class NativeScreenImage private constructor(
                     if (encoded.isEmpty() || encoded.length > MAX_BYTES * 4 / 3 + 4) return@runCatching null
                     Base64.getDecoder().decode(encoded)
                 }
-                if (bytes.size !in 33..MAX_BYTES || !bytes.copyOfRange(0, 8).contentEquals(signature)) return@runCatching null
-                val header = ByteBuffer.wrap(bytes)
-                if (header.getInt(8) != 13 || header.getInt(12) != 0x49484452 ||
-                    header.getInt(16).toLong() != width || header.getInt(20).toLong() != height) return@runCatching null
+                if (!validHeader(bytes, bytes.size, width, height)) return@runCatching null
                 NativeScreenImage(bytes, width.toInt(), height.toInt(), metadata)
         }.getOrNull()
     }

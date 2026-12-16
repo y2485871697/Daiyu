@@ -235,12 +235,12 @@ internal object ScreenToolImageInput {
             if (block.invocation.name != receipt.call.name || block.result != receipt.output ||
                 keys != callArgs.keys().asSequence().toSet() || keys.any { blockArgs.get(it) != callArgs.get(it) })
                 return@runCatching false
-            val image = NativeScreenImage.parse(receipt.call.name, receipt.call.arguments, receipt.output) ?: continue
+            val metadata = NativeScreenImage.verifiedInlineMetadata(receipt.call.name, receipt.call.arguments, receipt.output) ?: continue
             images++
             when (protocol) {
-                ProviderProtocol.RESPONSES -> row.put("output", image.metadata)
-                ProviderProtocol.CHAT_COMPLETIONS -> row.put("content", image.metadata)
-                ProviderProtocol.MESSAGES -> row.getJSONArray("content").getJSONObject(location.part).put("content", image.metadata)
+                ProviderProtocol.RESPONSES -> row.put("output", metadata)
+                ProviderProtocol.CHAT_COMPLETIONS -> row.put("content", metadata)
+                ProviderProtocol.MESSAGES -> row.getJSONArray("content").getJSONObject(location.part).put("content", metadata)
                 else -> return@runCatching false
             }
         }

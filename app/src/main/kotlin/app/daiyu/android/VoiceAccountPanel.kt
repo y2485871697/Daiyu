@@ -256,7 +256,12 @@ internal fun VoiceAccountPanel(
     var checkingId by remember(frozenConfiguration.revision) { mutableStateOf<String?>(null) }
     var voiceMenu by remember { mutableStateOf<PersonalVoices.Voice?>(null) }
     var accountKey by remember(resources, frozenConfiguration.revision) { mutableStateOf(frozenConfiguration.key) }
-    var accessDraft by remember(resources, frozenConfiguration.revision) { mutableStateOf(DoubaoAccessDraft()) }
+    // A visit may start before the encrypted read finishes. Editing is disabled until accessLoaded.
+    val accessDraft = remember(resources, frozenConfiguration.revision, accessLoaded, page == "ACCOUNT") {
+        if (page == "ACCOUNT" && accessLoaded && hasAccess && !accessUnreadable)
+            DoubaoAccessDraft(frozenConfiguration.key, ak, sk)
+        else DoubaoAccessDraft(frozenConfiguration.key)
+    }
     val creationSlots = personalVoiceSlots(creationCandidates ?: voices, creating = true, postpaid = false)
         .filter { it.id.matches(Regex("S_[A-Za-z0-9_-]+")) }
     val creationSlotId = manualSlotId.trim().ifBlank { slotId }
@@ -295,14 +300,12 @@ internal fun VoiceAccountPanel(
         if (target == "ACCOUNT") {
             accountParent = page
             accountKey = frozenConfiguration.key
-            accessDraft = DoubaoAccessDraft()
         }
         projectPicker = false
         page = target
     }
     fun closeAccount() {
         accountKey = frozenConfiguration.key
-        accessDraft = DoubaoAccessDraft()
         page = accountParent
     }
     fun saveAccount() {
@@ -418,7 +421,7 @@ internal fun VoiceAccountPanel(
     }) {
         BackHandler { back() }
         if (page == "ACCOUNT") {
-            DoubaoAccountForm(accountKey, accessDraft, savedKey = frozenConfiguration.key, hasSavedAccess = hasAccess,
+            DoubaoAccountForm(accountKey, accessDraft,
                 enabled = accessLoaded && !busy && lifecycleState == Lifecycle.State.RESUMED && current(),
                 current = { current() && !busy && page == "ACCOUNT" }, keyEditable = onAccountKeyChange != null,
                 busy = busy, onBack = ::back,

@@ -840,6 +840,59 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testEncryptedPairRefillsBothEditorsAndStaysWithOriginalAccount() {
+        systemProfiles()
+        val runtime = fixture.controller.voiceRuntime
+        runBlocking { runtime.saveAccount(VoiceConfiguration(engine = "DOUBAO", provider = "fixture",
+            endpoint = "https://openspeech.bytedance.com", key = "synthetic-${UUID.randomUUID()}", model = "seed-tts-2.0",
+            voice = app.daiyu.android.voice.providers.DoubaoVoices.DEFAULT_ID)) }
+        val account = runtime.accountConfigurations.value.getValue("DOUBAO")
+        val owner = VoiceAccountIdentity.from(account.speech()).fingerprint
+        val prefs = VoiceCatalogPreferences(VoiceCatalogSecretStore(instrumentation.targetContext))
+        creationCleanups += { prefs.clear(owner) }
+        runBlocking { prefs.save(owner, "saved-test-ak", "saved-test-sk", "project-one") }
+        enter(); section("我的声音"); node("voice-account-open").performClick()
+        node("voice-account-menu").performClick()
+        ui.onNodeWithTag("voice-personal-action:ACCOUNT").performClick()
+        awaitUniqueTag("page:声音复刻账户")
+        awaitAccountAction("voice-account-form").assertIsSelected()
+        val save = node("voice-account-save").assertIsNotEnabled()
+        fun checkPair() {
+            for ((label, value) in listOf("AK" to "saved-test-ak", "SK" to "saved-test-sk")) {
+                val field = node("settings-field:$label")
+                field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+                val eye = reveal("settings-secret-visibility:$label", "声音复刻账户")
+                eye.assertContentDescriptionEquals("显示密钥").performClick()
+                field.assertTextContains(value)
+                eye.assertContentDescriptionEquals("隐藏密钥").performClick()
+                field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            }
+            save.assertIsNotEnabled()
+        }
+        checkPair()
+        reveal("voice-account-compact", "声音复刻账户").performClick()
+        ui.onNode(hasText("AK / SK") and hasClickAction()).assertTextContains("已配置")
+            .assertTextContains("更换").performClick()
+        checkPair()
+        reveal("voice-account-form", "声音复刻账户").performClick()
+        fun replaceKey(value: String) {
+            val key = reveal("settings-field:声音复刻 API Key", "声音复刻账户")
+            key.performTextReplacement(value)
+            awaitImeFrame(key, visible = true); dismissIme(); awaitImeFrame(key, visible = false)
+        }
+        replaceKey("another-test-account")
+        save.assertIsEnabled()
+        for (label in listOf("AK", "SK")) node("settings-field:$label").assertTextContains("")
+        replaceKey(account.key)
+        checkPair()
+        val stored = requireNotNull(runBlocking { prefs.load(owner) })
+        assertEquals("saved-test-ak", stored.keyId)
+        assertEquals("saved-test-sk", stored.secret)
+        assertEquals("project-one", stored.project)
+        assertEquals(account, runtime.accountConfigurations.value.getValue("DOUBAO"))
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testSavedDoubaoAccountEditReturnsToVoicesAndAddContainsBothOriginalFlows() {
         systemProfiles()
         runBlocking { fixture.controller.voiceRuntime.saveAccount(VoiceConfiguration(engine = "DOUBAO", provider = "fixture",

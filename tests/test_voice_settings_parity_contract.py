@@ -113,7 +113,8 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         for marker in ('var compact by remember { mutableStateOf(false) }', '"精简" else "表单"',
                        'key(compact, decision, busy)', 'if (compact && expanded != group)',
                        'expanded = if (expanded == group) null else group', '"收起"',
-                       'if (access.empty) hasSavedAccess && !keyChanged', 'keyChanged || !access.empty',
+                       'val pairChanged = access.changed(apiKey)', 'keyChanged || pairChanged',
+                       'access.ak.isNotBlank() && access.sk.isNotBlank() && !access.mismatched(apiKey)',
                        'AccountSecret("AK", "Access Key ID", access.ak',
                        'AccountSecret("SK", "Secret Access Key", access.sk',
                        '"待补全"', '"已配置"', '"已修改"', '"未配置"',
@@ -166,7 +167,10 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
     def test_saved_doubao_account_editor_returns_real_new_snapshot(self):
         leaf = source('VoiceAccountPanel.kt')
         account = leaf.split('if (page == "ACCOUNT") {', 1)[1].split('return@PageBackStack', 1)[0]
-        self.assertIn('savedKey = frozenConfiguration.key, hasSavedAccess = hasAccess', account)
+        self.assertIn('remember(resources, frozenConfiguration.revision, accessLoaded, page == "ACCOUNT")', leaf)
+        self.assertIn('accessLoaded && hasAccess && !accessUnreadable', leaf)
+        self.assertIn('DoubaoAccessDraft(frozenConfiguration.key, ak, sk)', leaf)
+        self.assertNotIn('hasSavedAccess', account)
         self.assertIn('keyEditable = onAccountKeyChange != null', account)
         self.assertIn('DoubaoAccountForm(accountKey, accessDraft', account)
         self.assertIn('onSave = ::saveAccount', account)

@@ -273,7 +273,7 @@ internal fun VoiceSettingsPanel(
             fun canConfigure() = current() && child == "DOUBAO_ACCOUNT" && !accountReadError &&
                 runtime.loadingState.value == ControllerVoiceRuntime.LoadState.LOADED &&
                 runtime.accountConfigurations.value["DOUBAO"] == null
-            DoubaoAccountForm(accountKeyDraft, access, savedKey = "", hasSavedAccess = false,
+            DoubaoAccountForm(accountKeyDraft, access,
                 enabled = !busy && lifecycleState == Lifecycle.State.RESUMED && canConfigure(),
                 current = { !busy && canConfigure() }, busy = busy,
                 onBack = { leavePage { child = "DOUBAO_VOICES"; notice = "" } },

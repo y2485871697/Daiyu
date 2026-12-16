@@ -17,7 +17,7 @@ import kotlin.math.abs
 class VoiceSaveButtonTest : WiredActivityTestCase() {
     override val requiresWindowDraw = true
     private val key = mutableStateOf("synthetic-original")
-    private val access = DoubaoAccessDraft()
+    private val access = DoubaoAccessDraft("synthetic-original")
     private val busy = mutableStateOf(false)
     private val saves = mutableListOf<Triple<String, String, String>>()
     private var accent = Color.Unspecified
@@ -28,7 +28,7 @@ class VoiceSaveButtonTest : WiredActivityTestCase() {
         mainThread { activity.setContent {
             AgentAppTheme(appearance, applyInterfaceScale = false) {
                 accent = if (dark) assistantPreviewPalette().accent else Color(0xFF71578D)
-                DoubaoAccountForm(key.value, access, savedKey = "synthetic-original", hasSavedAccess = true,
+                DoubaoAccountForm(key.value, access,
                     enabled = !busy.value, current = { !busy.value }, busy = busy.value,
                     onBack = { error("Unexpected navigation") }, onEdit = { key.value = it },
                     onSave = { saves.add(Triple(key.value, access.ak, access.sk)) }, notices = {})
@@ -66,7 +66,7 @@ class VoiceSaveButtonTest : WiredActivityTestCase() {
         save.assertIsNotEnabled().performTouchInput { click() }
         node("voice-account-compact").performClick()
         val pair = ui.onNode(hasText("AK / SK") and hasClickAction())
-        pair.assertTextContains("已配置").assertTextContains("更换").performClick()
+        pair.assertTextContains("未配置").assertTextContains("配置").performClick()
         for (label in listOf("AK", "SK")) {
             node("settings-field:$label").assertTextContains("")
                 .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
@@ -90,6 +90,24 @@ class VoiceSaveButtonTest : WiredActivityTestCase() {
         save.assertIsEnabled().assertContentDescriptionEquals("保存")
         assertEquals(listOf(Triple("synthetic-original", "synthetic-ak", "synthetic-sk")), saves)
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testSavedPairIsNotAReplacementAndCannotBeTransferredOrErasedByBlankInput() {
+        val draft = DoubaoAccessDraft("original", "saved-ak", "saved-sk")
+        assertFalse(draft.changed("original"))
+        assertFalse(draft.valid("other"))
+        draft.edit("original", secret = "new-sk")
+        assertTrue(draft.valid("original"))
+        assertTrue(draft.changed("original"))
+        assertEquals("saved-ak", draft.ak)
+        draft.edit("original", "", "")
+        assertFalse(draft.valid("original"))
+        draft.switchKey("other")
+        assertTrue(draft.empty && draft.valid("other"))
+        draft.switchKey("original")
+        assertEquals("saved-ak", draft.ak)
+        assertEquals("saved-sk", draft.sk)
+        assertFalse(draft.changed("original"))
     }
 
     fun testReplacementRequiresConfirmationAndMissingKeyReopensSpeechEditor() {

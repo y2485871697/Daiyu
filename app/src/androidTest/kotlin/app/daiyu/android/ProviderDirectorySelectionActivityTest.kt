@@ -29,6 +29,42 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
     private fun row(slot: String) = reveal("provider-open-$slot", "模型提供商")
     private fun select(slot: String) { row(slot).performTouchInput { longClick() } }
 
+    fun testChevronOpensDetailsToTheLeftOfTheIndependentSwitch() {
+        val before = fixture.controller.providers.snapshot()
+        openProviderManagement()
+        val item = row(ProviderRegistry.PRIMARY).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val arrow = ui.onNodeWithTag("provider-chevron-primary", useUnmergedTree = true)
+            .assertIsDisplayed().assertWidthIsEqualTo(16.dp)
+        val chevron = arrow.fetchSemanticsNode().boundsInRoot
+        val toggle = node("provider-toggle-primary").assertIsDisplayed().assertIsOn()
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
+        val density = toggle.width / 48f
+        assertEquals(toggle.center.y, chevron.center.y, 1f)
+        assertEquals(12f * density, item.right - toggle.right, 1f)
+        assertEquals(2f * density, toggle.left - chevron.right, 1f)
+        arrow.performTouchInput { click() }
+        awaitModelEditor()
+        assertEquals(before, fixture.controller.providers.snapshot())
+    }
+
+    fun testTappingRightSwitchOnlyEnablesThatProvider() {
+        val before = addRows()
+        val slot = before.providers[1].slotId
+        val repo = fixture.controller.providers
+        openProviderManagement()
+        row(slot).assertIsDisplayed()
+        node("provider-toggle-$slot").assertIsOff().performTouchInput { click() }
+        awaitControl("enable from directory switch") { repo.snapshot().providers.single { it.slotId == slot }.enabled }
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("provider-toggle-$slot") and isOn()).fetchSemanticsNodes().size == 1
+        }
+        row(slot).assertIsDisplayed()
+        node("provider-manage").assertIsDisplayed()
+        assertEquals(before.providers.map { if (it.slotId == slot) it.copy(enabled = true) else it }, repo.snapshot().providers)
+        assertEquals(before.activeSlotId, repo.snapshot().activeSlotId)
+        assertEquals(before.revision + 1, repo.snapshot().revision)
+    }
+
     fun testManageAndLongPressCollapseCardAndRestoreSearchAndFilter() {
         val before = addRows()
         openProviderManagement()
@@ -106,6 +142,8 @@ class ProviderDirectorySelectionActivityTest : WiredActivityTestCase() {
         openProviderManagement()
         select(ProviderRegistry.PRIMARY)
         node("provider-open-primary").assertIsOn()
+        ui.onNodeWithTag("provider-chevron-primary", useUnmergedTree = true).assertDoesNotExist()
+        node("provider-toggle-primary").assertDoesNotExist()
         node("provider-selection-actions").assertIsDisplayed()
         val page = node("page:模型提供商").fetchSemanticsNode().boundsInRoot
         val actions = node("provider-selection-actions").fetchSemanticsNode().boundsInRoot

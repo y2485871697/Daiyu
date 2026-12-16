@@ -98,7 +98,7 @@ class VoiceSettingsPaletteActivityTest : WiredActivityTestCase() {
                 val draft = DoubaoAccessDraft()
                 mainThread { activity.setContent {
                     AgentAppTheme(appearance, applyInterfaceScale = false) {
-                        DoubaoAccountForm("", draft, savedKey = "", hasSavedAccess = false,
+                        DoubaoAccountForm("", draft,
                             enabled = true, current = { true }, busy = false, onBack = {},
                             onEdit = {}, onSave = { error("Unexpected save") }, notices = {})
                     }

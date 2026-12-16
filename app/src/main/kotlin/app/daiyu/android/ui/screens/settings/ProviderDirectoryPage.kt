@@ -287,10 +287,13 @@ internal fun ProviderDirectoryPage(
                                 if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = MiuixTheme.colorScheme.onPrimary, size = 16.dp)
                             }
                         } else {
+                            // The glyph and the 48dp switch target already contribute ~10dp of visible space.
+                            DaiyuIcon(DaiyuIcons.ChevronRight, null,
+                                modifier = Modifier.padding(end = 2.dp).testTag("provider-chevron-${registration.slotId}"),
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .65f), size = 16.dp)
                             SettingsSwitch(registration.enabled, { onToggle(registration) },
                                 modifier = Modifier.testTag("provider-toggle-${registration.slotId}")
                                     .semantics { contentDescription = "启用 ${registration.name}" }, enabled = enabled, colors = settingsRowSwitchColors())
-                            DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .65f), size = 16.dp)
                         }
                     }
                 }

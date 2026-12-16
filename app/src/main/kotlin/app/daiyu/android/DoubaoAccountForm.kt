@@ -57,16 +57,29 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-// Replacement only. Never copy stored secrets into an editor that can switch accounts.
-internal class DoubaoAccessDraft {
-    var ak by mutableStateOf("")
+// Only the original account may display its local pair. Keep the baseline in memory for this visit.
+internal class DoubaoAccessDraft(
+    private val savedKey: String = "",
+    private val savedAk: String = "",
+    private val savedSk: String = "",
+) {
+    var ak by mutableStateOf(savedAk)
         private set
-    var sk by mutableStateOf("")
+    var sk by mutableStateOf(savedSk)
         private set
-    private var owner by mutableStateOf("")
+    private var owner by mutableStateOf(if (savedAk.isBlank() && savedSk.isBlank()) "" else savedKey.trim())
+    val hasSavedPair get() = savedAk.isNotBlank() && savedSk.isNotBlank()
     val empty get() = ak.isBlank() && sk.isBlank()
     fun mismatched(key: String) = owner.isNotEmpty() && owner != key.trim()
-    fun valid(key: String) = key.isNotBlank() && !mismatched(key) && ak.isBlank() == sk.isBlank()
+    fun original(key: String) = key.trim() == savedKey.trim()
+    fun changed(key: String) = if (original(key)) ak.trim() != savedAk || sk.trim() != savedSk else !empty
+    fun valid(key: String) = key.isNotBlank() && !mismatched(key) && ak.isBlank() == sk.isBlank() &&
+        !(empty && changed(key))
+
+    fun switchKey(key: String) {
+        owner = ""
+        if (original(key)) edit(key, savedAk, savedSk) else edit(key, "", "")
+    }
 
     fun edit(key: String, id: String = ak, secret: String = sk) {
         ak = id
@@ -86,8 +99,6 @@ private enum class AccountDecision(val title: String) {
 internal fun DoubaoAccountForm(
     apiKey: String,
     access: DoubaoAccessDraft,
-    savedKey: String,
-    hasSavedAccess: Boolean,
     enabled: Boolean,
     current: () -> Boolean,
     busy: Boolean,
@@ -104,12 +115,12 @@ internal fun DoubaoAccountForm(
     var attempted by remember { mutableStateOf(false) }
     var decision by remember { mutableStateOf<AccountDecision?>(null) }
     var replacement by remember { mutableStateOf("") }
-    val keyChanged = apiKey.trim() != savedKey.trim()
-    val dirty = keyChanged || !access.empty
+    val keyChanged = !access.original(apiKey)
+    val pairChanged = access.changed(apiKey)
+    val dirty = keyChanged || pairChanged
     val valid = access.valid(apiKey)
     val canSave = enabled && !busy && dirty && (keyEditable || !keyChanged)
-    val pairFilled = if (access.empty) hasSavedAccess && !keyChanged
-        else access.ak.isNotBlank() && access.sk.isNotBlank() && !access.mismatched(apiKey)
+    val pairFilled = access.ak.isNotBlank() && access.sk.isNotBlank() && !access.mismatched(apiKey)
     val missingKey = attempted && apiKey.isBlank()
     val badPair = attempted && !missingKey && !valid
 
@@ -125,8 +136,12 @@ internal fun DoubaoAccountForm(
     PageBackHandler(enabled = dirty || busy, previewEnabled = false) { back() }
     fun editKey(value: String) {
         if (!enabled || !keyEditable || !current()) return
-        if (!access.empty && value.trim() != apiKey.trim()) ask(AccountDecision.ChangeKey, value)
-        else { attempted = false; onEdit(value) }
+        if (value.trim() != apiKey.trim()) {
+            if (pairChanged && !access.empty) return ask(AccountDecision.ChangeKey, value)
+            access.switchKey(value)
+        }
+        attempted = false
+        onEdit(value)
     }
     fun editAccess(id: String, secret: String) {
         if (!enabled || !current()) return
@@ -187,16 +202,20 @@ internal fun DoubaoAccountForm(
                             if (missingKey) SettingsNote("请填写 API Key。", error = true)
                         }
                         AccountCard(AccountGroup.Access, small, compact, expanded, enabled, pairFilled,
-                            changed = !access.empty, onToggle = { toggle(AccountGroup.Access) }, onLink = {
+                            changed = pairChanged, onToggle = { toggle(AccountGroup.Access) }, onLink = {
                                 if (current()) uri.openUri("https://console.volcengine.com/iam/keymanage/")
                             }) {
-                            AccountSecret("AK", "Access Key ID", access.ak, enabled, small, access.ak.isNotBlank(),
-                                badPair && access.ak.isBlank()) { editAccess(it, access.sk) }
-                            Spacer(Modifier.height(11.dp))
-                            AccountSecret("SK", "Secret Access Key", access.sk, enabled, small, access.sk.isNotBlank(),
-                                badPair && access.sk.isBlank()) { editAccess(access.ak, it) }
+                            key(access, keyChanged) {
+                                AccountSecret("AK", "Access Key ID", access.ak, enabled, small, pairChanged && access.ak.isNotBlank(),
+                                    badPair && access.ak.isBlank()) { editAccess(it, access.sk) }
+                                Spacer(Modifier.height(11.dp))
+                                AccountSecret("SK", "Secret Access Key", access.sk, enabled, small, pairChanged && access.sk.isNotBlank(),
+                                    badPair && access.sk.isBlank()) { editAccess(access.ak, it) }
+                            }
                             if (access.mismatched(apiKey)) SettingsNote("API Key 已变更。请清空两项后重新填写。", error = true)
-                            else if (badPair) SettingsNote("请同时填写 AK 和 SK，或将两项都留空。", error = true)
+                            else if (badPair && access.original(apiKey) && access.hasSavedPair) {
+                                SettingsNote("请填写完整的 AK 和 SK，留空不会删除已保存的密钥。", error = true)
+                            } else if (badPair) SettingsNote("请同时填写 AK 和 SK，或将两项都留空。", error = true)
                         }
                     }
                     notices()
@@ -216,7 +235,7 @@ internal fun DoubaoAccountForm(
                     else if (enabled && current()) {
                         attempted = false
                         if (action == AccountDecision.ChangeKey) {
-                            access.edit(apiKey, "", "")
+                            access.switchKey(value)
                             onEdit(value)
                         } else {
                             access.edit(apiKey, value, "")
@@ -389,6 +408,7 @@ internal suspend fun VoiceAccountResources.saveDoubaoAccess(
 ): VoiceCatalogPreferences.Credentials? {
     require(draft.valid(target.key))
     if (draft.empty) return null // API-only save never erases or transfers an existing pair.
+    if (!draft.changed(target.key)) return null
     val identity = VoiceAccountIdentity.from(target.speech())
     val a = draft.ak.trim()
     val s = draft.sk.trim()

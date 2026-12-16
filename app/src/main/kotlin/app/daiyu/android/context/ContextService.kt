@@ -115,7 +115,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         }.sortedWith(compareBy({ it.created }, { it.id }))
     }
 
-    fun displayHistory(id: ConversationId): List<Message> = transactions.run { read(it, id) }
+    fun displayHistory(id: ConversationId): List<Message> = read(transactions.database(), id)
 
     /** Search owns one snapshot across scope/order/revision checks and all text reads. */
     internal fun <T> searchRead(signal: CancellationSignal, block: (SQLiteDatabase) -> T): T {
@@ -867,8 +867,18 @@ class ContextService internal constructor(private val store: ConversationDatabas
             add(UsageRecord(c.getString(0), c.getString(1), c.getString(2), n(3), n(4), n(5), n(6))) } }
     }
     companion object {
-        fun read(db: SQLiteDatabase, id: ConversationId): List<Message> = DatabaseTransactions {db}.run {
-            readHistory(db, id, null)
+        fun read(db: SQLiteDatabase, id: ConversationId): List<Message> {
+            // The keys, every UTF-8 chunk and all proofs must share one snapshot.
+            // Do not take the WAL writer connection for a standalone history read.
+            // A caller already in a transaction keeps the original nested semantics.
+            if (android.os.Build.VERSION.SDK_INT < 35 || db.inTransaction() || !db.isWriteAheadLoggingEnabled)
+                return DatabaseTransactions { db }.run { readHistory(db, id, null) }
+            db.beginTransactionReadOnly()
+            try {
+                val rows = readHistory(db, id, null)
+                db.setTransactionSuccessful()
+                return rows
+            } finally { db.endTransaction() }
         }
         private fun readHistory(db: SQLiteDatabase, id: ConversationId, signal: CancellationSignal?): List<Message> {
             signal?.throwIfCanceled()

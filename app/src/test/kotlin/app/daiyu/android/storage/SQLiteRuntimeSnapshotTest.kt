@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.CursorWrapper
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.context.ContextService
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import org.junit.Assert.*
@@ -96,6 +97,48 @@ class SQLiteRuntimeSnapshotTest {
             }
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }
+    @Test fun historyReaderKeepsOneSnapshotAndDoesNotClaimTheWalWriterOn35() {
+        var hook: ((String) -> Unit)? = null
+        database(afterQuery = { hook?.invoke(it) }) { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY, id TEXT UNIQUE, conversation_id TEXT, " +
+                "run_id TEXT, role TEXT, status TEXT, created_at INTEGER, blocks TEXT, error TEXT, protocol TEXT, history_segments TEXT)")
+            fun row(text: String): Message {
+                val message = checkpoint(1).message.copy(blocks=listOf(MessageBlock.Text("body",text)),status=RunStatus.COMPLETED)
+                return message.copy(historySegments=listOf(MessageHistorySegment(message.id,message.role,message.blocks)))
+            }
+            val before = row("a".repeat(1_120_000) + "旧🙂")
+            val after = row("b".repeat(1_120_000) + "新🙂")
+            val values = ContextService.messageValues(after)
+            db.insertOrThrow("messages",null,ContextService.messageValues(before))
+            val done = CountDownLatch(1)
+            val error = AtomicReference<Throwable?>()
+            var thread: Thread? = null
+            hook = { sql -> if (sql.contains("SELECT length(CAST(history_segments AS BLOB))")) {
+                hook = null
+                check(db.inTransaction())
+                thread = Thread {
+                    try { check(db.update("messages",values,"id=?",arrayOf("assistant")) == 1) }
+                    catch (failure: Throwable) { error.set(failure) }
+                    finally { done.countDown() }
+                }.apply { start() }
+                if (android.os.Build.VERSION.SDK_INT >= 35) check(done.await(15,TimeUnit.SECONDS))
+            } }
+            fun read() = ContextService.read(db,before.conversationId).single()
+            try { assertEquals(before, read()) }
+            finally { hook = null; thread?.join(15_000) }
+            assertNotNull(thread); assertEquals(0L,done.count); error.get()?.let { throw AssertionError(it) }
+            assertFalse(db.inTransaction()); assertEquals(after,read())
+            db.beginTransactionNonExclusive()
+            try {
+                check(db.update("messages",ContextService.messageValues(before),"id=?",arrayOf("assistant")) == 1)
+                assertEquals(before,read()); assertTrue(db.inTransaction())
+            } finally { db.endTransaction() }
+            assertEquals(after,read())
+            db.execSQL("UPDATE messages SET history_segments=CAST(x'ff' AS TEXT)")
+            assertTrue(runCatching { read() }.isFailure); assertFalse(db.inTransaction())
+        }
+    }
+
     @Test fun longRunningRoundCountersPersistAndReadWithoutFormerRoundCap() {
         database { db ->
             for (round in listOf(101, 130, 10_001, Int.MAX_VALUE)) {

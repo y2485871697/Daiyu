@@ -88,6 +88,38 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/diagnostics/cloud_pressure.py "$RUNNER_TEMP/pressure" cloud-pressure
+      - name: 512 MiB 独立测试进程，四会话长协议三轮读取
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/heap.init.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              gradle.rootProject.findProject(':app').tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  maxHeapSize = '512m'
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/heap.init.gradle" \
+            :app:testDebugUnitTest --rerun --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.contextFourRetainedConversationsUnderPressure
+          python3 -B - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          [suite] = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')
+          root = ET.parse(suite).getroot()
+          assert root.get('tests') == '1' and all(root.get(k) == '0' for k in ('errors','failures','skipped'))
+          assert root.find('testcase').get('name') == 'contextFourRetainedConversationsUnderPressure'
+          out = root.findtext('system-out','')
+          rows = re.findall(r'CONTEXT_HEAP round=(\d+) cap=(\d+) before=(\d+) sampled=(\d+) held=(\d+) ms=(\d+) shared_chars=(\d+)', out)
+          assert len(rows) == 3
+          text = ['\n## 四会话长协议 · 独立 512 MiB JVM（非手机）', '每轮 4 个线程同时起跑，分别读取 6 条合成历史，保留四份结果后校验。5 ms 采样可能漏峰。轮间请求 GC，不代表自然回落。', '', '|轮|读取前 MiB|采样最高 MiB|持有结果时 MiB|耗时 ms|共享字符|','|---|---|---|---|---|---|']
+          for n, row in enumerate(rows, 1):
+              i, cap, before, peak, held, ms, chars = map(int, row)
+              assert i == n and cap == 512*2**20 and 0 < max(before, held) <= peak <= cap and chars > 48000000
+              text.append(f'|{i}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{chars}|')
+          [after] = re.findall(r'CONTEXT_RELEASE used=(\d+)', out)
+          text.append(f'\n末轮释放结果并请求 GC 后：{int(after)/2**20:.1f} MiB。')
+          with Path('cloud-pressure/report.md').open('a') as f: print('\n'.join(text), file=f)
+          PY
           cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

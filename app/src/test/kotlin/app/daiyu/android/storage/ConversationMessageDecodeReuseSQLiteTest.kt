@@ -517,6 +517,70 @@ class ConversationMessageDecodeReuseSQLiteTest {
             MessageHistorySegment(assistant.id, "assistant", listOf(block), protocol, createdAt = assistant.createdAt)))
     }
 
+    /** Keep four independently decoded conversations live. No process data or raw rows in output. */
+    @Test fun contextFourRetainedConversationsUnderPressure() {
+        val heap = Runtime.getRuntime()
+        fun used() = heap.totalMemory() - heap.freeMemory()
+        val db = database.writableDatabase
+        val seed = nativeHistoryMessage()
+        val ids = List(4) { index ->
+            val id = database.create("default").id
+            repeat(6) { n ->
+                val mid = MessageId("history-$index-$n")
+                val row = seed.copy(id = mid, conversationId = id, runId = RunId("run-$index-$n"),
+                    status = RunStatus.COMPLETED, historySegments = listOf(seed.historySegments.single().copy(messageId = mid)))
+                db.insertOrThrow("messages", null, app.daiyu.android.context.ContextService.messageValues(row))
+            }
+            id
+        }
+        val service = app.daiyu.android.context.ContextService
+        check(service.read(db, ids.first()).size == 6)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        val unit = java.util.concurrent.TimeUnit.MILLISECONDS
+        fun measure(round: Int) {
+            val before = used()
+            val peak = java.util.concurrent.atomic.AtomicLong(before)
+            val task = sampler.scheduleAtFixedRate({ peak.accumulateAndGet(used()) { a, b -> maxOf(a, b) } }, 0, 5, unit)
+            val gate = java.util.concurrent.CyclicBarrier(4)
+            val start = System.nanoTime()
+            val results = try {
+                ids.map { id -> pool.submit<List<Message>> {
+                    gate.await(30000, unit)
+                    service.read(db, id)
+                } }.map { it.get(120000, unit) }
+            } finally { task.cancel(false) }
+            val ms = (System.nanoTime() - start) / 1_000_000
+            val held = used()
+            var chars = 0L
+            results.forEachIndexed { i, messages ->
+                check(messages.size == 6)
+                messages.forEach { row ->
+                    check(row.conversationId == ids[i] && row.protocolItems == seed.protocolItems && row.blocks == seed.blocks)
+                    val segment = row.historySegments.single()
+                    check(row.protocolItems.last() === segment.protocolItems.last())
+                    val result = (row.blocks.single() as MessageBlock.Tool).result!!
+                    check(result === (segment.blocks.single() as MessageBlock.Tool).result)
+                    chars += row.protocolItems.last().length + result.length
+                }
+            }
+            println("CONTEXT_HEAP round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")
+        }
+        try {
+            repeat(3) { round ->
+                // Test-only collection outside the timed interval, never in production.
+                System.gc()
+                measure(round + 1)
+            }
+            System.gc()
+            println("CONTEXT_RELEASE used=${used()}")
+        } finally {
+            sampler.shutdownNow()
+            pool.shutdownNow()
+            check(pool.awaitTermination(30000, unit) && sampler.awaitTermination(30000, unit))
+        }
+    }
+
     @Test fun contextLargeProtocolAndBodyShareOnlyByteProvenHistoryValues() {
         val original = nativeHistoryMessage()
         database.save(original)

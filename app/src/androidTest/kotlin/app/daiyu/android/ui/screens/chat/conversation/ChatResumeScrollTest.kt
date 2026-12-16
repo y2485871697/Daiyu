@@ -162,8 +162,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             if (resumeObservationArmed.get() && row.optString("event") == "reply_text_draw" &&
                 row.optInt("source_chars", -1) == prose.text.length) {
                 latestDraw.set(row.toString())
-                if (row.optInt("visible_chars", -1) >= prose.text.length && row.optBoolean("source_drawn"))
-                    bodyDrawn.set(true)
+                // source_drawn is a narration handoff, not published for ordinary
+                // body-only sections. Require a foreground glyph and the full layout.
+                val length = prose.text.length
+                if (row.optString("lane") == "body" && !row.optBoolean("detached_cursor", true) &&
+                    row.optBoolean("has_painted_glyph") && row.optInt("parsed_chars", -1) == length &&
+                    row.optInt("visible_chars", -1) >= length && row.optInt("ink_cursor_chars", -1) == length &&
+                    row.optInt("layout_cursor_chars", -1) == length) bodyDrawn.set(true)
             }
             if (row.optString("event") == "resume_follow_end" && resumeObservationArmed.get() &&
                 firstResumeEndSeen.compareAndSet(false, true))

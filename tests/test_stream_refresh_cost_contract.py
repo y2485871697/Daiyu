@@ -26,11 +26,12 @@ class StreamRefreshCostContract(unittest.TestCase):
     def test_plain_refresh_prepares_cards_on_worker_and_only_adopts_after_admission(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
         setup, worker = body.split("withContext(Dispatchers.IO)", 1)
-        worker, admission = worker.split("rows to presentations", 1)
+        worker, admission = worker.split("Triple(rows, presentations, receipts)", 1)
         self.assertIn("toolPresentations.copyForRefresh()", setup)
         self.assertNotIn("capturedDisplay == null", worker)
         self.assertLess(worker.index("runInterruptible"), worker.index("val live = controller.activeFor(id)"))
-        self.assertIn("prepareHistoryPresentations(id.value, rows.map { it.second.forHistoryPresentation(live) }", worker)
+        self.assertIn("val messages = rows.map { it.second.forHistoryPresentation(live) }", worker)
+        self.assertIn("prepareHistoryPresentations(id.value, messages,", worker)
         self.assertLess(admission.index("val active = controller.activeFor(id)"), admission.index("entry.first to active"))
         self.assertIn("presentations = presentationSeed, checkActive = { context.ensureActive() }", worker)
         self.assertNotIn("toolPresentations.", worker)
@@ -38,6 +39,29 @@ class StreamRefreshCostContract(unittest.TestCase):
         for guard in ("owner != loadedHistoryOwner(id)", "capturedDisplay !== displayWindow", "if (changed)", "toolPresentations.scope(id.value)"):
             self.assertLess(admission.index(guard), adopt)
         self.assertLess(adopt, admission.index("if (changed) publishChat()"))
+
+    def test_sidebar_hydration_publishes_delivery_receipts_with_the_rows(self):
+        body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
+        setup, worker = body.split("withContext(Dispatchers.IO)", 1)
+        worker, admission = worker.split("Triple(rows, presentations, receipts)", 1)
+        self.assertIn("val readReceipts = toolReceiptReader", setup)
+        read = worker.index("ChatHistoryPayload.readOne { readReceipts(messages, null) }")
+        for guard in ("if (capturedDisplay != null)", "RetainedToolOutcomes.sources(messages)",
+                      "ToolReceiptKey(id, data, generation, sources, null)", "delivery.DELIVERY_TOOL",
+                      "previousReceipts?.canDisplayFor(key) != true"):
+            self.assertLess(worker.index(guard), read)
+        self.assertIn("RefreshReceipts(key, snapshot)", worker[read:])
+        self.assertIn("catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }", worker[read:])
+        self.assertIn("catch (_: Exception) { null }", worker[read:])
+        self.assertNotIn("readReceipts(", admission)
+        install = admission.index("toolReceiptKey = receipts.key")
+        for guard in ("selected?.id != id", "editorGeneration != generation", "data != controller.dataRevision",
+                      "capturedDisplay !== displayWindow", "owner != loadedHistoryOwner(id)", "if (changed)",
+                      "shown = refreshed.toMutableList()", "if (receipts != null)", "toolReceiptRequest = null"):
+            self.assertLess(admission.index(guard), install)
+        snapshot = admission.index("toolReceiptSnapshot = receipts.snapshot")
+        self.assertLess(install, snapshot)
+        self.assertLess(snapshot, admission.index("if (changed) publishChat()"))
 
     def test_read_failure_and_stale_result_guards_remain(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]

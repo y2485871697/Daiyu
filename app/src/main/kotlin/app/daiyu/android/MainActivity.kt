@@ -6539,6 +6539,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private data class RefreshReceipts(val key: ToolReceiptKey,
+        val snapshot: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot)
+
     private fun loadRefreshedHistory(conversation: Conversation) {
         refreshHistoryPending = true
         if (refreshHistoryLoading || !activityUsable() || !controller.ready || controller.dataBusy ||
@@ -6566,6 +6569,8 @@ class MainActivity : ComponentActivity() {
             Triple(it.second.conversationId, it.second.id, it.second.runId) == owner
         }
         val read = loadedWindowReader
+        val readReceipts = toolReceiptReader
+        val previousReceipts = toolReceiptKey
         // Snapshot mounted projections only. The worker prunes them against the actual read;
         // the live cache may still be receiving streaming updates until admission below.
         val presentationSeed = toolPresentations.copyForRefresh()
@@ -6578,15 +6583,29 @@ class MainActivity : ComponentActivity() {
                             if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS))
                             .filter { first == null || it.first >= first } }
                         val context = coroutineContext
+                        // Admission below re-reads the latest live reply. Never mutate the stored rows.
+                        val live = controller.activeFor(id)
+                        val messages = rows.map { it.second.forHistoryPresentation(live) }
                         val presentations = try {
-                            // Prepare the same block identities that the live overlay will mount. Keep
-                            // the durable rows untouched; admission below re-reads the latest reply.
-                            val live = controller.activeFor(id)
-                            prepareHistoryPresentations(id.value, rows.map { it.second.forHistoryPresentation(live) },
+                            prepareHistoryPresentations(id.value, messages,
                                 presentations = presentationSeed, checkActive = { context.ensureActive() })
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
-                        rows to presentations
+                        // The indexed prefix already includes its file cards. When replacing it with
+                        // hydrated rows, do not publish a shorter, receipt-less copy during a fling.
+                        val receipts = if (capturedDisplay != null) {
+                            val sources = app.daiyu.android.ui.RetainedToolOutcomes.sources(messages)
+                            val key = ToolReceiptKey(id, data, generation, sources, null)
+                            if (sources.any { source -> source.tools.any { it.invocation.name == app.daiyu.android.delivery.DELIVERY_TOOL } } &&
+                                previousReceipts?.canDisplayFor(key) != true) {
+                                try {
+                                    val snapshot = runInterruptible { ChatHistoryPayload.readOne { readReceipts(messages, null) } }
+                                    RefreshReceipts(key, snapshot)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (_: Exception) { null } // Keep intact history and the ordinary async retry.
+                            } else null
+                        } else null
+                        Triple(rows, presentations, receipts)
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -6614,7 +6633,7 @@ class MainActivity : ComponentActivity() {
                         count = request, size = controller.dataRevision)
                     streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch
                 }
-                val (rows, presentations) = prepared
+                val (rows, presentations, receipts) = prepared
                 val cutPreview = controller.regenerationPreview(id)?.takeIf { reloadTail && it.cutWithoutReply }
                 if (reloadTail) refreshHistoryTailConversation = null
                 cutPreview?.let(controller::acknowledgeRegenerationPreview)
@@ -6632,6 +6651,14 @@ class MainActivity : ComponentActivity() {
                     }
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
+                    if (receipts != null) {
+                        // Keep the actual read key. If live tools advanced, displayReader will
+                        // retain only matching terminal evidence and prepareToolReceipts refreshes it.
+                        toolReceiptRead?.cancel()
+                        toolReceiptRead = null; toolReceiptRequested = null; toolReceiptRequest = null
+                        toolReceiptKey = receipts.key
+                        toolReceiptSnapshot = receipts.snapshot
+                    }
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_APPLY,
                         count = request, size = refreshed.size.toLong())
                 }
@@ -9611,6 +9638,8 @@ class MainActivity : ComponentActivity() {
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_projection_transition",
                         "same_conversation" to sameConversation, "rows_changed" to rowsChanged, "remap" to remapTurns,
                         "history_ready" to chatState.historyReady, "display_window" to (displayWindow != null),
+                        "receipts_ready" to receiptsReady,
+                        "delivery_turns" to chatState.turns.count { it is ChatTurnUi.Assistant && hasDeliveries(it) },
                         "source_count" to (displayWindow?.rows?.size ?: shown.size), "old_turn_count" to previousProjection.turns.size,
                         "turn_count" to chatState.turns.size, "old_tail_status" to oldTail?.status?.name,
                         "tail_status" to tail?.status?.name, "same_tail" to (oldTail?.listKey == tail?.listKey),

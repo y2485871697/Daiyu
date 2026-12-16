@@ -100,6 +100,7 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
         const val ORGANIZED = "chat-grants-organized"
         val lock = Any()
         var revision = 0L
+        val receiving = mutableMapOf<String, PendingRead>()
     }
 
     private fun entries(key: String) = preferences.getStringSet(key, emptySet()).orEmpty().toSet()
@@ -109,6 +110,39 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
 
     fun accept(data: Intent, tree: Boolean): Boolean = save(data, tree, manual = true)
     fun acceptChat(data: Intent, tree: Boolean): Boolean = save(data, tree, manual = false)
+
+    private class PendingRead(var count: Int, var rollback: Boolean)
+
+    /** Pin the exact URI until the editor has committed its draft. Never manufacture grant flags. */
+    fun beginIncoming(uri: Uri, flags: Int): Boolean = synchronized(lock) {
+        val raw = uri.toString()
+        if (!DocumentReadPolicy.validUriEncoding(raw) || raw.any { it.isWhitespace() || it.isISOControl() } ||
+            DocumentsContract.isTreeUri(uri)) return false
+        try {
+            val existing = uri in persistedReads()
+            val registered = raw in entries(CHAT) || raw in entries(MANUAL)
+            if (existing) {
+                // Do not adopt unrelated system grants into the chat cleanup set.
+                if (!registered) return false
+            } else if (!save(Intent().setData(uri).setFlags(flags), tree = false, manual = false)) return false
+            receiving.getOrPut(raw) { PendingRead(0, !existing && !registered) }.count++
+            revision++
+            true
+        } catch (_: RuntimeException) { false }
+    }
+
+    fun endIncoming(uri: Uri, accepted: Boolean) = synchronized(lock) {
+        val raw = uri.toString()
+        val pending = receiving[raw] ?: return@synchronized
+        if (accepted) pending.rollback = false
+        if (--pending.count > 0) return@synchronized
+        receiving.remove(raw)
+        if (pending.rollback && raw !in entries(MANUAL) && raw in entries(CHAT)) {
+            // A failed release remains registered for a later collection.
+            runCatching { revoke(uri) }
+        }
+        Unit
+    }
 
     private fun save(data: Intent, tree: Boolean, manual: Boolean): Boolean = synchronized(lock) {
         val uri = PlatformSettingsAccess.acceptedUri(data, tree) ?: return false
@@ -123,6 +157,7 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
             revision++
             val saved = preferences.edit().putStringSet(MANUAL, if (shared) shares + raw else shares - raw)
                 .putStringSet(CHAT, if (shared) chats - raw else chats + raw).commit()
+            if (saved) receiving[raw]?.rollback = false
             if (!saved && !alreadyGranted) releaseRead(uri)
             saved
         } catch (_: RuntimeException) { false }
@@ -139,15 +174,15 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
 
     /** The SQL snapshot never holds the grant lock. A concurrent pick invalidates the cleanup. */
     fun collectChatReads(initial: Boolean = false, retained: (Set<String>) -> Set<String>): Boolean {
-        val (before, candidates) = synchronized(lock) {
+        val (before, candidates, pinned) = synchronized(lock) {
             if (initial && preferences.getBoolean(ORGANIZED, false)) return true
-            revision to (entries(CHAT) - entries(MANUAL))
+            Triple(revision, entries(CHAT) - entries(MANUAL), receiving.keys.toSet())
         }
         if (candidates.isEmpty()) return !initial || preferences.edit().putBoolean(ORGANIZED, true).commit()
         val keep = retained(candidates)
         return synchronized(lock) {
             if (revision != before) return false
-            val unused = candidates - keep
+            val unused = candidates - keep - pinned
             for (uri in visible(unused)) {
                 try { releaseRead(uri) } catch (_: RuntimeException) { /* verify actual state below */ }
             }

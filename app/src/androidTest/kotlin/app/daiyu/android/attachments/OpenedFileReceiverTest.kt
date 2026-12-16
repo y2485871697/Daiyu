@@ -1,6 +1,7 @@
 package app.daiyu.android.attachments
 
 import android.content.*
+import app.daiyu.android.platform.PlatformSafGrants
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
@@ -110,5 +111,69 @@ class OpenedFileReceiverTest : InstrumentationTestCase() {
             assertTrue(OpenedAttachmentInbox.offer(first)); assertFalse(OpenedAttachmentInbox.offer(first))
             assertSame(first, OpenedAttachmentInbox.take()); assertNull(OpenedAttachmentInbox.take())
         } finally { OpenedAttachmentInbox.take() }
+    }
+
+    fun testShareUsesExactReadOrCopiesWithoutPublishingPartialFile() {
+        val key = "share-test-${UUID.randomUUID()}"
+        val reads = mutableSetOf<Uri>()
+        val registry = PlatformSafGrants(context.getSharedPreferences(key, Context.MODE_PRIVATE),
+            { reads.toList() }, { reads.add(it) }, { reads.remove(it) })
+        try {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            denied = true // opening the byte stream would fail; a durable reference needs metadata only
+            val direct = store.import(sourceUri, null, Long.MAX_VALUE, CancellationSignal(), registry, flags)
+            assertEquals(sourceUri, direct.uri)
+            assertFalse(File(directory, "opened-attachments").exists())
+            assertTrue(registry.shared().isEmpty())
+            assertTrue(registry.collectChatReads { emptySet() })
+            assertTrue(sourceUri in reads)
+            store.finish(listOf(direct), false, registry)
+            assertTrue(reads.isEmpty())
+            denied = false
+            val signal = CancellationSignal()
+            val cancelled = runCatching {
+                store.import(sourceUri, null, Long.MAX_VALUE, signal, registry) { bytes, _ -> if (bytes > 0) signal.cancel() }
+            }
+            assertTrue(cancelled.isFailure)
+            assertTrue(store.candidates().isEmpty())
+            val copy = store.import(sourceUri, null, Long.MAX_VALUE, CancellationSignal(), registry)
+            assertTrue(store.owns(copy.uri))
+            assertTrue(store.candidates().isEmpty())
+            store.finish(listOf(copy), true, registry)
+            val legacy = imported()
+            val snapshot = store.candidates()
+            assertEquals(setOf(copy.uri.toString(), legacy.uri.toString()), snapshot)
+            assertTrue(store.discardUnused(snapshot - legacy.uri.toString()))
+            assertTrue(store.owns(legacy.uri)); assertFalse(store.owns(copy.uri)); assertTrue(source.isFile)
+        } finally { context.deleteSharedPreferences(key) }
+    }
+
+    fun testStreamingBeyondFormerBatchLimitChecksSpaceAndProgress() {
+        val length = 256L * 1024 * 1024 + 1
+        var left = length
+        val input = object : java.io.InputStream() {
+            override fun read(): Int = error("must stream")
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                check(len > 0)
+                if (left == 0L) return -1
+                val count = minOf(len.toLong(), left).toInt()
+                left -= count
+                return count
+            }
+        }
+        val sink = object : java.io.OutputStream() {
+            override fun write(b: Int) = error("must stream")
+            override fun write(b: ByteArray, off: Int, len: Int) = Unit
+        }
+        var progress = 0L
+        var checks = 0
+        val space = AttachmentSpace { checks++; length }
+        assertEquals(length, copyOpenedFile(input, sink, Long.MAX_VALUE, space::beforeWrite, { progress = it }) { false })
+        assertEquals(length, progress); assertTrue(checks > 1)
+        var free = 128L * 1024 * 1024
+        val low = AttachmentSpace { free }
+        low.beforeWrite(1024L * 1024)
+        free = 64L * 1024 * 1024
+        assertTrue(runCatching { low.beforeWrite(1024L * 1024 + 1) }.exceptionOrNull() is InsufficientAttachmentSpace)
     }
 }

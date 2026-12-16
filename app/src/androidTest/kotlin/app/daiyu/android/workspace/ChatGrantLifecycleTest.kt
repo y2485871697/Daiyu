@@ -81,4 +81,26 @@ class ChatGrantLifecycleTest : InstrumentationTestCase() {
             f.workspace.revoke(tree); assertTrue(f.reads.isEmpty())
         }
     }
+
+    fun testIncomingGrantIsHiddenPinnedAndPromotedOnlyByManualPick() {
+        Fixture().use { f ->
+            assertFalse(f.registry.beginIncoming(file, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            assertTrue(f.registry.beginIncoming(file, pick(file).flags))
+            assertTrue(f.registry.beginIncoming(file, 0))
+            f.registry.endIncoming(file, false)
+            assertTrue(f.collect()); assertEquals(setOf(file), f.reads)
+            assertTrue(f.workspace.grants().isEmpty())
+            f.db.execSQL("INSERT INTO composer VALUES(1, ?)", arrayOf("文件引用（未读取）：$file"))
+            f.registry.endIncoming(file, true)
+            assertTrue(f.collect()); assertEquals(setOf(file), f.reads)
+            f.db.delete("composer", null, null)
+            assertTrue(f.collect()); assertTrue(f.reads.isEmpty())
+            assertTrue(f.registry.beginIncoming(file, pick(file).flags))
+            assertTrue(f.workspace.accept(pick(file), false))
+            f.registry.endIncoming(file, false)
+            assertTrue(f.registry.beginIncoming(file, 0))
+            f.registry.endIncoming(file, true)
+            assertTrue(f.collect()); assertEquals(listOf(file), f.workspace.grants())
+        }
+    }
 }

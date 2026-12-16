@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import app.daiyu.android.attachments.OpenedFileStore
 import android.provider.DocumentsContract
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.platform.PlatformSafGrants
@@ -12,11 +13,18 @@ import org.json.JSONArray
  * No provider lookup, URI rewriting, or second copy of private conversation text on disk. */
 internal object ChatGrantReferences {
     fun collect(database: ConversationDatabase, grants: PlatformSafGrants,
-        initial: Boolean = false, editing: String? = null): Boolean = try {
-        grants.collectChatReads(initial) { candidates ->
+        initial: Boolean = false, editing: String? = null, store: OpenedFileStore? = null): Boolean = try {
+        val copies = store?.candidates().orEmpty()
+        var retainedCopies: Set<String>? = null
+        fun snapshot(keys: Set<String>): Set<String> {
             check(!database.writableDatabase.inTransaction())
-            DatabaseTransactions { database.writableDatabase }.run { db -> retained(db, candidates, editing) }
+            return DatabaseTransactions { database.writableDatabase }.run { db -> retained(db, keys, editing) }
         }
+        val done = grants.collectChatReads(initial) { candidates ->
+            snapshot(candidates + copies).also { retainedCopies = it }
+        }
+        // No SAF candidates (or already organized) must not bypass private copy cleanup.
+        done && (copies.isEmpty() || checkNotNull(store).discardUnused(copies - (retainedCopies ?: snapshot(copies))))
     } catch (_: Exception) { false } // Never infer absence from a failed or incomplete read.
 
     private val locator = Regex("content://[^\\s<>\"`]+")

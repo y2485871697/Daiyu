@@ -9066,7 +9066,9 @@ class MainActivity : ComponentActivity() {
             if (accepted) { selectionStart = next.length; selectionEnd = next.length; publishChat(rowsChanged = false) }
             else toast("附件未加入")
         } finally {
-            if (!accepted) lifecycleScope.launch(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { batch.documents.forEach(store::remove) }
+            lifecycleScope.launch(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                store.finish(batch.documents, accepted, platformSaf)
+            }
         }
     }
 

@@ -7050,7 +7050,8 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun collectChatGrants(initial: Boolean = false, editing: String? = null): Boolean = try {
         app.daiyu.android.storage.ChatGrantReferences.collect(database,
-            app.daiyu.android.platform.PlatformSafGrants(application), initial, editing)
+            app.daiyu.android.platform.PlatformSafGrants(application), initial, editing,
+            app.daiyu.android.attachments.OpenedFileStore(application))
     } catch (_: Exception) { false }
 
     /** Destructive owner boundary used by both conversation deletion and delete-all in Main.

@@ -9,6 +9,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.widget.TextView
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.text.format.Formatter
+import app.daiyu.android.platform.PlatformSafGrants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
@@ -16,7 +21,7 @@ import app.daiyu.android.ChatApplication
 import app.daiyu.android.MainActivity
 import kotlinx.coroutines.*
 
-/** Process-local handoff contains only completed private copies, never external URI permissions. */
+/** Keep durable reads and completed copies pinned until the editor accepts or rejects them. */
 internal object OpenedAttachmentInbox {
     data class Batch(val conversation: String?, val documents: List<OpenedFileStore.Document>)
     private var pending: Batch? = null
@@ -55,7 +60,7 @@ internal object OpenedFileIntents {
     }
 }
 
-/** Android Open-with/share entry. It copies transient sources before handing control to chat. */
+/** Android Open-with/share entry. Only transient sources require a copy. */
 class OpenAttachmentActivity : ComponentActivity() {
     private val cancellation = CancellationSignal()
     private var receiving: Job? = null
@@ -68,7 +73,27 @@ class OpenAttachmentActivity : ComponentActivity() {
         trace(EntryPhase.RECEIVER_STARTED)
         app.daiyu.android.diagnostics.WindowFramePerformance.install(this,
             (application as ChatApplication).controller.diagnostics, "attachment-receive")
-        setContentView(TextView(this).apply { text = "正在添加附件…"; gravity = android.view.Gravity.CENTER })
+        val label = TextView(this).apply { text = "正在添加附件…"; gravity = android.view.Gravity.CENTER }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000; isIndeterminate = true
+        }
+        val stop = Button(this).apply {
+            text = "取消"
+            setOnClickListener {
+                isEnabled = false
+                label.text = "正在取消…"
+                receiving?.cancel()
+                cancellation.cancel()
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            addView(label); addView(bar, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(stop)
+        })
         val sources = try { OpenedFileIntents.uris(intent) } catch (_: Exception) {
             trace(EntryPhase.SOURCES_REJECTED)
             notice("文件打开失败；请选择有效文件后重试"); finish(); return
@@ -76,22 +101,41 @@ class OpenAttachmentActivity : ComponentActivity() {
         trace(EntryPhase.SOURCES_ACCEPTED, count = sources.size)
         val conversation = (application as ChatApplication).controller.preferences.getString("selected", null)
         val store = OpenedFileStore(applicationContext)
+        val grants = PlatformSafGrants(applicationContext)
         receiving = lifecycleScope.launch {
             val documents = mutableListOf<OpenedFileStore.Document>()
             var handedOff = false
             var failed = 0
+            var lowSpace = false
             try {
                 withContext(Dispatchers.IO) {
-                    var remaining = OpenedFileStore.MAX_BATCH_BYTES
-                    sources.forEach { uri ->
+                    sources.forEachIndexed { index, uri ->
                         cancellation.throwIfCanceled()
                         try {
-                            val document = store.import(uri, intent.type, remaining, cancellation)
-                            documents += document; remaining -= document.size
+                            var lastUpdate = 0L
+                            documents += store.import(uri, intent.type, Long.MAX_VALUE, cancellation, grants, intent.flags) { bytes, total ->
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (bytes == 0L || now - lastUpdate >= 160L) {
+                                    lastUpdate = now
+                                    label.post {
+                                        if (!isFinishing && !isDestroyed && !cancellation.isCanceled) {
+                                            bar.isIndeterminate = total <= 0
+                                            val amount = Formatter.formatShortFileSize(this@OpenAttachmentActivity, bytes)
+                                            val expected = if (total > 0) {
+                                                bar.progress = (bytes.toDouble() / total * bar.max).toInt().coerceIn(0, bar.max)
+                                                " / " + Formatter.formatShortFileSize(this@OpenAttachmentActivity, total)
+                                            } else ""
+                                            label.text = "正在复制 ${index + 1}/${sources.size} · $amount$expected"
+                                        }
+                                    }
+                                }
+                            }
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
                         catch (failure: Exception) {
                             failed++
+                            if (failure is InsufficientAttachmentSpace || (failure is java.io.IOException &&
+                                failure.message?.contains("ENOSPC") == true)) lowSpace = true
                             trace(EntryPhase.SOURCE_FAILED, when (failure) {
                                 is SecurityException -> EntryReason.NO_READ_GRANT
                                 is java.io.FileNotFoundException -> EntryReason.SOURCE_UNAVAILABLE
@@ -103,8 +147,9 @@ class OpenAttachmentActivity : ComponentActivity() {
                 }
                 ensureActive()
                 trace(EntryPhase.COPY_FINISHED, count = documents.size)
-                if (documents.isEmpty()) { notice("未添加附件：读取权限已失效、文件不可读或超过128 MiB上限"); return@launch }
-                if (failed > 0) notice("${documents.size}个文件已接收，${failed}个未添加（不可读或超限）")
+                val reason = if (lowSpace) "存储空间不足，请清理后重试" else "文件不可读或读取权限已失效"
+                if (documents.isEmpty()) { notice("未添加附件：$reason"); return@launch }
+                if (failed > 0) notice("${documents.size} 个文件已接收，$failed 个未添加：$reason")
                 // Start first; the actual handoff is made before this main-thread callback returns.
                 startActivity(Intent(this@OpenAttachmentActivity, MainActivity::class.java)
                     .setAction("app.daiyu.android.OPEN_ATTACHMENTS")
@@ -118,7 +163,7 @@ class OpenAttachmentActivity : ComponentActivity() {
             } catch (cancelled: CancellationException) { trace(EntryPhase.RECEIVER_CANCELLED); throw cancelled }
             catch (_: Exception) { trace(EntryPhase.RECEIVER_FAILED); notice("附件接收失败，请重新打开文件") }
             finally {
-                if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { documents.forEach(store::remove) }
+                if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { store.finish(documents, false, grants) }
                 finish()
             }
         }

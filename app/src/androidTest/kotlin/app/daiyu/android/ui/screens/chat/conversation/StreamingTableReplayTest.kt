@@ -106,6 +106,7 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
         var acceptedDowns = 0
         var extraSwipes = 0
         var tailState = ""
+        var landedAt: Long? = null
         var presses = 0
         var tables = 0
         var lastInk = -1
@@ -123,6 +124,11 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                     val state = listOf(next, row.optBoolean("outer_can_scroll"), row.optBoolean("inner_at_end"),
                         row.optBoolean("tail_clipped_below"), row.optBoolean("dragging")).joinToString()
                     follows = next
+                    // A press or a follow flag alone is not a return. Observe the actual final row.
+                    val landed = next && row.optString("status") == "COMPLETED" && row.optBoolean("visible") &&
+                        !row.optBoolean("outer_can_scroll", true) && row.optBoolean("inner_at_end") &&
+                        !row.optBoolean("tail_clipped_below", true) && !row.optBoolean("dragging", true)
+                    landedAt = if (landed) landedAt ?: now() else null
                     if (state == tailState) return
                     tailState = state
                 }
@@ -238,7 +244,7 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
             val boundary = if (long) 8500 else 9900
             if (mode == Mode.RETURN) {
                 at(boundary) {
-                    events.append("${now()}\toriginal-end follow=$follows detached=$detached receipt=$terminal\n")
+                    events.append("${now()}\toriginal-end follow=$follows landed=${landedAt != null} receipt=$terminal\n")
                 }
                 repeat(14) { swipe(boundary + 250 + it * 900, 290, .76f, .06f, extra = true) }
             }
@@ -254,14 +260,19 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                     image.recycle()
                 }, writer)
             }
-            val samples = StringBuilder("ms\tsource\tstatus\tcursor\tlimit\tink\tpaint\ttables\tfollow\tdetached\tpending\treceipt\tpresses\n")
+            val samples = StringBuilder("ms\tsource\tstatus\tcursor\tlimit\tink\tpaint\ttables\tfollow\tdetached\tpending\treceipt\tpresses\tcontrols\tlanded\n")
+            var released = false
             var cursor = 0L
             fun observe() {
                 val current = turn.value
                 cursor = control.diagnosticBodyProgress().second
                 terminal = control.hasTerminalDrawReceipt(current)
+                val pending = control.pending(current)
+                val controls = control.needsComposerControls(current)
+                released = current.status == RunStatus.COMPLETED && !pending && !controls
                 samples.appendLine(listOf(now(), current.finalText.length, current.status, cursor, lastLimit, lastInk,
-                    lastPaint, tables, follows, detached, control.pending(current), terminal, presses).joinToString("\t"))
+                    lastPaint, tables, follows, !follows && detached, pending, terminal, presses, controls,
+                    landedAt != null).joinToString("\t"))
             }
             for (time in -before..(end + 20000) step 150) at(time) { observe() }
             for (time in -before..(end + 20000) step 600) at(time) { picture() }
@@ -274,14 +285,15 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                 main(action)
                 if (time > end + 4600 && when (mode) {
                     Mode.STILL -> terminal
-                    Mode.AWAY -> cursor == 392L
-                    Mode.RETURN -> time > boundary && terminal && follows && !fingerDown
+                    Mode.AWAY -> cursor == 392L && released
+                    Mode.RETURN -> time > boundary && released && follows && !fingerDown &&
+                        landedAt?.let { now() - it >= 3000 } == true
                 }) break
             }
             main { observe(); picture() }
             File(folder, "progress.tsv").writeText(samples.toString())
             val state = "$name cursor=$cursor tables=$tables tracePresses=$presses accepted=$acceptedDowns " +
-                "additional=$extraSwipes left=$left follow=$follows receipt=$terminal"
+                "additional=$extraSwipes left=$left follow=$follows receipt=$terminal released=$released landed=$landedAt"
             android.util.Log.i("TableReplay", state)
             assertEquals(state, if (long) 2 else 1, tables)
             // The geometry trace is rate limited. Count actual accepted down events separately.
@@ -289,9 +301,17 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
             assertEquals(state, planned + extraSwipes, acceptedDowns)
             assertEquals(state, if (long) 1499L else 392L, cursor)
             if (mode != Mode.STILL) assertTrue(state, left)
-            if (mode == Mode.AWAY) assertFalse(state, follows) else {
-                assertTrue(state, follows)
-                assertTrue(state, terminal)
+            assertTrue(state, released)
+            when (mode) {
+                Mode.STILL -> { assertTrue(state, follows); assertTrue(state, terminal) }
+                Mode.AWAY -> assertFalse(state, follows)
+                Mode.RETURN -> {
+                    // An already settled background reply must not manufacture a foreground receipt.
+                    // Require the real tail geometry and released controls, and retain the window
+                    // frames for direct comparison with the untouched case on this same device.
+                    assertTrue(state, follows)
+                    assertNotNull(state, landedAt)
+                }
             }
         } finally {
             lease.close()

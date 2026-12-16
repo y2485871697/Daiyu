@@ -135,6 +135,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+// Upper bound for an incomplete sidebar preview, not a minimum page transition time.
+private const val SidebarPreviewBudgetMs = 420L
+
 private val DefaultChatBottomFollowIntent: State<Boolean> = mutableStateOf(true)
 // Scroll changes the value, not the provider identity of the whole assistant row.
 internal val LocalChatBottomFollowIntent = compositionLocalOf { DefaultChatBottomFollowIntent }
@@ -1935,8 +1938,8 @@ private fun ChatMessageListContent(
                             listState.scrollBy(overflow.toFloat())
                             continue
                         }
-                        // Normal restore keeps its fully formatted first frame. A sidebar switch
-                        // hands off after real tail alignment, even if some bodies are still formatting.
+                        // Finish placement independently of the sidebar's bounded presentation
+                        // check so the follower can realign late content before handoff.
                         if (!allowPendingProjection) {
                             val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
                             if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
@@ -2525,19 +2528,38 @@ private fun ChatMessageListContent(
             presentationProgress?.invoke(ChatPresentationPhase.LIST, it)
         }
     }
+    // Wait only on the incoming, bottom-following visit. A changing stream or a new
+    // archive layout must never restart the budget or postpone the old page's release.
+    val partialSidebarWindow by rememberUpdatedState(scrollRequest?.bottomAlignRecentWindow == true)
+    var previewExpired by remember(listState) { mutableStateOf(false) }
+    if (sidebarLandingPending && allowPendingProjection) LaunchedEffect(listState) {
+        delay(SidebarPreviewBudgetMs)
+        previewExpired = true
+    }
     val switchListDraw = LocalSidebarSwitchListDraw.current
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
     LaunchedEffect(listState) {
         snapshotFlow {
             val layout = listState.layoutInfo
-            // Markdown may finish after the new owner is visible. Do not let a single row
-            // pin a non-interactive old page over an otherwise ready sidebar destination.
+            // Ordinary restore still requires every projection. Sidebar readiness below
+            // only depends on finished replies, never on live typing or draw callbacks.
             val formatted = allowPendingProjection || layout.visibleItemsInfo.none { item ->
                 val turn = currentAssistants[item.key] ?: return@none false
                 !projectionReady(turn)
             }
             val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty() && currentTailIndex < 0
             val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)
+            if (sidebarLandingOwnsFollow() && !previewExpired && !confirmedEmpty) {
+                // Lazy item offsets exclude top padding. A positive first-row offset
+                // is space reserved by Alignment.Bottom, not the toolbar or status bar.
+                val first = layout.visibleItemsInfo.firstOrNull()
+                if (partialSidebarWindow && currentIndexedHistory == null && first != null &&
+                    first.index == 0 && first.offset > 1) return@snapshotFlow false
+                if (layout.visibleItemsInfo.any { item ->
+                        val reply = currentAssistants[item.key] ?: return@any false
+                        reply.status != RunStatus.RUNNING && !reply.isStreaming && !projectionReady(reply)
+                    }) return@snapshotFlow false
+            }
             currentHistoryReady && !currentRetainingRows &&
                 layout.viewportSize.width > 0 && layout.viewportSize.height > 0 &&
                 (confirmedEmpty || !initialPositionPending && layout.visibleItemsInfo.isNotEmpty() &&

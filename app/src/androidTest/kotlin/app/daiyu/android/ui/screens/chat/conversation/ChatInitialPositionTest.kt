@@ -116,6 +116,71 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         } finally { release.countDown() }
     }
 
+    fun testSidebarFinishedReplyWaitsForItsProjectionOnFirstDraw() = checkSidebarPreview(archiveGap = false)
+
+    fun testSidebarShortWindowWaitsForMeasuredArchiveOnFirstDraw() = checkSidebarPreview(archiveGap = true)
+
+    private fun checkSidebarPreview(archiveGap: Boolean) {
+        val source = "# Sidebar preview ${java.util.UUID.randomUUID()}"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) {
+                entered.countDown()
+                check(release.await(30, TimeUnit.SECONDS))
+            }
+            MarkdownParser.parse(text)
+        }
+        val archive = archiveFor(app.daiyu.android.domain.ConversationId("preview"), 6)
+        val presented = CopyOnWriteArrayList<String>()
+        val placed = java.util.concurrent.atomic.AtomicBoolean()
+        var switching by mutableStateOf(false)
+        var attached by mutableStateOf(false)
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                            Box(Modifier.size(320.dp, 420.dp)) {
+                                val incoming = switching
+                                val page = if (incoming) "new" else "old"
+                                ChatPageHost(page, onSidebarSwitchListDraw = { if (incoming) presented += it() }) { _, ready ->
+                                    val rows = listOf(ChatTurnUi.User("$page-q", "$page question"),
+                                        ChatTurnUi.Assistant("$page-a", status = RunStatus.COMPLETED,
+                                            finalText = if (incoming && !archiveGap) source else ""))
+                                    ChatMessageList(rows, ChatScreenActions(),
+                                        scrollRequest = ChatScrollRequest(if (incoming) 2L else 1L,
+                                            allowPendingProjection = incoming, bottomAlignRecentWindow = incoming && archiveGap),
+                                        indexedHistory = archive.takeIf { incoming && attached },
+                                        indexedPrefixSize = if (incoming && attached) 6 else 0,
+                                        turnExtras = { Box(Modifier.fillMaxWidth().height(48.dp)) },
+                                        onViewportReady = { if (incoming && it) placed.set(true) },
+                                        onPresentationReady = ready)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ui.onNodeWithText("old question").assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            ui.runOnUiThread { switching = true }
+            repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            assertTrue("Incoming list never aligned", placed.get())
+            if (!archiveGap) assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue("Presented an incomplete page: $presented", presented.isEmpty())
+            if (archiveGap) ui.runOnUiThread { attached = true } else release.countDown()
+            ui.mainClock.autoAdvance = true
+            ui.waitUntil(5_000) { presented.isNotEmpty() }
+            val first = presented.first()
+            assertTrue(first, "tailOverflow=0 " in first && "pendingSettled=0 " in first)
+            if (archiveGap) assertTrue(first, "total=8 " in first && "x5:" in first)
+        } finally {
+            release.countDown()
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
     fun testSidebarTailGrowthBeforeHandoffDoesNotAnimateIntoView() {
         val measured = java.util.concurrent.atomic.AtomicBoolean(false)
         val frames = CopyOnWriteArrayList<String>()

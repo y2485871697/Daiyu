@@ -172,23 +172,48 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
-    // Exact single-text grammar only; never accept a candidate based on a
-    // prefix, a hash or a caller's unverified message. Only ASCII space padding.
-    internal fun provenPlainText(raw: String, candidate: MessageBlock.Text): org.json.JSONArray? {
-        val text = candidate.text
-        if (text.length < 65536 || text.length > raw.length || candidate.itemId.length !in 1..200) return null
-        if (candidate.itemId.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "-_." }) return null
-        val head = "[{\"type\":\"text\",\"item\":\"${candidate.itemId}\",\"text\":\""
-        if (!raw.startsWith(head) || raw.length - head.length - 3 < text.length) return null
-        val end = head.length + text.length
-        if (!raw.startsWith("\"}]", end) || raw.length - end - 3 >= CheckpointJsonWriter.COLUMN_BUCKET) return null
-        for (i in end + 3 until raw.length) if (raw[i] != ' ') return null
-        for (i in text.indices) {
-            val c = text[i]
-            if (c < ' ' || c == '"' || c == '\\' || c != raw[head.length + i]) return null
+    @Test fun plainTextProofRejectsChangesEscapesAndTrailingContent() {
+        val text = "a".repeat(65536) + "中🙂Aa"
+        val block = MessageBlock.Text("body", text)
+        val raw = database.encodeStoredBlocks(listOf(block)).toString()
+        fun proof(value: String, b: MessageBlock.Text = block) = database.provenPlainText(value, b)
+        val exact = checkNotNull(proof(raw + " ".repeat(4095)))
+        check(database.decodeStoredBlock(exact.getJSONObject(0)) == block)
+        check(exact.getJSONObject(0).getString("text") === text)
+        for (i in listOf(0, 32768, 65535, text.lastIndex)) {
+            val start = raw.indexOf(text) + i
+            check(proof(raw.replaceRange(start, start + 1, "Z")) == null)
         }
-        return org.json.JSONArray().put(org.json.JSONObject().put("type", "text")
-            .put("item", candidate.itemId).put("text", text))
+        check(proof(raw.replace("Aa", "BB")) == null)
+        check(proof(raw, MessageBlock.Text("other", text)) == null)
+        check(proof(raw.replace("body", "Body")) == null)
+        for (suffix in listOf("x", "{}", "[]", "\u0000", "\t", " ".repeat(4096))) check(proof(raw + suffix) == null)
+        for (s in listOf("\"", "\\", "\r", "\n", "\u0000", "\"},{\"type\":\"text")) {
+            val altered = text + s
+            check(proof(raw.replace(text, altered), MessageBlock.Text("body", altered)) == null)
+        }
+        check(proof(raw.dropLast(1)) == null)
+        check(proof(raw.replace("Aa", "\\u0041a")) == null)
+    }
+
+    @Test fun streamedPlainTextSharesOnlyMatchingOwnerAndHistoryAfterSqlRead() {
+        val body = "a".repeat(1_120_000) + "中🙂Aa"
+        val blocks = listOf(MessageBlock.Text("body", body))
+        val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)
+        val next = assistant.copy(blocks = blocks, historySegments = listOf(history))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, next, reuse)
+            check(reuse.boundHistoryHits > 0 && reuse.boundBlocksHits > 0)
+            val saved = database.storedMessage(db, assistant.conversationId, assistant.id.value, reuse)
+            check(saved == next)
+            val actual = (saved.blocks.single() as MessageBlock.Text).text
+            check(actual === (saved.historySegments.single().blocks.single() as MessageBlock.Text).text)
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'Aa','BB') WHERE id='assistant'")
+            val changed = database.storedMessage(db, assistant.conversationId, assistant.id.value, reuse)
+            check((changed.blocks.single() as MessageBlock.Text).text == body.dropLast(2) + "BB")
+            check(changed.historySegments == next.historySegments)
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'BB','Aa') WHERE id='assistant'")
+        }
     }
 
     @Test fun sustainedCheckpointDecodeControl() {
@@ -196,7 +221,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val bytes = CheckpointJsonWriter().writeRunningColumnUtf8(database.encodeStoredBlocks(listOf(block)), RunCheckpointCodec.MAX_BYTES)
         val raw = SQLiteText.decodeBoundUtf8(bytes)
         fun full() = database.decodeStoredBlock(org.json.JSONArray(raw).getJSONObject(0))
-        fun proven() = database.decodeStoredBlock(checkNotNull(provenPlainText(raw, block)).getJSONObject(0))
+        fun proven() = database.decodeStoredBlock(checkNotNull(database.provenPlainText(raw, block)).getJSONObject(0))
         check(full() == block && proven() == block)
         val api = Class.forName("com.sun.management.ThreadMXBean")
         val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)

@@ -600,10 +600,45 @@ class ConversationDatabase internal constructor(context: Context, private val af
             else decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
+    // Exact single-text grammar only; never accept a candidate based on a
+    // prefix, a hash or a caller's unverified message. Only ASCII space padding.
+    internal fun provenPlainText(raw: String, candidate: MessageBlock.Text): org.json.JSONArray? {
+        val text = candidate.text
+        if (text.length < 65536 || text.length > raw.length || candidate.itemId.length !in 1..200) return null
+        if (candidate.itemId.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "-_." }) return null
+        val head = "[{\"type\":\"text\",\"item\":\"${candidate.itemId}\",\"text\":\""
+        if (!raw.startsWith(head) || raw.length - head.length - 3 < text.length) return null
+        val end = head.length + text.length
+        if (!raw.startsWith("\"}]", end) || raw.length - end - 3 >= CheckpointJsonWriter.COLUMN_BUCKET) return null
+        for (i in end + 3 until raw.length) if (raw[i] != ' ') return null
+        for (i in text.indices) {
+            val c = text[i]
+            if (c < ' ' || c == '"' || c == '\\' || c != raw[head.length + i]) return null
+        }
+        return org.json.JSONArray().put(org.json.JSONObject().put("type", "text")
+            .put("item", candidate.itemId).put("text", text))
+    }
+
+    private fun storedBlockArray(columns: StoredMessageColumns, strict: Boolean,
+        segments: List<MessageHistorySegment>?): JSONArray {
+        // Only the strict streamed history read (or its byte-proven witness) can
+        // lend a string. The actual owner column must match independently. Do
+        // not borrow parser objects or cache an additional body or witness.
+        if (!strict && columns.role == Message.ASSISTANT_ROLE && columns.status == RunStatus.RUNNING.name &&
+            columns.blocks.length >= 65536) {
+            val segment = segments?.singleOrNull()
+            if (segment != null && segment.messageId.value == columns.messageId && segment.role == columns.role) {
+                val block = segment.blocks.singleOrNull() as? MessageBlock.Text
+                if (block != null) provenPlainText(columns.blocks, block)?.let { return it }
+            }
+        }
+        return JSONArray(columns.blocks)
+    }
+
     private fun decodeStoredMessage(columns: StoredMessageColumns, strictBlocks: Boolean,
         segments: List<MessageHistorySegment>? = null, receipts: ScreenHistoryReceiptReuse? = null): Message =
         Message(MessageId(columns.messageId), ConversationId(columns.conversationId), RunId(columns.runId), columns.role,
-            JSONArray(columns.blocks).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
+            storedBlockArray(columns, strictBlocks, segments).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
             RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
             segments ?: MessageHistoryCodec.decode(JSONArray(columns.history), receipts), createdAt = columns.createdAt)
 

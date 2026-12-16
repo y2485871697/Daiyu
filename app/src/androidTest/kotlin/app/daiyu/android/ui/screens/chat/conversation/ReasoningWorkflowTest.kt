@@ -1170,6 +1170,66 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         } finally { ui.mainClock.autoAdvance = true }
     }
 
+    fun testReleasedAnswerSurvivesAdmissionGapUntilTerminalPublication() {
+        val answer = "ANSWER " + "visible text ".repeat(18).trimEnd()
+        runBlocking { projectMarkdown(listOf(answer)) }
+        val running = message(listOf(tool("t1"), MessageBlock.Text("body", answer)), emptyList())
+            .copy(status = RunStatus.RUNNING)
+        var source by mutableStateOf(running)
+        var boundary by mutableStateOf(false)
+        val slots = MarkdownPaintSlotsProbe()
+        val body = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+        fun frame(): Int {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+            val shown = ui.onAllNodes(body, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+                ?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
+            assertTrue(answer.startsWith(shown))
+            var painted = 0
+            instrumentation.runOnMainSync { slots.sampleInk("body") { painted = maxOf(painted, it.painted) } }
+            return minOf(shown.length, painted)
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    slots.Capture("body")
+                    val turn = mapped(source).copy(isStreaming = false)
+                    AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (boundary) setOf(turn.listKey) else emptySet()))
+                }
+            } }
+            ui.mainClock.advanceTimeBy(300)
+            assertDisclosure("work-process-header", expanded = true)
+            ui.onAllNodes(body, useUnmergedTree = true).assertCountEquals(0)
+            mainThread { boundary = true }
+            var seen = 0
+            ui.waitUntil(8_000) { seen = frame(); seen >= 16 }
+            assertTrue(seen < answer.length)
+            mainThread { boundary = false }
+            val before = seen
+            repeat(52) {
+                val now = frame()
+                assertDisclosure("work-process-header", expanded = false)
+                ui.onNodeWithTag("tool-step:t1").assertDoesNotExist()
+                assertTrue("Body regressed during publication: $seen -> $now", now >= seen)
+                seen = now
+            }
+            assertTrue(seen > before)
+            mainThread { source = running.copy(status = RunStatus.COMPLETED) }
+            ui.waitUntil(8_000) {
+                val now = frame()
+                assertDisclosure("work-process-header", expanded = false)
+                assertTrue(now >= seen)
+                seen = now
+                now == answer.length
+            }
+            ui.onNodeWithTag("work-process-header").performClick()
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithTag("tool-step:t1").assertIsDisplayed()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testAnswerWaitsForRequestBoundaryAndOuterExitButNotTurnEnd() {
         prepare()
         var source by mutableStateOf(message(listOf(tool("t1")), listOf(

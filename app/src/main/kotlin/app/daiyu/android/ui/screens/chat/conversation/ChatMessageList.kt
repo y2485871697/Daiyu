@@ -3980,7 +3980,18 @@ private fun AssistantTurnSection(
     val onVisibleAdvance = actions.onVisibleAdvance
     val turn = replies.section
     val actionTurn = replies.owner
-    val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    val currentBoundary = sectionComplete || turn.workflowPrefixSealed ||
+        turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    // The display target can move while the terminal row is still being published. Once this
+    // card has handed off its answer, don't repartition that same text back into pending.
+    // This is local presentation state, never a revision or an admission receipt.
+    val releasedTail = if (turn.status == RunStatus.RUNNING && !turn.isStreaming && !turn.reasoningStopped &&
+        sourceWorkflow.work?.running == true && sourceWorkflow.pending.isNotEmpty()) {
+        val sameSection = rememberEqualNavigationInput(NavigationInput(sourceWorkflow))
+        remember(actionTurn.ownerMessageId, turn.listKey, turn.actionKey, revealResetEpoch,
+            LocalWorkflowVisualScope.current, WorkflowSnapshotKey(sameSection)) { mutableStateOf(false) }
+    } else null
+    val requestComplete = currentBoundary || releasedTail?.value == true
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     if (!sectionComplete && turn.status == RunStatus.RUNNING &&
         app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
@@ -4029,6 +4040,9 @@ private fun AssistantTurnSection(
     val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()
     val bodyVisible = showSettledHistory || answerReleased || canReleaseWithoutWorkflow ||
         backgroundBodyComplete || visualScope?.bodyWasReleased(turn.listKey) == true
+    if (currentBoundary && answerReleased && releasedTail != null) {
+        SideEffect { releasedTail.value = true }
+    }
     val blockedSources = remember(ordered.body, bodyVisible) {
         if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.itemId }.toSet()
     }
@@ -4051,6 +4065,7 @@ private fun AssistantTurnSection(
                 "settled_history" to settledHistory, "show_settled_history" to showSettledHistory,
                 "answer_released" to answerReleased, "reasoning_ready" to reasoningReady,
                 "work_running" to ordered.work?.running, "request_complete" to requestComplete,
+                "retained_boundary" to (requestComplete && !currentBoundary),
                 "generation_complete" to generationComplete, "content_ready" to contentReady,
                 "body_chars" to bodySources.sumOf { it.text.length },
                 "pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length })

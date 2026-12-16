@@ -926,6 +926,34 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeIndependentHistoryUsesOnlyPublishedImmutableRowsAndChecksBothColumns() {
+        val db = database.writableDatabase
+        val blocks = listOf(MessageBlock.Text("body", "xy".repeat(560000) + "尾🙂Aa"))
+        val segment = MessageHistorySegment(assistant.id, assistant.role, blocks, createdAt = assistant.createdAt)
+        val row = assistant.copy(blocks = blocks, historySegments = listOf(segment))
+        val reader = app.daiyu.android.context.HistoryReceiptEvidence(db, null)
+        fun cached() = reader.reuse(row.conversationId, row.id, row.runId, row.role, row.status, row.createdAt)
+        assertNull(cached())
+        runtime.commitCheckpoint(checkpoint(row))
+        assertNull(cached())
+        val frozen = app.daiyu.android.context.ContextService.read(db, row.conversationId).last()
+        assertEquals(row, frozen)
+        for (change in listOf("created_at=NULL", "error='x'", "protocol='[ ]'", "run_id='other'",
+            "status='COMPLETED'", "blocks=replace(blocks,'Aa','BB')",
+            "history_segments=replace(history_segments,'Aa','BB')")) {
+            db.beginTransaction()
+            try {
+                assertSame(frozen, cached())
+                assertNull(reader.reuse(row.conversationId, row.id, RunId("other"), row.role, row.status, row.createdAt))
+                db.execSQL("UPDATE messages SET $change WHERE id='assistant'")
+                assertNull(change, cached())
+            } finally { db.endTransaction() }
+        }
+        database.trimChatCaches()
+        db.beginTransaction()
+        try { assertNull(cached()) } finally { db.endTransaction() }
+    }
+
     @Test fun extremeRestoredRowRequiresFreshIdentityAndIndependentBodyAndHistory() {
         val db = database.writableDatabase
         val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "尾🙂Aa"))

@@ -181,6 +181,7 @@ internal class SQLiteRuntimeStore private constructor(
                     historyReceipts = messageDecodeReuse.historyReceipts))
             }
             lateinit var encoded: ByteArray
+            lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)
             // Message columns use this writer too; snapshot the padding before their writes.
             if (checkpointJsonWriter.recycledFragmentBytes > 0 && RuntimeDiagnostics.enabled) {
@@ -197,6 +198,7 @@ internal class SQLiteRuntimeStore private constructor(
             database.checkpointWrites.writing {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
+                committedPool = db
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
                 val priorStart = pressure?.mark() ?: 0L
@@ -273,7 +275,10 @@ internal class SQLiteRuntimeStore private constructor(
             checkpointReuse.committed(checkpoint, processOwner, encoded)
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
-            if (checkpoint.phase != ExecutionPhase.TERMINAL) messageDecodeReuse.committed(checkpoint.message.id.value)
+            if (checkpoint.phase != ExecutionPhase.TERMINAL) {
+                messageDecodeReuse.committed(checkpoint.message.id.value)
+                app.daiyu.android.context.HistoryReceiptEvidence.attach(committedPool, messageDecodeReuse)
+            }
             }
             if (output.reusedWitness) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,

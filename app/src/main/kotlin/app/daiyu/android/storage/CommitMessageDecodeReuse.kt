@@ -48,9 +48,12 @@ internal class CommitMessageDecodeReuse(
     // Private store only. Packed evidence holds no caller lists or writer buffers.
     // Budget in the same units as StoredMessageColumns, charging the single
     // shared text too. Ten MiB move from the payload cache for rotating rows.
-    private class PackedRow(val fields: StoredMessageColumns, val message: Message,
+    internal class PackedRow(val fields: StoredMessageColumns, val message: Message,
         val history: PackedSqlBytes, val body: PackedSqlBytes, val charge: Long)
-    private val packedRows = LinkedHashMap<String, PackedRow>()
+    // Only the writer mutates the index. Standalone WAL readers can take a single
+    // immutable value, never a working entry, mutable list, or reusable byte array.
+    private val packedRows = Collections.synchronizedMap(LinkedHashMap<String, PackedRow>())
+    internal fun publishedRow(id: String): PackedRow? = packedRows[id]
     private var packer: PackedSqlBytes.Encoder? = null
     private var packing = false
     private var ownedHistory: ByteArray? = null

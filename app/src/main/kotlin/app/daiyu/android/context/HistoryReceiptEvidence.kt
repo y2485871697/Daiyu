@@ -4,12 +4,13 @@ import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.domain.*
+import app.daiyu.android.storage.CommitMessageDecodeReuse
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.PackedSqlBytes
 import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.ScreenHistoryReceiptReuse
 
-/** Only pure, already-validated, single-tool receipts. No media handles, videos,
+/** Pure, already-validated single-tool receipts and frozen single-text rows. No media handles, videos,
  * commands or runtime checkpoints. Every reuse proves all three independent SQL
  * columns from this transaction. No database access under the cache monitor. */
 internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private val signal: CancellationSignal?) {
@@ -23,7 +24,9 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
     }
     fun reuse(owner: ConversationId, id: MessageId, run: RunId, role: String, status: RunStatus, time: Long?): Message? {
-        if (role != Message.ASSISTANT_ROLE || status != RunStatus.COMPLETED || !db.inTransaction()) return null
+        if (role != Message.ASSISTANT_ROLE || !db.inTransaction()) return null
+        if (status == RunStatus.RUNNING) return running(owner, id, run, time)
+        if (status != RunStatus.COMPLETED) return null
         val entry = synchronized(lock) { stores[db]?.rows?.get(id) } ?: return null
         val row = entry.row
         if (row.id != id || row.conversationId != owner || row.runId != run || row.role != role ||
@@ -45,6 +48,45 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val receipts = entry.proofs.compactCopy(row.historySegments.single()) ?: return null
         MessageHistoryCodec.validate(row, receipts)
         cancelled()
+        return row
+    }
+
+    // Only opt-in standalone reads. Use the key cursor's transaction and verify
+    // all fields again, even if the writer moved on since the snapshot began.
+    // No access to the writer's scratch, mutable validation memo or checkpoint.
+    private fun running(owner: ConversationId, id: MessageId, run: RunId, time: Long?): Message? {
+        val writer = synchronized(lock) { stores[db]?.writer?.get() } ?: return null
+        val pair = writer.publishedRow(id.value) ?: return null
+        val row = pair.message
+        val c = pair.fields
+        if (row.id != id || row.conversationId != owner || row.runId != run || row.createdAt != time ||
+            row.role != Message.ASSISTANT_ROLE || row.status != RunStatus.RUNNING || row.error != null ||
+            c.messageId != id.value || c.conversationId != owner.value || c.runId != run.value ||
+            c.role != row.role || c.status != row.status.name || c.createdAt != time || c.error != null ||
+            c.protocol != "[]" || c.blocks.isNotEmpty() || c.history.isNotEmpty()) return null
+        cancelled()
+        val same = buffer(pair.body.size) { body ->
+            pair.body.restore(body)
+            cancelled()
+            buffer(pair.history.size) { history ->
+                pair.history.restore(history)
+                cancelled()
+                val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
+                    "AND role='assistant' AND status='RUNNING' AND error IS NULL AND created_at IS ? " +
+                    "AND typeof(created_at) IN ('integer','null') AND CAST(protocol AS BLOB)=x'5b5d' " +
+                    "AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)"
+                db.rawQueryWithFactory({ _, driver, table, q ->
+                    q.bindString(1, id.value); q.bindString(2, owner.value); q.bindString(3, run.value)
+                    if (time == null) q.bindNull(4) else q.bindLong(4, time)
+                    q.bindBlob(5, body); q.bindBlob(6, history)
+                    SQLiteCursor(driver, table, q)
+                }, sql, null, "messages", signal).use { it.moveToFirst() && it.getInt(0) == 1 }
+            }
+        }
+        cancelled()
+        if (!same) return null
+        MessageHistoryCodec.validate(row)
+        MessageImages.validate(row)
         return row
     }
 
@@ -101,6 +143,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
     }
     private class Store {
+        var writer: java.lang.ref.WeakReference<CommitMessageDecodeReuse>? = null
         val rows = LinkedHashMap<MessageId, Entry>()
         var size = 0
     }
@@ -109,6 +152,12 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         private val lock = Any()
         private val stores = java.util.WeakHashMap<SQLiteDatabase, Store>()
         private val scratch = ArrayList<ByteArray>()
+        fun attach(db: SQLiteDatabase, writer: CommitMessageDecodeReuse) {
+            synchronized(lock) {
+                val store = stores.getOrPut(db) { Store() }
+                if (store.writer?.get() !== writer) store.writer = java.lang.ref.WeakReference(writer)
+            }
+        }
         fun clear(db: SQLiteDatabase) { synchronized(lock) { stores.remove(db); scratch.clear() } }
         private inline fun <T> buffer(size: Int, work: (ByteArray) -> T): T {
             val raw = synchronized(lock) {

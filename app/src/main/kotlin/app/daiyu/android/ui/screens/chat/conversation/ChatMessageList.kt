@@ -157,7 +157,25 @@ private class SidebarHistoryAnchor {
 
     fun clear() { key = null }
 
-    fun correctBeforeDraw(state: androidx.compose.foundation.lazy.LazyListState, tailIndex: Int, tailKey: String) {
+    // A new list can be measured during Compose draw, after Android pre-draw.
+    // Seed the new index from that actual aligned frame, not the previous prefix.
+    fun recordAligned(state: androidx.compose.foundation.lazy.LazyListState, tailIndex: Int, tailKey: String) {
+        val layout = state.layoutInfo
+        val last = layout.visibleItemsInfo.lastOrNull() ?: return
+        val end = layout.viewportEndOffset - layout.afterContentPadding
+        if (layout.totalItemsCount != tailIndex + 1 || last.index != tailIndex || last.key != tailKey ||
+            last.offset + last.size != end) return
+        val first = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex } ?: return
+        if (first.index >= tailIndex) return clear()
+        key = first.key
+        index = first.index
+        height = first.size
+        bottom = first.offset + first.size
+        viewportBottom = end
+    }
+
+    fun correctBeforeDraw(state: androidx.compose.foundation.lazy.LazyListState, tailIndex: Int, tailKey: String,
+        measure: Remeasurement?) {
         val layout = state.layoutInfo
         val first = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex }
         if (first == null || first.index >= tailIndex || layout.totalItemsCount != tailIndex + 1) {
@@ -168,11 +186,7 @@ private class SidebarHistoryAnchor {
         val last = layout.visibleItemsInfo.lastOrNull()
         val aligned = last != null && last.index == tailIndex && last.key == tailKey && last.offset + last.size == end
         if (aligned) {
-            key = first.key
-            index = first.index
-            height = first.size
-            bottom = first.offset + first.size
-            viewportBottom = end
+            recordAligned(state, tailIndex, tailKey)
             return
         }
         // The old anchor can now fill the entire viewport. Compensate only its remaining
@@ -182,7 +196,8 @@ private class SidebarHistoryAnchor {
         if (!sameRow || first.size <= height || !state.canScrollForward) return
         val drift = minOf(first.size - height, first.offset + first.size - bottom)
         if (drift > 0) {
-            state.dispatchRawDelta(drift.toFloat())
+            // The raw scroll can update list offsets without placing children yet.
+            if (state.dispatchRawDelta(drift.toFloat()) > 0f) measure?.forceRemeasure()
             // A second section may finish in the very next frame. Re-arm only on a
             // confirmed alignment; never reuse the pre-scroll offset or retry a delta.
             val corrected = state.layoutInfo
@@ -1477,17 +1492,24 @@ private fun ChatMessageListContent(
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
     // Run after layout, outside placement callbacks, but before a displaced frame is drawn.
-    if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom &&
+    val historyAnchor = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom &&
         touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll) {
-        DisposableEffect(chatView, listState, scrollRequest.serial, currentTailKey, currentTailIndex) {
-            val anchor = SidebarHistoryAnchor()
+        val anchor = remember(listState, scrollRequest.serial, currentTailKey, currentTailIndex) { SidebarHistoryAnchor() }
+        DisposableEffect(chatView, anchor) {
             val observer = chatView.viewTreeObserver
             val listener = android.view.ViewTreeObserver.OnPreDrawListener {
                 val tail = currentTailKey
                 if (tail != null && tail == currentTurns.lastOrNull()?.listKey && presentationActive &&
                     touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll && canFollowBottom() &&
                     !listState.isScrollInProgress) {
-                    anchor.correctBeforeDraw(listState, currentTailIndex, tail)
+                    val measure = clearanceLayout.remeasurement
+                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+                    val earlier = first?.let { currentAssistants[it.key] }
+                    // Resolve pending historical layout before sampling the old row height.
+                    // Never force a pass for typing, or an already settled history row.
+                    if (earlier != null && earlier.listKey != tail && earlier.status != RunStatus.RUNNING &&
+                        !earlier.isStreaming && !projectionReady(earlier)) measure?.forceRemeasure()
+                    anchor.correctBeforeDraw(listState, currentTailIndex, tail, measure)
                 } else anchor.clear()
                 true
             }
@@ -1497,7 +1519,8 @@ private fun ChatMessageListContent(
                 else chatView.viewTreeObserver.removeOnPreDrawListener(listener)
             }
         }
-    }
+        anchor
+    } else null
 
     // Expanding the recent window can split a single indexed item into several live rows.
     // Its first key may survive, but its old pixel offset is no longer a stable anchor. Use
@@ -3094,6 +3117,12 @@ private fun ChatMessageListContent(
                                 onHistoryHitDraw(scrollRequest.serial)
                             }
                         }
+                        if (historyAnchor != null && presentationActive && touchEpoch == requestTouchEpoch &&
+                            !exactNavigationOwnsScroll && canFollowBottom() && !listState.isScrollInProgress) {
+                            val tail = currentTailKey
+                            if (tail != null && tail == currentTurns.lastOrNull()?.listKey)
+                                historyAnchor.recordAligned(listState, currentTailIndex, tail)
+                        }
                         if (presentationActive && sidebarLandingPending &&
                             (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
                             chatView.post { sidebarLandingPending = false }
@@ -3362,6 +3391,9 @@ private fun ChatMessageListContent(
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalCompressionBoundary provides boundary,
                             LocalReplySegments provides replySegments,
+                            LocalPreparedHistoryMarkdown provides (if (!isTailRow && playback == null &&
+                                visualScope.historicalBaseline && scrollRequest?.bottomAlignRecentWindow == true)
+                                indexedHistory?.expandedMarkdown(indexedPrefixSize, turn) else null),
                             LocalEarlierHistory provides (replySegments != null && !isTailRow &&
                                 turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
                                 turn.status == RunStatus.COMPLETED && !turn.isStreaming && !turn.stopRequested &&

@@ -188,13 +188,17 @@ class ChatInitialPositionContract(unittest.TestCase):
                       'minOf(first.size - height, first.offset + first.size - bottom)',
                       'if (drift > 0)', 'state.dispatchRawDelta(drift.toFloat())', 'val corrected = state.layoutInfo'):
             self.assertIn(token, anchor)
-        gate = chat.split('val anchor = SidebarHistoryAnchor()', 1)[1].split('\n    }', 1)[0]
+        gate = chat.split('val historyAnchor = if (', 1)[1].split('\n    }', 1)[0]
         for token in ('OnPreDrawListener', 'tail == currentTurns.lastOrNull()?.listKey',
                       'touchEpoch == requestTouchEpoch', '!exactNavigationOwnsScroll', 'canFollowBottom()',
                       '!listState.isScrollInProgress', 'anchor.correctBeforeDraw(', 'else anchor.clear()',
                       'removeOnPreDrawListener(listener)'):
             self.assertIn(token, gate)
         self.assertNotIn('chatView.post', gate)
+        self.assertIn('!projectionReady(earlier)) measure?.forceRemeasure()', gate)
+        self.assertIn('state.dispatchRawDelta(drift.toFloat()) > 0f) measure?.forceRemeasure()', anchor)
+        self.assertIn('historyAnchor.recordAligned(listState, currentTailIndex, tail)', chat)
+        self.assertIn('indexedHistory?.expandedMarkdown(indexedPrefixSize, turn)', chat)
 
     def test_sidebar_window_expansion_only_reanchors_an_aligned_unchanged_tail(self):
         chat = CHAT.read_text()

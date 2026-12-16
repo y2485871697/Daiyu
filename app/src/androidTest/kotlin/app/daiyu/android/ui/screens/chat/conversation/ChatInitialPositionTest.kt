@@ -388,6 +388,71 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
+    fun testSidebarExpandedHistoryRetainsWindowAndDoesNotPushLiveRowsOnLateGrowth() {
+        val id = app.daiyu.android.domain.ConversationId("expanded-window")
+        val answer = "# Earlier ${java.util.UUID.randomUUID()}" + "\n\nEarlier paragraph".repeat(22)
+        val window = app.daiyu.android.MarkdownSourceWindow(answer, 0, answer.length)
+        val previous = ChatTurnUi.Assistant("segment", ownerMessageId = "bundle", listKey = "split-a",
+            finalText = answer, finalContent = listOf(MessageContentUi.Text("final", answer, window)))
+        val group = listOf(ChatTurnUi.User("split-q", "Earlier question", ownerMessageId = "bundle"), previous)
+        val row = app.daiyu.android.storage.ChatHistoryIndex.Row(1L, "bundle", "earlier", "assistant",
+            0L, listOf("split-q", "segment"), "split-q")
+        val archive = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, listOf(row)), 1, {},
+            load = { IndexedChatHistory.Content(group, emptyList(), emptyMap(), emptyList(), 1L) },
+            prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> null })
+        assertNotNull(archive.expandedMarkdown(0, previous)?.projection(listOf(answer), listOf(window)))
+        assertNull(archive.expandedMarkdown(1, previous))
+        assertNull(archive.expandedMarkdown(0, previous.copy(listKey = "other")))
+        assertNull(archive.expandedMarkdown(0, previous.copy(status = RunStatus.RUNNING)))
+        val recent = listOf(ChatTurnUi.User("question", "Recent"),
+            ChatTurnUi.Assistant("answer", status = RunStatus.RUNNING, isStreaming = true))
+        val full = group + recent
+        val frames = CopyOnWriteArrayList<String>()
+        val reused = java.util.concurrent.atomic.AtomicBoolean()
+        var expanded by mutableStateOf(false)
+        var extra by mutableStateOf(0.dp)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 440.dp)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            ChatMessageList(if (expanded) full else recent, ChatScreenActions(),
+                                scrollRequest = ChatScrollRequest(1L, allowPendingProjection = true,
+                                    bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                                indexedHistory = archive, indexedPrefixSize = if (expanded) 0 else 1,
+                                turnExtras = { key ->
+                                    if (key.listKey == previous.listKey) {
+                                        val prepared = LocalPreparedHistoryMarkdown.current
+                                        androidx.compose.runtime.SideEffect { reused.set(prepared === archive.markdown(0)) }
+                                        Box(Modifier.fillMaxWidth().height(extra))
+                                    } else Box(Modifier.fillMaxWidth().height(56.dp))
+                                }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { "total=3 " in it && "x0:" in it } }
+        ui.waitForIdle()
+        val baseline = frames.last().substringAfter(",u1:").substringBefore(' ').replace(",a2:", ",a3:")
+        assertTrue(baseline, ",a3:" in baseline)
+        mainThread { expanded = true }
+        ui.waitUntil(5_000) { frames.any { "total=4 " in it && "a1:" in it } }
+        ui.waitForIdle()
+        assertTrue("Expanded reply lost the prepared document", reused.get())
+        for (height in listOf(310.dp, 385.dp)) {
+            val before = frames.last().substringAfter("a1:").substringBefore(',').substringAfter(':').toInt()
+            mainThread { extra = height }
+            ui.waitUntil(5_000) { frames.last().substringAfter("a1:", "").substringBefore(',')
+                .substringAfter(':').toIntOrNull()?.let { it > before } == true }
+            ui.waitForIdle()
+        }
+        frames.filter { "total=4 " in it }.forEach { frame ->
+            assertTrue("Displaced recent messages: $frame", "tailOverflow=0 " in frame &&
+                frame.substringAfter("rows=").substringBefore(' ').endsWith(",u2:$baseline"))
+        }
+    }
+
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
         val archived = 150
         val id = app.daiyu.android.domain.ConversationId("async-archive")

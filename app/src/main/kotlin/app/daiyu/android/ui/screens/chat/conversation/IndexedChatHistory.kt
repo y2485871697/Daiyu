@@ -18,6 +18,22 @@ class IndexedChatHistory internal constructor(
 
     internal fun prefixSize(before: Long?): Int = minOf(index.prefixSize(before), prepared.size)
     internal fun markdown(position: Int): PreparedHistoryMarkdown? = markdown.getOrNull(position)
+    // A physical archive item may split into several lazy items. Only the slice
+    // leaving the prefix is eligible, never the still-indexed rows or live suffix.
+    internal fun expandedMarkdown(prefix: Int, turn: ChatTurnUi.Assistant): PreparedHistoryMarkdown? {
+        if (prefix !in 0 until prepared.size || turn.isStreaming ||
+            turn.status == app.daiyu.android.domain.RunStatus.RUNNING) return null
+        for (position in prefix until prepared.size) {
+            if (index.rows[position].id != turn.ownerMessageId) continue
+            val matches = prepared[position].turns.any {
+                it is ChatTurnUi.Assistant && it.listKey == turn.listKey && it.ownerMessageId == turn.ownerMessageId
+            }
+            // PreparedHistoryMarkdown still requires the requested sources/windows.
+            return if (matches) markdown(position) else null
+        }
+        return null
+    }
+
     internal fun content(position: Int): Content? = prepared.getOrNull(position)
     internal fun mediaTurns(prefix: Int): List<ChatTurnUi> = prepared.asSequence().take(prefix)
         .flatMap { it.turns.asSequence() }.filter { turn ->

@@ -100,7 +100,12 @@ class ReasoningTypewriterContract(unittest.TestCase):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         resume = chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
         self.assertNotIn('revealSettled(', resume)
-        self.assertIn('projectionReady(tail)', resume)
+        self.assertIn('resumePlacementReady(tail)', resume)
+        placement = chat.split('fun resumePlacementReady(', 1)[1].split('fun revealSettled(', 1)[0]
+        self.assertNotIn('revealSettled(', placement)
+        self.assertIn('val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&', placement)
+        self.assertIn('!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && tail.workProcess?.running != false', placement)
+        self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', placement)
         self.assertIn('resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', chat)
 
     def test_body_adapter_and_reasoning_share_one_clock(self):

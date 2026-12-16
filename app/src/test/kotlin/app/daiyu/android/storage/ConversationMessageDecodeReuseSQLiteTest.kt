@@ -118,6 +118,11 @@ class ConversationMessageDecodeReuseSQLiteTest {
             work.forEach { it.get(if (steps > 64) 720L else 180L, unit) }
             if (steps == 256) windows.add(heap.totalMemory() - heap.freeMemory())
             checkNotNull(diagnostics.checkpointPressure).appendTo(stats)
+            if (steps > 6) {
+                val parts = checkNotNull(diagnostics.checkpointPressure).writeIntervals()
+                check(parts.all { it > 0 } && parts.sum() <= stats.getLong("cp_write_us_total"))
+                println("CP_PARTS us=" + parts.joinToString(","))
+            }
         } finally {
             pool.shutdownNow()
             diagnostics.enabled = prior
@@ -399,6 +404,35 @@ class ConversationMessageDecodeReuseSQLiteTest {
         try {
             assertThrows(java.util.concurrent.CancellationException::class.java) { SQLiteText.decodeBoundUtf8(large) }
         } finally { Thread.interrupted() }
+    }
+
+    @Test fun shortMixedSuffixProvesAllBytesWithoutReplacingMalformedSequences() {
+        val raw = ByteArray(128 * 1024) { 65 }
+        for (tail in listOf(8, 16, 8191, 8192, 8193, 8200)) {
+            val start = raw.size - tail
+            val value = raw.copyOf()
+            "\ufffd🙂".toByteArray().copyInto(value, start)
+            check(fullSizeDecode(value) == SQLiteText.decodeBoundUtf8(value))
+            for (bad in listOf("c080", "eda080", "ff", "f4908080", "80", "f09f")) {
+                val broken = value.copyOf()
+                val part = bad.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                part.copyInto(broken, broken.size - part.size)
+                assertThrows(java.nio.charset.CharacterCodingException::class.java) { SQLiteText.decodeBoundUtf8(broken) }
+            }
+        }
+    }
+
+    @Test fun historyScratchDoesNotCarryTokensAcrossRowsOrFailures() {
+        val scratch = HistoryStringReader.Scratch()
+        val mark = "😀" + "\\".repeat(5) + "\"/"
+        for (n in listOf(8191,8192,8193,16383,32769)) {
+            val body = "a".repeat(n) + mark + "中".repeat(5000)
+            val row = MessageHistorySegment(assistant.id, "assistant", listOf(MessageBlock.Text("body", body)))
+            val json = MessageHistoryCodec.encode(listOf(row)).toString()
+            rejected { MessageHistoryCodec.read(json.dropLast(4).reader(), null, scratch) }
+            check(MessageHistoryCodec.read(json.reader(), null, scratch) == listOf(row))
+            check(MessageHistoryCodec.read("[]".reader(), null, scratch).isEmpty())
+        }
     }
 
     @Test fun boundBodyWordScanKeepsAllLanesAndTruncatedSuffixesStrict() {

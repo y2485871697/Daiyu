@@ -49,6 +49,20 @@ internal class CheckpointPressure {
     fun rowChecked(start: Long) = add(rowUs, start)
     fun written(start: Long) = add(writeUs, start)
 
+    // Disjoint subsets of the write timer in an isolated writer run. Only
+    // exposed to the synthetic tests; do not change the on-device log schema.
+    private val payloadUs = AtomicLong()
+    private val secondUs = AtomicLong()
+    private val columnsUs = AtomicLong()
+    private val updateUs = AtomicLong()
+    private val verifyUs = AtomicLong()
+    fun payloadWritten(start: Long) = add(payloadUs, start)
+    fun secondChecked(start: Long) = add(secondUs, start)
+    fun columnsBuilt(start: Long) = add(columnsUs, start)
+    fun updatedRow(start: Long) = add(updateUs, start)
+    fun verifiedRun(start: Long) = add(verifyUs, start)
+    fun writeIntervals() = longArrayOf(payloadUs.get(), secondUs.get(), columnsUs.get(), updateUs.get(), verifyUs.get())
+
     fun entering() { pending.incrementAndGet() }
     fun acquired(elapsedNs: Long) {
         pending.decrementAndGet()

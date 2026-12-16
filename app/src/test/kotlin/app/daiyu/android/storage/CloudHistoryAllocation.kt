@@ -39,12 +39,13 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
             val reference = sample("service") { ContextService.read(db, id) }
             check(reference.size == 6)
             DatabaseTransactions { db }.run {
+                val scratch = HistoryStringReader.Scratch()
                 val rebuilt = reference.map { row ->
                     val key = row.id.value
                     val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
                     val segments = sample("history") {
                         checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) {
-                            MessageHistoryCodec.read(it, receipt)
+                            MessageHistoryCodec.read(it, receipt, scratch)
                         })
                     }
                     val columns = ContextMessageColumns(db, key, null, segments)
@@ -60,6 +61,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                 }
                 sample("sequence") { MessageHistory.validate(rebuilt) }
                 check(rebuilt == reference)
+                check(scratch.completedLongStrings == 2 * rebuilt.size)
                 // Independent, overlapping controls. Do not subtract or add them
                 // to the full read. No partially validated result escapes the test.
                 reference.forEach { row -> controls(db, row) }

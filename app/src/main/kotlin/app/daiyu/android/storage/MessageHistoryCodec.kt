@@ -47,8 +47,9 @@ object MessageHistoryCodec {
         return (0 until array.length()).map { decodeSegment(array.getJSONObject(it), reuse) }
     }
 
-    internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
-        val input = HistoryStringReader(source)
+    internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?,
+        scratch: HistoryStringReader.Scratch = HistoryStringReader.Scratch()): List<MessageHistorySegment> {
+        val input = HistoryStringReader(source, scratch)
         val restore = input::restore
         val reader = com.google.gson.stream.JsonReader(input).apply { strictness = com.google.gson.Strictness.STRICT }
         reader.beginArray()

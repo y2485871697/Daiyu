@@ -831,6 +831,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
         allowUnchanged: Boolean = false) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
+            val pressure = RuntimeDiagnostics.checkpointPressure
+            val secondStart = pressure?.mark() ?: 0L
             val prior = storedMessage(db, message.conversationId, message.id.value, decodeReuse = decodeReuse)
             check(prior.createdAt == message.createdAt) { "消息创建时间不可更改" }
             check(prior.runId == message.runId && prior.role == Message.ASSISTANT_ROLE && prior.status == RunStatus.RUNNING) {
@@ -846,6 +848,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     RuntimeDiagnostics.Code.MESSAGE_UNCHANGED, size = 0, count = 0)
                 return@measure
             }
+            pressure?.secondChecked(secondStart)
+            val columnsStart = pressure?.mark() ?: 0L
             val running = message.status == RunStatus.RUNNING
             fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
                 else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
@@ -856,6 +860,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts))
             val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
                 if (running) "" else compactRunningColumns(db, message.id.value, changed)
+            pressure?.columnsBuilt(columnsStart)
+            val updateStart = pressure?.mark() ?: 0L
             db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'").use { statement ->
                 statement.bindString(1, message.status.name)
@@ -866,10 +872,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 statement.bindString(changed.size + 5, message.runId.value)
                 check(statement.executeUpdateDelete() == 1) { "运行消息已结束，拒绝迟到检查点" }
             }
+            pressure?.updatedRow(updateStart)
+            val verifyStart = pressure?.mark() ?: 0L
             // Only borrow fresh running column arrays, never a recyclable checkpoint payload.
             val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
             val writtenBlocks = if (running && decodeReuse != null) changed.firstOrNull { it.first == "blocks" }?.second else null
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value, writtenHistory, writtenBlocks)
+            pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },
                 count = changed.size.toLong())

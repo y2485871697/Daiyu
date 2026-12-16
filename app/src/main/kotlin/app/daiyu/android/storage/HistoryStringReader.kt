@@ -9,8 +9,15 @@ import java.util.concurrent.CancellationException
  * comparison or validation. No sentinel or key can be spoofed by the input.
  * The underlying Reader already enforces strict UTF-8 and SQL cancellation.
  */
-internal class HistoryStringReader(private val source: Reader) : Reader() {
-    private val input = CharArray(8192)
+internal class HistoryStringReader(private val source: Reader, private val scratch: Scratch = Scratch()) : Reader() {
+    // Private to one synchronous history traversal. Not a proof or result cache.
+    // Reset before reuse; neither a token ordinal nor a source escapes this reader.
+    internal class Scratch {
+        val input = CharArray(8192)
+        var spare: StringBuilder? = null
+        var completedLongStrings = 0
+    }
+    private val input = scratch.input
     private var at = 0
     private var end = 0
     private var quoted = false
@@ -21,19 +28,43 @@ internal class HistoryStringReader(private val source: Reader) : Reader() {
     private var prefix: StringBuilder? = null
 
     private fun fill(): Boolean {
-        if (Thread.currentThread().isInterrupted) throw CancellationException()
         if (at < end) return true
+        if (Thread.currentThread().isInterrupted) throw CancellationException()
         if (end < 0) return false
         at = 0
         do { end = source.read(input, 0, input.size) } while (end == 0)
         return end > 0
     }
 
-    // Probe only within the current input slab. Small tokens pass unchanged.
-    // A quote near the edge simply stays on the normal path. No read-ahead
-    // queue: Gson must consume the previous prefix before another can start.
+    // Keep unread characters, including the first half of an escape, intact.
+    // No read-ahead queue: the previous prefix must have been consumed.
+    private fun extend() {
+        val left = end - at
+        input.copyInto(input, 0, at, end)
+        at = 0
+        end = left
+        while (end < 2049) {
+            if (Thread.currentThread().isInterrupted) throw CancellationException()
+            val n = source.read(input, end, input.size - end)
+            if (n < 0) break
+            end += n
+        }
+    }
+
     private fun longPrefix(): Boolean {
-        if (pending != 0 || end - at < 2048) return false
+        if (pending != 0) return false
+        if (end - at < 2049) {
+            // Most of these are short keys. No need to slide the slab if the
+            // token clearly ends in the remaining portion.
+            var p = at
+            while (p < end) {
+                val c = input[p++]
+                if (c == '"' || c < ' ') return false
+                if (c == '\\') p++
+            }
+            extend()
+            if (end < 2048) return false
+        }
         var i = at
         while (i < at + 2048) {
             val c = input[i++]
@@ -54,7 +85,10 @@ internal class HistoryStringReader(private val source: Reader) : Reader() {
     }
 
     private fun collect() {
-        val text = prefix ?: StringBuilder(8192).also { prefix = it }
+        val text = prefix ?: (scratch.spare ?: StringBuilder(8192)).also {
+            scratch.spare = null
+            prefix = it
+        }
         check(text.isEmpty())
         pending = opened
         // Do not take a partial escape. Unicode, control characters, bad
@@ -73,7 +107,9 @@ internal class HistoryStringReader(private val source: Reader) : Reader() {
                 text.append(input, start, at - start)
             }
             if (at == stop) continue
-            if (input[at] != '\\' || at + 1 == end) break
+            if (input[at] != '\\') break
+            if (at + 1 == end) extend()
+            if (at + 1 == end) break
             val decoded = simple(input[at + 1]) ?: break
             text.append(decoded)
             at += 2
@@ -114,12 +150,15 @@ internal class HistoryStringReader(private val source: Reader) : Reader() {
             suffix.length <= text.capacity() - text.length -> text.append(suffix).toString()
             else -> buildString(text.length + suffix.length) { append(text); append(suffix) }
         }
-        if (text.length > 2 * 1024 * 1024) prefix = null else text.setLength(0)
+        if (text.length >= 1024 * 1024) scratch.completedLongStrings++
+        if (text.capacity() > 2 * 1024 * 1024) prefix = null else text.setLength(0)
         return result
     }
 
     fun finish() {
         check(!quoted && !escaped && consumed == opened && pending == 0 && end < 0)
+        prefix?.let { check(it.isEmpty()); scratch.spare = it }
+        prefix = null
     }
 
     override fun close() = Unit // source owned by the SQL read

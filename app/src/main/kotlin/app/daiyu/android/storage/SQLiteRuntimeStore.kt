@@ -229,6 +229,7 @@ internal class SQLiteRuntimeStore private constructor(
                 val writeStart = pressure?.mark() ?: 0L
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
+                pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their
                 // full message UPDATE and trigger semantics. A revision is always committed.
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {

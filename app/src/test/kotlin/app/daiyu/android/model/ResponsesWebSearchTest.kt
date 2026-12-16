@@ -7,7 +7,19 @@ import app.daiyu.android.model.generation.MediaLookupFailure
 import app.daiyu.android.model.generation.MediaCapabilities
 import app.daiyu.android.model.generation.MediaTarget
 import app.daiyu.android.model.generation.GrokVideoReference
+import app.daiyu.android.model.generation.MediaLookupIdleTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -125,6 +137,85 @@ class ResponsesWebSearchTest {
         assertTrue(runCatching { lookupStream(noId) }.isFailure)
         val changed = search().apply { remove("status"); getJSONObject("action").put("query", "different") }
         assertTrue(runCatching { lookupStream(doneFrame(changed) + wire(search(), lookupMessage())) }.isFailure)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun lookupProgressKeepsOneRequestAliveForAnHourWithoutTotalDeadline() = runTest {
+        val timeout = MediaLookupIdleTimeout(StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        var starts = 0
+        val result = timeout.run { progress ->
+            starts++
+            repeat(90) { n ->
+                delay(40_000)
+                progress(when (n % 3) {
+                    0 -> ModelEvent.NativeSearch("s$n", NativeSearchPhase.COMPLETED)
+                    1 -> ModelEvent.ReasoningDelta("r", "progress")
+                    else -> ModelEvent.TextDelta("m", "text")
+                })
+            }
+            "finished"
+        }
+        assertEquals("finished", result)
+        assertEquals(1, starts)
+        assertEquals(3_600_000L, testScheduler.currentTime)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun lookupIdleStartsAtLastProgressNotUsageOrEmptyText() = runTest {
+        val timeout = MediaLookupIdleTimeout(StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val failure = runCatching {
+            timeout.run { progress ->
+                delay(45_000)
+                progress(ModelEvent.NativeSearch("s", NativeSearchPhase.RUNNING))
+                delay(40_000)
+                progress(ModelEvent.TextFinal("m", ""))
+                progress(ModelEvent.Usage(1, 2, null))
+                delay(25_000)
+            }
+        }.exceptionOrNull()
+        assertTrue(failure.toString(), failure is MediaLookupFailure && failure.message.orEmpty().contains("60 秒"))
+        assertEquals(105_000L, testScheduler.currentTime)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun lookupIdleAndManualCancellationBothStopBlockingSessionOnce() = runTest {
+        val timeout = MediaLookupIdleTimeout(StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        for (manual in listOf(false, true)) {
+            val started = CountDownLatch(1)
+            val stop = CountDownLatch(1)
+            val cancels = AtomicInteger()
+            val requests = AtomicInteger()
+            val session = object : ModelSession {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    requests.incrementAndGet()
+                    sink(ModelEvent.InputEstimate(1))
+                    started.countDown()
+                    check(stop.await(10, TimeUnit.SECONDS))
+                }
+                override fun cancel() { cancels.incrementAndGet(); stop.countDown() }
+            }
+            val result = async {
+                runCatching {
+                    timeout.run { progress ->
+                        withContext(Dispatchers.IO) {
+                            MediaCapabilityLookup.readResult(session, settings.requestSnapshot(), "api.example.org",
+                                grok, true, settings, progress = progress) {}
+                        }
+                    }
+                }.exceptionOrNull()
+            }
+            testScheduler.runCurrent()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            if (manual) {
+                result.cancelAndJoin()
+                assertTrue(result.isCancelled)
+            } else {
+                val failure = result.await()
+                assertTrue(failure.toString(), failure is MediaLookupFailure && failure.message.orEmpty().contains("60 秒"))
+            }
+            assertEquals(1, requests.get())
+            assertEquals(1, cancels.get())
+        }
     }
 
     @Test fun lookupOnlyProjectsUrlEvidenceWithoutDisplayOffsetsOrExtensions() {

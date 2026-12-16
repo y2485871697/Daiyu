@@ -18,7 +18,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -60,7 +59,7 @@ internal object MediaCapabilityLookup {
         var evidence: LookupSearchTrace? = null
         var phase = Code.LOOKUP_CONFIG
         try {
-            return withTimeoutOrNull(60_000L) {
+            return MediaLookupIdleTimeout().run { progress ->
                 withContext(Dispatchers.IO) {
                     val snapshot = textSnapshot(settings, effort)
                     val trace = snapshot.requestOptions.lookupTrace
@@ -79,9 +78,9 @@ internal object MediaCapabilityLookup {
                     val port = app.daiyu.android.model.usage.UsageRecorder.wrap(ModelFactory.create(snapshot, instructions(model, video, hasImage)),
                         snapshot, inferConversation = false)
                     val session = port.open(listOf(question), emptyList<ToolDefinition>())
-                    readResult(session, snapshot, host, model, video, settings, hasImage) { phase = it }
+                    readResult(session, snapshot, host, model, video, settings, hasImage, progress) { phase = it }
                 }
-            } ?: throw MediaLookupFailure("生成能力查询超时", Code.LOOKUP_TIMEOUT)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -109,8 +108,9 @@ internal object MediaCapabilityLookup {
     }
 
     internal suspend fun readResult(session: ModelSession, snapshot: ProviderSnapshot, host: String,
-        model: String, video: Boolean, settings: ModelSettings, hasImage: Boolean = false, stage: (Code) -> Unit): String {
-        val result = readOnce(session, snapshot.requestOptions.lookupTrace)
+        model: String, video: Boolean, settings: ModelSettings, hasImage: Boolean = false,
+        progress: (ModelEvent) -> Unit = {}, stage: (Code) -> Unit): String {
+        val result = readOnce(session, snapshot.requestOptions.lookupTrace, progress)
         currentCoroutineContext().ensureActive()
         stage(Code.LOOKUP_SEARCH)
         val answer = Answer()
@@ -195,7 +195,8 @@ internal object MediaCapabilityLookup {
     }
 
     // next() blocks on IO. Register cancellation before entering it, not just after it returns.
-    private suspend fun readOnce(session: ModelSession, trace: LookupSearchTrace?): Receipt = suspendCancellableCoroutine { continuation ->
+    private suspend fun readOnce(session: ModelSession, trace: LookupSearchTrace?,
+        progress: (ModelEvent) -> Unit): Receipt = suspendCancellableCoroutine { continuation ->
         val stopped = AtomicBoolean()
         fun stop() {
             if (!stopped.compareAndSet(false, true)) return
@@ -208,6 +209,7 @@ internal object MediaCapabilityLookup {
             session.next(emptyList()) { event ->
                 continuation.context.ensureActive()
                 receipt.accept(event)
+                progress(event)
             }
             continuation.resume(receipt)
         } catch (failure: Exception) {

@@ -57,9 +57,9 @@ class StreamingFreezeContract(unittest.TestCase):
         self.assertIn('Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES', archive)
         self.assertIn('RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)', store)
         self.assertIn('val limit = MAX_BYTES - if (value.message.status == RunStatus.RUNNING) RECOVERY_RESERVE else 0', codec)
-        self.assertIn('writer.writeUtf8(CheckpointStringPool.pack(root, writer, limit), limit)', codec)
+        self.assertIn('writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING)', codec)
         pool = (APP / 'storage/CheckpointStringPool.kt').read_text()
-        self.assertIn('writer.measureUtf8(root, limit)', pool)
+        self.assertIn('require(depth <= MAX_DEPTH)', pool)
         self.assertIn('CheckpointJsonWriter().measureUtf8(root, limit)', pool)
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         encode = writer.split('fun writeJsonUtf8(root: Any, maxBytes: Int)', 1)[1].split('fun measureUtf8', 1)[0]
@@ -67,7 +67,10 @@ class StreamingFreezeContract(unittest.TestCase):
                         encode.index('val result = recycled ?: ByteArray(size + padding)'))
         measure = writer.split('fun measureUtf8(root: Any, maxBytes: Int)', 1)[1].split('private fun appendUtf8', 1)[0]
         self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', measure)
-        self.assertIn('appendUtf8(root, countOnly = true)', measure)
+        self.assertIn('appendUtf8(root, countOnly = true, scan = scan)', measure)
+        self.assertLess(encode.index('val expanded = measureUtf8(root, maxBytes, scan)'), encode.index('scan.pack(root)'))
+        self.assertLess(encode.index('if (packed === root) expanded else measureUtf8(packed, maxBytes)'),
+                        encode.index('writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)'))
         self.assertLess(measure.index('if (length > maxBytes - size) throw ByteLimitExceeded()'), measure.index('size += length'))
         self.assertIn('return size', measure)
         self.assertNotIn('encoded.toByteArray(Charsets.UTF_8).size', store)

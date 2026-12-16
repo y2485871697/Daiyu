@@ -82,12 +82,32 @@ internal class CheckpointJsonWriter(
     fun writeRunningColumnUtf8(root: JSONArray, maxBytes: Int): ByteArray =
         encodeUtf8(root, maxBytes, running = false, runningColumn = true)
 
+    // Own the normalized tree through both passes; never cache sizes for mutable JSON.
+    fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean): ByteArray {
+        resetOutput()
+        val scan = CheckpointStringPool.Scan()
+        val expanded = measureUtf8(root, maxBytes, scan)
+        val packed = scan.pack(root)
+        // Only an actual envelope needs a second size check. Validate both before allocation.
+        val size = if (packed === root) expanded else measureUtf8(packed, maxBytes)
+        return writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
+    }
+
     private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean, runningColumn: Boolean = false): ByteArray {
-        require(maxBytes >= 0)
+        resetOutput()
+        val size = measureUtf8(root, maxBytes)
+        return writeMeasuredUtf8(root, size, maxBytes, running, runningColumn)
+    }
+
+    private fun resetOutput() {
+        reusedPayload = false
+        paddingBytes = 0
         utf8FragmentBytes = 0
         recycledFragmentBytes = 0
         utf8PayloadBytes = 0
-        val size = measureUtf8(root, maxBytes)
+    }
+
+    private fun writeMeasuredUtf8(root: Any, size: Int, maxBytes: Int, running: Boolean, runningColumn: Boolean): ByteArray {
         val stable = running && size >= STABLE_MIN_BYTES
         // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
         // absorbs small deltas without a second buffer or consuming the recovery reserve.
@@ -148,10 +168,12 @@ internal class CheckpointJsonWriter(
 
     internal class ByteLimitExceeded : IllegalArgumentException("检查点超过字节上限")
 
-    fun measureUtf8(root: Any, maxBytes: Int): Int {
+    fun measureUtf8(root: Any, maxBytes: Int): Int = measureUtf8(root, maxBytes, null)
+
+    private fun measureUtf8(root: Any, maxBytes: Int, scan: CheckpointStringPool.Scan?): Int {
         require(maxBytes >= 0)
         var size = 0
-        appendUtf8(root, countOnly = true) { _, _, length ->
+        appendUtf8(root, countOnly = true, scan = scan) { _, _, length ->
             if (length > maxBytes - size) throw ByteLimitExceeded()
             size += length
         }
@@ -159,7 +181,9 @@ internal class CheckpointJsonWriter(
     }
 
     private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false,
-        stable: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
+        stable: Boolean = false, scan: CheckpointStringPool.Scan? = null, depth: Int = 0,
+        emit: (ByteArray, Int, Int) -> Unit) {
+        scan?.visit(value, depth)
         fun token(text: String) {
             // Structural tokens occur for every field in both sizing and writing passes.
             val bytes = when (text) {
@@ -253,7 +277,7 @@ internal class CheckpointJsonWriter(
                     if (!first) token(",")
                     first = false
                     string(key); token(":")
-                    appendUtf8(value.opt(key), countOnly, exact, stable && key == "payload", emit)
+                    appendUtf8(value.opt(key), countOnly, exact, stable && key == "payload", scan, depth + 1, emit)
                 }
                 token("}")
             }
@@ -261,7 +285,7 @@ internal class CheckpointJsonWriter(
                 token("[")
                 for (index in 0 until value.length()) {
                     if (index != 0) token(",")
-                    appendUtf8(value.opt(index), countOnly, exact, emit = emit)
+                    appendUtf8(value.opt(index), countOnly, exact, false, scan, depth + 1, emit)
                 }
                 token("]")
             }

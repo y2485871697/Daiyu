@@ -232,6 +232,29 @@ class RuntimeCheckpointReuseTest {
         assertTrue(snapshot().getLong("cp_wait_us_total") > 0L)
     }
 
+    @Test fun retiredBufferMetricsDistinguishBudgetLengthAndReuseWithoutChangingProofs() {
+        val size = 512 * 1024
+        val pressure = CheckpointPressure()
+        val cache = RuntimeCheckpointReuse(size * 2) { pressure }
+        val first = ByteArray(size)
+        val second = ByteArray(size)
+        val next = ByteArray(size)
+        cache.committed(checkpoint(), "process", first)
+        cache.committed(checkpoint(2), "process", second)
+        assertNull(cache.takeRetired(size + 1))
+        assertSame(first, cache.takeRetired(size))
+        cache.committed(runFor("fixture"), "process", first)
+        cache.committed(checkpoint(3), "process", next)
+        assertNull(cache.takeRetired(size))
+        assertSame(next, cache.expectedPayload("m"))
+        val row = JSONObject().also { pressure.appendTo(it) }
+        assertEquals(1L, row.getLong("cp_retire_budget_total"))
+        assertEquals(1L, row.getLong("cp_retire_added_total"))
+        assertEquals(1L, row.getLong("cp_retire_other_size_total"))
+        assertEquals(1L, row.getLong("cp_retire_hit_total"))
+        assertEquals(0L, row.getLong("cp_retire_cleared_total"))
+    }
+
     @Test fun eightInterleavedRunsExposeMissingProofsWithoutKeepingPayloadsOrIdentitiesInMetrics() {
         val pressure = CheckpointPressure()
         val cache = RuntimeCheckpointReuse()
@@ -255,7 +278,7 @@ class RuntimeCheckpointReuseTest {
         assertEquals(16L, row.getLong("cp_absent_total"))
         assertEquals(1L, row.getLong("cp_proven_total"))
         assertEquals(1L, row.getLong("cp_mismatch_total"))
-        assertEquals(6, row.length())
+        assertEquals(11, row.length())
         assertTrue(row.keys().asSequence().all { row.get(it) is Number })
         assertFalse(row.toString().contains("fixture"))
         val fresh = JSONObject().also { CheckpointPressure().appendTo(it) }

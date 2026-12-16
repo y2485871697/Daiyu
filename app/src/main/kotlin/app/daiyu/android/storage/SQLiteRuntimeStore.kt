@@ -26,7 +26,7 @@ internal class SQLiteRuntimeStore private constructor(
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
-    private val checkpointReuse = RuntimeCheckpointReuse()
+    private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }
     private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
     private val messageDecodeReuse = CommitMessageDecodeReuse()
     // Terminal cleanup can run on the UI thread. It must not queue behind unrelated

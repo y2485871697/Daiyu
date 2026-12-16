@@ -10,19 +10,22 @@ internal object CheckpointStringPool {
     private const val MAX_DEPTH = 64
     private val envelopeKeys = setOf("checkpoint_storage", "payload", "strings", "references")
 
-    fun pack(root: JSONObject, writer: CheckpointJsonWriter, limit: Int): JSONObject {
-        writer.measureUtf8(root, limit) // The expanded snapshot, not just the envelope, must fit.
-        val counts = HashMap<String, Int>()
-        fun count(value: Any?, depth: Int) {
+    // Fed only JSON values (never object keys) by the expanded UTF-8 sizing pass.
+    class Scan {
+        private val counts = HashMap<String, Int>()
+
+        fun visit(value: Any?, depth: Int) {
             require(depth <= MAX_DEPTH)
-            when (value) {
-                is String -> if (value.length >= MIN_CHARS && (counts.containsKey(value) || counts.size < MAX_ITEMS))
-                    counts[value] = (counts[value] ?: 0) + 1
-                is JSONObject -> value.keys().forEach { count(value.get(it), depth + 1) }
-                is JSONArray -> for (i in 0 until value.length()) count(value.get(i), depth + 1)
-            }
+            if (value !is String || value.length < MIN_CHARS) return
+            val count = counts[value]
+            if (count != null || counts.size < MAX_ITEMS) counts[value] = (count ?: 0) + 1
         }
-        count(root, 0)
+
+        fun pack(root: JSONObject): JSONObject = packCounted(root, counts)
+    }
+
+    private fun packCounted(root: JSONObject, counts: Map<String, Int>): JSONObject {
+        if (counts.isEmpty()) return root
         val indices = HashMap<String, Int>()
         val strings = JSONArray()
         counts.forEach { (text, count) -> if (count > 1) { indices[text] = strings.length(); strings.put(text) } }

@@ -14,6 +14,18 @@ internal class CheckpointPressure {
     private val proven = AtomicLong()
     private val absent = AtomicLong()
     private val mismatch = AtomicLong()
+    private val retireBudget = AtomicLong()
+    private val retireAdded = AtomicLong()
+    private val retireCleared = AtomicLong()
+    private val retireOtherSize = AtomicLong()
+    private val retireHit = AtomicLong()
+
+    // Lifecycle counters, not mutually exclusive reasons for a single allocation.
+    fun retireBudgetRejected() { retireBudget.incrementAndGet() }
+    fun retirePublished() { retireAdded.incrementAndGet() }
+    fun retireReferenceCleared() { retireCleared.incrementAndGet() }
+    fun retireLengthMiss() { retireOtherSize.incrementAndGet() }
+    fun retireReused() { retireHit.incrementAndGet() }
 
     fun entering() { pending.incrementAndGet() }
     fun acquired(elapsedNs: Long) {
@@ -35,6 +47,9 @@ internal class CheckpointPressure {
         row.put("cp_pending", pending.get()).put("cp_admitted_total", admissions.get())
             .put("cp_wait_us_total", waitUs.get()).put("cp_proven_total", proven.get())
             .put("cp_absent_total", absent.get()).put("cp_mismatch_total", mismatch.get())
+            .put("cp_retire_budget_total", retireBudget.get()).put("cp_retire_added_total", retireAdded.get())
+            .put("cp_retire_cleared_total", retireCleared.get()).put("cp_retire_other_size_total", retireOtherSize.get())
+            .put("cp_retire_hit_total", retireHit.get())
     }
 }
 

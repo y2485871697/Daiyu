@@ -239,14 +239,54 @@ open class CheckpointJsonWriterTest {
         assertEquals(5L, writer.largeStringQuoteCalls)
         assertTrue(writer.retainedChars <= cost)
     }
+    @Test fun unpooledCheckpointSizesOnceWithoutCachingMutableTreesOrPoolingKeys() {
+        val value = "中a".repeat(120_000)
+        val root = JSONObject().put("message", JSONArray().put(value)).put(value, true).put("tools", 2)
+        for (running in listOf(false, true)) {
+            val writer = CheckpointJsonWriter(maxEntries = 0)
+            val limit = RunCheckpointCodec.MAX_BYTES - RunCheckpointCodec.RECOVERY_RESERVE
+            val reference = CheckpointJsonWriter()
+            fun expected() = if (running) reference.writeRunningUtf8(root, limit) else reference.writeUtf8(root, limit)
+            assertArrayEquals(expected(), writer.writeCheckpointUtf8(root, limit, running))
+            // One long key, one equal string value, no cache: exactly one measurement per occurrence.
+            assertEquals(2L, writer.measuredLargeStrings)
+            root.put("changed", if (running) "different" else "now")
+            assertArrayEquals(expected(), writer.writeCheckpointUtf8(root, limit, running))
+            val exact = reference.measureUtf8(root, limit)
+            assertThrows(CheckpointJsonWriter.ByteLimitExceeded::class.java) {
+                writer.writeCheckpointUtf8(root, exact - 1, running)
+            }
+            assertEquals(exact, writer.writeCheckpointUtf8(root, exact, running).size)
+        }
+    }
+
+    @Test fun fusedScanKeepsDepthAndChecksPackedEnvelopeBeforeWriting() {
+        val writer = CheckpointJsonWriter()
+        fun nested(depth: Int): JSONObject {
+            var item: Any = "end"
+            repeat(depth - 1) { item = JSONArray().put(item) }
+            return JSONObject().put("rows", item)
+        }
+        writer.writeCheckpointUtf8(nested(64), 1000, running = true)
+        assertThrows(IllegalArgumentException::class.java) { writer.writeCheckpointUtf8(nested(65), 1000, false) }
+        val text = "x".repeat(CheckpointStringPool.MIN_CHARS)
+        val key = "k".repeat(CheckpointStringPool.MIN_CHARS + 100)
+        val root = JSONObject().put(key, JSONArray().put(text).put(text))
+        // Repeating the long key in each reference makes the envelope larger than the original.
+        val logical = writer.measureUtf8(root, RunCheckpointCodec.MAX_BYTES)
+        assertThrows(CheckpointJsonWriter.ByteLimitExceeded::class.java) {
+            writer.writeCheckpointUtf8(root, logical, running = true)
+        }
+    }
+
     @Test fun pooledLargeStringsStaySelfContainedAndLogicalBudgetStillApplies() {
         val text = "screen 中文🙂\"\\/\n".repeat(100_000)
         val writer = CheckpointJsonWriter()
         val root = JSONObject().put("rows", JSONArray().apply { repeat(7) { put(String(text.toCharArray())) } })
         val logical = writer.measureUtf8(root, RunCheckpointCodec.MAX_BYTES)
-        assertThrows(IllegalArgumentException::class.java) { CheckpointStringPool.pack(root, writer, logical - 1) }
-        val packed = CheckpointStringPool.pack(root, writer, RunCheckpointCodec.MAX_BYTES)
-        val bytes = writer.writeUtf8(packed, RunCheckpointCodec.MAX_BYTES)
+        assertThrows(IllegalArgumentException::class.java) { writer.writeCheckpointUtf8(root, logical - 1, running = false) }
+        val bytes = writer.writeCheckpointUtf8(root, RunCheckpointCodec.MAX_BYTES, running = false)
+        val packed = JSONObject(String(bytes, Charsets.UTF_8))
         assertTrue(bytes.size < logical / 4)
         assertEquals(1, packed.getJSONArray("strings").length())
         val restored = CheckpointStringPool.unpack(JSONObject(String(bytes, Charsets.UTF_8)), logical)
@@ -266,9 +306,8 @@ open class CheckpointJsonWriterTest {
         assertEquals(a.hashCode(), b.hashCode())
         val writer = CheckpointJsonWriter()
         val root = JSONObject().put("rows", JSONArray(listOf(a, b, a, b)))
-        val packed = CheckpointStringPool.pack(root, writer, RunCheckpointCodec.MAX_BYTES)
-        assertEquals(2, packed.getJSONArray("strings").length())
-        val bytes = writer.writeUtf8(packed, RunCheckpointCodec.MAX_BYTES)
+        val bytes = writer.writeCheckpointUtf8(root, RunCheckpointCodec.MAX_BYTES, running = false)
+        assertEquals(2, JSONObject(String(bytes, Charsets.UTF_8)).getJSONArray("strings").length())
         val restored = CheckpointStringPool.unpack(JSONObject(String(bytes, Charsets.UTF_8)), RunCheckpointCodec.MAX_BYTES)
         assertEquals(listOf(a, b, a, b), (0..3).map { restored.getJSONArray("rows").getString(it) })
         for (mode in 0..3) {
@@ -283,7 +322,7 @@ open class CheckpointJsonWriterTest {
             assertThrows(RuntimeException::class.java) { CheckpointStringPool.unpack(invalid, RunCheckpointCodec.MAX_BYTES) }
         }
         val plain = JSONObject().put("small", "unchanged").put("null", JSONObject.NULL)
-        assertSame(plain, CheckpointStringPool.pack(plain, writer, 1000))
+        assertArrayEquals(writer.writeUtf8(plain, 1000), writer.writeCheckpointUtf8(plain, 1000, running = false))
     }
 
     @Test fun screenshotReceiptsReuseExactUtf8ChunksAcrossStreamingWrites() {

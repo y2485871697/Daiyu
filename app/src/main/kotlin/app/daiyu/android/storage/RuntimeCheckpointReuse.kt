@@ -1,6 +1,7 @@
 package app.daiyu.android.storage
 
 import app.daiyu.android.context.CheckpointPreservation
+import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
 
@@ -19,7 +20,10 @@ internal data class RuntimeCheckpointStamp(
 /** Lease-local, in commit order. Interleaved runs share one byte budget, not one slot.
  * SQLiteRuntimeStore serializes commits and proves exact payload equality inside the transaction.
  */
-internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 1024) {
+internal class RuntimeCheckpointReuse(
+    private val maxBytes: Int = 16 * 1024 * 1024,
+    private val pressure: () -> CheckpointPressure? = { null },
+) {
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
     private val entries = LinkedHashMap<String, Entry>()
     private var retainedBytes = 0
@@ -30,24 +34,30 @@ internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 10
     internal fun takeRetired(size: Int): ByteArray? {
         for (i in retired.lastIndex downTo 0) {
             val candidate = retired[i].get()
-            if (candidate == null) retired.removeAt(i)
-            else if (candidate.size == size) {
+            if (candidate == null) {
                 retired.removeAt(i)
+                pressure()?.retireReferenceCleared()
+            } else if (candidate.size == size) {
+                retired.removeAt(i)
+                pressure()?.retireReused()
                 return candidate
             }
         }
+        if (retired.isNotEmpty()) pressure()?.retireLengthMiss()
         return null
     }
 
     private fun retire(previous: ByteArray?, encoded: ByteArray) {
         var remaining = maxBytes - retainedBytes
-        val eligible = previous != null && previous.size == encoded.size && encoded.size >= 512 * 1024 &&
-            previous.size <= remaining && entries.values.none { it.encoded === previous }
+        val sameSize = previous != null && previous.size == encoded.size && encoded.size >= 512 * 1024
+        if (sameSize && encoded.size > remaining) pressure()?.retireBudgetRejected()
+        val eligible = sameSize && encoded.size <= remaining && entries.values.none { it.encoded === previous }
         if (eligible) remaining -= encoded.size
         var slots = MAX_ENTRIES - if (eligible) 1 else 0
         // A caller can recommit a previously retired buffer. Never hand a live proof to a writer.
         for (i in retired.lastIndex downTo 0) {
             val old = retired[i].get()
+            if (old == null) pressure()?.retireReferenceCleared()
             if (old == null || old === encoded || old.size > remaining || slots == 0 ||
                 (eligible && old.size == encoded.size)) retired.removeAt(i)
             else {
@@ -55,7 +65,10 @@ internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 10
                 slots--
             }
         }
-        if (eligible) retired.add(java.lang.ref.WeakReference(checkNotNull(previous)))
+        if (eligible) {
+            retired.add(java.lang.ref.WeakReference(checkNotNull(previous)))
+            pressure()?.retirePublished()
+        }
     }
 
     fun expectedPayload(message: String): ByteArray = entries[message]?.encoded ?: EMPTY

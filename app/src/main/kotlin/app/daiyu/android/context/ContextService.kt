@@ -871,14 +871,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
             // The keys, every UTF-8 chunk and all proofs must share one snapshot.
             // Do not take the WAL writer connection for a standalone history read.
             // A caller already in a transaction keeps the original nested semantics.
-            if (android.os.Build.VERSION.SDK_INT < 35 || db.inTransaction() || !db.isWriteAheadLoggingEnabled)
-                return DatabaseTransactions { db }.run { readHistory(db, id, null) }
-            db.beginTransactionReadOnly()
-            try {
-                val rows = readHistory(db, id, null)
-                db.setTransactionSuccessful()
-                return rows
-            } finally { db.endTransaction() }
+            if (db.inTransaction()) return DatabaseTransactions { db }.run { readHistory(db, id, null) }
+            val evidence = HistoryReceiptEvidence(db, null)
+            fun snapshot() = ContextHistoryRows(db, id, evidence = evidence).all()
+            val rows = if (android.os.Build.VERSION.SDK_INT < 35 || !db.isWriteAheadLoggingEnabled) {
+                DatabaseTransactions { db }.run { snapshot() }
+            } else {
+                db.beginTransactionReadOnly()
+                try { snapshot().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+            }
+            evidence.publish()
+            return rows
         }
         private fun readHistory(db: SQLiteDatabase, id: ConversationId, signal: CancellationSignal?): List<Message> {
             signal?.throwIfCanceled()

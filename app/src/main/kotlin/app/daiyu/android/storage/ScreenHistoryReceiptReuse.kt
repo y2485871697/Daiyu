@@ -51,6 +51,18 @@ internal class ScreenHistoryReceiptReuse(
         return true
     }
 
+    // Rebind only a successful, pure receipt check to immutable lossless lists.
+    // Never retain a caller-provided list, or infer a hit from the SQL key.
+    internal fun compactCopy(segment: app.daiyu.android.domain.MessageHistorySegment): ScreenHistoryReceiptReuse? {
+        val items = segment.protocolItems as? app.daiyu.android.context.SharedReceiptProtocol ?: return null
+        val tools = segment.blocks as? app.daiyu.android.context.SharedReceiptProtocol.ToolList ?: return null
+        val known = entries.singleOrNull { it.items == items && it.tools == tools } ?: return null
+        if (known.indices.isEmpty()) return null
+        val copy = ScreenHistoryReceiptReuse(maxEntries = 1)
+        copy.entries.add(Entry(items, tools, known.indices.toMutableSet(), known.characters))
+        copy.retainedCharacters = known.characters
+        return copy
+    }
     fun clear() {
         entries.clear()
         retainedCharacters = 0

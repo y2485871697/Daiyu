@@ -2,6 +2,7 @@ package app.daiyu.android.context
 
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.storage.PackedSqlBytes
 import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 
@@ -22,20 +23,65 @@ internal class SharedReceiptProtocol private constructor(
     internal fun independentCopy() = SharedReceiptProtocol(call, output)
     internal fun reconstructed() = output.rebuild()
 
-    private class Spelling(val result: String, val head: String, val tail: String,
-        val escapes: IntArray, original: String) {
-        private var materialized = WeakReference(original)
-        @Synchronized fun text(): String = materialized.get() ?: rebuild().also { materialized = WeakReference(it) }
-        fun rebuild(): String = buildString(head.length + result.length + escapes.size + tail.length) {
-            append(head)
-            var from = 0
-            for (at in escapes) {
-                append(result, from, at)
-                append('\\')
-                from = at
+    /** Do not keep an extra expanded tool body alive for a compact, immutable
+     * history projection. Construction proves a lossless UTF-8 round trip. */
+    internal class Body private constructor(private val packed: PackedSqlBytes, original: String) {
+        private var current = WeakReference(original)
+        val charge get() = packed.charge
+        @Synchronized fun value(): String = current.get() ?: String(ByteArray(packed.size).also {
+            packed.restore(it)
+        }, Charsets.UTF_8).also { current = WeakReference(it) }
+        companion object {
+            fun make(text: String, encoder: PackedSqlBytes.Encoder): Body? {
+                if (text.length !in 524288..2097152) return null
+                val raw = text.toByteArray(Charsets.UTF_8)
+                val data = encoder.pack(raw, 128 * 1024) ?: return null
+                if (String(raw, Charsets.UTF_8) != text) return null
+                return Body(data, text)
             }
-            append(result, from, result.length)
-            append(tail)
+        }
+    }
+    internal class ToolList(private val tool: MessageBlock.Tool, private val body: Body) : AbstractList<MessageBlock.Tool>() {
+        init { require(tool.result == null) }
+        override val size get() = 1
+        override fun get(index: Int): MessageBlock.Tool {
+            if (index != 0) throw IndexOutOfBoundsException()
+            return tool.copy(result = body.value())
+        }
+    }
+    internal val charge get() = call.length * 2 + output.charge
+    internal fun packed(row: Message, encoder: PackedSqlBytes.Encoder): Message? {
+        val segment = row.historySegments.singleOrNull() ?: return null
+        val tool = row.blocks.singleOrNull() as? MessageBlock.Tool ?: return null
+        if (tool != segment.blocks.singleOrNull() || segment.reportedReasoning.isNotEmpty() ||
+            row.reportedReasoning.isNotEmpty() || call.length > EDGE || tool.invocation.arguments.length > EDGE ||
+            tool.result !== output.original || row.protocolItems !== this) return null
+        val body = Body.make(tool.result ?: return null, encoder) ?: return null
+        val spelling = output.packed(body)
+        val view = SharedReceiptProtocol(call, spelling)
+        val bare = tool.copy(result = null)
+        return row.copy(blocks = ToolList(bare, body), protocolItems = view,
+            historySegments = listOf(segment.copy(blocks = ToolList(bare, body), protocolItems = view.independentCopy())))
+    }
+    private class Spelling(val original: String?, val head: String, val tail: String,
+        val escapes: IntArray, raw: String, val body: Body? = null) {
+        val charge get() = (body?.charge ?: 0) + (head.length + tail.length) * 2 + escapes.size * 4
+        fun packed(value: Body) = Spelling(null, head, tail, escapes, text(), value)
+        private var materialized = WeakReference(raw)
+        @Synchronized fun text(): String = materialized.get() ?: rebuild().also { materialized = WeakReference(it) }
+        fun rebuild(): String {
+            val result = original ?: checkNotNull(body).value()
+            return buildString(head.length + result.length + escapes.size + tail.length) {
+                append(head)
+                var from = 0
+                for (at in escapes) {
+                    append(result, from, at)
+                    append('\\')
+                    from = at
+                }
+                append(result, from, result.length)
+                append(tail)
+            }
         }
     }
 

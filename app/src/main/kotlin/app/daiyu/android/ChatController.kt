@@ -4520,6 +4520,7 @@ class ChatController internal constructor(private val application:Application,
         // Freeze the persisted draft before any model/history preparation. Legacy send callers
         // may send text different from their persisted draft; CAS still protects that exact draft.
         val frozenDraft = try {
+            database.awaitDraftWrites()
             expectedDraftText ?: imageAttempt?.expectedDraftText ?: shizukuPreparation?.text ?:
                 if(conversation==null) database.draft() else database.readableDatabase.rawQuery(
                     "SELECT draft FROM conversations WHERE id=?", arrayOf(conversation.id.value)

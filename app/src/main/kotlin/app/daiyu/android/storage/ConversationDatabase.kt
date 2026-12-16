@@ -47,11 +47,23 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private val initialDisplay = RetainedDisplayWindow()
     private val chatRows = ChatRowRevision()
 
-    internal fun trimChatCaches() { initialDisplay.clear(); chatRows.clear() }
+    @Volatile private var openPool: SQLiteDatabase? = null
+    internal fun trimChatCaches() {
+        initialDisplay.clear(); chatRows.clear()
+        openPool?.let { app.daiyu.android.context.HistoryReceiptEvidence.clear(it) }
+    }
 
+    private val draftWrites = DraftWrites()
+    @Synchronized internal fun enqueueDraft(owner: ConversationId?, text: String, failed: () -> Unit) {
+        draftWrites.enqueue(checkNotNull(openPool), owner, text, failed)
+    }
+    internal fun awaitDraftWrites() = draftWrites.await()
     @Synchronized override fun close() {
+        awaitDraftWrites()
         initialDisplay.clear()
         chatRows.clear()
+        openPool?.let { app.daiyu.android.context.HistoryReceiptEvidence.clear(it) }
+        openPool = null
         super.close()
     }
 
@@ -69,6 +81,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             SearchTextIndex.install(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
         }
+        openPool = db
     }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,draft TEXT NOT NULL,updated INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',pinned INTEGER NOT NULL DEFAULT 0,assistant_id TEXT,workspace_binding TEXT)")
@@ -318,6 +331,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         db.execSQL("INSERT OR IGNORE INTO conversation_folders(name) SELECT DISTINCT folder FROM conversations WHERE folder<>''")
     }
     fun draft():String {
+        awaitDraftWrites()
         val db=readableDatabase
         db.beginTransaction()
         try {
@@ -346,7 +360,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
     }
     internal fun writeSuccessorDraft(owner: ConversationId?, successor: app.daiyu.android.ComposerSuccessorDraft,
-        text: String) = transaction { db ->
+        text: String) = draftTransaction { db ->
         val table = if (owner == null) "composer" else "conversations"
         val id = owner?.value ?: "1"
         check(db.update(table, ContentValues().apply { put("draft", text) }, "id=?", arrayOf(id)) == 1)
@@ -354,6 +368,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
 
     internal fun moveComposerSuccessor(id: ConversationId, text: String): Boolean {
+        awaitDraftWrites()
         var moved = false
         transaction { db ->
             if (composerDraft(db) != text) return@transaction
@@ -365,7 +380,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return moved
     }
 
-    fun draft(text:String) {check(writableDatabase.update("composer",ContentValues().apply {put("draft",text)},"id=1",null)==1)}
+    fun draft(text:String) {awaitDraftWrites();check(writableDatabase.update("composer",ContentValues().apply {put("draft",text)},"id=1",null)==1)}
     fun recover() { SQLiteRuntimeStore.acquire(this).use { it.recoverPending() } }
     internal fun recoverUncheckpointed(db: SQLiteDatabase) {
         db.execSQL("UPDATE messages SET status='INTERRUPTED',error='上次运行中断' WHERE status='RUNNING' AND NOT EXISTS (SELECT 1 FROM runtime_checkpoints WHERE message_id=messages.id)")
@@ -377,12 +392,16 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
             arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
 
-    internal fun visibleConversation(id: ConversationId): Conversation? = readableDatabase.rawQuery(
-        "SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=? AND id NOT GLOB 'voice-call-*'",
-        arrayOf(id.value),
-    ).use { if (it.moveToFirst()) conversationRow(it) else null }
+    internal fun visibleConversation(id: ConversationId): Conversation? {
+        awaitDraftWrites()
+        return readableDatabase.rawQuery(
+            "SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=? AND id NOT GLOB 'voice-call-*'",
+            arrayOf(id.value),
+        ).use { if (it.moveToFirst()) conversationRow(it) else null }
+    }
 
     fun conversations(query:String="",folder:String?=null): List<Conversation> {
+        awaitDraftWrites()
         require(query.length<=1000 && (folder==null || folder.length<=200))
         val conditions=mutableListOf<String>("id NOT GLOB 'voice-call-*'");val args=mutableListOf<String>()
         if(folder!=null) {conditions.add("folder=?");args.add(folder)}
@@ -480,9 +499,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         fun isTemporaryVoice(id: String): Boolean = id.startsWith("voice-call-") &&
             runCatching { UUID.fromString(id.removePrefix("voice-call-")).toString() == id.removePrefix("voice-call-") }.getOrDefault(false)
     }
-    fun draft(id: ConversationId, text: String) {check(writableDatabase.update("conversations",ContentValues().apply {put("draft",text)},"id=?",arrayOf(id.value))==1) {"会话不存在"}}
+    fun draft(id: ConversationId, text: String) {awaitDraftWrites();check(writableDatabase.update("conversations",ContentValues().apply {put("draft",text)},"id=?",arrayOf(id.value))==1) {"会话不存在"}}
     fun rename(id: ConversationId, title: String) { require(title.isNotBlank());check(writableDatabase.update("conversations",ContentValues().apply {put("title",title)},"id=?",arrayOf(id.value))==1) {"会话不存在"}}
     fun delete(id: ConversationId) {
+        awaitDraftWrites()
         transaction { db ->
             deleteConversation(db, id)
             assertConversationDeleted(db, id)
@@ -490,6 +510,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
     }
     fun deleteConversations(ids: Set<ConversationId>) {
+        awaitDraftWrites()
         require(ids.isNotEmpty())
         val trace = if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.DeleteTrace() else null
         fun mark(code: RuntimeDiagnostics.Code) {
@@ -740,6 +761,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }, reuseStoredUser: Boolean = false,
         verifiedHistory: app.daiyu.android.ControllerVideoHistorySnapshot? = null,
         preserveComposerDraft: Boolean = false):Conversation {
+        awaitDraftWrites()
         check(verifiedHistory == null || writableDatabase.inTransaction())
         val savedUser = user.withVideoInputs(videoInputs)
         require(savedUser.conversationId == assistant.conversationId && (reuseStoredUser || savedUser.runId == assistant.runId))
@@ -964,6 +986,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private fun exportBackup(conversationId:ConversationId?,
         videoAssets: app.daiyu.android.backup.BackupVideoAssets? = null):String {
+        awaitDraftWrites()
         var result=""
         val conversationWhere=if(conversationId==null) " WHERE id NOT GLOB 'voice-call-*'" else " WHERE id=? AND id NOT GLOB 'voice-call-*'"
         val messageWhere=if(conversationId==null) " WHERE conversation_id NOT GLOB 'voice-call-*'" else " WHERE conversation_id=? AND conversation_id NOT GLOB 'voice-call-*'"
@@ -1111,6 +1134,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList(),
         restoreOnly: Set<String>? = null): Pair<Int, Int> {
         val (imported, rows, draft) = parseBackup(text)
+        awaitDraftWrites()
         val restored = withLegacyBackupVideos(rows, legacyVideos)
         require(!restoreUsageRetirements || restored.none { it.inlineVideoInputs().isNotEmpty() }) {
             "请使用包含原视频的完整备份"
@@ -1285,6 +1309,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         put("role",message.role);put("blocks",encodeStoredBlocks(message.blocks).toString());put("status",message.status.name);put("error",message.error);put("protocol",JSONArray(message.protocolItems).toString())
         put(historyColumn, if (message.historySegments.isEmpty()) "[]" else MessageHistoryCodec.encode(message.historySegments).toString())
         put("created_at", message.createdAt)
+    }
+    private fun draftTransaction(block: (SQLiteDatabase) -> Unit) {
+        awaitDraftWrites()
+        transaction(block)
     }
     private fun transaction(block:(SQLiteDatabase)->Unit) { val db=writableDatabase;db.beginTransaction();try {block(db);db.setTransactionSuccessful()} finally {db.endTransaction()} }
     internal fun initialChatDisplay(id: ConversationId) =

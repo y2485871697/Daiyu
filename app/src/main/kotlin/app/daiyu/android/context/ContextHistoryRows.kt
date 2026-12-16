@@ -15,6 +15,7 @@ internal class ContextHistoryRows(
     private val db: SQLiteDatabase,
     private val owner: ConversationId,
     private val signal: CancellationSignal? = null,
+    private val evidence: HistoryReceiptEvidence? = null,
 ) {
     private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?)
     private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at FROM messages WHERE conversation_id=? ORDER BY seq",
@@ -28,10 +29,10 @@ internal class ContextHistoryRows(
     private val scratch = HistoryStringReader.Scratch()
     private val proof = ContextMessageColumns.Proof()
 
-    private fun read(key: Key, adjacent: List<MessageHistorySegment> = emptyList()): Message {
+    private fun read(key: Key, adjacent: List<MessageHistorySegment> = emptyList(),
+        receipt: ScreenHistoryReceiptReuse = ScreenHistoryReceiptReuse(maxEntries = 1)): Message {
         signal?.throwIfCanceled()
         val id = key.id.value
-        val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
         val proposed = if (key.role == Message.ASSISTANT_ROLE && adjacent.size == 1)
             ContextMessageColumns(db, id, signal, adjacent, proof).adjacentHistory(receipt) else null
         val segments = proposed ?: requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", id,
@@ -49,14 +50,23 @@ internal class ContextHistoryRows(
     fun all(frozen: List<Message>? = null): List<Message> {
         var adjacent = emptyList<MessageHistorySegment>()
         return keys.mapIndexed { index, key ->
-            val decoded = read(key, adjacent)
+            signal?.throwIfCanceled()
+            if (frozen == null) evidence?.reuse(owner, key.id, key.run, key.role, key.status, key.time)?.let {
+                adjacent = emptyList()
+                return@mapIndexed it
+            }
+            val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
+            val decoded = read(key, adjacent, receipt)
             // A manual compression already owns an immutable snapshot. Never trust its id or
             // digest alone: share only after decoding and comparing every field, timestamps too.
             val message = frozen?.getOrNull(index)?.takeIf { it == decoded } ?: decoded
             scratch.previous(message)
             adjacent = message.historySegments
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
-            if (frozen == null) SharedReceiptProtocol.compact(message) else message
+            if (frozen == null) {
+                val compact = SharedReceiptProtocol.compact(message)
+                evidence?.retain(compact, receipt) ?: compact
+            } else message
         }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
     }
 

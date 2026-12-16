@@ -8341,7 +8341,22 @@ class MainActivity : ComponentActivity() {
             val afterReferences = if (beforeReferences.isEmpty()) emptyList() else
                 ComposerReferences(value).references.map { it.serialized }
             try {
-                ComposerDeleteTrace.draftWrite {
+                // Recognition has a synchronous acknowledgement contract. Removing an
+                // attachment reference also needs a durable receipt before logging it.
+                if (!ownedRecognition && !applyingDictationDraft && beforeReferences.size <= afterReferences.size) {
+                    val generation = editorGeneration
+                    val revision = draftRevision + 1
+                    val activity = java.lang.ref.WeakReference(this)
+                    val callbacks = android.os.Handler(android.os.Looper.getMainLooper())
+                    controller.database.enqueueDraft(id, value) {
+                        callbacks.post {
+                            val host = activity.get()
+                            if (host != null && host.activityUsable() && host.editorGeneration == generation &&
+                                host.selected?.id == id && host.draftRevision == revision)
+                                host.toast("草稿未保存，请保留当前文字并重试")
+                        }
+                    }
+                } else ComposerDeleteTrace.draftWrite {
                     if (id == null) controller.database.draft(value) else controller.database.draft(id, value)
                 }
             } catch (failure: Exception) {

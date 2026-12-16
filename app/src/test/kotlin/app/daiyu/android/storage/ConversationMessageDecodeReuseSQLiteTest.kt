@@ -1174,6 +1174,56 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeReceiptCacheProvesAllColumnsAndDecodesChangedRows() {
+        val original = nativeHistoryMessage().copy(status = RunStatus.COMPLETED)
+        database.save(original)
+        val db = database.writableDatabase
+        fun reload() = app.daiyu.android.context.ContextService.read(db, assistant.conversationId).last()
+        val first = reload()
+        assertEquals(original, first)
+        assertTrue(first.blocks is app.daiyu.android.context.SharedReceiptProtocol.ToolList)
+        assertSame(first, reload())
+        db.execSQL("UPDATE messages SET error='changed' WHERE id='assistant'")
+        assertEquals("changed", reload().error)
+        db.execSQL("UPDATE messages SET error=NULL,protocol=replace(protocol,'native-fixture','native-fixturX') WHERE id='assistant'")
+        assertEquals(original.protocolItems.last().replace("native-fixture", "native-fixturX"), reload().protocolItems.last())
+        db.execSQL("UPDATE messages SET protocol=replace(protocol,'native-fixturX','native-fixture'),blocks='[]' WHERE id='assistant'")
+        assertTrue(reload().blocks.isEmpty())
+        db.execSQL("UPDATE messages SET blocks=CAST(? AS TEXT),history_segments='[' WHERE id='assistant'",
+            arrayOf(app.daiyu.android.context.ArchiveCodec.blocks(original.blocks).toString()))
+        rejected { reload() }
+        assertEquals(original, first)
+    }
+
+    @Test fun extremeDraftQueueIsOrderedUnderWriterContentionAndCannotReviveAClearedDraft() {
+        val db = database.writableDatabase
+        val owner = assistant.conversationId
+        val errors = java.util.concurrent.atomic.AtomicInteger()
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            db.beginTransaction()
+            try {
+                pool.submit {
+                    repeat(24) { n ->
+                        database.enqueueDraft(owner, "value-$n") { errors.incrementAndGet() }
+                        database.enqueueDraft(null, "global-$n") { errors.incrementAndGet() }
+                    }
+                }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                rejected { database.awaitDraftWrites() }
+            } finally { db.endTransaction() }
+            assertEquals("value-23", database.visibleConversation(owner)?.draft)
+            assertEquals("global-23", database.draft())
+            database.enqueueDraft(owner, "queued") { errors.incrementAndGet() }
+            database.draft(owner, "")
+            assertEquals("", database.visibleConversation(owner)?.draft)
+            assertEquals(0, errors.get())
+            database.enqueueDraft(ConversationId("not-present"), "x") { errors.incrementAndGet() }
+            database.awaitDraftWrites()
+            assertEquals(1, errors.get())
+            assertEquals("global-23", database.draft())
+        } finally { pool.shutdownNow() }
+    }
+
     @Test fun extremeReceiptSpellingIsExactWithoutTheOriginalOrItsLists() {
         val seed = nativeHistoryMessage()
         val retained = app.daiyu.android.context.SharedReceiptProtocol.compact(seed)

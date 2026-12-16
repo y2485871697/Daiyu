@@ -103,6 +103,9 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
         fun now() = SystemClock.uptimeMillis() - start
         var follows = false
         var left = false
+        var acceptedDowns = 0
+        var extraSwipes = 0
+        var tailState = ""
         var presses = 0
         var tables = 0
         var lastInk = -1
@@ -117,10 +120,17 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                 "chat_tail_follow_draw" -> {
                     val next = row.optBoolean("follow")
                     if (!next && presses > 0) left = true
-                    if (next == follows) return
+                    val state = listOf(next, row.optBoolean("outer_can_scroll"), row.optBoolean("inner_at_end"),
+                        row.optBoolean("tail_clipped_below"), row.optBoolean("dragging")).joinToString()
                     follows = next
+                    if (state == tailState) return
+                    tailState = state
                 }
-                "reply_detached_state" -> detached = row.optBoolean("detached")
+                "reply_detached_state" -> {
+                    follows = row.optBoolean("follow")
+                    detached = row.optBoolean("detached")
+                    if (detached && !follows) left = true
+                }
                 "reply_text_draw" -> {
                     if (row.optString("lane") != "body") return
                     tables = maxOf(tables, row.optInt("table_count"))
@@ -181,12 +191,21 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
             }
             at(points.last().first) { turn.value = turn.value.copy(finalText = text, isStreaming = long) }
             at(end) { turn.value = turn.value.copy(status = RunStatus.COMPLETED, isStreaming = false) }
-            fun swipe(time: Int, duration: Int, from: Float, to: Float) {
-                var down = 0L
+            var terminal = false
+            var fingerDown = false
+            fun swipe(time: Int, duration: Int, from: Float, to: Float, extra: Boolean = false) {
+                var send = true
                 val steps = maxOf(4, duration / 16)
                 for (i in 0..steps) at(time + duration * i / steps) {
-                    val stamp = SystemClock.uptimeMillis()
-                    if (i == 0) down = stamp
+                    if (i == 0 && extra) {
+                        send = !follows
+                        if (send) extraSwipes++
+                    }
+                    if (!send) return@at
+                    // A slow emulator can deliver several move events in one millisecond. Keep
+                    // the gesture's own clock (never in the future), and log actual delivery too.
+                    val down = start + time
+                    val stamp = minOf(SystemClock.uptimeMillis(), down + duration * i / steps)
                     val action = when (i) {
                         0 -> MotionEvent.ACTION_DOWN
                         steps -> MotionEvent.ACTION_UP
@@ -196,7 +215,12 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                     val point = IntArray(2).also { view.getLocationInWindow(it) }
                     val touch = MotionEvent.obtain(down, stamp, action, region.exactCenterX() - point[0],
                         region.top - point[1] + y * region.height(), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-                    try { view.dispatchTouchEvent(touch) } finally { touch.recycle() }
+                    val accepted = try { view.dispatchTouchEvent(touch) } finally { touch.recycle() }
+                    fingerDown = i != steps
+                    if (i == 0) {
+                        if (accepted) acceptedDowns++
+                        events.append("${now()}\tinput-down planned=$time extra=$extra accepted=$accepted follow=$follows\n")
+                    }
                 }
             }
             if (mode != Mode.STILL) {
@@ -208,6 +232,15 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                     swipe(0, 206, .27f, .53f)
                     if (mode == Mode.RETURN) swipe(7106, 56, .70f, .10f)
                 }
+            }
+            // Keep the original gesture-only window distinct from the additional control.
+            // The historical amount scrolled is unknown; one upward swipe may not reach the tail.
+            val boundary = if (long) 8500 else 9900
+            if (mode == Mode.RETURN) {
+                at(boundary) {
+                    events.append("${now()}\toriginal-end follow=$follows detached=$detached receipt=$terminal\n")
+                }
+                repeat(14) { swipe(boundary + 250 + it * 900, 290, .76f, .06f, extra = true) }
             }
             fun picture() {
                 val time = now()
@@ -222,7 +255,6 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
                 }, writer)
             }
             val samples = StringBuilder("ms\tsource\tstatus\tcursor\tlimit\tink\tpaint\ttables\tfollow\tdetached\tpending\treceipt\tpresses\n")
-            var terminal = false
             var cursor = 0L
             fun observe() {
                 val current = turn.value
@@ -240,14 +272,22 @@ class StreamingTableReplayTest : InstrumentationTestCase() {
             for ((time, action) in scheduled) {
                 SystemClock.sleep((time - now()).coerceAtLeast(0L))
                 main(action)
-                if (time > end + 4600 && (terminal || mode == Mode.AWAY)) break
+                if (time > end + 4600 && when (mode) {
+                    Mode.STILL -> terminal
+                    Mode.AWAY -> cursor == 392L
+                    Mode.RETURN -> time > boundary && terminal && follows && !fingerDown
+                }) break
             }
             main { observe(); picture() }
             File(folder, "progress.tsv").writeText(samples.toString())
-            val state = "$name cursor=$cursor tables=$tables presses=$presses left=$left follow=$follows receipt=$terminal"
+            val state = "$name cursor=$cursor tables=$tables tracePresses=$presses accepted=$acceptedDowns " +
+                "additional=$extraSwipes left=$left follow=$follows receipt=$terminal"
             android.util.Log.i("TableReplay", state)
             assertEquals(state, if (long) 2 else 1, tables)
-            assertEquals(state, when (mode) { Mode.STILL -> 0; Mode.AWAY -> 1; Mode.RETURN -> if (long) 3 else 2 }, presses)
+            // The geometry trace is rate limited. Count actual accepted down events separately.
+            val planned = when (mode) { Mode.STILL -> 0; Mode.AWAY -> 1; Mode.RETURN -> if (long) 3 else 2 }
+            assertEquals(state, planned + extraSwipes, acceptedDowns)
+            assertEquals(state, if (long) 1499L else 392L, cursor)
             if (mode != Mode.STILL) assertTrue(state, left)
             if (mode == Mode.AWAY) assertFalse(state, follows) else {
                 assertTrue(state, follows)

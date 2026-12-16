@@ -78,17 +78,48 @@ class MediaCitationPathTest {
     }
 
     @Test fun responses23Citations16LinksResolveOnlyTheExactReviewedPathInAllModes() {
-        val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
-            requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
         val links = JSONArray()
         repeat(15) { links.put(link("https://$domain/models/other-$it", if (it == 0) title else "Guide $it")) }
         repeat(8) { links.put(link(url)) }
+        checkReceipt(links, selector().put("path", path), 16, 2)
+    }
+
+    @Test fun responses9Citations8LinksUseUniqueTitleWithoutRewritingThePath() {
+        val links = JSONArray()
+        repeat(7) { links.put(link("https://$domain/models/other-$it", "Guide $it")) }
+        repeat(2) { links.put(link(url)) }
+        checkReceipt(links, selector(), 8, 1)
+        checkReceipt(links, selector().put("path", "/models/other-1"), 8, 1, mismatch = true)
+    }
+
+    @Test fun pathDiagnosticsNeverChangeTheSelectedLinkOrRetainSourceData() {
+        val base = "/models/prism-8"
+        for ((variant, expected) in listOf("$base#details" to "FRAGMENT", "$base/" to "TRAILING_SLASH",
+                "$base.md" to "MARKDOWN_SUFFIX", base.uppercase() to "PATH_CASE", "/other" to "PATH",
+                "/wrong path" to "INVALID", "/search" to "PATH")) {
+            val trace = LookupSearchTrace()
+            val sources = MediaLookupSources(trace)
+            sources.add(link("https://$domain$base"), MediaLookupSources.Origin.CITATION)
+            sources.add(link("https://$domain/search"), MediaLookupSources.Origin.SEARCH)
+            val failed = runCatching { sources.match(selector().put("path", variant)) { false } }.exceptionOrNull()
+            assertTrue(failed is MediaLookupFailure)
+            val log = trace.json()
+            assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
+            assertEquals(1, log.getInt("same_title_links"))
+            assertEquals(expected, log.getString("source_difference"))
+            assertFalse(listOf(domain, title, base, variant).any { it in log.toString() })
+        }
+    }
+
+    private fun checkReceipt(links: JSONArray, ref: JSONObject, distinct: Int, sameTitle: Int, mismatch: Boolean = false) {
+        val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
+            requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
         for (video in listOf(true, false)) for (image in listOf(true, false)) {
             val t = MediaTarget("vendor/prism-8", "relay.example.org", "responses", video, image, "test-key")
             val ratio = if (image) MediaOption.FOLLOW_IMAGE else "3:2"
             val axes = JSONObject().put("ratios", JSONArray().put(ratio)).put("resolutions", JSONArray().put("2K"))
             if (video) axes.put("durations", JSONArray().put(7))
-            val answer = JSONObject().put("source", selector().put("path", path)).put("parameters", axes)
+            val answer = JSONObject().put("source", ref).put("parameters", axes)
                 .put("allow", JSONArray().put(axes))
             val part = JSONObject().put("type", "output_text").put("text", answer.toString()).put("annotations", links)
             val msg = JSONObject().put("type", "message").put("id", "msg").put("role", "assistant")
@@ -99,19 +130,28 @@ class MediaCitationPathTest {
             val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", response) + "\n\n")
             val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
             val prompt = MediaCapabilityLookup.instructions(video, image)
-            assertTrue("\"path\"" in prompt)
+            assertTrue("只有一个引用网址时不要写路径" in prompt && "\"path\"" in prompt)
+            assertFalse("\"path\"" in prompt.substringAfter("source 默认只写").substringBefore("。"))
             val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
                 listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
             var requests = 0
             val session = ResponsesModel(snapshot.asModelSettings(), { requests++; wire }, null, prompt)
                 .open(listOf(user), emptyList<ToolDefinition>())
-            val evidence = runBlocking { MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, video,
-                settings, image, protocol = t.protocol, cacheKey = t.cacheKey) {} }
-            assertNull(evidence.verifiedOnly()); assertEquals(url, evidence.source)
+            val result = runCatching { runBlocking { MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, video,
+                settings, image, protocol = t.protocol, cacheKey = t.cacheKey) {} } }
             val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
-            assertEquals(23, log.getInt("citation_links")); assertEquals(16, log.getInt("source_count"))
-            assertEquals(2, log.getInt("same_title_links"))
+            assertEquals(links.length(), log.getInt("citation_links")); assertEquals(distinct, log.getInt("source_count"))
+            assertEquals(sameTitle, log.getInt("same_title_links"))
             assertFalse(listOf(title, domain, "prism-8").any { it in log.toString() })
+            assertEquals(1, requests)
+            if (mismatch) {
+                assertTrue(result.exceptionOrNull() is MediaLookupFailure)
+                assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
+                assertEquals("PATH", log.getString("source_difference"))
+                continue
+            }
+            val evidence = result.getOrThrow()
+            assertNull(evidence.verifiedOnly()); assertEquals(url, evidence.source)
             if (image) assertNull(evidence.resolve(t, false)) else {
                 val caps = requireNotNull(evidence.resolve(t, true))
                 assertEquals(url, caps.source)

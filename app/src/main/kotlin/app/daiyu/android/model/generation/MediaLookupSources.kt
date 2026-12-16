@@ -73,7 +73,10 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         }
         if (matches.isEmpty()) {
             trace?.check = Check.ANSWER_CITATION_PATH_MISMATCH
-            throw MediaLookupFailure("文档路径与本次同名引用不一致，未采用其他链接", Code.LOOKUP_SOURCE)
+            val difference = LookupSourceDifference.classifyPath(requireNotNull(path), sameTitle)
+            trace?.sourceDifference = difference
+            val count = if (sameTitle.size == 1) "仅一条同名引用" else "${sameTitle.size} 条同名引用"
+            throw MediaLookupFailure("$count，路径核对不一致：${difference.hint}，未采用", Code.LOOKUP_SOURCE)
         }
         if (matches.size != 1) {
             trace?.check = Check.ANSWER_CITATION_AMBIGUOUS

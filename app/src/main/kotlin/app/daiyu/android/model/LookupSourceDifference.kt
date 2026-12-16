@@ -17,6 +17,31 @@ internal enum class LookupSourceDifference(val hint: String) {
             catch (_: URISyntaxException) { null }
         }
 
+        private fun pathDifference(a: String, b: String): LookupSourceDifference = when {
+            a.removeSuffix("/") == b.removeSuffix("/") -> TRAILING_SLASH
+            a.removeSuffix(".md") == b.removeSuffix(".md") -> MARKDOWN_SUFFIX
+            a.equals(b, true) -> PATH_CASE
+            else -> PATH
+        }
+
+        // Compare only against same-title citations. The model's path is never turned into a URL.
+        fun classifyPath(path: String, citations: List<Pair<String, String>>): LookupSourceDifference {
+            val a = try { URI(path) } catch (_: URISyntaxException) { return INVALID }
+            if (a.isAbsolute || a.rawAuthority != null || a.rawQuery != null || !path.startsWith('/')) return INVALID
+            var best = NO_HOST
+            for ((link, _) in citations) {
+                val b = parse(link) ?: continue
+                val difference = when {
+                    b.scheme != "https" || b.rawAuthority != b.host -> ORIGIN
+                    a.rawPath != b.rawPath -> pathDifference(a.rawPath, b.rawPath)
+                    b.rawQuery != null -> QUERY
+                    else -> FRAGMENT
+                }
+                if (difference.ordinal < best.ordinal) best = difference
+            }
+            return best
+        }
+
         // Report the closest category, independent of receipt order. No strings leave this call.
         fun classify(answer: String, sources: Set<String>): LookupSourceDifference {
             val a = parse(answer) ?: return INVALID
@@ -26,12 +51,7 @@ internal enum class LookupSourceDifference(val hint: String) {
                 val difference = when {
                     !a.host.equals(b.host, true) -> HOST
                     a.scheme != b.scheme || a.port != b.port -> ORIGIN
-                    a.rawPath != b.rawPath -> when {
-                        a.rawPath.removeSuffix("/") == b.rawPath.removeSuffix("/") -> TRAILING_SLASH
-                        a.rawPath.removeSuffix(".md") == b.rawPath.removeSuffix(".md") -> MARKDOWN_SUFFIX
-                        a.rawPath.equals(b.rawPath, true) -> PATH_CASE
-                        else -> PATH
-                    }
+                    a.rawPath != b.rawPath -> pathDifference(a.rawPath, b.rawPath)
                     a.rawAuthority != b.rawAuthority -> HOST_CASE
                     a.rawQuery != b.rawQuery -> QUERY
                     else -> FRAGMENT

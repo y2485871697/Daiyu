@@ -848,9 +848,10 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
             voice = app.daiyu.android.voice.providers.DoubaoVoices.DEFAULT_ID)) }
         val account = runtime.accountConfigurations.value.getValue("DOUBAO")
         val owner = VoiceAccountIdentity.from(account.speech()).fingerprint
-        val prefs = VoiceCatalogPreferences(VoiceCatalogSecretStore(instrumentation.targetContext))
+        val prefs = fixture.controller.voiceAccounts.preferences
         creationCleanups += { prefs.clear(owner) }
         runBlocking { prefs.save(owner, "saved-test-ak", "saved-test-sk", "project-one") }
+        assertEquals("project-one", runBlocking { prefs.load(owner) }?.project)
         enter(); section("我的声音"); node("voice-account-open").performClick()
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:ACCOUNT").performClick()

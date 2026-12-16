@@ -8,6 +8,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 
+// Count the UI source, not network bytes or visible glyphs. Mixed content supersedes legacy fields.
+internal fun ChatTurnUi.Assistant.diagnosticTextLength(): Long = if (content.isNotEmpty()) {
+    content.sumOf { (it as? MessageContentUi.Text)?.text?.length?.toLong() ?: 0L }
+} else leadingContent.sumOf { it.text.length.toLong() } +
+    if (finalContent.isEmpty()) finalText.length.toLong() else finalContent.sumOf { it.text.length.toLong() }
+
+// Main-thread diagnostic counters for a single interval away from the bottom. Never hold a turn,
+// parser, row or callback. The detached worker can run while the mounted target stays unchanged.
+internal class DetachedReplyProgress {
+    var inputs = 0L
+    var acquisitions = 0L
+    var frames = 0L
+    var gate: app.daiyu.android.diagnostics.RuntimeDiagnostics.Code? = null
+}
+
 internal class ReplyPresentationControl(
     private val rowKey: String?,
     initiallyLive: Boolean,
@@ -127,8 +142,12 @@ internal class ReplyPresentationControl(
         return inks.size to inks.sumOf { it.position.toLong() }
     }
 
+    var detachedProgress: DetachedReplyProgress? = null
+
     // Inspect the first unfinished answer part without creating a lane, admitting text or acknowledging draw.
-    fun traceTerminalBody(phase: String, gesture: Long) {
+    fun traceTerminalBody(phase: String, gesture: Long) = traceBodyProgress(phase, gesture, running = false)
+
+    fun traceBodyProgress(phase: String, gesture: Long, running: Boolean) {
         if (!ChatGeometryTrace.active) return
         val bodies = lanes.filterKeys { (it.slot as? String)?.startsWith("body:") == true }.values
         fun firstPending(body: ReplyTypingLane) = body.motion.target?.parts?.indexOfFirst { part ->
@@ -141,7 +160,17 @@ internal class ReplyPresentationControl(
         val ink = part?.let { lane?.inks?.get(it.source.id) }
         val admitted = if (target != null && part != null && lane != null)
             target.limit(part.source.id, lane.motion.visible(target)) else null
-        ChatGeometryTrace.sample("reply_terminal_body", "reply" to diagnosticId, "phase" to phase,
+        val away = detachedProgress
+        ChatGeometryTrace.sample(if (running) "reply_running_body" else "reply_terminal_body",
+            "reply" to diagnosticId, "phase" to phase, "owner" to lane?.diagnosticOwner,
+            "publication_ready" to lane?.diagnosticReady?.value, "advance_limit" to lane?.diagnosticLimit,
+            "can_advance" to lane?.diagnosticCanAdvance, "parsed_source_chars" to part?.source?.text?.length,
+            "ink_source_chars" to ink?.diagnosticSourceChars, "ink_target_chars" to ink?.diagnosticTargetChars,
+            "feedback_frontier" to ink?.feedbackFrontier,
+            "all_body_cursor_chars" to bodies.sumOf { body -> body.inks.values.sumOf { it.position.toLong() } },
+            "all_body_target_chars" to bodies.sumOf { body -> body.inks.values.sumOf { it.diagnosticTargetChars.toLong() } },
+            "away_inputs" to away?.inputs, "away_acquisitions" to away?.acquisitions,
+            "away_frames" to away?.frames, "away_gate" to away?.gate?.name,
             "gesture" to gesture, "body_lanes" to bodies.size, "lane_instance" to lane?.diagnosticId,
             "part_index" to index, "part_chars" to part?.length,
             "admitted_chars" to admitted, "cursor_chars" to ink?.position, "layout_chars" to ink?.layoutPosition,
@@ -254,6 +283,11 @@ internal fun replyDrawSourceId(row: String?, lane: String, item: String): Long? 
     row?.let { ChatGeometryTrace.replayOwnerId("draw:${it.length}:$it:$lane:$item") }
 
 internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {
+    // Plain diagnostic fields only. Keep neither a mounted publication nor its source texts alive.
+    var diagnosticOwner: Long? = null
+    var diagnosticReady: kotlinx.coroutines.flow.StateFlow<Boolean>? = null
+    var diagnosticLimit: Int? = null
+    var diagnosticCanAdvance: Boolean? = null
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val inks = mutableStateMapOf<String, MarkdownInk>()
     val answerPaint = mutableMapOf<String, AnswerPaint>()

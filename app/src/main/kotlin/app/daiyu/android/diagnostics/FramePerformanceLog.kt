@@ -557,6 +557,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private var previousTailEpoch = -1L
     private val compressionBoundaryBytes = minOf(maxFileBytes, 96L * 1024)
     private val chatTailFollowFileBytes = minOf(maxFileBytes, 64L * 1024)
+    private val replyProgressFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
@@ -628,6 +629,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                         writeRow(bytes, "compression-boundary", compressionBoundaryBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
                                         writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") in replyProgressEvents)
+                                        writeRow(bytes, "reply-progress", replyProgressFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
                                         // Rapid gestures must never rotate out first-open timing.
                                         val edge = row.optString("phase") in HTML_EDGE_PHASES
@@ -754,7 +757,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
         previousTailDraw = null
-        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "draft-delete", "chat-tail-follow", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
+        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "draft-delete", "chat-tail-follow", "reply-progress", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -822,6 +825,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_tail_shift", exportRows("chat-tail-shift", tailShiftFileBytes))
                 .put("compression_boundary", exportRows("compression-boundary", compressionBoundaryBytes))
                 .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
+                .put("reply_progress", exportRows("reply-progress", replyProgressFileBytes))
+                .put("reply_progress_max_retained_bytes", replyProgressFileBytes * 3)
                 .put("delivery_html_work", exportRows("delivery-html-work", deliveryHtmlFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))
@@ -840,6 +845,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
 
     private companion object {
         // Keep existing numeric geometry apart from noisy frame and text rows.
+        // Do not admit per-frame draws or per-chunk handoffs here: these evicted a stall before export.
+        private val replyProgressEvents = setOf("reply_running_viewport", "reply_running_body", "reply_ink_wait",
+            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body")
         private val chatTailFollowEvents = setOf("chat_tail_follow_source", "chat_tail_follow_draw",
             "chat_tail_follow_press", "reply_body_blocked", "chat_tail_scroll_transfer",
             "chat_tail_edge_handoff", "chat_tail_inner_edge")

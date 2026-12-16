@@ -6,6 +6,19 @@ SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andro
 
 
 class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
+    def test_live_progress_does_not_require_a_draw_or_restart_on_each_chunk(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        probe = chat.split('val runningReply =', 1)[1].split('// Native recovery frames', 1)[0]
+        for token in ('RunStatus.RUNNING', 'ChatGeometryTrace.active', 'Snapshot.withoutReadObservation',
+                      'rememberUpdatedState', 'delay(1_000L)', 'runningProbe("timer")',
+                      'LaunchedEffect(replyPlayback?.control, runningReply.listKey, resumeFollowEpoch)',
+                      '"ui_text_chars"', '"below_edge_px"', '"typing_pending"', '"clearance_held"'):
+            self.assertIn(token, probe)
+        for action in ('withFrame', 'scrollBy(', 'followBottom =', 'advance(', 'acknowledgeDraw(', '.consume('):
+            self.assertNotIn(action, probe)
+        self.assertLess(chat.index('runningProbe("before_press")'), chat.index('disclosureViewport.pointerDown(followBottom)'))
+        self.assertLess(chat.index('disclosureViewport.pointerUp()'), chat.index('runningProbe("after_release")'))
+
     def test_publication_paint_and_press_are_separate_and_passive(self):
         chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         source = chat.split('// Keep source publication separate', 1)[1].split('fun traceTailFollowDraw()', 1)[0]

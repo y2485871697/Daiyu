@@ -154,6 +154,8 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
     private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
     val diagnosticDrawCursor: Double get() = lastDrawnProgress
+    val diagnosticSourceChars: Int? get() = source?.text?.length
+    val diagnosticTargetChars: Int get() = documentEnd
     private var lastReceiptStart = -1
     private var lastReceiptLength = -1
 
@@ -163,7 +165,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (!trace.active) return
         val cursor = position.toInt()
         val nextLeafIndex = leafEnds.binarySearch(cursor).let { if (it >= 0) it + 1 else -it - 1 }
-        trace.record("reply_ink_wait", "owner" to owner, "phase" to phase,
+        trace.sample("reply_ink_wait", "owner" to owner, "phase" to phase,
             "elapsed_ms" to elapsedNanos / 1_000_000L, "cursor_chars" to position,
             "last_drawn_chars" to lastDrawnProgress, "admitted_chars" to admitted,
             "text_chars" to displayText.length, "can_step" to canStep,

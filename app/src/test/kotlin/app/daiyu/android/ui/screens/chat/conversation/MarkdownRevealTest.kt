@@ -6,6 +6,86 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealTest {
+    @Test fun liveProgressProbeSeesAnUnacknowledgedLeafWithoutAdmittingOrDrawingIt() {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val events = mutableListOf<org.json.JSONObject>()
+        val control = ReplyPresentationControl("private-row", initiallyLive = true)
+        val lane = control.lane("body:private-row", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val source = MarkdownTypingSource("private-id", "private-table-text")
+        val part = MarkdownTypingPart(source, source.text.length)
+        val target = checkNotNull(lane.motion.update(listOf(part), 0, streaming = true, terminal = false))
+        lane.motion.finish(target, 6)
+        val ink = MarkdownInk(0, source).apply { targetLength(part.length) }
+        lane.inks[source.id] = ink
+        val paint = MarkdownPaintPublication()
+        lane.diagnosticReady = paint.readySignal
+        val leaf = Any()
+        paint.setPending(leaf, true)
+        val lease = trace.observe { if (it.optLong("reply") == control.diagnosticId) events.add(it) }
+        try {
+            control.traceBodyProgress("timer", 2L, running = true)
+            control.traceBodyProgress("before_press", 2L, running = true)
+            assertEquals(0.0, ink.position, 0.0)
+            assertEquals(-1.0, ink.diagnosticDrawCursor, 0.0)
+            assertFalse(ink.canStep(part.displayed, 6))
+            assertEquals(6, lane.motion.visible(target))
+            assertFalse(paint.ready)
+            ink.acknowledgeDraw(0, 1)
+            paint.setPending(leaf, false)
+            control.traceBodyProgress("after_release", 3L, running = true)
+        } finally { lease.close() }
+        assertEquals(listOf("timer", "before_press", "after_release"), events.map { it.getString("phase") })
+        assertTrue(events.all { it.getString("event") == "reply_running_body" && !it.toString().contains("private-") })
+        assertEquals(6, events[0].getInt("admitted_chars"))
+        assertEquals(source.text.length, events[0].getInt("ink_target_chars"))
+        assertFalse(events[1].getBoolean("publication_ready"))
+        assertFalse(events[1].getBoolean("can_step"))
+        assertTrue(events[2].getBoolean("publication_ready"))
+        assertTrue(events[2].getBoolean("can_step"))
+    }
+
+    @Test fun detachedProgressShowsTheCursorEvenWhenThereIsNoMountedTypingTarget() {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val control = ReplyPresentationControl("private-row", initiallyLive = true)
+        val lane = control.lane("body:private-row", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val text = "private-detached-text"
+        val part = backgroundInkPart(lane, MarkdownTypingSource("private-part", text), text, DetachedLane.BODY)
+        part.ink.detached = true
+        val away = DetachedReplyProgress().also { it.inputs = 4; it.acquisitions = 3; it.frames = 2 }
+        control.detachedProgress = away
+        val rows = mutableListOf<org.json.JSONObject>()
+        val observer = trace.observe { if (it.optLong("reply") == control.diagnosticId) rows.add(it) }
+        try {
+            control.traceBodyProgress("timer", 10L, running = true)
+            part.ink.advanceDetachedGraphemes(text, part.boundaries, .016)
+            away.gate = app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.VIEWPORT_REPLY_ADVANCING
+            control.traceTerminalBody("before_press", 10L)
+            control.detachedProgress = null
+            control.traceTerminalBody("timer", 11L)
+        } finally { observer.close() }
+        assertNull(lane.motion.target)
+        assertEquals(3, rows.size)
+        assertTrue(rows.none { it.toString().contains("private-") })
+        assertEquals(0L, rows.first().getLong("all_body_cursor_chars"))
+        assertEquals(text.length, rows.first().getInt("all_body_target_chars"))
+        assertTrue(rows[1].getLong("all_body_cursor_chars") > 0)
+        assertEquals(4, rows[1].getInt("away_inputs"))
+        assertEquals(3, rows[1].getInt("away_acquisitions"))
+        assertEquals(2, rows[1].getInt("away_frames"))
+        assertEquals("VIEWPORT_REPLY_ADVANCING", rows[1].getString("away_gate"))
+        assertTrue(rows.last().isNull("away_gate"))
+        assertTrue(rows.last().isNull("away_frames"))
+        assertEquals(-1.0, part.ink.diagnosticDrawCursor, 0.0)
+    }
+
+    @Test fun liveProgressCountsOneUiSourceEvenWhenLegacyAndMixedFieldsCoexist() {
+        val text = MessageContentUi.Text("id", "abc")
+        val turn = ChatTurnUi.Assistant(id = "row", finalText = "fallback", leadingContent = listOf(text))
+        assertEquals(11L, turn.diagnosticTextLength())
+        assertEquals(6L, turn.copy(finalContent = listOf(text)).diagnosticTextLength())
+        assertEquals(3L, turn.copy(content = listOf(text)).diagnosticTextLength())
+    }
+
     @Test fun onlyTheExactRestoredBaselineUsesStaticInkAndOnlyDrawnCellsGetReceipts() {
         val ink = MarkdownInk(12)
         val control = ReplyPresentationControl("reply", initiallyLive = false)

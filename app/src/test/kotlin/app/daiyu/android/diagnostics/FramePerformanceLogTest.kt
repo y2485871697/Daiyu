@@ -580,6 +580,28 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "accessibility-activity-0.jsonl").exists())
     }
 
+    @Test fun liveReplyWaitSurvivesDrawAndFollowFloodUntilExplicitClear() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        fun event(name: String) = JSONObject().put("kind", "chat_geometry").put("event", name)
+        val sparse = listOf("reply_running_viewport", "reply_running_body", "reply_ink_wait",
+            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body")
+        log.appendRows(epoch, sparse.map { event(it) })
+        val frequent = listOf("disclosure_draw", "chat_tail_follow_draw", "reply_reveal_source", "reply_text_draw")
+        log.appendRows(epoch, List(128) { event(frequent[it % frequent.size]).put("seq", it).put("fixed", "x".repeat(210)) })
+        val snapshot = log.export()
+        val saved = snapshot.getJSONArray("reply_progress")
+        assertEquals(sparse, (0 until saved.length()).map { saved.getJSONObject(it).getString("event") })
+        assertFalse(snapshot.getJSONArray("windows").toString().contains("reply_running_body"))
+        assertFalse(snapshot.getJSONArray("workflow_motion").toString().contains("reply_ink_wait"))
+        assertFalse(snapshot.getJSONArray("chat_tail_follow").toString().contains("reply_body_blocked"))
+        assertTrue(File(dir, "reply-progress-0.jsonl").exists())
+        log.clear()
+        log.append(epoch, event("reply_running_body"))
+        assertEquals(0, log.export().getJSONArray("reply_progress").length())
+        assertFalse(File(dir, "reply-progress-0.jsonl").exists())
+    }
+
     @Test fun selectionPressSurvivesOrdinaryRotationAndIsClearedWithOtherDiagnostics() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

@@ -1050,6 +1050,38 @@ private fun ChatMessageListContent(
                 "paused" to replyPlayback?.paused, "finished" to replyPlayback?.control?.finished,
                 "bounded" to nestedTail.bounded)
     }
+    // A stationary live reply may never draw again until a touch changes cursor ownership.
+    // Read the latest publication on a wall-time delay, not a frame or a per-chunk effect.
+    val runningReply = tailAssistant?.takeIf { it.status == RunStatus.RUNNING && pageActive &&
+        scrollResumed && presentationActive && !retainingRows && ChatGeometryTrace.active }
+    val runningProbe by rememberUpdatedState<(String) -> Unit> { phase ->
+        if (runningReply != null && ChatGeometryTrace.active) androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val layout = listState.layoutInfo
+            val item = layout.visibleItemsInfo.firstOrNull { it.key == runningReply.listKey }
+            val bottom = layout.viewportEndOffset - currentOcclusionPx
+            val control = replyPlayback?.control?.takeIf { it.matches(runningReply) }
+            ChatGeometryTrace.sample("reply_running_viewport", "reply" to control?.diagnosticId,
+                "row" to ChatGeometryTrace.replayOwnerId(runningReply.listKey), "phase" to phase,
+                "gesture" to touchEpoch, "resume_epoch" to resumeFollowEpoch,
+                "ui_text_chars" to runningReply.diagnosticTextLength(), "streaming" to runningReply.isStreaming,
+                "work_running" to runningReply.workProcess?.running, "paused" to replyPlayback?.paused,
+                "finished" to control?.finished, "stopped" to control?.stopped, "pending" to control?.pending(runningReply),
+                "initial_pending" to initialPositionPending, "resume_pending" to resumeFollowPending,
+                "follow" to followBottom, "detached" to detachedBody.value, "dragging" to currentDragging,
+                "scrolling" to listState.isScrollInProgress, "can_scroll" to listState.canScrollForward,
+                "projected" to projectionReady(runningReply), "settled" to revealSettled(runningReply),
+                "typing_pending" to nestedTail.textClearance.typingPending, "clearance_held" to nestedTail.textClearance.held,
+                "item_height_px" to item?.size, "below_edge_px" to item?.let { it.offset + it.size - bottom },
+                "clearance_px" to currentFollowClearancePx, "inner_remaining_px" to (nestedTail.maxOffset - nestedTail.scrollOffset))
+            control?.traceBodyProgress(phase, touchEpoch, running = true)
+        }
+    }
+    if (runningReply != null) LaunchedEffect(replyPlayback?.control, runningReply.listKey, resumeFollowEpoch) {
+        while (ChatGeometryTrace.active) {
+            kotlinx.coroutines.delay(1_000L)
+            runningProbe("timer")
+        }
+    }
     // Native recovery frames end quickly on high-refresh displays. Sample even if no new draw
     // arrives, and capture the last state before a touch can change cursor ownership.
     val terminalProbe by rememberUpdatedState<(String) -> Unit> { phase ->
@@ -1063,6 +1095,7 @@ private fun ChatMessageListContent(
             ChatGeometryTrace.sample("reply_terminal_viewport", "reply" to control.diagnosticId,
                 "row" to ChatGeometryTrace.replayOwnerId(tailAssistant.listKey), "phase" to phase,
                 "gesture" to touchEpoch, "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
+                "ui_text_chars" to tailAssistant.diagnosticTextLength(),
                 "follow" to followBottom, "detached" to detachedBody.value, "paused" to replyPlayback.paused,
                 "projected" to projectionReady(tailAssistant), "settled" to revealSettled(tailAssistant),
                 "typing_pending" to nestedTail.textClearance.typingPending, "clearance_held" to nestedTail.textClearance.held,
@@ -2990,6 +3023,7 @@ private fun ChatMessageListContent(
                         ?.let { it.offset + it.size <= safeBottomAtDown + 1 } == true
                 var released = false
                 // A downward disclosure stays detached; an upward one may restore this press's follow intent.
+                runningProbe("before_press")
                 terminalProbe("before_press")
                 disclosureViewport.pointerDown(followBottom)
                 if (ChatGeometryTrace.active) ChatGeometryTrace.record("chat_tail_follow_press",
@@ -3039,6 +3073,7 @@ private fun ChatMessageListContent(
                     pageInputOwned && scrollResumed && !currentDragging && !listState.isScrollInProgress) {
                     followBottom = true
                 }
+                runningProbe("after_release")
             }
         },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),

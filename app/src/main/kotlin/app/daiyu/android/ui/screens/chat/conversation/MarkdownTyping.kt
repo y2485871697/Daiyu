@@ -343,6 +343,12 @@ internal fun rememberMarkdownReveal(
     val clearance = LocalStreamingTextClearance.current
     val textClearance by rememberUpdatedState(clearance)
     val publication = remember(identity, resetEpoch, motion) { MarkdownPaintPublication(retainedLane?.inks ?: mutableMapOf(), retainedLane?.answerPaint ?: mutableMapOf(), baseline, diagnosticOwner) }
+    if (retainedLane != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) SideEffect {
+        retainedLane.diagnosticOwner = diagnosticOwner
+        retainedLane.diagnosticReady = publication.readySignal
+        retainedLane.diagnosticLimit = advanceLimit
+        retainedLane.diagnosticCanAdvance = canAdvance
+    }
     val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached, enabled, sourcesCompatible, stoppedPlayback) {
         withContext(Dispatchers.Main.immediate) {
             val current = target ?: return@withContext
@@ -390,7 +396,7 @@ internal fun rememberMarkdownReveal(
                         } finally {
                             if (waitStarted != 0L && trace.active) {
                                 val elapsedMs = (System.nanoTime() - waitStarted) / 1_000_000L
-                                if (elapsedMs >= 250L) trace.record("reply_reveal_draw_wait", "owner" to diagnosticOwner,
+                                if (elapsedMs >= 250L) trace.sample("reply_reveal_draw_wait", "owner" to diagnosticOwner,
                                     "elapsed_ms" to elapsedMs, "visible_chars" to shown, "target_chars" to end,
                                     "outcome" to if (!waitFinished) "cancelled" else if (
                                         markdownTypingCanAdvance(currentCanAdvance, currentPlayback)) "released" else "playback_blocked",
@@ -443,6 +449,12 @@ internal fun rememberMarkdownReveal(
     val currentCursorDetached by rememberUpdatedState(cursorDetached)
     DisposableEffect(playback?.control, motion, retainedLane) {
         onDispose {
+            if (retainedLane != null && retainedLane.diagnosticOwner == diagnosticOwner) {
+                retainedLane.diagnosticOwner = null
+                retainedLane.diagnosticReady = null
+                retainedLane.diagnosticLimit = null
+                retainedLane.diagnosticCanAdvance = null
+            }
             if (!currentCursorDetached) motion.target?.let { if (retainedLane == null) motion.pause(it) else motion.detach(it) }
             playback?.control?.reportPending(motion, false)
         }

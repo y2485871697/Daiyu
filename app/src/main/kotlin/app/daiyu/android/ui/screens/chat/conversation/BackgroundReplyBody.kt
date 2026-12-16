@@ -48,7 +48,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         var ticks = ticker()
         var viewportTickAt: Long? = null
         var viewportGate: HC? = null
+        var progress: DetachedReplyProgress? = null
         fun viewportDiagnostic(code: HC, remaining: Int = -1) {
+            progress?.gate = code
             if (!RuntimeDiagnostics.enabled || !currentViewportDetached() || viewportGate == code) return
             viewportGate = code
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.REPLY_WAIT_DRAW, code, size = remaining.toLong())
@@ -58,6 +60,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 !playback.control.stopped) currentRead(key)?.let {
                     BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, currentViewportDetached())
                 } else null }.collectLatest { input ->
+                // Count ownership changes instead of logging every stream chunk or frame. A new
+                // publication may cancel projection before acquisition or before the first tick.
+                progress = if (ChatGeometryTrace.active && (input?.viewportDetached ?: currentViewportDetached()))
+                    (progress ?: DetachedReplyProgress()).apply { inputs++; gate = null }
+                else null
+                playback.control.detachedProgress = progress
                 if (input == null) {
                     if (!currentViewportDetached()) viewportGate = null
                     else viewportDiagnostic(if (currentPlayback.paused) HC.VIEWPORT_REPLY_PAUSED else HC.VIEWPORT_REPLY_INACTIVE)
@@ -198,6 +206,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             "background_admitted" to admittedThrough, "answer_released" to released,
                             "workflow_closed" to visualScope.backgroundClosed(displayKey, content.steps))
                     }
+                    progress?.let { it.acquisitions++ }
                     traceHandoff("acquire")
                     next.forEach { it.ink.detached = true }
                     var before: Long? = null
@@ -207,6 +216,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         while (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                             !playback.control.stopped && currentRead(key) == turn) {
                             val now = nextFrame()
+                            progress?.let { it.frames++ }
                             if (!currentBackground() || currentPlayback.paused || playback.control.finished ||
                                 playback.control.stopped || currentRead(key) != turn) break
                             // Do not promote the answer while any earlier workflow step still owns playback.
@@ -311,7 +321,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     if (!advanceSection(index, section)) break
                 }
             }
-        } finally { ticks.close() }
+        } finally {
+            if (playback.control.detachedProgress === progress) playback.control.detachedProgress = null
+            ticks.close()
+        }
     }
 }
 

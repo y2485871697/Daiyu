@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.delivery.DELIVERY_TOOL
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
@@ -61,18 +62,21 @@ internal object RunningTerminalTargets {
             val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
             id to (block.invocation.name to label)
         }.toMap()
-        // Screen calls have no terminal target. Match only an unambiguous live occurrence;
+        // Screen and file delivery calls have no terminal target. Only bridge the same live occurrence;
         // a queued call with the same tool name must not inherit another card's admission.
-        val screens = unresolved.mapNotNull { block ->
+        val dispatchOnly = unresolved.mapNotNull { block ->
             val call = block.invocation
-            if (call.name == "screen" || call.name == "screen_action") call.id.value to call.name else null
+            when (call.name) {
+                "screen", "screen_action", DELIVERY_TOOL -> call.id.value to call.name
+                else -> null
+            }
         }.toMap()
         // Exact live occurrences that were already admitted. A resolved target alone is not a
         // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
         val admitted = mutableSetOf<String>()
-        if (pending.isNotEmpty() || screens.isNotEmpty()) {
+        if (pending.isNotEmpty() || dispatchOnly.isNotEmpty()) {
             previousTurns.visitSteps { step ->
-                if (step.owner == scope && (pending[step.id]?.first ?: screens[step.id]) == step.toolName &&
+                if (step.owner == scope && (pending[step.id]?.first ?: dispatchOnly[step.id]) == step.toolName &&
                     step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
             }
         }
@@ -89,7 +93,7 @@ internal object RunningTerminalTargets {
                 else value.copy(waitStartedAtNanos = start, liveWaitElapsedMillis = finished)
             }
             if (scope == null || value.owner != scope) return value
-            if (screens[value.id] == value.toolName && value.renderKey in admitted &&
+            if (dispatchOnly[value.id] == value.toolName && value.renderKey in admitted &&
                 value.awaitingDispatch && value.state == WorkStepState.PENDING) {
                 // Bridge only the missing dispatch marker, never a new receipt or control state.
                 val activity = when (value.activity) {

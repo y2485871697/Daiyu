@@ -118,6 +118,52 @@ class ChatTurnMapperTest {
         assertEquals(visible(actionShown), visible(project(action, cleared, actionShown)))
     }
 
+    @Test fun deliveryTailKeepsItsPlaceWithoutPublishingAFileBeforeTheReceipt() {
+        val call = ToolInvocation(ToolCallId("delivery"), "deliver_files", """{"files":[{"path":"result.txt"}]}""")
+        val preceding = List(18) { tool("done-$it") }
+        val live = message(*preceding.toTypedArray(), MessageBlock.Tool(call), status = RunStatus.RUNNING)
+        val cleared = ExecutionState(phase = ExecutionPhase.TOOL_EXECUTING)
+        fun project(owner: Message, previous: List<ChatTurnUi> = emptyList(), state: ExecutionState = cleared,
+            receipt: ToolReceiptUi? = null): List<ChatTurnUi> {
+            val rows = ChatTurnMapper.map(listOf(owner), toolReceipt = { source, block ->
+                if (block.invocation.id != call.id) ToolReceiptUi(WorkStepState.OK)
+                else receipt ?: RetainedToolOutcomes.pendingProjection(source, block, state)
+            })
+            return ChatTurnMapper.withStreamingOwner(rows, owner, phase = state.phase, previousTurns = previous)
+        }
+        fun visible(rows: List<ChatTurnUi>): List<WorkStepUi> {
+            val turn = rows.single() as ChatTurnUi.Assistant
+            val workflow = turn.workflowContent().withResolvedTerminalCards()
+            val steps = workflow.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step }
+            assertEquals(steps, workflow.work!!.segments.flatMap { it.steps })
+            return steps
+        }
+        val before = visible(project(live))
+        assertEquals(18, before.size)
+        val active = project(live, state = cleared.copy(activeToolCalls = setOf(call.id)))
+        val shown = visible(active)
+        assertEquals(19, shown.size)
+        assertEquals(ToolActivityUi.RUNNING, shown.last().activity)
+        assertEquals(WorkStepState.PENDING, shown.last().state)
+        assertNull(shown.last().deliveryReceipt)
+        val gap = project(live, active)
+        assertEquals(shown, visible(gap))
+        val queued = project(live, gap, receipt = ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.QUEUED))
+        assertEquals(shown, visible(queued))
+        assertEquals(18, (queued.single() as ChatTurnUi.Assistant).workProcess!!.completedStepCount)
+        assertFalse(hasDeliveries(queued.single() as ChatTurnUi.Assistant))
+        assertEquals(18, visible(project(live.copy(runId = RunId("other")), active)).size)
+        assertEquals(18, visible(project(live.copy(blocks = live.blocks + MessageBlock.Tool(call)), active)).size)
+        val returned = live.copy(blocks = preceding + MessageBlock.Tool(call, "receipt"))
+        for (outcome in listOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN)) {
+            val steps = visible(project(returned, queued, receipt = ToolReceiptUi(outcome)))
+            assertEquals(shown.map { it.renderKey }, steps.map { it.renderKey })
+            assertEquals(outcome, steps.last().state)
+            assertEquals("receipt".takeIf { outcome == WorkStepState.OK }, steps.last().deliveryReceipt)
+        }
+        assertEquals(before, visible(project(returned, queued, receipt = ToolReceiptUi(WorkStepState.NOT_EXECUTED))))
+    }
+
     @Test fun liveWaitTimingBelongsToTheCurrentCallAndEndsBeforeItsReceiptArrives() {
         val call = ToolInvocation(ToolCallId("wait"), "wait_seconds", """{"seconds":5}""")
         val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)

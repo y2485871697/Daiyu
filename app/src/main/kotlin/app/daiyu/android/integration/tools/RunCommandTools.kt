@@ -57,6 +57,7 @@ internal class RunCommandTools(
     private val imageReceipt: ((ToolExecutionContext, ByteArray) -> String)? = null,
     private val readPrevious: (String, Long, Int) -> JSONObject? = { _, _, _ -> null },
     private val deliveryFilesDir: java.io.File? = null,
+    private val terminalBusy: () -> Boolean = { false },
     private val workspaceRead: ((String, Long, Int, () -> Boolean) -> JSONObject)? = null,
 ) : AutoCloseable {
     companion object {
@@ -95,6 +96,7 @@ internal class RunCommandTools(
             shizukuUid: Int? = null,
             shizukuBackend: () -> app.daiyu.android.shizuku.ShizukuBackend? = { null },
             imageReceipt: ((ToolExecutionContext, ByteArray) -> String)? = null,
+            terminalBusy: () -> Boolean = { false },
             approve: (ToolExecutionContext, WriteEffect, String) -> Boolean): RunCommandTools {
             val configuration = androidConfiguration
             require(configuration.backend in setOf("android", "shizuku") && configuration.linux == null && configuration.workingDirectory == workingDirectory)
@@ -112,7 +114,7 @@ internal class RunCommandTools(
                         override fun awaitTermination(timeoutMillis: Long) = registry.awaitCommandTermination(timeoutMillis)
                     }
                 }
-            }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt,
+            }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt, terminalBusy = terminalBusy,
                 readPrevious = { id, offset, limit ->
                     TerminalJobHistoryReader(context).pageById(owner.conversationId.value, id, offset, limit)
                 }, deliveryFilesDir = context.filesDir, workspaceRead = { path, offset, limit, cancelled ->
@@ -133,6 +135,9 @@ internal class RunCommandTools(
     private fun fenced(): Boolean = unknown || awaitingCompletion.isNotEmpty()
     private var linuxClaimed = false
     private val executionLock = Any()
+    // Independent of transcript outcome. Read by the controller without taking a transport lock.
+    @Volatile internal var drainPending = false
+        private set
     private var creating = false
     private var creationUnconfirmed = false
     private var closeFailed = false
@@ -247,6 +252,7 @@ internal class RunCommandTools(
                         TaskAuthorization(authorization.sessionId, authorization.taskId, setOf(effect)) else null
                 },
                 admit = { call -> denied(call) ?: when {
+                    terminalBusy() -> ExecutionReceipt.NotExecuted("terminal_previous_outcome_unknown_no_resend")
                     config == null -> ExecutionReceipt.NotExecuted(linuxUnavailableReason)
                     else -> null
                 } },
@@ -386,11 +392,13 @@ internal class RunCommandTools(
     private fun executeSerial(call: ToolExecutionContext, effect: WriteEffect, environment: String,
         command: String, timeout: Long): ExecutionReceipt {
         if (call.cancelled()) return ExecutionReceipt.NotExecuted("terminal_cancelled")
+        if (terminalBusy()) return ExecutionReceipt.NotExecuted("terminal_previous_outcome_unknown_no_resend")
         val registry = synchronized(lock) {
             if (closed || fenced()) return ExecutionReceipt.NotExecuted("terminal_closed_or_unknown")
             if (call.owner !== owner || call.authorization.allowedWrites != setOf(effect) ||
                 call.authorization.sessionId != authorization.sessionId || call.authorization.taskId != authorization.taskId)
                 return ExecutionReceipt.NotExecuted("terminal_exact_approval_required")
+            drainPending = true
             registries[environment]
         } ?: run {
             synchronized(lock) {
@@ -546,6 +554,7 @@ internal class RunCommandTools(
             if (drained) {
                 try {
                     if (linuxClaimed) linux?.release() else linux?.close()
+                    drainPending = false
                     done(RunCatalogCloseResult.Drained)
                 } catch (_: Exception) { done(RunCatalogCloseResult.Unknown("terminal_command_lease_unconfirmed")) }
             } else done(RunCatalogCloseResult.Unknown("terminal_command_drain_unconfirmed"))

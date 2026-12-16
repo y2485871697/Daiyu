@@ -129,7 +129,7 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         self.assertIn('exitingTextEditor == null && mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled', field)
         for unchanged in ('val toolEntriesEnabled = pageActive && (state.enabled || state.toolsAvailableDuringSend)',
                           'val toolbarEnabled = toolEntriesEnabled && !editing',
-                          '.controlGesture(actions, pageActive && primaryEnabled,', 'val primaryClickable = pageActive && (primaryEnabled || compressionBlocked || cleanupBlocked)', 'enabled = primaryClickable,',
+                          '.controlGesture(actions, pageActive && primaryEnabled,', 'val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)', 'enabled = primaryClickable,',
                           'val currentEditorEnabled by rememberUpdatedState(state.enabled)'):
             self.assertIn(unchanged, composer)
         self.assertIn('state.copy(enabled = visualEnabled).textActionEnabled()', composer)

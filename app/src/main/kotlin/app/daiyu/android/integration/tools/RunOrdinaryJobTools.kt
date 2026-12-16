@@ -12,6 +12,7 @@ internal class RunOrdinaryJobTools(private val context: Context, owner: RunExecu
     private val pinWorkspace: () -> AutoCloseable,
     private val retainJob: (TerminalJobSession) -> Boolean,
     private val readPrevious: (String) -> org.json.JSONObject? = { null },
+    private val terminalBusy: () -> Boolean = { false },
     private val managedJobDrained: (TerminalJobSession) -> Unit = {},
     private val approveJob: (Context, TerminalJobPlan, TaskAuthorization) -> TerminalJobSession =
         { app, plan, token -> TerminalJobSession.approve(app, plan, token) }) : RunOwnedToolScope(owner, authorization) {
@@ -44,6 +45,7 @@ internal class RunOrdinaryJobTools(private val context: Context, owner: RunExecu
             }
             val effect = TerminalJobPlan.effectFor(owner.conversationId, owner.runId, frozen, command, mode)
             return write(effect) { context ->
+                if (terminalBusy()) return@write ExecutionReceipt.NotExecuted("terminal_previous_outcome_unknown_no_resend")
                 val real = launch(environment) ?: return@write ExecutionReceipt.NotExecuted("terminal_environment_unavailable")
                 val pin = pinWorkspace()
                 val plan = try {

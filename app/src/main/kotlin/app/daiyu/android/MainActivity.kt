@@ -4421,17 +4421,9 @@ class MainActivity : ComponentActivity() {
             }
         },
         onCompressionSendBlocked = { toast("正在压缩上下文") },
-        onCleanupSendBlocked = {
-            if (currentChat()) {
-                val notice = controller.cleanupSendNotice(selected?.id, tapped = true)
-                if (notice == null) publishChat(rowsChanged = false)
-                toast(notice ?: "上一轮已收尾，请重新点发送。")
-            }
-        },
         onSend = send@{ text ->
             if (!currentChat()) return@send
             if (compressionSendBlocked()) return@send
-            controller.cleanupSendNotice(selected?.id, tapped = true)?.let { toast(it); return@send }
             if (currentDictationProjection() != null) return@send
             val editor = inlineMessageEditor
             if (editor != null) {
@@ -8466,7 +8458,7 @@ class MainActivity : ComponentActivity() {
             cascadeVoice.rejected(pending.ticket)
             pendingTextSend = null
             if (universal == null) controller.recordLocalSendFailure(owner.conversationId, pending.ticket.previewKey,
-                if (unknown) "发送结果未确认" else pending.ticket.blockedByCleanup ?: "本次发送未受理")
+                if (unknown) "发送结果未确认" else "本次发送未受理")
         }
         if (queued) userMessageEntrance = UserMessageEntrance(pending.ticket.previewKey, waitForIme = true)
         publishChat(rowsChanged = false, scrollRequest =
@@ -9532,7 +9524,6 @@ class MainActivity : ComponentActivity() {
                     editingMessageCanSubmit = inlineMessageEditor?.let { it.canSubmit && !editReferencePending(it) } == true,
                     editingMessageBlocked = messageEditBlocked,
                     mainContextCompressing = controller.isMainContextCompressing(selected?.id),
-                    cleanupSendBlocked = controller.cleanupSendNotice(selected?.id) != null,
                     regenerationPreparingKey = submissionPreview?.key?.takeIf { regeneration != null && !regeneration.cutWithoutReply && (controlOwner == null || controller.dataBusy) },
                     regenerationPausing = regeneration?.pausing == true,
                     preparingSendKey = pendingTextSend?.takeIf { pending ->

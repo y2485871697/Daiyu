@@ -398,8 +398,6 @@ class ChatController internal constructor(private val application:Application,
 
     internal class TextSendTicket(val pauseControl: ComposerSendPause? = null) {
         val previewKey = "pending-send:${UUID.randomUUID()}"
-        // Captured synchronously with the queue decision, not inferred after the run is removed.
-        var blockedByCleanup: String? = null
     }
 
     /** One pending composer submission, including the time before a preparation token exists.
@@ -1941,7 +1939,8 @@ class ChatController internal constructor(private val application:Application,
         val summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
         val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
-        val parallelToolRun: Boolean = false, val outputRate: MainOutputRate) {
+        val parallelToolRun: Boolean = false, val outputRate: MainOutputRate,
+        val ordinaryWorkspace: java.nio.file.Path?) {
         val allowsParallelConversations get() = parallelText || parallelToolRun
         var presented = initial
         var balanceRefreshRequested = false
@@ -1966,10 +1965,19 @@ class ChatController internal constructor(private val application:Application,
         var screenImagesCleanupFailed=false
         val deviceCleanup=ControllerShizukuCleanup()
         var result:Message?=null
+        var terminalCommitted=false
         var replyStartRejected=false
     }
     // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
     private val mainRuns = linkedMapOf<ConversationId, RunResources>()
+    // Under the same monitor: keep the physical owner, never a second presentation owner.
+    private val drainingRuns = linkedMapOf<RunId, RunResources>()
+    private fun draining(run: RunResources) = drainingRuns[run.initial.runId] === run
+    private fun ownsCleanup(run: RunResources) = installed(run) || draining(run)
+    @Synchronized private fun terminalConflict(id: ConversationId?, path: java.nio.file.Path? = null) =
+        drainingRuns.values.any { old -> old.tools.commandDrainPending &&
+            (old.initial.conversationId == id || path != null && old.ordinaryWorkspace?.let { workspaceOverlaps(it, path) } == true) }
+
     private val outputCalibrations = MainOutputCalibrations()
     private fun runById(id: RunId): RunResources? = mainRuns.values.firstOrNull { it.initial.runId == id }
     private fun runFor(owner: Message): RunResources? = mainRuns[owner.conversationId]?.takeIf {
@@ -2029,7 +2037,7 @@ class ChatController internal constructor(private val application:Application,
         val entries = executionLeases.entries.iterator()
         while (entries.hasNext()) {
             val (run, lease) = entries.next()
-            if (mainRuns.values.any { it.initial.runId == run } || backgroundRuns[run]?.isReleased() == false ||
+            if (run in drainingRuns || mainRuns.values.any { it.initial.runId == run } || backgroundRuns[run]?.isReleased() == false ||
                 browserChildren.any { it.parent.identity.runId == run && !it.drained }) continue
             childRunFactories.remove(run)
             if (managedTerminalJobs.keys.any { it.plan.runId == run }) continue
@@ -2132,7 +2140,7 @@ class ChatController internal constructor(private val application:Application,
 
     // No disk reads or model resolution under the controller/scheduler monitors.
     internal fun liveProviderIds(): Set<String> {
-        val main = synchronized(this) { mainRuns.values.mapNotNull { it.modelBinding?.first }.toSet() }
+        val main = synchronized(this) { (mainRuns.values + drainingRuns.values).mapNotNull { it.modelBinding?.first }.toSet() }
         val supervisor = synchronized(this) { childSupervisor }
         val batches = synchronized(this) { childModelBatches.keys.toList() }
         return main + supervisor?.liveProviderIds().orEmpty() + batches.flatMap { it.liveProviderIds() }
@@ -2448,7 +2456,8 @@ class ChatController internal constructor(private val application:Application,
                 setOf(SkillRunSession.READ, SkillRunSession.RESOURCE, RunCommandTools.CAPABILITY) +
                 (if (browser.access == app.daiyu.android.browser.session.BrowserAccess.DISABLED) emptySet()
                  else setOf(RunBrowserTools.READ_CAPABILITY, RunBrowserTools.WRITE_CAPABILITY))
-            val executionTools = executionChildTools(application, directProfile, toolLedger, workspace, browser, platform.resultPolicy, shizukuAccess)
+            val executionTools = executionChildTools(application, directProfile, toolLedger, workspace, browser, platform.resultPolicy, shizukuAccess,
+                terminalBusy = { terminalConflict(conversation, workspace.resolved.hostDirectory.toPath()) })
             val run = RunId(UUID.randomUUID().toString())
             val acceptedAt = System.currentTimeMillis()
             val user = Message(MessageId(UUID.randomUUID().toString()), conversation, run, Message.USER_ROLE,
@@ -3078,17 +3087,6 @@ class ChatController internal constructor(private val application:Application,
         }
     }
 
-    @Synchronized internal fun cleanupSendNotice(owner: ConversationId?, tapped: Boolean = false): String? {
-        val signal = mainRuns[owner]?.cleanupSignal() ?: return null
-        if (tapped) traceComposer(owner, ComposerStep.SEND_BUSY)
-        return when (signal) {
-            Signal.COMMAND_DRAIN_UNKNOWN -> "上一轮终端命令未确认退出。请先核对执行结果，勿重复执行。"
-            Signal.DEVICE_CLEANUP_UNKNOWN -> "上一轮工具清理未确认，当前会话暂不能发送。可新建会话。"
-            Signal.CLEANUP_FAILED -> "上一轮清理失败，请重试停止。"
-            else -> "上一轮正在收尾，请稍后再发送。"
-        }
-    }
-
     // Only categorical evidence, never the draft, conversation or model identifiers.
     private fun traceComposer(owner: ConversationId?, step: ComposerStep) {
         if (!RuntimeDiagnostics.enabled) return
@@ -3137,10 +3135,7 @@ class ChatController internal constructor(private val application:Application,
                 else parallelTextAvailable(conversation?.id) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
             if (!voiceConversation) traceComposer(owner.conversationId,
                 if (available) ComposerStep.SEND_RESERVED else ComposerStep.SEND_BUSY)
-            if (!available) {
-                if (!voiceConversation) ticket.blockedByCleanup = cleanupSendNotice(owner.conversationId)
-                return false
-            }
+            if (!available) return false
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
                 it.chatSendAttempt = !voiceConversation
@@ -3806,7 +3801,7 @@ class ChatController internal constructor(private val application:Application,
         val destination = name?.let { source.resolveSibling(it).normalize() }
         val paths = setOfNotNull(source, destination)
         synchronized(this) {
-            if (paths.any { path -> managedTerminalJobs.values.any { workspaceOverlaps(path, it) } })
+            if (paths.any { path -> terminalConflict(null, path) || managedTerminalJobs.values.any { workspaceOverlaps(path, it) } })
                 throw TerminalWorkspaceInUse()
             check(paths.none { path -> terminalWorkspaceMutations.any { workspaceOverlaps(path, it) } }) {
                 "workspace_mutation_in_progress"
@@ -3924,6 +3919,10 @@ class ChatController internal constructor(private val application:Application,
             val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
             check(assistantStore.read(profile.id) == profile)
             val workspace = freezeWorkspace(token, conversation?.id)
+            if (terminalConflict(conversation?.id, workspace.resolved.hostDirectory.toPath())) {
+                finishPreparation(token)
+                return null
+            }
             val linuxReference = if (linux == null) null else workspace.resolved.rootfs?.let {
                 app.daiyu.android.terminal.LinuxGenerationRef(it.environmentId, it.generation)
             } ?: linux
@@ -4034,6 +4033,10 @@ class ChatController internal constructor(private val application:Application,
             val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
             check(assistantStore.read(profile.id) == profile) { "assistant_profile_changed" }
             val workspace = freezeWorkspace(token, conversation?.id)
+            if (terminalConflict(conversation?.id, workspace.resolved.hostDirectory.toPath())) {
+                finishPreparation(token)
+                return null
+            }
             val linuxReference = if (linux == null) null else workspace.resolved.rootfs?.let {
                 app.daiyu.android.terminal.LinuxGenerationRef(it.environmentId, it.generation)
             } ?: linux
@@ -5040,7 +5043,8 @@ class ChatController internal constructor(private val application:Application,
                 configuredRoute = { row -> currentChildModels()[row.assignedProfileId]
                     ?.takeIf { it.role == row.originalRole }?.requestModel })
             val executionChildren = if (!withChildren || !ordinaryRun) null else executionChildTools(application,
-                checkNotNull(ordinaryAssistant), toolLedger, workspace, checkNotNull(ordinaryBrowserSettings), platformSnapshot.resultPolicy, shizukuAccess)
+                checkNotNull(ordinaryAssistant), toolLedger, workspace, checkNotNull(ordinaryBrowserSettings), platformSnapshot.resultPolicy, shizukuAccess,
+                terminalBusy = { terminalConflict(conversationId, workspace.resolved.hostDirectory.toPath()) })
             val children = if (!withChildren) null else RunChildModels(
                 ChildModelBatch(childModels, store = checkNotNull(runtimeStore).childTasks,
                     onProfilesChanged = ::scheduleDeletedModelCleanup,
@@ -5114,6 +5118,7 @@ class ChatController internal constructor(private val application:Application,
                 return RunOrdinaryBrowserTools(application, realOwner, task, checkNotNull(ordinaryAssistant), assistant.id,
                     settings) { binding -> ordinaryBrowserOpened(assistant, binding) }
             }
+            val terminalBusy = { terminalConflict(conversationId, workspace.resolved.hostDirectory.toPath()) }
             val tools = RunCatalogTools(registry, capabilities, toolLedger, conversationId, run, devices, children,
                 backgroundFactory, memoryContext=assistantContext, childTaskAccess=childTaskAccess, mcp=mcpPreparation?.scope, liveMcp=liveMcp,
                 workspacePin = workspace, referenceReader = referenceReader, screenImages = screenToolImages,
@@ -5162,7 +5167,7 @@ class ChatController internal constructor(private val application:Application,
                             latestConfiguration = currentOrdinaryGeneration, resourcesFor = ::retainGenerationResources,
                             currentInputs = { generationInputs }) { isRunUnfenced(assistant) })
                         scopes.add(RunOrdinaryJobTools(application, realOwner, task, grants, jobConfigurations,
-                            launch = { environment -> if (environment == "android") androidLaunch else {
+                            terminalBusy = terminalBusy, launch = { environment -> if (environment == "android") androidLaunch else {
                                 if (jobHost == null || jobReference == null || "linux" !in jobConfigurations) null else
                                     jobHost.freezeTerminalLaunchOnWorker(jobReference, application.cacheDir,
                                         workspace.resolved.hostDirectory, workspace.linux(jobReference))
@@ -5251,7 +5256,7 @@ class ChatController internal constructor(private val application:Application,
                     }
                     val launch = linuxBinding.launch
                     try {
-                        RunCommandTools.android(application, realOwner, task, launch,
+                        RunCommandTools.android(application, realOwner, task, launch, terminalBusy = terminalBusy,
                             workingDirectory = workspace.resolved.hostDirectory, linuxState = linuxBinding.state,
                             androidConfiguration = androidCommands, shizukuUid = ordinaryShizuku?.uid,
                             shizukuBackend = { ordinaryShizukuScope?.backendForCommands() },
@@ -5581,6 +5586,7 @@ class ChatController internal constructor(private val application:Application,
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
             outputRate = outputRate,
+            ordinaryWorkspace = if (ordinaryRun) workspace.resolved.hostDirectory.toPath() else null,
             parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
                 imageAttempt != null || videoAttempt != null || token.video != null || voiceConversation)
         if (browserBinding?.visibleSupported == true) {
@@ -5705,7 +5711,7 @@ class ChatController internal constructor(private val application:Application,
             if(result==null && lifetime.offer!=null) lifetime.waiting=true
             if(result!=null) result.fold(
                 onSuccess={slice -> when(slice) {
-                    is RunSlice.Completed -> {lifetime.waiting=false;lifetime.offer=null;lifetime.result=slice.message}
+                    is RunSlice.Completed -> {lifetime.waiting=false;lifetime.offer=null;lifetime.result=slice.message;lifetime.terminalCommitted=true}
                     is RunSlice.Suspended -> {lifetime.offer=slice.offer;lifetime.waiting=true}
                 }},
                 onFailure={
@@ -5805,7 +5811,7 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun cleanupRun(lifetime:RunResources) {
         pruneBackgroundRuns()
-        if(!installed(lifetime)) return
+        if(!ownsCleanup(lifetime)) return
         fenceRun(lifetime)
         if(!lifetime.cleanupConfirmed && !lifetime.cleaning) {
             val question=lifetime.question
@@ -5839,15 +5845,26 @@ class ChatController internal constructor(private val application:Application,
         if(lifetime.result==null) return
         if(!lifetime.devicesClosing) {
             lifetime.devicesClosing=true
+            // Only a committed ordinary turn can hand off. Suspensions, failed commits and
+            // exclusive device sessions still require their own acknowledgement protocol.
+            val terminal = checkNotNull(lifetime.result)
+            if (lifetime.ordinaryWorkspace != null && lifetime.terminalCommitted &&
+                terminal.status != RunStatus.RUNNING && runFor(terminal) === lifetime) {
+                check(drainingRuns.putIfAbsent(lifetime.initial.runId, lifetime) == null)
+                mainRuns.remove(lifetime.initial.conversationId)
+                conversationMarkersChanged()
+                notifyChanged()
+            }
             // Closing tools can reach a model/device transport. Fence under the monitor,
             // but invoke close and wait for its drain callback outside the monitor.
             val closeDevices = Runnable {
                 lifetime.tools.closeWithResult { result ->
                     handler.post {synchronized(this) {
-                        if(installed(lifetime)) {
+                        if(ownsCleanup(lifetime)) {
                             lifetime.deviceCleanup.observe(result)
                             if(lifetime.deviceCleanup.drained) cleanupRun(lifetime)
-                            else {
+                            // Catalog records the failure. Do not publish an old error into a new turn.
+                            else if (installed(lifetime)) {
                                 reportCleanupProblem(lifetime.tools, "运行清理结果未确认")
                                 // The completed, committed reply must agree with the drawer's saved row.
                                 // Keep the run fenced and installed: Unknown is NOT a release receipt.
@@ -5865,7 +5882,7 @@ class ChatController internal constructor(private val application:Application,
                 if (summary == null) closeDevices.run()
                 else lifetime.writer.execute {
                     // Terminal only. Waiting for the SQLite lease must not hold up input/rendering.
-                    // Keep the run installed and the store alive until the existing device drain.
+                    // The run-scoped owner keeps the store alive until actual drain.
                     closeSummaryPreparationSafely(summary)
                     handler.post(closeDevices)
                 }
@@ -5880,16 +5897,18 @@ class ChatController internal constructor(private val application:Application,
                     val cleaned = runCatching { screenToolImages.finishRun(
                         lifetime.initial.conversationId.value, lifetime.initial.runId.value) }
                     handler.post { synchronized(this) {
+                        if (!ownsCleanup(lifetime)) return@synchronized
                         lifetime.screenImagesCleaning = false
                         cleaned.fold(onSuccess = {
                             lifetime.screenImagesCleaned = true
                             if (it > 0) { toolScreenshotPreviews.clear(); screenScreenshotRevision++ }
-                            if (problem == "操作临时截图清理失败；请重试停止") problem = null
+                            if (installed(lifetime) && problem == "操作临时截图清理失败；请重试停止") problem = null
                             cleanupRun(lifetime)
                         }, onFailure = {
                             lifetime.screenImagesCleanupFailed = true
-                            problem = "操作临时截图清理失败；请重试停止"
                             android.util.Log.e("DaiyuMedia", "temporary_screen_capture_cleanup_failed", it)
+                            if (draining(lifetime)) return@synchronized
+                            problem = "操作临时截图清理失败；请重试停止"
                             if (!closed) lifetime.presented = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = problem)
                             notifyChanged()
                         })
@@ -5900,12 +5919,21 @@ class ChatController internal constructor(private val application:Application,
         }
         lifetime.writer.shutdown();lifetime.waiter.shutdown()
         videoSessions.remove(lifetime.initial.runId)?.revoke()
-        mainRuns.remove(lifetime.initial.conversationId)
-        conversationMarkersChanged()
+        val detached = draining(lifetime)
+        if (detached) drainingRuns.remove(lifetime.initial.runId)
+        else {
+            check(installed(lifetime))
+            mainRuns.remove(lifetime.initial.conversationId)
+            conversationMarkersChanged()
+        }
         runtimeStore?.releaseRunBindings(lifetime.initial)
         pruneExecutionLeases()
         if (lifetime.modelBinding?.let(::unavailable) == true) modelDeletionRevision++
         scheduleDeletedModelCleanup()
+        if (detached) {
+            if (closed) closeStorageWhenIdle() else notifyChanged()
+            return
+        }
         clearCleanupProblem(lifetime.tools)
         guiEntry?.takeIf { it.catalog === lifetime.tools && !it.persistenceUnknown && it.session?.releaseConfirmed == true }
             ?.let { it.taskSurface.end(); guiEntry = null }
@@ -5933,7 +5961,7 @@ class ChatController internal constructor(private val application:Application,
         browserChildren.removeAll { it.drained }
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.
         pruneBackgroundRuns()
-        if(providerConfigurationWrite != null || conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || guiEntry!=null || generationReaders!=0 ||
+        if(providerConfigurationWrite != null || conversationConfigurations.occupied || drainingRuns.isNotEmpty() || mainRuns.isNotEmpty() || preparing || generationEntry!=null || guiEntry!=null || generationReaders!=0 ||
             supplementReaders!=0 || catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
         if(!childrenClosed) {
             if(!childrenClosing) {
@@ -6941,6 +6969,7 @@ class ChatController internal constructor(private val application:Application,
      */
     @Synchronized internal fun conversationDeletionBlocked(id: ConversationId): Boolean =
         id.value in configurationTaskOwners() || hasLiveChildTasks(id) ||
+            drainingRuns.values.any { it.initial.conversationId == id } ||
             managedTerminalJobs.keys.any { it.plan.conversationId == id }
 
     // Targeted deletion may overlap other conversations' model slices, not an exclusive entry
@@ -6949,7 +6978,7 @@ class ChatController internal constructor(private val application:Application,
         if (providerConfigurationWrite != null) return DeleteBlock.DATA_OPERATION
         // Report the first guard that rejects this attempt, not a guess based on the UI.
         if (owners == null) return when {
-            !idleAvailable() -> DeleteBlock.IDLE_UNAVAILABLE
+            !idleAvailable() || drainingRuns.isNotEmpty() -> DeleteBlock.IDLE_UNAVAILABLE
             hasLiveChildTasks() -> DeleteBlock.LIVE_CHILD_TASKS
             managedTerminalJobs.isNotEmpty() -> DeleteBlock.MANAGED_TERMINAL_JOBS
             else -> null
@@ -7502,6 +7531,8 @@ class ChatController internal constructor(private val application:Application,
         }
         handler.post {synchronized(this) {
             lifetimes.forEach(::cleanupRun)
+            // A second close may retry private image disposal, never a command or close verdict.
+            drainingRuns.values.filter { it.screenImagesCleanupFailed }.forEach(::cleanupRun)
             closeStorageWhenIdle()
         }}
         // The control loop must remain available for stop acknowledgments and continuation drain.

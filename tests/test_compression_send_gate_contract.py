@@ -26,10 +26,10 @@ class CompressionSendGateContractTest(unittest.TestCase):
         composer = (UI / "ChatComposer.kt").read_text()
         click = composer.split("ChatIconButton(primaryIcon, primaryLabel, {", 1)[1].split("iconSize = if", 1)[0]
         self.assertLess(click.index("if (compressionBlocked) actions.onCompressionSendBlocked()"), click.index("hideChatInputIme("))
-        self.assertIn("val primaryClickable = pageActive && (primaryEnabled || compressionBlocked || cleanupBlocked)", composer)
+        self.assertIn("val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)", composer)
         self.assertIn("enabled = primaryClickable", click)
-        self.assertIn("containerColor = if (needsParameters || compressionBlocked || cleanupBlocked) MiuixTheme.colorScheme.onSurface", click)
-        self.assertIn("tint = if (needsParameters || compressionBlocked || cleanupBlocked) MiuixTheme.colorScheme.onSurface", click)
+        self.assertIn("containerColor = if (needsParameters || compressionBlocked) MiuixTheme.colorScheme.onSurface", click)
+        self.assertIn("tint = if (needsParameters || compressionBlocked) MiuixTheme.colorScheme.onSurface", click)
         self.assertIn(".controlGesture(actions, pageActive && primaryEnabled,", click)
         self.assertIn("state.mainContextCompressing && textAction", composer)
     def test_host_notices_and_guards_before_mutating_draft_or_voice(self):

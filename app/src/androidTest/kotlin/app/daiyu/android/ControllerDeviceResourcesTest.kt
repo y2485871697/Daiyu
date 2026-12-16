@@ -39,7 +39,10 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         val database = ConversationDatabase(app)
         val alias = "app.daiyu.android.test.devices.$id"
         val settings = ModelSettingsStore(app, alias)
-        val modelEntered = CountDownLatch(1); val modelRelease = CountDownLatch(1)
+        val modelEntered = CountDownLatch(1); @Volatile var modelRelease = CountDownLatch(1)
+        fun draining(owner: Message) = synchronized(controller) {
+            (field(controller, "drainingRuns") as Map<*, *>)[owner.runId]
+        }
         val failure = AtomicReference<Throwable?>(); val outcome = AtomicReference<DispatchOutcome?>()
         var reader: Thread? = null
         val controller: ChatController
@@ -83,7 +86,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         assertTrue(f.modelEntered.await(5, TimeUnit.SECONDS)); f.startRead(); assertTrue(f.app.entered.await(5, TimeUnit.SECONDS))
         f.modelRelease.countDown()
         awaitControl("Runner finished while device close is pending") {
-            val lifetime = f.controller.fixtureRun()
+            val lifetime = f.draining(owner)
             lifetime != null && Fixture.field(lifetime, "devicesClosing") == true && Fixture.field(lifetime, "busy") == false
         }
         return owner
@@ -134,24 +137,84 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         awaitControl("platform run closes through existing resources") { f.controller.active == null }
         assertNull(f.controller.fixtureRun())
     }
-    fun testCompletedRunnerRetainsRunUntilDeviceReadConfirmsClose() {
+    fun testCompletedReplyAllowsSameConversationBeforeDeviceReadCloses() {
         val f = fresh(); val owner = start(f)
-        controlMain {
-            assertNotNull(f.controller.fixtureRun()); assertEquals(RunStatus.COMPLETED, f.controller.active!!.status)
-        }
-        assertNull(f.controller.send(null, "must remain fenced"))
-        assertEquals(1, f.database.conversations().size); f.releaseRead()
-        awaitControl("device confirmation releases completed run") { f.controller.active == null }
-        assertTrue(f.outcome.get() is DispatchOutcome.Confirmed); assertNull(f.controller.fixtureRun())
+        val conversation = f.database.conversations().single()
+        assertNull(f.controller.activeFor(owner.conversationId))
+        assertTrue(f.controller.parallelTextAvailable(owner.conversationId))
+        assertTrue(f.controller.conversationDeletionBlocked(owner.conversationId))
         assertEquals(RunStatus.COMPLETED, f.database.messages(owner.conversationId).last().second.status)
-        assertNotNull(f.controller.send(null, "next run"))
-        awaitControl("next run completes independently") { f.controller.active == null }
+        f.modelRelease = CountDownLatch(1)
+        assertNotNull(f.controller.send(conversation, "next run"))
+        val next = checkNotNull(f.controller.activeFor(owner.conversationId))
+        assertFalse(next.runId == owner.runId)
+        assertNull(f.controller.send(conversation, "duplicate"))
+        f.releaseRead()
+        awaitControl("only the old physical owner is released") { f.draining(owner) == null }
+        assertTrue(f.outcome.get() is DispatchOutcome.Confirmed)
+        assertEquals(next.runId, f.controller.activeFor(owner.conversationId)?.runId)
+        assertNull(f.controller.problem)
+        f.modelRelease.countDown()
+        awaitControl("new turn drains") { !f.controller.conversationDeletionBlocked(owner.conversationId) }
+        assertEquals(4, f.database.messages(owner.conversationId).size)
+    }
+
+    fun testUnknownCommandOnlyFencesConflictingWritesUntilRealDrain() {
+        val f = fresh()
+        val waiting = CountDownLatch(1); val exited = CountDownLatch(1)
+        var launches = 0
+        val backend = object : CommandTransport {
+            override fun execute(name: String, arguments: org.json.JSONObject): org.json.JSONObject {
+                if (name == "terminal_open") return org.json.JSONObject().put("ok", true).put("session_id", "fixture")
+                check(name == "terminal_exec"); launches++
+                return org.json.JSONObject().put("execution", "unknown")
+            }
+            override fun read(id: String, offset: Long, limit: Int) = error("no replay")
+            override fun close() = Unit
+            override fun awaitTermination(timeoutMillis: Long): Boolean {
+                waiting.countDown(); return exited.await(10, TimeUnit.SECONDS)
+            }
+        }
+        @Suppress("UNCHECKED_CAST")
+        fun command(id: String): DispatchOutcome {
+            val catalog = f.controller.fixtureRunTools() as RunCatalogTools
+            val commands = checkNotNull(Fixture.field(catalog, "commands"))
+            (Fixture.field(commands, "registries") as MutableMap<String, CommandTransport>)["android"] = backend
+            return catalog.execute(checkNotNull(f.controller.active), listOf(ToolInvocation(ToolCallId(id),
+                "terminal_exec", """{"environment":"android","command":"printf fixture"}"""))) { false }.single().outcome
+        }
+        try {
+            val conversation = checkNotNull(f.controller.send(null, "first"))
+            assertTrue(f.modelEntered.await(5, TimeUnit.SECONDS))
+            val owner = checkNotNull(f.controller.active)
+            val unknown = command("first-call")
+            assertTrue(unknown is DispatchOutcome.Unknown)
+            f.modelRelease.countDown()
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            assertTrue(f.controller.parallelTextAvailable(conversation.id))
+            f.modelRelease = CountDownLatch(1)
+            assertNotNull(f.controller.send(conversation, "next"))
+            awaitControl("second catalog ready") {
+                f.controller.fixtureRun()?.let { Fixture.field(f.controller.fixtureRunTools(), "commands") != null &&
+                    Fixture.field(f.controller.fixtureRunTools(), "bridge") != null } == true
+            }
+            val next = checkNotNull(f.controller.active)
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"), command("blocked"))
+            assertEquals(1, launches)
+            exited.countDown()
+            awaitControl("receipt releases old resources only") { f.draining(owner) == null }
+            assertEquals(next.runId, f.controller.active?.runId)
+            assertTrue(unknown is DispatchOutcome.Unknown); assertEquals(1, launches)
+            assertNull(f.controller.problem)
+            f.modelRelease.countDown()
+            awaitControl("second turn finishes") { !f.controller.conversationDeletionBlocked(conversation.id) }
+        } finally { exited.countDown(); f.modelRelease.countDown() }
     }
     fun testMainStopCloseDoNotWaitAndBackgroundCloseRetainsCompatibilityJoin() {
         val f = fresh(); val owner = start(f)
         val mainReturned = CountDownLatch(1); val backgroundReturned = CountDownLatch(1); val failure = AtomicReference<Throwable?>()
         val mainRequester = Thread {
-            try { controlMain { assertTrue(f.controller.stop(owner)); f.controller.close() } }
+            try { controlMain { assertFalse(f.controller.stop(owner)); f.controller.close() } }
             catch (t: Throwable) { failure.set(t) } finally { mainReturned.countDown() }
         }.apply { isDaemon = true }
         val backgroundCloser = Thread {
@@ -160,7 +223,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         mainRequester.start()
         try {
             assertTrue("main stop/close must not join a device read", mainReturned.await(2, TimeUnit.SECONDS)); failure.get()?.let { throw it }
-            assertNotNull(f.controller.fixtureRun()); assertEquals(1L, (Fixture.field(f.controller, "closeDone") as CountDownLatch).count)
+            assertNotNull(f.draining(owner)); assertEquals(1L, (Fixture.field(f.controller, "closeDone") as CountDownLatch).count)
             backgroundCloser.start()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while (backgroundCloser.isAlive && backgroundCloser.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.yield()

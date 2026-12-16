@@ -143,6 +143,7 @@ internal class RunCatalogTools(
     @Volatile private var generation: GenerationCatalogLeaf? = null
     private var browserTools: List<RegisteredTool> = emptyList()
     @Volatile private var commands: RunCommandTools? = null
+    internal val commandDrainPending: Boolean get() = commands?.drainPending == true
     @Volatile private var ordinary: List<RunOwnedToolScope> = emptyList()
     @Volatile private var owner: RunExecutionOwner? = null
     private var binding = false

@@ -7,29 +7,33 @@ CHAT = APP / 'ui/screens/chat/conversation'
 
 
 class CleanupSendNoticeTest(unittest.TestCase):
-    def test_only_same_conversation_terminal_run_blocks_and_unknown_stays_fenced(self):
+    def test_separate_owners_and_fail_closed_physical_release(self):
         source = (APP / 'ChatController.kt').read_text()
-        gate = source.split('private fun RunResources.cleanupSignal()', 1)[1].split('private fun traceComposer', 1)[0]
-        self.assertIn('mainRuns[owner]?.cleanupSignal() ?: return null', gate)
-        self.assertIn('if (!fenced && presented.status == RunStatus.RUNNING) return null', gate)
-        self.assertIn('unknown?.reason == "terminal_command_drain_unconfirmed" -> Signal.COMMAND_DRAIN_UNKNOWN', gate)
-        self.assertIn('unknown != null -> Signal.DEVICE_CLEANUP_UNKNOWN', gate)
-        self.assertNotIn('mainRuns.remove', gate)
-        self.assertIn('if(!lifetime.deviceCleanup.drained) return', source)
-        self.assertIn('ticket.blockedByCleanup = cleanupSendNotice(owner.conversationId)', source)
-        self.assertIn('add(Signal.FENCED); add(reason)', source)
+        cleanup = source.split('private fun cleanupRun(', 1)[1].split('internal fun canRetryQuestionCleanup', 1)[0]
+        order = [cleanup.index(k) for k in ('if(!lifetime.cleanupConfirmed || lifetime.busy) return',
+            'if(lifetime.result==null) return', 'drainingRuns.putIfAbsent(', 'mainRuns.remove(',
+            'lifetime.tools.closeWithResult', 'if(ownsCleanup(lifetime))', 'if(!lifetime.deviceCleanup.drained) return',
+            'screenToolImages.finishRun(', 'drainingRuns.remove(lifetime.initial.runId)', 'pruneExecutionLeases()')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('if (run in drainingRuns ||', source)
+        self.assertIn('drainingRuns.isNotEmpty()', source.split('private fun closeStorageWhenIdle()',1)[1].split('if(!childrenClosed)',1)[0])
+        gate = source.split('internal fun parallelTextAvailable(',1)[1].split('internal fun messageMutationsAvailable',1)[0]
+        self.assertNotIn('drainingRuns', gate)
+        self.assertIn('activeFor(conversation) == null', gate)
+        self.assertIn('if (!available) return false', source)
 
-    def test_explain_before_draft_exit_ime_or_dispatch(self):
-        ui = (CHAT / 'ChatComposer.kt').read_text()
-        click = ui.split('ChatIconButton(primaryIcon, primaryLabel, {', 1)[1].split('}, Modifier.size', 1)[0]
-        block = click.index('else if (cleanupBlocked) actions.onCleanupSendBlocked()')
-        for action in ('textExit.submit(', 'requestChatImeHide(', 'hideChatInputIme(', 'actions.onSend('):
-            self.assertLess(block, click.index(action))
-        self.assertIn('!mainContextCompressing && !cleanupSendBlocked', (CHAT / 'ChatScreenModels.kt').read_text())
-        self.assertIn('latest.value.onCleanupSendBlocked()', (CHAT / 'ChatScreen.kt').read_text())
-        activity = (APP / 'MainActivity.kt').read_text()
-        self.assertIn('cleanupSendBlocked = controller.cleanupSendNotice(selected?.id) != null', activity)
-        self.assertIn('pending.ticket.blockedByCleanup ?:', activity)
+    def test_no_cleanup_surface_and_only_terminal_writes_conflict(self):
+        for path in [CHAT / 'ChatComposer.kt', CHAT / 'ChatScreen.kt', CHAT / 'ChatScreenModels.kt',
+                     APP / 'MainActivity.kt', APP / 'ChatController.kt']:
+            for key in ('cleanupSendBlocked', 'cleanupSendNotice', 'onCleanupSendBlocked', 'blockedByCleanup'):
+                self.assertNotIn(key, path.read_text())
+        command = (APP / 'integration/tools/RunCommandTools.kt').read_text()
+        self.assertIn('terminalBusy() -> ExecutionReceipt.NotExecuted', command)
+        self.assertIn('if (terminalBusy()) return ExecutionReceipt.NotExecuted', command)
+        self.assertNotIn('terminalBusy()', command.split('ToolDefinition("terminal_read"',1)[1].split('private fun execute(',1)[0])
+        observer = command.split('fun observeClose(',1)[1]
+        self.assertLess(observer.index('awaitTermination(30000)'), observer.index('drainPending = false'))
+        self.assertIn('if (terminalBusy()) return@write', (APP / 'integration/tools/RunOrdinaryJobTools.kt').read_text())
 
     def test_no_cross_window_position_conversion(self):
         source = (CHAT / 'ReplySegments.kt').read_text().split('val list = session.viewport()', 1)[1]

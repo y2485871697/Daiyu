@@ -26,6 +26,7 @@ internal class CatalogExecutionChildFactory(
     private val shizukuAccess: app.daiyu.android.shizuku.ShizukuAuthorization,
     private val shizukuUid: Int?,
     private val runMode: app.daiyu.android.runningmode.RunningMode,
+    private val terminalBusy: () -> Boolean = { false },
     private val linux: () -> CommandLinuxBinding,
 ) : ChildToolAssemblyFactory {
     private val capabilitiesByName = buildMap {
@@ -91,7 +92,7 @@ internal class CatalogExecutionChildFactory(
                 commandFactory = if (RunCommandTools.CAPABILITY !in scope.session.enabled) null else { realOwner, authorization ->
                     val binding = linux()
                     try {
-                        RunCommandTools.android(context, realOwner, authorization, binding.launch,
+                        RunCommandTools.android(context, realOwner, authorization, binding.launch, terminalBusy = terminalBusy,
                             workingDirectory = workspace.resolved.hostDirectory, linuxState = binding.state,
                             androidConfiguration = androidCommands, shizukuUid = shizukuUid,
                             shizukuBackend = { shizukuScope?.backendForCommands() },

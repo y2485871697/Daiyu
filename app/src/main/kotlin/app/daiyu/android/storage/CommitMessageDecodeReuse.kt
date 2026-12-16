@@ -223,22 +223,66 @@ internal class CommitMessageDecodeReuse(
         if (history !== ownedHistory || body !== ownedBody || c.error != null || c.protocol != "[]" ||
             c.role != Message.ASSISTANT_ROLE || c.status != app.daiyu.android.domain.RunStatus.RUNNING.name ||
             c.conversationId != conversation || c.blocks.isNotEmpty() || c.history.isNotEmpty()) return null
-        val equal = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
-            db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
-                "AND role='assistant' AND status='RUNNING' AND created_at IS ? AND error IS NULL " +
-                "AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)").use {
-                it.bindString(1, id); it.bindString(2, conversation); it.bindString(3, c.runId)
-                if (c.createdAt == null) it.bindNull(4) else it.bindLong(4, c.createdAt)
-                it.bindBlob(5, body); it.bindBlob(6, history)
-                it.simpleQueryForLong() == 1L
-            }
-        }
-        if (!equal) return null
+        if (!sameRunning(db, c, body, history)) return null
         MessageHistoryCodec.validate(entry.message, historyReceipts)
         app.daiyu.android.domain.MessageImages.validate(entry.message)
         blocksHits++
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
         return entry.message
+    }
+
+    private fun sameRunning(db: SQLiteDatabase, c: StoredMessageColumns, body: ByteArray, history: ByteArray): Boolean {
+        return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
+                "AND role='assistant' AND status='RUNNING' AND created_at IS ? AND error IS NULL " +
+                "AND typeof(created_at) IN ('integer','null') AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)").use {
+                it.bindString(1, c.messageId); it.bindString(2, c.conversationId); it.bindString(3, c.runId)
+                if (c.createdAt == null) it.bindNull(4) else it.bindLong(4, c.createdAt)
+                it.bindBlob(5, body); it.bindBlob(6, history)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+    }
+
+    // Full post-UPDATE proof. Unlike a restored row, this still decodes BOTH
+    // canonical arrays and validates the new immutable graph before retention.
+    internal fun writtenRow(db: SQLiteDatabase, message: Message, body: ByteArray, history: ByteArray,
+        writer: CheckpointJsonWriter, encodeBlocks: (List<MessageBlock>) -> org.json.JSONArray): Message? {
+        if (!packing || message.status != app.daiyu.android.domain.RunStatus.RUNNING ||
+            message.role != Message.ASSISTANT_ROLE || message.error != null || message.protocolItems.isNotEmpty() ||
+            message.reportedReasoning.isNotEmpty()) return null
+        check(!closed && db.inTransaction())
+        val limit = historyWitnessLimit
+        if (body.size.toLong() !in SQLiteText.CHUNK_BYTES.toLong()..limit ||
+            history.size.toLong() !in SQLiteText.CHUNK_BYTES.toLong()..limit ||
+            body.size.toLong() + history.size > maxCharacters) return null
+        val text = message.blocks.singleOrNull() as? MessageBlock.Text ?: return null
+        val part = message.historySegments.singleOrNull() ?: return null
+        if (part.blocks.singleOrNull() !== text || part.messageId != message.id || part.role != message.role ||
+            part.protocolItems.isNotEmpty() || part.reportedReasoning.isNotEmpty()) return null
+        val c = StoredMessageColumns(message.id.value, message.conversationId.value, message.runId.value,
+            message.role, message.status.name, message.createdAt, "", null, "[]", "", history, body)
+        if (!sameRunning(db, c, body, history)) return null
+        val blocks = encodeBlocks(listOf(text))
+        if (!writer.matchesColumn(blocks, body)) return null
+        val array = MessageHistoryCodec.encode(listOf(MessageHistorySegment(part.messageId, part.role,
+            listOf(text), createdAt = part.createdAt)), historyReceipts)
+        var spelling: CheckpointJsonWriter.Spelling? = null
+        if (!writer.matchesColumn(array, history, text.text) { spelling = it }) return null
+        val result = read(c, {
+            Message(message.id, message.conversationId, message.runId, message.role,
+                app.daiyu.android.context.ArchiveCodec.decodeBlocks(blocks), message.status,
+                historySegments = MessageHistoryCodec.decode(array, historyReceipts), createdAt = c.createdAt)
+        }, {
+            MessageHistoryCodec.validate(it, historyReceipts)
+            app.daiyu.android.domain.MessageImages.validate(it)
+        })
+        ownedHistory = history; ownedBody = body; ownedSpelling = spelling
+        boundHistoryHits++; boundBlocksHits++; pairHits++
+        RuntimeDiagnostics.checkpointPressure?.let { it.transferredBlock(body.size); it.boundBlocks(body.size) }
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
+            size = history.size.toLong())
+        return result
     }
 
     internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {

@@ -926,6 +926,47 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeWrittenRowRequiresFullFreshProofAndRejectsEqualLengthChanges() {
+        val w = CheckpointJsonWriter()
+        val long = "abc".repeat(375000)
+        fun message(value: String): Message {
+            val blocks = listOf(MessageBlock.Text("body", value))
+            return assistant.copy(blocks = blocks, historySegments = listOf(
+                MessageHistorySegment(assistant.id, assistant.role, blocks, createdAt = assistant.createdAt)))
+        }
+        val row = message(long + "🙂Aa")
+        val other = message(long + "🙂BB")
+        val body = w.writeRunningColumnUtf8(database.encodeStoredBlocks(row.blocks), RunCheckpointCodec.MAX_BYTES)
+        val history = w.writeRunningColumnUtf8(MessageHistoryCodec.encode(row.historySegments), RunCheckpointCodec.MAX_BYTES)
+        transaction { sql, reuse ->
+            reuse.enablePacking()
+            assertNull(reuse.writtenRow(sql, row, body, history, w, database::encodeStoredBlocks))
+            database.writeRuntimeMessage(sql, row, reuse, w)
+        }
+        val sql = database.writableDatabase
+        for (change in listOf("error='!'", "created_at=NULL", "protocol='[ ]'", "run_id='else'",
+            "blocks=replace(blocks,'Aa','BB')", "history_segments=replace(history_segments,'Aa','BB')")) {
+            sql.beginTransaction()
+            try {
+                CommitMessageDecodeReuse().use { reuse ->
+                    reuse.enablePacking()
+                    fun read(candidate: Message) = reuse.writtenRow(sql, candidate, body.copyOf(),
+                        history.copyOf(), w, database::encodeStoredBlocks)
+                    assertEquals(row, read(row))
+                    assertNull(read(other))
+                    sql.execSQL("UPDATE messages SET $change WHERE id='assistant'")
+                    assertNull(change, read(row))
+                }
+            } finally { sql.endTransaction() }
+        }
+        val bad = message(long + "\ud800").historySegments
+        val input = row.copy(historySegments = bad)
+        val array = app.daiyu.android.context.ArchiveCodec.checkpointArray(listOf(input))
+        val decoded = app.daiyu.android.context.ArchiveCodec.decodeCheckpointArray(array).single()
+        assertEquals(row.blocks, decoded.blocks)
+        assertEquals(long + "?", (decoded.historySegments.single().blocks.single() as MessageBlock.Text).text)
+    }
+
     @Test fun extremePackedSpellingSurvivesCommitAndRetirementWithoutAliasing() {
         val db = database.writableDatabase
         val writer = CheckpointJsonWriter()

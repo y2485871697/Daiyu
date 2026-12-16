@@ -743,14 +743,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun validateRunHistory(db: SQLiteDatabase, id: ConversationId, run: RunId,
         decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null,
         boundBlocks: ByteArray? = null, textHint: String? = null, proofWriter: CheckpointJsonWriter? = null,
-        writtenText: MessageHistorySegment? = null) {
+        writtenText: MessageHistorySegment? = null, written: Message? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
-        MessageHistory.validate(ids.map {
-            if ((boundHistory != null || boundBlocks != null) && it == writtenId)
-                readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false,
+        MessageHistory.validate(ids.map { messageId ->
+            if (written != null && written.id.value == messageId && writtenId == messageId &&
+                written.conversationId == id && written.runId == run && boundHistory != null &&
+                boundBlocks != null && proofWriter != null) {
+                decodeReuse?.writtenRow(db, written, boundBlocks, boundHistory, proofWriter, ::encodeStoredBlocks)
+                    ?.let { return@map it }
+            }
+            if ((boundHistory != null || boundBlocks != null) && messageId == writtenId)
+                readMessageRow(db, id, messageId, decodeReuse, strictBlocks = false, compactRead = false,
                     boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint, priorWriter = proofWriter, writtenText = writtenText)
-            else storedMessage(db, id, it, decodeReuse = decodeReuse)
+            else storedMessage(db, id, messageId, decodeReuse = decodeReuse, compactRead = messageId != writtenId && writtenId != null)
         })
     }
     /** Preserve the independent composer for child receipts and historical-message revisions.
@@ -957,7 +963,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 (message.blocks.singleOrNull() as? MessageBlock.Text)?.text else null
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value,
                 writtenHistory, writtenBlocks, textHint, writer,
-                if (textHint == null) null else message.historySegments.singleOrNull())
+                if (textHint == null) null else message.historySegments.singleOrNull(), written = message)
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },

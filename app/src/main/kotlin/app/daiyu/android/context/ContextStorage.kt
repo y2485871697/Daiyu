@@ -228,22 +228,31 @@ object ArchiveCodec {
         return value
     }
 
-    private fun hasUnpairedSurrogate(value: Any?): Boolean = when (value) {
-        is String -> {
+    // A single traversal often sees the same immutable long answer as the
+    // owner and its segment. Only memoize a successful scan, by reference.
+    // Never share the memo across documents or use length/hash as evidence.
+    private fun hasUnpairedSurrogate(value: Any?): Boolean {
+        var valid: String? = null
+        fun malformed(text: String): Boolean {
+            if (text === valid) return false
             var index = 0
-            var malformed = false
-            while (index < value.length && !malformed) {
-                val char = value[index++]
+            while (index < text.length) {
+                val char = text[index++]
                 if (Character.isHighSurrogate(char)) {
-                    if (index == value.length || !Character.isLowSurrogate(value[index])) malformed = true
-                    else index++
-                } else if (Character.isLowSurrogate(char)) malformed = true
+                    if (index == text.length || !Character.isLowSurrogate(text[index])) return true
+                    index++
+                } else if (Character.isLowSurrogate(char)) return true
             }
-            malformed
+            if (text.length >= 65536) valid = text
+            return false
         }
-        is JSONArray -> (0 until value.length()).any { hasUnpairedSurrogate(value.get(it)) }
-        is JSONObject -> value.keys().asSequence().any { hasUnpairedSurrogate(it) || hasUnpairedSurrogate(value.get(it)) }
-        else -> false
+        fun scan(node: Any?): Boolean = when (node) {
+            is String -> malformed(node)
+            is JSONArray -> (0 until node.length()).any { scan(node.get(it)) }
+            is JSONObject -> node.keys().asSequence().any { malformed(it) || scan(node.get(it)) }
+            else -> false
+        }
+        return scan(value)
     }
 
     fun blocks(values: List<MessageBlock>): JSONArray {

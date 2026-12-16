@@ -17,15 +17,15 @@
  * Otherwise no D means UNKNOWN, even if su or this monitor has exited. */
 static int root_mode;
 static struct {
-    int parent, dir, procs, killfd, events;
+    int parent, dir, procs, killfd, events, members;
     char name[48];
     struct stat identity;
-} root_scope = { .parent=-1, .dir=-1, .procs=-1, .killfd=-1, .events=-1 };
+} root_scope = { .parent=-1, .dir=-1, .procs=-1, .killfd=-1, .events=-1, .members=-1 };
 
 static void root_close_fds(void) {
-    int fds[]={root_scope.procs,root_scope.killfd,root_scope.events,root_scope.dir,root_scope.parent};
+    int fds[]={root_scope.members,root_scope.procs,root_scope.killfd,root_scope.events,root_scope.dir,root_scope.parent};
     for(size_t i=0;i<sizeof(fds)/sizeof(fds[0]);i++) if(fds[i]>=0) close(fds[i]);
-    root_scope.parent=root_scope.dir=root_scope.procs=root_scope.killfd=root_scope.events=-1;
+    root_scope.members=root_scope.parent=root_scope.dir=root_scope.procs=root_scope.killfd=root_scope.events=-1;
 }
 static int root_write(int fd,const char *text) {
     if(lseek(fd,0,SEEK_SET)<0) return -1;
@@ -62,6 +62,33 @@ static int root_scope_parent(void) {
     int parent=root_open_directory("/sys/fs/cgroup/uid_0");
     if(parent<0 && errno==ENOENT) return root_open_directory("/sys/fs/cgroup/system/uid_0");
     return parent;
+}
+/* A missing kill control is distinct from a denied one. A candidate read
+ * from the pinned scope is never a signal target by itself. Require a
+ * waitable child of this one-guest subreaper AND a kernel process handle. */
+static int root_pid_handle(pid_t pid) {
+#if defined(__NR_pidfd_open) && defined(__NR_pidfd_send_signal)
+#ifdef DAIYU_TEST_PIDFD_OPEN
+    return (int)DAIYU_TEST_PIDFD_OPEN(pid);
+#else
+    return (int)syscall(__NR_pidfd_open,pid,0u);
+#endif
+#else
+    (void)pid; errno=ENOSYS; return -1;
+#endif
+}
+static int root_pid_signal(int fd,int sig) {
+#if defined(__NR_pidfd_open) && defined(__NR_pidfd_send_signal)
+    return (int)syscall(__NR_pidfd_send_signal,fd,sig,NULL,0u);
+#else
+    (void)fd; (void)sig; errno=ENOSYS; return -1;
+#endif
+}
+static int root_check_handles(void) {
+    int fd=root_pid_handle(getpid());
+    if(fd<0) return -1;
+    int result=root_pid_signal(fd,0),saved=errno;
+    close(fd); errno=saved; return result;
 }
 static int root_create(void) {
     unsigned char nonce[16]; size_t at=0; int made=0,have_identity=0,typefd=-1;
@@ -114,7 +141,19 @@ static int root_create(void) {
     if(root_scope.procs<0) goto fail;
     step="CGROUP_KILL";
     root_scope.killfd=openat(root_scope.dir,"cgroup.kill",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
-    if(root_scope.killfd<0) goto fail;
+    if(root_scope.killfd<0) {
+        if(errno!=ENOENT) goto fail;
+        step="CGROUP_MEMBERS";
+        root_scope.members=openat(root_scope.dir,"cgroup.procs",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(root_scope.members<0) goto fail;
+        char first;
+        ssize_t count=read(root_scope.members,&first,1);
+        if(count<0) goto fail;
+        if(count!=0) { errno=EBUSY; goto fail; }
+        if(lseek(root_scope.members,0,SEEK_SET)<0) goto fail;
+        step="PID_HANDLE";
+        if(root_check_handles()<0) goto fail;
+    }
     step="CGROUP_EVENTS";
     root_scope.events=openat(root_scope.dir,"cgroup.events",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if(root_scope.events<0) goto fail;
@@ -285,16 +324,66 @@ static ssize_t root_exec_result(int fd,int *error) {
         if(fds[0].revents&POLLNVAL) { errno=EBADF; return -1; }
     }
 }
+/* Only the dedicated single-threaded supervisor calls this. Children not yet
+ * adopted are revisited after their parents exit. Never signal a numeric PID
+ * from cgroup.procs, a process group or a member of a different scope. */
+static int root_stop_adopted(pid_t pid) {
+    if(pid<=1 || pid==getpid()) { errno=EPROTO; return -1; }
+    int fd=root_pid_handle(pid);
+    if(fd<0) return errno==ESRCH ? 0 : -1;
+    siginfo_t info;
+    memset(&info,0,sizeof(info));
+    int result=waitid(P_PID,(id_t)pid,&info,WEXITED|WNOHANG|WNOWAIT|__WALL);
+    if(result<0) {
+        if(errno==ECHILD || errno==ESRCH) result=0;
+    } else if(!info.si_pid) {
+        result=root_pid_signal(fd,SIGKILL);
+        if(result<0 && errno==ESRCH) result=0;
+    }
+    int saved=errno;
+    close(fd); errno=saved; return result;
+}
+/* Read the pinned membership list afresh each round. Bounded streaming parse;
+ * an incomplete/malformed list, a timeout or a failed signal cannot certify drain. */
+static int root_stop_members(int64_t deadline) {
+    if(lseek(root_scope.members,0,SEEK_SET)<0) return -1;
+    char bytes[4096];
+    int pid=0,entries=0;
+    for(;;) {
+        if(millis()>=deadline) { errno=ETIMEDOUT; return -1; }
+        ssize_t n=read(root_scope.members,bytes,sizeof(bytes));
+        if(n<0 && errno==EINTR) continue;
+        if(n<0) return -1;
+        if(!n) {
+            if(pid) { errno=EPROTO; return -1; }
+            return 0;
+        }
+        for(ssize_t i=0;i<n;i++) {
+            if(bytes[i]=='\n') {
+                if(++entries>8192 || millis()>=deadline) { errno=ETIMEDOUT; return -1; }
+                if(root_stop_adopted((pid_t)pid)<0) return -1;
+                pid=0;
+            } else {
+                int digit=bytes[i]-'0';
+                if(digit<0 || digit>9 || (!pid && !digit) || pid>(INT32_MAX-digit)/10) {
+                    errno=EPROTO; return -1;
+                }
+                pid=pid*10+digit;
+            }
+        }
+    }
+}
 /* The direct child remains unreaped, so its PID cannot have been recycled. */
 static void root_stop(pid_t child) {
     if(child>0) (void)kill(child,SIGKILL);
-    (void)root_write(root_scope.killfd,"1\n");
+    if(root_scope.killfd>=0) (void)root_write(root_scope.killfd,"1\n");
 }
 static int root_finish(pid_t child,int master,int result) {
     int error=0,drained=0;
     /* Kill the pinned child before inspecting an empty scope: it may not have enrolled yet. */
     if(child>0 && kill(child,SIGKILL)<0 && errno!=ESRCH) error=errno;
-    if(root_write(root_scope.killfd,"1\n")<0 && !error) error=errno;
+    int adopted=root_scope.members>=0;
+    if(!adopted && root_write(root_scope.killfd,"1\n")<0 && !error) error=errno;
     if(master>=0) close(master);
     int64_t deadline=millis()+3000;
     while(!error) {
@@ -309,6 +398,7 @@ static int root_finish(pid_t child,int master,int result) {
         if(error) break;
         int populated=root_populated();
         if(populated<0) { error=errno; break; }
+        if(adopted && populated && root_stop_members(deadline)<0) { error=errno; break; }
         if(!populated && no_children) {
             struct stat current;
             int checked;
@@ -334,7 +424,8 @@ static int root_finish(pid_t child,int master,int result) {
     }
     if(root_flush(1000)<0) return 75;
     char receipt[160];
-    int n=snprintf(receipt,sizeof(receipt),"DROOT1 scope=%s kill=1 populated=0 reaped=1 removed=1",root_scope.name);
+    int n=adopted ? snprintf(receipt,sizeof(receipt),"DROOT2 scope=%s children=1 populated=0 reaped=1 removed=1",root_scope.name)
+                  : snprintf(receipt,sizeof(receipt),"DROOT1 scope=%s kill=1 populated=0 reaped=1 removed=1",root_scope.name);
     if(n<0 || (size_t)n>=sizeof(receipt) || frame('D',receipt,(size_t)n)<0 || root_flush(1000)<0) return 75;
     return result;
 }

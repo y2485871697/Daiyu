@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
     if(ioctl(master,TIOCSWINSZ,&size)<0) return root_setup_failure(70,"PTY_SIZE",errno);
     if(root_mode) {
         if(root_create()<0) return 70;
-        if(frame('S',root_scope.name,strlen(root_scope.name))<0 || root_flush(500)<0 || interrupted)
+        if(frame(root_scope.members>=0 ? 'A' : 'S',root_scope.name,strlen(root_scope.name))<0 || root_flush(500)<0 || interrupted)
             return root_start_failed(-1,master,70,interrupted ? ECANCELED : errno);
     }
     pid_t supervisor=getpid();

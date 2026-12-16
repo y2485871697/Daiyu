@@ -16,4 +16,6 @@ A write receipt confirms transport. Read `X` for shell exit status. Reuse the or
 
 The `--root-scope` form launches a fixed chroot command in a private mount namespace. It mounts procfs and, when configured, binds the approved conversation directory to `/workspace`. The guest shares the host PID namespace. DPTY2 adds `D` for drain confirmation; pair it with launcher exit and protocol EOF to confirm cleanup. Use `X` separately for command exit status.
 
+For a fresh domain with no `cgroup.kill` (ENOENT only), `A` replaces `S` before launch. The monitor requires a readable pinned membership file and working pidfds. It only signals waitable children, then checks for an empty cgroup, complete reap and removal. `A` exclusively accepts an exact scope-bound `DROOT2` drain; `S` exclusively accepts `DROOT1`. Denials, failed writes and missing receipts never switch modes or imply success.
+
 Host checks are in `verify_host.py` and `verify_rootfs_backup.py`. Android installation and launch are covered by `AndroidPtyHostTest`.

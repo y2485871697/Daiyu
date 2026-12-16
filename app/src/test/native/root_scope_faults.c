@@ -16,7 +16,7 @@
 #include <unistd.h>
 static char fake_root[]="/tmp/daiyu-root-scope-test-XXXXXX";
 static char fake_parent[128];
-static int deny_flat,wrong_fs;
+static int deny_flat,wrong_fs,deny_kill,deny_members,deny_handle;
 static const char *missing_control;
 static int fail_open,fail_stat,fail_unlink,interrupt_unlink,interrupt_stat;
 static int preflight,pre_case,pre_ioctl_seen;
@@ -38,6 +38,10 @@ static int fake_open(const char *path,int flags,...) {
     return open(fake_root,flags);
 }
 static int fake_openat(int parent,const char *path,int flags,...) {
+    if(deny_kill && !strcmp(path,"cgroup.kill")) { errno=deny_kill; return -1; }
+    if(deny_members && !strcmp(path,"cgroup.procs") && (flags&O_ACCMODE)==O_RDONLY) {
+        errno=EACCES; return -1;
+    }
     if(missing_control && !strcmp(path,missing_control)) { errno=ENOENT; return -1; }
     if(deny_flat && !strcmp(path,"uid_0")) { deny_flat=0; errno=EACCES; return -1; }
     if(fail_open && !strncmp(path,"daiyu-",6)) { fail_open=0; errno=EMFILE; return -1; }
@@ -105,6 +109,12 @@ static uid_t fake_uid(void) { return preflight && pre_case==0 ? 1000 : 0; }
 #define posix_openpt fake_posix_openpt
 #define ioctl(fd,request,arg) fake_ioctl(fd,request,(void *)(arg))
 #define mount fake_mount
+#include <sys/syscall.h>
+static long test_pidfd_open(pid_t pid) {
+    if(deny_handle) { errno=ENOSYS; return -1; }
+    return syscall(__NR_pidfd_open,pid,0u);
+}
+#define DAIYU_TEST_PIDFD_OPEN test_pidfd_open
 #define main pty_main_not_run
 #define open fake_open
 #define openat fake_openat
@@ -117,6 +127,7 @@ static uid_t fake_uid(void) { return preflight && pre_case==0 ? 1000 : 0; }
 #define geteuid fake_uid
 #include "../../main/kotlin/app/daiyu/android/terminal/native/daiyu_pty.c"
 #undef main
+#undef DAIYU_TEST_PIDFD_OPEN
 #undef mount
 #undef posix_openpt
 #undef ioctl
@@ -300,6 +311,73 @@ static int layout_faults(int output,int base) {
     layout_success(output,fake_parent); tests++;
     return tests;
 }
+static void mock_control(const char *name,const char *text) {
+    int fd=openat(root_scope.dir,name,O_WRONLY|O_TRUNC|O_NOFOLLOW);
+    assert(fd>=0 && write(fd,text,strlen(text))==(ssize_t)strlen(text));
+    close(fd);
+}
+static void verify_adopted_drain(int output) {
+    char want[160]; unsigned char got[192];
+    int n=snprintf(want,sizeof(want),"DROOT2 scope=%s children=1 populated=0 reaped=1 removed=1",root_scope.name);
+    ssize_t size=read(output,got,sizeof(got));
+    assert(size==5+n && got[0]=='D' && be32(got+1)==(unsigned)n && !memcmp(got+5,want,(size_t)n));
+}
+static int adopted_faults(int output) {
+    int tests=0;
+    deny_kill=EIO;
+    assert(root_create()<0 && errno==EIO && !exists()); clean_failure_receipt(output,"CGROUP_KILL"); tests++;
+    deny_kill=0; missing_control="cgroup.kill"; deny_members=1;
+    assert(root_create()<0 && errno==EACCES && !exists()); clean_failure_receipt(output,"CGROUP_MEMBERS"); tests++;
+    deny_members=0; deny_handle=1;
+    assert(root_create()<0 && errno==ENOSYS && !exists()); clean_failure_receipt(output,"PID_HANDLE"); tests++;
+    deny_handle=0;
+    assert(root_create()==0 && root_scope.killfd<0 && root_scope.members>=0);
+    assert(root_finish(-1,-1,0)==0 && !exists() && root_scope.members<0);
+    verify_adopted_drain(output); tests++;
+    assert(root_create()==0);
+    const char *bad[]={"0\n","1\n","-1\n","2147483648\n","123","\n","abc\n"};
+    for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+        mock_control("cgroup.procs",bad[i]);
+        assert(root_stop_members(millis()+500)<0 && errno==EPROTO); tests++;
+    }
+    assert(root_stop_members(millis()-1)<0 && errno==ETIMEDOUT); tests++;
+    mock_control("cgroup.procs","");
+    /* Real child and grandchild of this test only. First scan must not signal
+     * the grandchild while its parent still owns it. The second follows adoption. */
+    int report[2],gate[2],alive[2]; assert(pipe(report)==0 && pipe(gate)==0 && pipe(alive)==0);
+    pid_t leader=fork(); assert(leader>=0);
+    if(!leader) {
+        alarm(3); close(report[0]); close(gate[1]); close(alive[0]);
+        pid_t grand=fork(); assert(grand>=0);
+        if(!grand) {
+            alarm(3); close(report[1]); char byte;
+            if(read(gate[0],&byte,1)!=1 || write(alive[1],&byte,1)!=1) _exit(2);
+            for(;;) pause();
+        }
+        close(gate[0]); close(alive[1]);
+        assert(write(report[1],&grand,sizeof(grand))==(ssize_t)sizeof(grand));
+        for(;;) pause();
+    }
+    close(report[1]); close(gate[0]); close(alive[1]);
+    pid_t grand; assert(read(report[0],&grand,sizeof(grand))==(ssize_t)sizeof(grand)); close(report[0]);
+    char list[64],ack; snprintf(list,sizeof(list),"%d\n",(int)grand); mock_control("cgroup.procs",list);
+    assert(root_stop_members(millis()+500)==0);
+    assert(write(gate[1],"a",1)==1 && read(alive[0],&ack,1)==1 && ack=='a');
+    close(gate[1]); close(alive[0]); tests++;
+    int status;
+    assert(kill(leader,SIGKILL)==0 && waitpid(leader,&status,0)==leader);
+    assert(root_stop_members(millis()+500)==0 && waitpid(grand,&status,0)==grand);
+    assert(WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL); tests++;
+    mock_control("cgroup.procs","");
+    assert(root_finish(-1,-1,0)==0 && !exists()); verify_adopted_drain(output); tests++;
+    assert(root_create()==0); mock_control("cgroup.events","populated 1\n"); mock_control("cgroup.procs","bad\n");
+    assert(root_finish(-1,-1,0)==75 && exists());
+    unsigned char failure[128]; assert(read(output,failure,sizeof(failure))==9 && failure[0]=='E' && be32(failure+5)==EPROTO);
+    int parent=open(fake_parent,O_RDONLY|O_DIRECTORY);
+    assert(parent>=0 && fake_unlinkat(parent,root_scope.name,AT_REMOVEDIR)==0); close(parent); tests++;
+    missing_control=NULL;
+    return tests;
+}
 int main(void) {
     int workspace_tests=workspace_mount_faults();
     int dev_tests=dev_mount_faults();
@@ -316,12 +394,14 @@ int main(void) {
     assert(dup2(output[1],STDOUT_FILENO)>=0); close(output[1]);
     root_mode=1;
     int layout_tests=layout_faults(output[0],base);
+    int adopted_tests=adopted_faults(output[0]);
     close(base);
     const char *controls[]={"cgroup.type","cgroup.procs","cgroup.kill","cgroup.events"};
     const char *steps[]={"CGROUP_TYPE","CGROUP_PROCS","CGROUP_KILL","CGROUP_EVENTS"};
     for(int i=0;i<4;i++) {
+        deny_kill=i==2 ? EACCES : 0;
         missing_control=controls[i];
-        assert(root_create()<0 && errno==ENOENT);
+        assert(root_create()<0 && errno==(i==2 ? EACCES : ENOENT));
         clean_failure_receipt(output[0],steps[i]);
         assert(!exists());
     }
@@ -358,5 +438,5 @@ int main(void) {
     assert(rmdir(fake_parent)==0 && unlinkat(tree,"sys/fs/cgroup",AT_REMOVEDIR)==0);
     assert(unlinkat(tree,"sys/fs",AT_REMOVEDIR)==0 && unlinkat(tree,"sys",AT_REMOVEDIR)==0);
     close(tree); assert(rmdir(fake_root)==0);
-    printf("root_scope_faults: %d passed\n",20+workspace_tests+dev_tests+layout_tests+4); return 0;
+    printf("root_scope_faults: %d passed\n",20+workspace_tests+dev_tests+layout_tests+4+adopted_tests); return 0;
 }

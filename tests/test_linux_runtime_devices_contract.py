@@ -36,8 +36,8 @@ class LinuxRuntimeDevicesContractTest(unittest.TestCase):
         verifier = (TERMINAL / "native/verify_host.py").read_text()
         self.assertIn('int dev_tests=dev_mount_faults()', faults)
         self.assertIn('20+workspace_tests+dev_tests+layout_tests+4', faults)
-        self.assertIn('root_scope_faults: 53 passed', verifier)
-        self.assertIn("'passed':53", verifier)
+        self.assertIn('root_scope_faults: 69 passed', verifier)
+        self.assertIn("'passed':69", verifier)
 
 
 if __name__ == "__main__":

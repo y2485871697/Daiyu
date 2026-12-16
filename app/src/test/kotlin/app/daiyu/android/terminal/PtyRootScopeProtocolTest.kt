@@ -53,6 +53,32 @@ class PtyRootScopeProtocolTest {
     @Test fun fullReceiptAndEofConfirmDrain() =
         verify(hello() + status() + drain(), true, "exited")
 
+    private fun adopted(name: String = scope) = text('D', "DROOT2 scope=$name children=1 populated=0 reaped=1 removed=1")
+    private fun adoptedHello() = text('A', scope) + text('H', "DPTY2")
+
+    @Test fun adoptedChildrenRequireMatchingReceiptAndProtocolEof() {
+        verify(adoptedHello() + status() + adopted(), true, "exited")
+        verify(adoptedHello() + status(), false, "unknown")
+        verify(adoptedHello() + status() + adopted("daiyu-" + "b".repeat(32)), false, "unknown")
+        verify(adoptedHello() + status() + adopted() + adopted(), false, "unknown")
+        verify(adoptedHello() + status() + adopted() + byteArrayOf(68), false, "unknown")
+        verify(adoptedHello() + status() + text('D', "DROOT2 scope=$scope children=1 populated=1 reaped=1 removed=1"), false, "unknown")
+    }
+
+    @Test fun cleanupProtocolsCannotBeMixedOrSelectedAfterLaunch() {
+        verify(hello() + status() + adopted(), false, "unknown")
+        verify(adoptedHello() + status() + drain(), false, "unknown")
+        verify(text('S', scope) + adoptedHello() + status() + adopted(), false, "unknown")
+        verify(text('A', scope) + hello() + status() + drain(), false, "unknown")
+        verify(adoptedHello() + noGuest(), false, "unknown")
+        verify(detail() + adoptedHello() + status() + adopted(), false, "unknown")
+    }
+
+    @Test fun adoptedExecErrorOnlyReleasesCleanupOwnership() {
+        verify(text('A', scope) + frame('E', byteArrayOf(0, 0, 0, 2)) + adopted(), true, "unknown")
+        verify(text('A', scope) + adopted(), false, "unknown")
+    }
+
     @Test fun otherScopeReceiptCannotReleaseOwnership() =
         verify(hello() + status() + drain("daiyu-" + "b".repeat(32)), false, "unknown")
 

@@ -32,6 +32,7 @@ internal class LinuxInstallTrace private constructor(
     private var step = action
     private var exit: Int? = null
     private var waitSeen = false
+    private var adoptedScope = false
     private var truncated = false
     private var protocolUnknown = false
     private var readFailure: String? = null
@@ -57,6 +58,7 @@ internal class LinuxInstallTrace private constructor(
     }
 
     fun probeSnapshot(value: InstallProbeSnapshot) {
+        adoptedScope = value.adoptedScope
         waitSeen = value.waitStatus != null
         truncated = value.truncated || value.totalBytes > 4096
         protocolUnknown = value.unknown
@@ -104,6 +106,7 @@ internal class LinuxInstallTrace private constructor(
                     .put("archive_size", it.archive.name).put("other_residue", it.other)
             }
             if (step == Step.PROBE) {
+                if (adoptedScope) row.put("scope_cleanup", "ADOPTED_CHILDREN")
                 row.put("wait_seen", waitSeen).put("output_limit", truncated).put("protocol_unknown", protocolUnknown)
                 readFailure?.let { row.put("read_failure", it) }
                 exit?.let { row.put("exit_code", it) }

@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 internal enum class RootStartupStep {
     SIGNALS, PARENT_SIGNAL, PARENT_CHANGED, PTY_OPEN, PTY_GRANT, PTY_UNLOCK, PTY_NAME, EXEC_PIPE, PTY_SIZE,
     ROOT_UID, CHILD_SIGNAL, SUBREAPER, RANDOM, CGROUP_PARENT, CGROUP_FS, CGROUP_CREATE, CGROUP_STAT,
-    CGROUP_OPEN, CGROUP_TYPE, CGROUP_PROCS, CGROUP_KILL, CGROUP_EVENTS
+    CGROUP_OPEN, CGROUP_TYPE, CGROUP_PROCS, CGROUP_KILL, CGROUP_MEMBERS, PID_HANDLE, CGROUP_EVENTS
 }
 
 /** Trusted host entrypoint; helpers must be packaged executables, never model-supplied paths. */
@@ -31,6 +31,7 @@ class PtySession internal constructor(
     @Volatile private var execErrno: Int? = null
     private var truncationSeen = false
     private var transportTruncated = false
+    @Volatile private var adoptedScope = false
     @Volatile private var nativeScope: String? = null
     @Volatile private var rootDrained = false
     @Volatile private var protocolBroken = false
@@ -116,6 +117,7 @@ class PtySession internal constructor(
             })
             .put("leader_exited", waitStatus != null)
             .put("root_scope", nativeScope ?: JSONObject.NULL)
+            .put("adopted_scope", adoptedScope)
             .put("scope_drain_confirmed", rootScoped && nativeScope != null && rootDrained && !protocolBroken && readerFinished.count == 0L)
             .put("error", failure ?: JSONObject.NULL).put("wait_status", waitStatus ?: JSONObject.NULL)
             .put("pty", true).put("persistent_shell", true)
@@ -178,10 +180,11 @@ class PtySession internal constructor(
                             helloSeen = true
                             publishReady()
                         }
-                        'S' -> {
+                        'S', 'A' -> {
                             check(rootScoped && nativeScope == null && !helloSeen && !execErrorSeen)
                             val value = String(bytes, Charsets.US_ASCII)
                             check(value.matches(Regex("daiyu-[a-f0-9]{32}")))
+                            adoptedScope = type == 'A'.code
                             nativeScope = value
                             publishReady()
                         }
@@ -242,7 +245,8 @@ class PtySession internal constructor(
                         'D' -> {
                             check(rootScoped && (helloSeen || failure == "pty_exec_failed"))
                             val scope = checkNotNull(nativeScope)
-                            val expected = "DROOT1 scope=$scope kill=1 populated=0 reaped=1 removed=1"
+                            val expected = if (adoptedScope) "DROOT2 scope=$scope children=1 populated=0 reaped=1 removed=1"
+                                else "DROOT1 scope=$scope kill=1 populated=0 reaped=1 removed=1"
                             check(bytes.contentEquals(expected.toByteArray(Charsets.US_ASCII)))
                             rootDrained = true
                         }

@@ -59,6 +59,8 @@ def percentiles(values):
 TIMES = ('cp_held_us_total', 'cp_encode_us_total', 'cp_prior_us_total', 'cp_row_us_total', 'cp_write_us_total')
 
 
+PHASES = ('cp_wait_us_total',) + TIMES
+FIRST = tuple('first_' + k for k in PHASES)
 WAVE_MAX = tuple(f'wave_{i}_max_us' for i in range(1, 7))
 WAVE_TAIL = tuple(f'wave_{i}_tail_count' for i in range(1, 7))
 
@@ -67,7 +69,7 @@ def storage(key, text):
     fields = ('writers', 'cp_proven_total', 'cp_absent_total', 'cp_mismatch_total', 'cp_retire_hit_total')
     if key == 'CP_BURST':
         fields += ('cp_admitted_total', 'cp_pending', 'cp_wait_us_total', 'recovered', 'p50_us', 'p95_us',
-                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total', 'first_max_us', 'later_p95_us', 'later_max_us') + TIMES + WAVE_MAX + WAVE_TAIL
+                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total', 'first_max_us', 'later_p95_us', 'later_max_us', 'first_admitted') + TIMES + WAVE_MAX + WAVE_TAIL + FIRST
     else:
         fields += ('largest_kib', 'writes', 'new_payload_bytes', 'output_bytes')
     raw = json.loads(text)
@@ -80,6 +82,11 @@ def storage(key, text):
                 'incomplete SQLite burst')
         require(0 < row['p50_us'] <= row['p95_us'] <= row['max_us'], 'invalid SQLite distribution')
         require(all(row[k] > 0 for k in TIMES) and sum(row[k] for k in TIMES[1:]) <= row[TIMES[0]], 'invalid monitor times')
+        require(row['first_admitted'] == width and all(row['first_' + k] <= row[k] for k in PHASES),
+                'invalid first wave counters')
+        for part in (True, False):
+            split = [row['first_' + k] if part else row[k] - row['first_' + k] for k in TIMES]
+            require(split[0] > 0 and sum(split[1:]) <= split[0], 'invalid wave times')
         peaks = [row[k] for k in WAVE_MAX]
         tails = [row[k] for k in WAVE_TAIL]
         require(0 < min(peaks) and peaks[0] == row['first_max_us'] and max(peaks) == row['max_us'] and
@@ -206,6 +213,19 @@ def report(now, prior=None):
     for w in WIDTHS:
         cells = [f"{current('sqlite', str(w), k)/(6000*w):.3f}" for k in TIMES]
         lines.append('|' + str(w) + '|' + '|'.join(cells) + '|')
+    lines += ['', '第二波放行前读取一次累计值。后五波先逐轮扣除首波，再除以实际进入次数；各列分别取三个 JVM 的中位数。单位 ms，非 P95。', '',
+              '|写入者|区间|平均等待|平均持锁|编码|旧记录或交接|消息初读|写入及复核|其余锁内|',
+              '|---:|---|---:|---:|---:|---:|---:|---:|---:|']
+    for w in WIDTHS:
+        for first, label in ((True, '首波'), (False, '后五波')):
+            values = []
+            for run in now['rounds']:
+                row = run['sqlite'][str(w)]
+                split = [row['first_' + k] if first else row[k] - row['first_' + k] for k in PHASES]
+                values.append(split + [split[1] - sum(split[2:])])
+            count = w if first else w * 5
+            times = [f'{median(col)/(1000*count):.3f}' for col in zip(*values)]
+            lines.append(f'|{w}|{label}|' + '|'.join(times) + '|')
     lines += ['', '每轮均验证写入、故障回滚、重获存储租约后的恢复。这里只测后台保存，不能换算为主线程等待。', '',
               '## 固定顺序轮转（MiB）', '', '每组各轮转 8 次。新数组是累计分配的输出数组，不是峰值内存、GC 或磁盘写入量。', '',
               '|组别|总输出|新数组|校验证据命中/机会|新数组变化|', '|---|---:|---:|---:|---:|']

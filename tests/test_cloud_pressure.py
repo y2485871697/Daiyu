@@ -30,7 +30,9 @@ class CloudPressureTest(unittest.TestCase):
                         cp_wait_us_total=4, cp_proven_total=5*w, cp_bound_blocks_bytes_total=13,
                         cp_history_read_bytes_total=14, cp_held_us_total=10, cp_encode_us_total=2,
                         cp_prior_us_total=1, cp_row_us_total=1, cp_write_us_total=4, recovered=w,
-                        first_max_us=3, later_p95_us=2, later_max_us=3,
+                        first_max_us=3, later_p95_us=2, later_max_us=3, first_admitted=w,
+                        first_cp_wait_us_total=2, first_cp_held_us_total=4, first_cp_encode_us_total=1,
+                        first_cp_prior_us_total=0, first_cp_row_us_total=0, first_cp_write_us_total=2,
                         **dict.fromkeys(cp.WAVE_MAX, 3), **dict.fromkeys(cp.WAVE_TAIL, 1), cp_pending=0, p50_us=1, p95_us=2, max_us=3)))
             if cls == cp.ROT:
                 for group, kib in cp.ROTATIONS.items():
@@ -84,6 +86,26 @@ class CloudPressureTest(unittest.TestCase):
         xml.unlink()
         with self.assertRaises(ValueError):
             cp.collect(self.path)
+
+    def test_first_and_later_monitor_times_are_separate_and_complete(self):
+        data = self.sample()
+        for row in data['rounds']:
+            for k in cp.PHASES:
+                row['sqlite']['8'][k] *= 8000
+                row['sqlite']['8']['first_' + k] *= 8000
+        text = cp.report(data)
+        self.assertIn('|8|首波|2.000|4.000|1.000|0.000|0.000|2.000|1.000|', text)
+        self.assertIn('|8|后五波|0.400|1.200|0.200|0.200|0.200|0.400|0.200|', text)
+        xml = self.xml(cp.DB)
+        src = xml.read_text()
+        for bad in [src.replace('"first_admitted": 8', '"first_admitted": 7'),
+                    src.replace('first_cp_write_us_total', 'unknown'),
+                    src.replace('"first_cp_wait_us_total": 2', '"first_cp_wait_us_total": 6'),
+                    src.replace('"first_cp_held_us_total": 4', '"first_cp_held_us_total": 2'),
+                    src.replace('"first_cp_held_us_total": 4', '"first_cp_held_us_total": 9')]:
+            xml.write_text(bad)
+            with self.assertRaises(ValueError):
+                cp.collect(self.path)
 
     def test_all_six_waves_must_account_for_tail_and_original_maximum(self):
         self.assertIn('3 / 3 / 3 / 3 / 3 / 3', cp.report(self.sample()))

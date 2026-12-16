@@ -88,7 +88,16 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
         val prior = diagnostics.enabled
         val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
-        val barrier = java.util.concurrent.CyclicBarrier(width)
+        val first = org.json.JSONObject()
+        var wave = 0
+        val barrier = java.util.concurrent.CyclicBarrier(width) {
+            // At the original second gate, all first commits have returned and none of
+            // the next wave have started. No new lock or timer in the measured path.
+            if (++wave == 2) {
+                checkNotNull(diagnostics.checkpointPressure).appendTo(first)
+                check(first.getInt("cp_pending") == 0 && first.getInt("cp_admitted_total") == width)
+            }
+        }
         val unit = java.util.concurrent.TimeUnit.SECONDS
         val times = Array(width) { LongArray(steps) }
         val stats = org.json.JSONObject()
@@ -110,6 +119,14 @@ class ConversationMessageDecodeReuseSQLiteTest {
             pool.shutdownNow()
             diagnostics.enabled = prior
             check(pool.awaitTermination(60, unit))
+        }
+        check(wave == steps)
+        stats.put("first_admitted", first.getInt("cp_admitted_total"))
+        for (stage in listOf("wait", "held", "encode", "prior", "row", "write")) {
+            val key = "cp_${stage}_us_total"
+            val initial = first.getLong(key)
+            check(initial in 0L..stats.getLong(key))
+            stats.put("first_$key", initial)
         }
         val samples = times.flatMap { it.toList() }.sorted()
         assertEquals(width * steps, stats.getInt("cp_admitted_total"))

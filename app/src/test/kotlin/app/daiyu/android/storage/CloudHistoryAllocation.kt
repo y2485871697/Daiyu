@@ -64,6 +64,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                 // to the full read. No partially validated result escapes the test.
                 reference.forEach { row -> controls(db, row) }
             }
+            if (round > 0) check(bytes.getValue("proven_envelope") < bytes.getValue("envelope"))
             if (round > 0) bytes.forEach { (key, value) ->
                 println("HISTORY_PROBE round=$round rows=${reference.size} phase=$key bytes=$value ns=${ns.getValue(key)}")
             }
@@ -103,6 +104,18 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
         check(sample("receipt") { ScreenToolImageInput.boundedHistoryReceipt(items, segment.blocks, 1) })
         val objects = sample("envelope") { items.map { MessagesRequest.jsonObject(it) } }
         check(objects.last().getString("output") == result)
+        val proven = sample("proven_envelope") {
+            items.mapIndexed { i, item ->
+                if (i == 1) ScreenToolImageInput.historyResultObject(item, segment.blocks)
+                else MessagesRequest.jsonObject(item)
+            }
+        }
+        check(proven.last().getString("output") === result)
+        objects.indices.forEach { i ->
+            val keys = objects[i].keys().asSequence().toSet()
+            check(keys == proven[i].keys().asSequence().toSet())
+            check(keys.all { objects[i].get(it) == proven[i].get(it) })
+        }
         val metadata = sample("metadata") {
             NativeScreenImage.verifiedInlineMetadata(tool.invocation.name, tool.invocation.arguments, result)
         }

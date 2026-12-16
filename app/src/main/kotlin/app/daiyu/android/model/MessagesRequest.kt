@@ -61,6 +61,10 @@ internal object MessagesRequest {
         return value
     }
 
+    internal fun validateObjectSyntax(text: String) {
+        ObjectSyntax(text, MAX_JSON_CONTAINER_DEPTH, false).validate()
+    }
+
     private class ObjectSyntax(private val text: String, private val maxDepth: Int, private val rejectDuplicateKeys: Boolean) {
         private var index = 0
         private fun invalid(): Nothing = throw JSONException("Invalid Messages JSON object")

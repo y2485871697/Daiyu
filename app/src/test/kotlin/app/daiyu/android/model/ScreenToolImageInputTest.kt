@@ -568,6 +568,35 @@ class ScreenToolImageInputTest {
         }
     }
 
+    @Test fun largeHistoryResultBorrowsOnlyExactScreenTextAndFallsBackForEveryOtherShape() {
+        val output = "a".repeat(1_000_001) + "\"\\/tail"
+        val original = history(output, id = "call_1-a")
+        val blocks = original.blocks
+        for (chat in listOf(false, true)) {
+            val key = if (chat) "content" else "output"
+            val obj = if (chat) JSONObject().put("role", "tool").put("tool_call_id", "call_1-a")
+                else JSONObject().put("type", "function_call_output").put("call_id", "call_1-a")
+            fun parse(text: String) = ScreenToolImageInput.historyResultObject(text, blocks)
+            val canonical = obj.put(key, output).toString()
+            assertSame(output, parse(canonical).getString(key))
+            for (changed in listOf(output.dropLast(1), output + "x", output.dropLast(1) + "X",
+                output + "\n", output + "中文🙂", "b" + output.drop(1))) {
+                val wire = obj.put(key, changed).toString()
+                assertEquals(changed, parse(wire).getString(key))
+            }
+            val alt = canonical.replace("tail", "ta\\u0069l")
+            assertEquals(output, parse(alt).getString(key))
+            val extra = obj.put(key, output).put("extra", 123).toString()
+            assertEquals(123, parse(extra).getInt("extra"))
+            val other = canonical.replace("call_1-a", "call_1-b")
+            assertEquals("call_1-b", parse(other).getString(if (chat) "tool_call_id" else "call_id"))
+            for (bad in listOf(canonical + "x", canonical.dropLast(1), canonical.replace("tail", "\\x"),
+                canonical.replace("tail", "\"injected"), canonical.replace("tail", "\n"))) {
+                assertTrue(runCatching { parse(bad) }.isFailure)
+            }
+        }
+    }
+
     @Test fun largeHistoryAllowanceRejectsBusinessOrOrphanConflictingAndDuplicateReceipts() {
         val output = receipt(largePng())
         val original = history(output)

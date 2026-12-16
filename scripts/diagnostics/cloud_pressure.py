@@ -56,7 +56,7 @@ PROBES = {
     'owner': '所有者及回执复核', 'sequence': '历史序列校验',
     'history_stream': '对照：历史列只读字符流', 'history_json': '对照：历史列读至 JSON 对象',
     'receipt': '对照：独立完整回执校验', 'envelope': '对照：协议项 JSON 解析',
-    'metadata': '对照：图片元数据验证',
+    'proven_envelope': '配对：协议项核对后共享结果', 'metadata': '对照：图片元数据验证',
 }
 
 

@@ -210,10 +210,64 @@ internal object ScreenToolImageInput {
         return Projection(projected, sizes, decision, attachedTrace)
     }
 
+    // A large result already exists in the independently decoded tool block. Only
+    // borrow that immutable String for the exact three-field wire shapes below.
+    // Every other spelling or mismatch goes through the original full parser.
+    internal fun historyResultObject(item: String, blocks: List<MessageBlock>): JSONObject =
+        if (item.length <= 1_000_000) MessagesRequest.jsonObject(item)
+        else matchingResult(item, blocks) ?: MessagesRequest.jsonObject(item)
+
+    private const val RESPONSE_HEAD = "{\"type\":\"function_call_output\",\"call_id\":\""
+    private const val CHAT_HEAD = "{\"role\":\"tool\",\"tool_call_id\":\""
+
+    private fun matchingResult(item: String, blocks: List<MessageBlock>): JSONObject? {
+        val chat = when {
+            item.startsWith(RESPONSE_HEAD) -> false
+            item.startsWith(CHAT_HEAD) -> true
+            else -> return null
+        }
+        val start = if (chat) CHAT_HEAD.length else RESPONSE_HEAD.length
+        val separator = if (chat) "\",\"content\":\"" else "\",\"output\":\""
+        var end = start
+        while (end < item.length && end - start < 200) {
+            val c = item[end]
+            if (c == '"') break
+            if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' && c != '_' && c != '-') return null
+            end++
+        }
+        if (end == start || !item.startsWith(separator, end) || !item.endsWith("\"}")) return null
+        val id = item.substring(start, end)
+        val block = blocks.singleOrNull { it is MessageBlock.Tool && it.invocation.id.value == id }
+            as? MessageBlock.Tool ?: return null
+        if (block.invocation.name != "screen") return null
+        val output = block.result ?: return null
+        val limit = item.length - 2
+        var at = end + separator.length
+        if (output.length > limit - at) return null
+        // Match the entire JSON string, not just a prefix or a hash. Escaped
+        // controls, Unicode escapes and non-ASCII use the platform parser.
+        for (expected in output) {
+            if (at >= limit) return null
+            var c = item[at++]
+            if (c == '\\') {
+                if (at >= limit) return null
+                c = item[at++]
+                if (c != '"' && c != '\\' && c != '/') return null
+            } else if (c == '"' || c !in ' '..'~') return null
+            if (c != expected) return null
+        }
+        if (at != limit) return null
+        MessagesRequest.validateObjectSyntax(item)
+        return if (chat) JSONObject().put("role", "tool").put("tool_call_id", id).put("content", output)
+        else JSONObject().put("type", "function_call_output").put("call_id", id).put("output", output)
+    }
+
     /** The larger stored row allowance belongs only to an exact native screen call/result. */
     fun boundedHistoryReceipt(items: List<String>, blocks: List<MessageBlock>, index: Int): Boolean = runCatching {
         val rows = JSONArray()
-        items.forEach { rows.put(MessagesRequest.jsonObject(it)) }
+        items.forEachIndexed { i, item ->
+            rows.put(if (i == index) historyResultObject(item, blocks) else MessagesRequest.jsonObject(item))
+        }
         val row = rows.getJSONObject(index)
         val protocol = when {
             row.optString("type") == "function_call_output" -> ProviderProtocol.RESPONSES

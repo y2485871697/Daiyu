@@ -288,7 +288,7 @@ internal object MarkdownParser {
             }
             // A GFM delimiter row needs the same number of cells as its header.
             val cells = splitCells(line, cancel, pendingTail && i == lines.lastIndex && !tailLineTerminated)
-            val separators = lines.getOrNull(i + 1)?.let { splitCells(it, cancel) }
+            val separators = if (cells == null) null else lines.getOrNull(i + 1)?.let { splitCells(it, cancel) }
             if (pendingTail && !tailLineTerminated && cells != null &&
                 (i == lines.lastIndex || (i + 1 == lines.lastIndex &&
                     lines[i + 1].all { it in "|-: \t" }))) break
@@ -369,6 +369,7 @@ internal object MarkdownParser {
     private fun splitCells(line: String, cancel: ParseCheck, pendingTail: Boolean = false,
         pendingCell: (Int) -> Unit = {},
     ): List<String>? {
+        if ('|' !in line) return null
         val cells = mutableListOf<String>()
         var start = 0
         var i = 0
@@ -406,6 +407,7 @@ internal object MarkdownParser {
 
     /** Index equal-length backtick runs once, including unmatched runs in streaming input. */
     private fun codeEnds(s: String, cancel: ParseCheck): Map<Int, Pair<Int, Int>> {
+        if ('`' !in s) return emptyMap()
         val runs = mutableListOf<Pair<Int, Int>>()
         var cursor = 0
         while (cursor < s.length) {
@@ -478,17 +480,37 @@ internal object MarkdownParser {
     private fun inline(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
         inline(source, 0, true, LinkWork(source.length), cancel, pendingTail).also { cancel.trace?.recordList(it, source) }
 
+    // Stop before every character handled specially by the tokenizer below. Keep cancellation
+    // cooperative even when the whole input is a single unformatted run.
+    private fun literalEnd(source: String, start: Int, cancel: ParseCheck): Int {
+        var end = start
+        while (end < source.length) {
+            cancel.step()
+            when (source[end]) {
+                '\\', '\n', '`', '[', '<', '*', '_', '~', '&' -> break
+                else -> end++
+            }
+        }
+        return end
+    }
+
     private fun inline(input: String, depth: Int, allowLinks: Boolean, work: LinkWork,
         cancel: ParseCheck, pendingTail: Boolean = false,
     ): List<MarkdownInline> {
-        val source = if (pendingTail && allowLinks) pendingLinkStart(input, cancel)?.let { cancel.slice(input, 0, it) } ?: input else input
+        val hasLabelCandidate = allowLinks && '[' in input
+        val source = if (pendingTail && hasLabelCandidate) pendingLinkStart(input, cancel)?.let { cancel.slice(input, 0, it) } ?: input else input
         if (depth >= MAX_DEPTH) return listOf(mappedText(source, cancel))
+        val prefix = literalEnd(source, 0, cancel)
+        if (prefix > 0 && prefix == source.length) return listOf(mappedText(source, cancel))
         val tokens = mutableListOf<Token>()
         val plain = StringBuilder()
         val plainOrigins = cancel.trace?.let { mutableListOf<Int>() }
         fun append(start: Int, end: Int = start + 1) {
             plain.append(source, start, end)
-            if (plainOrigins != null) for (at in start until end) plainOrigins += cancel.trace!!.at(source, at)
+            if (plainOrigins != null) for (at in start until end) {
+                cancel.step()
+                plainOrigins += cancel.trace!!.at(source, at)
+            }
         }
         fun replacement(value: String, consumedEnd: Int) {
             plain.append(value)
@@ -510,7 +532,7 @@ internal object MarkdownParser {
         val bracketEnds = mutableMapOf<Int, Int>()
         val stack = ArrayDeque<Int>()
         val destinations = mutableMapOf<Int, Pair<String, Int>>()
-        var p = 0
+        var p = if (hasLabelCandidate) prefix else source.length
         val codeEnds = codeEnds(source, cancel)
         while (p < source.length) {
             cancel.step()
@@ -539,7 +561,8 @@ internal object MarkdownParser {
             }
             p++
         }
-        var i = 0
+        var i = prefix
+        if (prefix > 0) append(0, prefix)
         var noMoreAngles = false
         while (i < source.length) {
             cancel.step()
@@ -645,7 +668,9 @@ internal object MarkdownParser {
                     if (decoded != null) { replacement(decoded, semicolon + 1); i = semicolon + 1; continue }
                 }
             }
-            append(i); i++
+            val end = literalEnd(source, i + 1, cancel)
+            append(i, end)
+            i = end
         }
         flush()
         return delimiters(tokens, depth, cancel, pendingTail = pendingTail)

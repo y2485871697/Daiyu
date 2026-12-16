@@ -15,6 +15,37 @@ class MarkdownParserTest {
         MarkdownInline.Break -> "\n"
     } }
 
+    @Test fun plainTextReusesTheInputButSourceWindowsStillOwnTheirOwnOccurrences() {
+        val plain = "文字🙂，编号 123 ".repeat(1_000)
+        assertSame(plain, (MarkdownParser.inline(plain).single() as MarkdownInline.Text).text)
+        assertTrue(MarkdownParser.inline("").isEmpty())
+        val part = "甲🙂乙"
+        val raw = "$part\r\n\r\n$part"
+        val doc = MarkdownParser.parseDocument(raw)
+        val second = raw.lastIndexOf(part)
+        assertEquals(MarkdownParser.parse(raw), doc.blocks)
+        assertEquals(MarkdownParser.parse("甲"), doc.window(0, 2))
+        assertEquals(MarkdownParser.parse("🙂乙"), doc.window(second + 2, raw.length))
+        assertNull(MarkdownParser.splitCells("正文和 `行内代码`"))
+        assertNull(MarkdownParser.splitCells("转义 \\| 与 `a|b`"))
+    }
+
+    @Test fun literalRunsStopAtFormattingAndPendingLinkBoundaries() {
+        val prefix = "一段普通文字🙂".repeat(160) + " "
+        val content = prefix + "**粗体** _斜体_ ~~删除~~ `a|b` &amp; \\*  \n下一行 <https://example.test>"
+        val nodes = MarkdownParser.inline(content)
+        assertEquals(prefix + "粗体 斜体 删除 a|b & *\n下一行 https://example.test", text(nodes))
+        assertEquals(2, nodes.filterIsInstance<MarkdownInline.Emphasis>().size)
+        assertTrue(nodes.last() is MarkdownInline.Link)
+        val source = "$prefix[正文](https://example.test)"
+        assertEquals(MarkdownParser.parse(source), MarkdownParser.parseStreaming(source))
+        assertEquals(MarkdownParser.parse(prefix), MarkdownParser.parseStreaming(source.dropLast(1)))
+        assertEquals(MarkdownParser.parse(prefix), MarkdownParser.parseStreaming("$prefix![未完成"))
+        val doc = MarkdownParser.parseDocument(content)
+        val start = content.indexOf("下一行")
+        assertEquals(MarkdownParser.parse("下一行"), doc.window(start, start + 3))
+    }
+
     @Test fun thematicBreaksHaveTheSamePriorityAfterAListAsOutsideIt() {
         for (bullet in listOf("-", "*")) {
             val blocks = MarkdownParser.parse("$bullet a\n$bullet $bullet $bullet")

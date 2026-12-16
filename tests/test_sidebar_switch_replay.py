@@ -25,6 +25,27 @@ def lines(*events):
     return [f'I DaiyuChatSwitch: mount=7 switch=3 phase={s}' for s in events]
 
 
+def trials():
+    data = visits(96)
+    rotations = (('NATURAL', 'LATE_WINDOW', 'LATE_INDEX'), ('LATE_WINDOW', 'LATE_INDEX', 'NATURAL'),
+                 ('LATE_INDEX', 'NATURAL', 'LATE_WINDOW'))
+    for i, v in enumerate(data['visits']):
+        arm = rotations[(i // 6) % 3][(i % 6) // 2]
+        v.update(arm=arm, warmup=i < 6, deferred=48, draw_number=1, expanded_rows=50, remaining=0,
+                 pending=0, gap_px=30 if arm == 'LATE_INDEX' else 0)
+        if arm == 'LATE_INDEX':
+            for key in ('list_draw', 'first_draw', 'owner_draw'):
+                v[key] += 400_000_000
+        v['index_request'] = v['recent'] + 1
+        v['index_start'] = v['owner_draw'] + 1 if arm == 'LATE_INDEX' else v['index_request'] + 1
+        v['index'] = v['index_start'] + 1
+        v['window_request'] = v['index'] + 1
+        v['window_start'] = v['owner_draw'] + 1 if arm == 'LATE_WINDOW' else v['window_request'] + 1
+        v['expanded'] = v['window_start'] + 1
+        v['filled_draw'] = max(v['expanded'], v['list_draw'])
+    return data
+
+
 def archive(data, *, passed=True, method='testShortHistory', sha='a' * 40, api='37.2'):
     stream = io.BytesIO()
     source = dict(method=method, class_name=CLASS, expected_tests=1, target=CLASS + '#' + method,
@@ -40,7 +61,9 @@ def archive(data, *, passed=True, method='testShortHistory', sha='a' * 40, api='
         z.writestr('instrumentation-result.json', json.dumps(dict(valid=passed, tests_passed=int(passed))))
         z.writestr(base + 'visits.json', json.dumps(data))
         z.writestr(base + 'frames.tsv', 'vsync_ns\ttotal_ns\tfirst\tdrops\n3001000000\t50000000\t0\t1\n'
-                   '3201000000\t70000000\t1\t0\n3201000001\t99000000\t0\t0\n')
+                   '3201000000\t70000000\t1\t0\n3201000001\t99000000\t0\t0\n' +
+                   (''.join(f'{r["accepted"]}\t30000000\t0\t0\n' for r in data['visits'])
+                    if method == 'testDeferredDrawOrder' else ''))
         for log in ('logcat.txt', 'logcat-exit.txt'):
             z.writestr(log, '\n'.join(lines('click ms=0', 'first_draw ms=211',
                                                'visible_projection_ready ms=255 stack=PRIVATE')))
@@ -109,3 +132,51 @@ class SidebarReplayTests(unittest.TestCase):
 
     def test_median_and_nearest_rank(self):
         self.assertEqual(stats(range(1, 31), 31), dict(n=30, missing=1, p50=15.5, p95=29, max=30))
+
+
+class DrawOrderTests(unittest.TestCase):
+    def test_three_arms_in_one_capture(self):
+        r = archive(trials(), method='testDeferredDrawOrder')
+        self.assertTrue(r['complete'])
+        self.assertEqual(r['frames'], dict(regular=90, capture_drops=1, geometry_drops=0))
+        for key in ('NATURAL', 'LATE_WINDOW', 'LATE_INDEX'):
+            arm = r['arms'][key]
+            self.assertEqual((arm['warmups'], arm['attempted']), (2, 30))
+            self.assertEqual(arm['counts']['expansion_by_list_draw'], 30 if key == 'NATURAL' else 0)
+            self.assertEqual(arm['counts']['index_by_list_draw'], 0 if key == 'LATE_INDEX' else 30)
+            self.assertNotIn('capture_drops', arm['frames'])
+        self.assertEqual(r['arms']['LATE_INDEX']['counts']['gap_px_above_threshold'], 30)
+        self.assertEqual(r['paired_ms']['LATE_INDEX_minus_LATE_WINDOW']['accepted_to_list_draw']['p50'], 400)
+
+    def test_incomplete_pair_keeps_its_slot_and_does_not_impute_fill(self):
+        data = trials()
+        data['visits'][6].pop('filled_draw')
+        data['visits'][6]['gap_px'] = None
+        data['visits'][7]['verified'] = False
+        # Ordinals 6/8 are the same target. Reducing the window arm increases index minus window.
+        data['visits'][6]['list_draw'] -= 20_000_000
+        data['visits'][9]['list_draw'] -= 500_000_000  # missing peer at 7; never pair with the next block
+        r = archive(data, method='testDeferredDrawOrder')
+        self.assertFalse(r['complete'])
+        diff = r['paired_ms']['LATE_INDEX_minus_LATE_WINDOW']
+        self.assertEqual(diff['accepted_to_list_draw']['n'], 29)
+        self.assertEqual(diff['accepted_to_list_draw']['max'], 420)
+        self.assertEqual(diff['accepted_to_list_draw']['faster'], 0)
+        self.assertEqual(diff['accepted_to_filled_draw']['missing'], 2)
+        self.assertEqual(r['arms']['LATE_WINDOW']['counts']['gap_px_missing'], 2)
+
+    def test_reject_mixed_tokens_arms_early_reads_and_missing_expansion(self):
+        for i, key, value in ((6, 'switch', 9), (6, 'arm', 'NATURAL'), (7, 'warmup', True),
+                              (6, 'window_start', 7_015_000_000), (8, 'index_start', 9_015_000_000),
+                              (10, 'remaining', 48), (6, 'draw_number', 2), (8, 'filled_draw', 1)):
+            data = trials()
+            data['visits'][i][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                archive(data, method='testDeferredDrawOrder')
+
+    def test_reader_that_was_already_late_is_not_counted_as_paused(self):
+        data = trials()
+        v = data['visits'][6]
+        v['window_request'] = v['owner_draw']
+        r = archive(data, method='testDeferredDrawOrder')
+        self.assertEqual(r['arms']['LATE_WINDOW']['counts']['requested_before_owner_draw'], 29)

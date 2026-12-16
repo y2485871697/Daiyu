@@ -11,7 +11,9 @@ from collections import Counter, defaultdict
 
 
 CLASS = 'app.daiyu.android.SidebarSwitchReplayTest'
-DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48}
+ORDER_METHOD = 'testDeferredDrawOrder'
+ARMS = ('NATURAL', 'LATE_WINDOW', 'LATE_INDEX')
+DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48, ORDER_METHOD: 48}
 ENDPOINTS = ('click', 'accepted', 'published', 'recent', 'list_draw', 'first_draw', 'owner_draw')
 INTERVALS = (
     ('accepted', 'recent'), ('recent', 'list_draw'), ('accepted', 'list_draw'),
@@ -146,6 +148,78 @@ def summarize(data, frames, logs, method):
                 samples=samples)
 
 
+def compare_order(data, frames, logs):
+    """One clock and one process. Keep arms separate, pair by block and direction."""
+    visits = data['visits']
+    require(len(visits) <= 96, 'extra_order_visits')
+    groups = {arm: [] for arm in ARMS}
+    seen = set()
+    last = 0
+    for i, v in enumerate(visits):
+        arm = ARMS[(i // 6 + i // 2 % 3) % 3]
+        require(v['ordinal'] == i and v['arm'] == arm and v['warmup'] is (i < 6), 'wrong_rotation')
+        if 'switch' in v:
+            require(v['switch'] not in seen, 'reused_switch')
+            seen.add(v['switch'])
+        if v.get('verified') is True:
+            times = [v[k] for k in ('recent', 'index_request', 'index_start', 'index',
+                                    'window_request', 'window_start', 'expanded')]
+            require(all(type(t) is int for t in times) and times == sorted(times) and v['click'] > last,
+                    'incoherent_reader_clock')
+            require(v['expanded_rows'] == 50 and v['remaining'] == 0 and v['draw_number'] == 1,
+                    'incomplete_window_or_not_first_draw')
+            if arm == 'LATE_INDEX':
+                require(v['index_start'] >= v['owner_draw'], 'early_index')
+            if arm != 'NATURAL':
+                require(v['window_start'] >= v['owner_draw'], 'early_window')
+            if 'filled_draw' in v:
+                require(v['filled_draw'] >= max(v['expanded'], v['list_draw']), 'early_filled_draw')
+            last = max(v['owner_draw'], v['expanded'], v.get('filled_draw', 0))
+        groups[arm].append(dict(v, ordinal=len(groups[arm])))
+
+    results = {}
+    for arm, group in groups.items():
+        r = summarize(dict(data, visits=group), frames, logs, ORDER_METHOD)
+        measured = [v for v in group[2:] if v.get('verified') is True]
+        counts = r['counts']
+        # A reader scheduled after the draw never actually waited at the gate.
+        if arm != 'NATURAL':
+            key = 'index' if arm == 'LATE_INDEX' else 'window'
+            counts['requested_before_owner_draw'] = sum(v[key + '_request'] < v['owner_draw'] for v in measured)
+        for key, threshold in (('gap_px', 1), ('pending', 0)):
+            values = [v[key] for v in measured if type(v.get(key)) is int and v[key] >= 0]
+            counts[key + '_missing'] = r['attempted'] - len(values)
+            counts[key + '_above_threshold'] = sum(n > threshold for n in values)
+        for a, b in (('accepted', 'filled_draw'), ('list_draw', 'filled_draw'),
+                     ('index_request', 'index_start'), ('window_request', 'window_start')):
+            r['ms'][a + '_to_' + b] = stats([(v[b] - v[a]) / 1e6 for v in measured if b in v], r['attempted'])
+        for sample in r['samples']:
+            v = group[sample['ordinal']]
+            sample['switch'] = v['switch']
+            if 'filled_draw' in v:
+                sample['accepted_to_filled_draw'] = (v['filled_draw'] - v['accepted']) / 1e6
+        # Drop counters cover the whole capture, not a per-arm subset.
+        for name in ('capture_drops', 'geometry_drops'):
+            del r['frames'][name]
+        results[arm] = r
+
+    # Index by planned ordinal, not position among survivors (a visit may be incomplete).
+    def by_ordinal(arm):
+        return {s['ordinal']: s for s in results[arm]['samples']}
+    paired = {}
+    for right, left in (('LATE_WINDOW', 'NATURAL'), ('LATE_INDEX', 'LATE_WINDOW'), ('LATE_INDEX', 'NATURAL')):
+        x, y = by_ordinal(right), by_ordinal(left)
+        differences = {}
+        for key in ('accepted_to_list_draw', 'placed_to_ready', 'ready_to_list_draw', 'accepted_to_filled_draw'):
+            values = [x[i][key] - y[i][key] for i in x.keys() & y.keys() if key in x[i] and key in y[i]]
+            differences[key] = dict(stats(values, 30), faster=sum(v < 0 for v in values))
+        paired[right + '_minus_' + left] = differences
+    return dict(method=ORDER_METHOD, arms=results, paired_ms=paired,
+                verified_series=all(r['verified_series'] for r in results.values()),
+                frames=dict(regular=sum(r['frames']['regular'] for r in results.values()),
+                            capture_drops=sum(f['drops'] for f in frames), geometry_drops=data['geometry_drops']))
+
+
 def report(archive):
     names = archive.namelist()
     require(len(names) == len(set(names)), 'duplicate_entries')
@@ -178,13 +252,15 @@ def report(archive):
     # Use just one snapshot: adding the exit and pre-exit buffers double-counts attempts.
     log = next((p for p in ('logcat.txt', 'logcat-exit.txt') if p in names), None)
     logs = trace(read(log, 64 << 20).decode(errors='replace').splitlines()) if log else {}
-    summary = summarize(data, rows, logs, method)
+    summary = compare_order(data, rows, logs) if method == ORDER_METHOD else summarize(data, rows, logs, method)
+    have_frames = (all(r['frames']['regular'] for r in summary['arms'].values()) if method == ORDER_METHOD
+                   else summary['frames']['regular'])
     passed = (result['job_status'] == 'success' and result['smoke_exit_code'] == '0' and
               json.loads(read('instrumentation-result.json')) == dict(valid=True, tests_passed=1))
     require(str(result['source_run_id']).isdecimal() and str(source['run_id']).isdecimal(), 'invalid_run_id')
     summary.update(source_sha=sha, api=source['api'], build_run=result['source_run_id'],
                    check_run=source['run_id'], apk=apk, test_passed=passed,
-                   complete=bool(passed and summary['verified_series'] and summary['frames']['regular']))
+                   complete=bool(passed and summary['verified_series'] and have_frames))
     return summary
 
 

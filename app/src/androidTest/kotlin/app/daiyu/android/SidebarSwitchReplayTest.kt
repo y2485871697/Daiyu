@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.FrameMetrics
@@ -25,6 +26,7 @@ import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -34,6 +36,46 @@ import org.json.JSONObject
 class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testShortHistory() = replay(false)
     fun testDeferredHistory() = replay(true)
+    fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
+
+    // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
+    // every arm occupies each slot five times and visits each target 15 times.
+    private enum class Order { NATURAL, LATE_WINDOW, LATE_INDEX }
+
+    private class ReadPoint {
+        private val requested = AtomicLong()
+        private val started = AtomicLong()
+
+        fun enter(gate: CountDownLatch?) {
+            check(Looper.myLooper() != Looper.getMainLooper())
+            check(requested.compareAndSet(0, System.nanoTime()))
+            if (gate != null) check(gate.await(15, TimeUnit.SECONDS)) { "reader gate expired" }
+            started.set(System.nanoTime())
+        }
+
+        fun record(row: JSONObject, key: String) {
+            row.put("${key}_request", requested.get()).put("${key}_start", started.get())
+        }
+    }
+
+    private class Trial(ordinal: Int) {
+        val order = Order.values()[(ordinal / 6 + ordinal / 2 % 3) % 3]
+        val drawn = CountDownLatch(1)
+        val index = ReadPoint()
+        val window = ReadPoint()
+
+        fun verify(row: JSONObject) {
+            index.record(row, "index")
+            window.record(row, "window")
+            check(listOf("recent", "index_request", "index_start", "index", "window_request",
+                "window_start", "expanded").map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
+            val ownerDraw = row.getLong("owner_draw")
+            if (order == Order.LATE_INDEX) check(row.getLong("index_start") >= ownerDraw)
+            if (order != Order.NATURAL) check(row.getLong("window_start") >= ownerDraw)
+            check(row.getInt("draw_number") == 1)
+            check(row.getInt("expanded_rows") == 50 && row.getInt("remaining") == 0)
+        }
+    }
 
     private fun seed(db: ConversationDatabase, side: Int, deferred: Boolean): Conversation {
         val c = db.create("default")
@@ -112,8 +154,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         controlMain { send(MotionEvent.ACTION_UP) }
     }
 
-    private class Visit(val owner: String, ordinal: Int) {
-        val row = JSONObject().put("ordinal", ordinal).put("warmup", ordinal < 2)
+    private class Visit(val owner: String, ordinal: Int, val trial: Trial?) {
+        val row = JSONObject().put("ordinal", ordinal).put("warmup", ordinal < (if (trial == null) 2 else 6))
+        init { if (trial != null) row.put("arm", trial.order.name) }
         val done = CountDownLatch(1)
         fun mark(key: String, time: Long = System.nanoTime()) {
             if (!row.has(key)) row.put(key, time)
@@ -143,17 +186,32 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     } else if (token == row.optLong("switch", -1L)) {
                         when (event.optString("stage")) {
                             "index" -> mark("index", ns)
-                            "expanded" -> mark("expanded", ns)
+                            "expanded" -> {
+                                mark("expanded", ns)
+                                if (trial != null) row.put("expanded_rows", event.getInt("source_rows"))
+                                    .put("remaining", event.getInt("deferred_rows"))
+                            }
                         }
                     }
                 }
-                "sidebar_switch_draw" -> if (event.getLong("switch") == row.optLong("switch", -1L))
+                "sidebar_switch_draw" -> if (event.getLong("switch") == row.optLong("switch", -1L)) {
+                    if (trial != null && !row.has("list_draw")) {
+                        row.put("gap_px", event.opt("top_gap_px"))
+                            .put("pending", event.opt("pending_settled"))
+                            .put("draw_number", event.opt("draw"))
+                    }
                     mark("list_draw", ns)
+                    // Secondary observation only. Do not force another rendering pass.
+                    if (trial != null && row.has("expanded") && event.optInt("live_turns") > 2 &&
+                        event.optInt("pending_settled", -1) == 0 && event.optInt("top_gap_px", -1) in 0..1)
+                        mark("filled_draw", ns)
+                }
             }
         }
     }
 
-    private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>, deferred: Boolean) {
+    private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
+        deferred: Boolean, compareOrder: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -170,6 +228,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         val selectionJob = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
         var target: Visit? = null // Main thread only. No conversation identifiers written to disk.
         val previous = ChatPageHostProbe.observer
+        val readIndex = host.paneHistoryIndexReader
+        val readWindow = host.paneDisplayWindowReader
         val lease = ChatGeometryTrace.observe { target?.observe(it) }
         val before = ChatGeometryTrace.droppedRows()
         var attached = false
@@ -180,7 +240,14 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
                     onPlaced = { owner, size -> if (size.width > 0 && size.height > 0)
                         target?.takeIf { it.owner == owner }?.mark("placed") },
-                    onDraw = { owner, _, _ -> target?.takeIf { it.owner == owner }?.mark("owner_draw") })
+                    onDraw = { owner, _, _ ->
+                        target?.takeIf { it.owner == owner }?.let { visit ->
+                            visit.mark("owner_draw")
+                            if (visit.trial != null && visit.row.has("first_draw") && visit.row.has("list_draw") &&
+                                visit.row.optBoolean("open")) visit.trial.drawn.countDown()
+                            Unit
+                        }
+                    })
                 host.window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
                 attached = true
             }
@@ -196,10 +263,27 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 hit(host, pair[0].id.value)?.selected == true && hit(host, pair[1].id.value)?.selected == false
             }
             Thread.sleep(500) // drawer entrance, outside all measured intervals
-            repeat(32) { ordinal ->
-                val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal)
+            repeat(if (compareOrder) 96 else 32) { ordinal ->
+                val trial = if (compareOrder) Trial(ordinal) else null
+                val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal, trial)
                 visits.put(visit.row)
-                controlMain { target = visit }
+                controlMain {
+                    target = visit
+                    if (trial != null) {
+                        // Capture this visit, not mutable target. The natural arm takes
+                        // the same probes but never waits. Both call the real readers.
+                        host.paneHistoryIndexReader = { id, beforeRow, timestamps ->
+                            check(id.value == visit.owner)
+                            trial.index.enter(if (trial.order == Order.LATE_INDEX) trial.drawn else null)
+                            readIndex(id, beforeRow, timestamps)
+                        }
+                        host.paneDisplayWindowReader = { id ->
+                            check(id.value == visit.owner)
+                            trial.window.enter(if (trial.order == Order.LATE_WINDOW) trial.drawn else null)
+                            readWindow(id)
+                        }
+                    }
+                }
                 tap(host, visit.owner)
                 check(visit.done.await(14, TimeUnit.SECONDS)) { "missing endpoint at $ordinal" }
                 awaitControl("selection drained, correct page and sidebar at $ordinal") {
@@ -207,16 +291,20 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         fixture.controller.preferences.getString("selected", null) == visit.owner &&
                         hit(host, visit.owner)?.selected == true
                 }
+                // Keep listening passively after the selection job drains. A missing
+                // post-expansion draw is reported as missing, never as zero latency.
+                if (compareOrder) Thread.sleep(300)
                 controlMain {
-                    target = null
                     val row = visit.row
                     check(row.optBoolean("open") && !row.has("not_published"))
                     check(row.getInt("rows") == 2 && row.getInt("deferred") == if (deferred) 48 else 0)
                     check(listOf("click", "accepted", "published", "recent", "list_draw", "first_draw", "owner_draw")
                         .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
+                    trial?.verify(row)
                     row.put("verified", true)
+                    target = null
                 }
-                Thread.sleep(300) // outside switch; let asynchronous presents arrive
+                if (!compareOrder) Thread.sleep(300) // outside switch; let asynchronous presents arrive
             }
             check(fixture.opens.get() == 0)
         } catch (e: AssertionError) {
@@ -224,7 +312,12 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         } finally {
             lease.close()
             controlMain {
+                target?.trial?.drawn?.countDown()
                 target = null
+                if (compareOrder) {
+                    host.paneHistoryIndexReader = readIndex
+                    host.paneDisplayWindowReader = readWindow
+                }
                 ChatPageHostProbe.observer = previous
                 if (attached) host.window.removeOnFrameMetricsAvailableListener(listener)
             }
@@ -242,7 +335,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         check(frames.isNotEmpty() && frames.size < 16384)
     }
 
-    private fun replay(deferred: Boolean) {
+    private fun replay(deferred: Boolean, compareOrder: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -268,7 +361,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                measure(activity, fixture, pair, deferred)
+                measure(activity, fixture, pair, deferred, compareOrder)
             } finally {
                 try {
                     controlMain { host?.finish() }

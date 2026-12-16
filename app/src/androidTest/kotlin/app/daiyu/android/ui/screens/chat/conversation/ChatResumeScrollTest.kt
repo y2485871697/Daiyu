@@ -133,14 +133,20 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         } finally { settled.close() }
     }
 
-    fun testResumeMountsRunningSecondCardWithoutTouchOrAnotherUpdate() {
+    fun testResumeMountsRunningSecondCardWithoutTouchOrAnotherUpdate() = checkSecondCardOnResume(streaming = true)
+
+    fun testResumeRunningWorkflowBetweenTextStreamsNeedsNoTouch() = checkSecondCardOnResume(streaming = false)
+
+    private fun checkSecondCardOnResume(streaming: Boolean) {
         fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试工具", "", WorkStepState.OK))
         val first = tool("before-pause")
         val prose = MessageContentUi.Text("between", "这段正文在后台完成。".repeat(5))
         val initial = ChatTurnUi.Assistant("resume-running", status = RunStatus.RUNNING,
             isStreaming = true, content = listOf(first))
-        val resumed = initial.copy(content = listOf(first, prose,
+        val next = initial.copy(isStreaming = streaming, content = listOf(first, prose,
             MessageContentUi.Tool(WorkStepUi("after-pause", "测试工具", "", WorkStepState.AWAITING_EXIT))))
+        val resumed = if (streaming) next else next.copy(workProcess = next.workflowContent().work)
+        assertTrue(resumed.workflowContent().work?.running == true)
         var shown by mutableStateOf<ChatTurnUi.Assistant?>(null)
         var background by mutableStateOf(initial)
         val control = ReplyPresentationControl(initial.listKey, initiallyLive = true)

@@ -1122,6 +1122,14 @@ private fun ChatMessageListContent(
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
     fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true
+    // Between tool calls a live workflow can have no open text stream. Its next
+    // section may need viewport space before it can publish a full projection.
+    // Use the measured background prefix for placement only, never as a draw receipt.
+    fun resumePlacementReady(tail: ChatTurnUi.Assistant): Boolean {
+        val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&
+            !tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && tail.workProcess?.running != false
+        return if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)
+    }
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
@@ -2290,7 +2298,7 @@ private fun ChatMessageListContent(
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
             val resumeReady = !resumeFollowPending || tail == null ||
                 layout.visibleItemsInfo.none { it.key == tail.listKey } ||
-                (tail.isStreaming && resumeSectionsLaidOut(tail) || !tail.isStreaming && projectionReady(tail))
+                resumePlacementReady(tail)
             Triple(canFollowBottom(), Triple(index, last?.offset ?: Int.MIN_VALUE, last?.size ?: 0),
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
@@ -2349,7 +2357,7 @@ private fun ChatMessageListContent(
                 }
                 val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
                 if (resumeFollowPending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } &&
-                    (if (tail.isStreaming) !resumeSectionsLaidOut(tail) else !projectionReady(tail))) {
+                    !resumePlacementReady(tail)) {
                     currentNestedTail.followDiagnostic = "wait-resume-format"
                     motion.reset()
                     return@collect

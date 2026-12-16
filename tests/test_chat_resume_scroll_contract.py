@@ -144,7 +144,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('clearanceLayout.followViewport = viewport', observation)
         self.assertIn('internal val ChatTailClearance = 8.dp', self.chat)
         resume = follow.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('projectionReady(tail)', resume)
+        self.assertIn('resumePlacementReady(tail)', resume)
         self.assertNotIn('revealSettled(', resume)
         self.assertIn('if (followDistance <= 0f)', follow)
         self.assertIn('val alignment = sidebarLandingOwnsFollow() || resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', ' '.join(follow.split()))
@@ -228,10 +228,16 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertEqual(1, normalized_chat.count(resume_prefix +
             '(!projectionReady(tail) || !revealSettled(tail))'))
         resume = self.chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('projectionReady(tail)', resume)
+        self.assertIn('resumePlacementReady(tail)', resume)
         self.assertNotIn('revealSettled(', resume)
         self.assertNotIn('displayedTurns', normalized_chat)
-        self.assertIn('(tail.isStreaming && resumeSectionsLaidOut(tail) || !tail.isStreaming && projectionReady(tail))', resume)
+        gate = self.chat.split('fun resumePlacementReady(', 1)[1].split('fun revealSettled(', 1)[0]
+        self.assertIn('tail.status == RunStatus.RUNNING && !tail.stopRequested', gate)
+        self.assertIn('!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner', gate)
+        self.assertIn('tail.workProcess?.running != false', gate)
+        self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', gate)
+        self.assertIn('!resumePlacementReady(tail)) {', self.chat)
+        self.assertIn('testResumeRunningWorkflowBetweenTextStreamsNeedsNoTouch() = checkSecondCardOnResume(streaming = false)', DEVICE.read_text())
         self.assertIn('allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }', self.chat)
         self.assertIn('onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)', self.chat)
         self.assertIn('resume_sections_laid_out', self.chat)

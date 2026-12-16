@@ -59,11 +59,15 @@ def percentiles(values):
 TIMES = ('cp_held_us_total', 'cp_encode_us_total', 'cp_prior_us_total', 'cp_row_us_total', 'cp_write_us_total')
 
 
+WAVE_MAX = tuple(f'wave_{i}_max_us' for i in range(1, 7))
+WAVE_TAIL = tuple(f'wave_{i}_tail_count' for i in range(1, 7))
+
+
 def storage(key, text):
     fields = ('writers', 'cp_proven_total', 'cp_absent_total', 'cp_mismatch_total', 'cp_retire_hit_total')
     if key == 'CP_BURST':
         fields += ('cp_admitted_total', 'cp_pending', 'cp_wait_us_total', 'recovered', 'p50_us', 'p95_us',
-                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total') + TIMES
+                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total', 'first_max_us', 'later_p95_us', 'later_max_us') + TIMES + WAVE_MAX + WAVE_TAIL
     else:
         fields += ('largest_kib', 'writes', 'new_payload_bytes', 'output_bytes')
     raw = json.loads(text)
@@ -76,6 +80,12 @@ def storage(key, text):
                 'incomplete SQLite burst')
         require(0 < row['p50_us'] <= row['p95_us'] <= row['max_us'], 'invalid SQLite distribution')
         require(all(row[k] > 0 for k in TIMES) and sum(row[k] for k in TIMES[1:]) <= row[TIMES[0]], 'invalid monitor times')
+        peaks = [row[k] for k in WAVE_MAX]
+        tails = [row[k] for k in WAVE_TAIL]
+        require(0 < min(peaks) and peaks[0] == row['first_max_us'] and max(peaks) == row['max_us'] and
+                0 < row['later_p95_us'] <= row['later_max_us'] == max(peaks[1:]), 'invalid wave maxima')
+        require(all(count <= width and (count > 0) == (peak >= row['p95_us']) for count, peak in zip(tails, peaks)) and
+                sum(tails) >= width*6 - (95 * width * 6 - 1)//100, 'invalid tail coverage')
         return str(width), row
     group = 'mixed' if width == 4 and row['largest_kib'] == 7296 else str(width)
     require((group == 'mixed' or row['largest_kib'] == 1152) and row['writes'] == width * 8 and
@@ -185,6 +195,12 @@ def report(now, prior=None):
         spans = [r['sqlite'][width]['p95_us'] / 1000 for r in now['rounds']]
         change = delta('sqlite', width, 'p95_us')
         lines.append(f'|{w}|{6*w}|{p50:.2f}|{p95:.2f}|{wait/(6*w):.2f}|{min(spans):.2f}–{max(spans):.2f}|{change}|')
+    lines += ['', '每个 JVM 原六波保存全部计入上表。下表分列首波最慢和后五波 P95，按三轮取中位数。尾部次数为三轮内达到各轮整体 P95 的样本总数（含并列）。', '',
+              '|写入者|首波最慢 ms|后五波 P95 ms|后五波最慢 ms|第 1 至 6 波尾部次数|', '|---:|---:|---:|---:|---|']
+    for w in WIDTHS:
+        values = [f"{current('sqlite', str(w), k)/1000:.2f}" for k in ('first_max_us', 'later_p95_us', 'later_max_us')]
+        counts = [str(sum(r['sqlite'][str(w)][k] for r in now['rounds'])) for k in WAVE_TAIL]
+        lines.append('|' + str(w) + '|' + '|'.join(values) + '|' + ' / '.join(counts) + '|')
     lines += ['', '锁内耗时按每次进入取平均（毫秒），分别取三轮中位数。持锁含下列子项及事务收尾，不含入口等待。', '',
               '|写入者|持锁|编码|旧检查点核验或交接|消息初读|检查点与消息写入及复核|', '|---:|---:|---:|---:|---:|---:|']
     for w in WIDTHS:

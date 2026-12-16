@@ -138,6 +138,15 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
         stats.put("writers", width).put("recovered", width).put("p50_us", samples[(samples.size - 1) / 2])
             .put("p95_us", samples[(95 * samples.size - 1) / 100]).put("max_us", samples.last())
+        // No admission-order assumptions. Keep the original six waves and all samples.
+        val steady = times.flatMap { it.drop(1) }.sorted()
+        stats.put("first_max_us", times.maxOf { it.first() })
+            .put("later_p95_us", steady[(95 * steady.size - 1) / 100])
+            .put("later_max_us", steady.last())
+        repeat(steps) { wave ->
+            stats.put("wave_${wave + 1}_max_us", times.maxOf { it[wave] })
+            stats.put("wave_${wave + 1}_tail_count", times.count { it[wave] >= stats.getLong("p95_us") })
+        }
         println("CP_BURST $stats")
     }
 
@@ -538,16 +547,32 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
         val unit = java.util.concurrent.TimeUnit.MILLISECONDS
+        // Host-only counter: sampled on the four actual reader threads, not the sampler.
+        // A missing or disabled counter must not be represented by a measurement of zero.
+        val soak = System.getProperty("daiyu.context.soak") == "true"
+        val allocated: (() -> Long)? = if (!soak) null else {
+            val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+            val api = Class.forName("com.sun.management.ThreadMXBean")
+            check(api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true)
+            val readBytes = api.getMethod("getCurrentThreadAllocatedBytes")
+            val read = { (readBytes.invoke(bean) as Long).also { check(it >= 0) } }
+            read
+        }
         fun measure(round: Int, natural: Boolean = false) {
             val before = used()
             val peak = java.util.concurrent.atomic.AtomicLong(before)
             val task = sampler.scheduleAtFixedRate({ peak.accumulateAndGet(used()) { a, b -> maxOf(a, b) } }, 0, 5, unit)
+            val allocations = LongArray(4)
             val gate = java.util.concurrent.CyclicBarrier(4)
             val start = System.nanoTime()
             val results = try {
-                ids.map { id -> pool.submit<List<Message>> {
+                ids.mapIndexed { index, id -> pool.submit<List<Message>> {
                     gate.await(30000, unit)
-                    service.read(db, id)
+                    val counter = if (natural) checkNotNull(allocated) else null
+                    val startBytes = counter?.invoke() ?: 0L
+                    val rows = service.read(db, id)
+                    if (counter != null) allocations[index] = counter() - startBytes
+                    rows
                 } }.map { it.get(120000, unit) }
             } finally { task.cancel(false) }
             val ms = (System.nanoTime() - start) / 1_000_000
@@ -564,6 +589,10 @@ class ConversationMessageDecodeReuseSQLiteTest {
                     chars += row.protocolItems.last().length + result.length
                 }
             }
+            if (natural) {
+                check(allocations.all { it > 0 })
+                println("CONTEXT_ALLOC round=$round reader_bytes=${allocations.sum()}")
+            }
             val label = if (natural) "CONTEXT_NATURAL" else "CONTEXT_HEAP"
             println("$label round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")
         }
@@ -576,7 +605,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             System.gc()
             println("CONTEXT_RELEASE used=${used()}")
             // Separate phase after the original comparison. No explicit GC, no sleeps.
-            if (System.getProperty("daiyu.context.soak") == "true") {
+            if (soak) {
                 repeat(12) { measure(it + 1, natural = true) }
                 println("CONTEXT_NATURAL_END used=${used()}")
             }

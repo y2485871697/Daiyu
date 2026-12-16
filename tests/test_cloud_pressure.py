@@ -29,7 +29,9 @@ class CloudPressureTest(unittest.TestCase):
                     stdout.append('CP_BURST ' + json.dumps(dict(common, writers=w, cp_admitted_total=w*6,
                         cp_wait_us_total=4, cp_proven_total=5*w, cp_bound_blocks_bytes_total=13,
                         cp_history_read_bytes_total=14, cp_held_us_total=10, cp_encode_us_total=2,
-                        cp_prior_us_total=1, cp_row_us_total=1, cp_write_us_total=4, recovered=w, cp_pending=0, p50_us=1, p95_us=2, max_us=3)))
+                        cp_prior_us_total=1, cp_row_us_total=1, cp_write_us_total=4, recovered=w,
+                        first_max_us=3, later_p95_us=2, later_max_us=3,
+                        **dict.fromkeys(cp.WAVE_MAX, 3), **dict.fromkeys(cp.WAVE_TAIL, 1), cp_pending=0, p50_us=1, p95_us=2, max_us=3)))
             if cls == cp.ROT:
                 for group, kib in cp.ROTATIONS.items():
                     w = 4 if group == 'mixed' else int(group)
@@ -82,6 +84,17 @@ class CloudPressureTest(unittest.TestCase):
         xml.unlink()
         with self.assertRaises(ValueError):
             cp.collect(self.path)
+
+    def test_all_six_waves_must_account_for_tail_and_original_maximum(self):
+        self.assertIn('3 / 3 / 3 / 3 / 3 / 3', cp.report(self.sample()))
+        xml = self.xml(cp.DB)
+        original = xml.read_text()
+        for bad in [original.replace('"wave_1_max_us": 3', '"wave_1_max_us": 1'),
+                    original.replace('"wave_4_tail_count": 1', '"wave_4_tail_count": 0'),
+                    original.replace('wave_6_max_us', 'other'), original.replace('later_p95_us', 'p95_late')]:
+            xml.write_text(bad)
+            with self.assertRaises(ValueError):
+                cp.collect(self.path)
 
     def test_bad_recovery_or_missing_time_is_not_a_zero(self):
         xml = self.xml(cp.DB)

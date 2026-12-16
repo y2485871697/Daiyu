@@ -616,7 +616,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                         writeRow(bytes, "chat-text-selection", selectionFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
                                         writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
-                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "sidebar_switch_draw")
+                                    if (row.optString("kind") == "chat_geometry" &&
+                                        (row.optString("event") == "sidebar_switch_draw" || row.optString("event") == "sidebar_switch_history"))
                                         writeRow(bytes, "sidebar-switch", sidebarSwitchFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
                                         writeRow(bytes, "draft-delete", draftDeleteFileBytes)

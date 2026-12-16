@@ -2870,7 +2870,23 @@ private fun ChatMessageListContent(
                                 val reply = currentTailKey?.let { currentAssistants[it] }
                                 // Keep layout and painted positions separate: an inner scroll or a moved
                                 // viewport can shift the reply even when the lazy-list anchor is unchanged.
+                                // Lazy layout also reports rows behind the header or composer. Measure the
+                                // uncovered part of the chat, not the intentional insets or a zero-size row.
+                                val top = visibleTop(layout)
+                                val bottom = layout.viewportEndOffset - currentOcclusionPx
+                                val firstExposed = layout.visibleItemsInfo.firstOrNull {
+                                    it.size > 0 && it.offset + it.size > top && it.offset < bottom
+                                }
+                                val firstReply = firstExposed?.let { currentAssistants[it.key] }
                                 switchTrace.recordSwitchGeometry(
+                                    "deferred_landing" to (scrollRequest?.bottomAlignRecentWindow == true),
+                                    "live_turns" to currentTurns.size, "first_exposed_index" to firstExposed?.index,
+                                    "top_gap_px" to firstExposed?.let { (it.offset - top).coerceAtLeast(0) },
+                                    "first_indexed" to firstExposed?.let { item ->
+                                        item.index < currentHistoryPrefix && currentIndexedHistory?.index?.rows?.getOrNull(item.index)?.key == item.key
+                                    },
+                                    "first_projected" to firstReply?.let(::projectionReady),
+                                    "first_revealed" to firstReply?.let(::revealSettled),
                                     "rows" to rows, "total" to layout.totalItemsCount, "history_prefix" to currentHistoryPrefix,
                                     "anchor_index" to listState.firstVisibleItemIndex, "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
                                     "list_top_px" to listTop, "height_px" to layout.viewportSize.height,

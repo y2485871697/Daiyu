@@ -7788,6 +7788,12 @@ class MainActivity : ComponentActivity() {
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
                     val generation = editorGeneration
+                    fun traceHistoryPublication(stage: String) {
+                        if (sidebarSwitchTrace !== switchTrace || switchTrace == null || !sidebarVisible) return
+                        switchTrace.historyPublished(chatState.conversationKey, editorGeneration, stage,
+                            displayWindow?.rows?.size, displayWindow?.deferredRows, chatState.indexedPrefixSize, chatState.turns.size)
+                    }
+                    traceHistoryPublication("recent")
                     val historyTimeline = controller.timelineVersion
                     val asyncIndex = if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
                         val before = firstWindow.rows.first().first
@@ -7805,6 +7811,7 @@ class MainActivity : ComponentActivity() {
                         indexedHistoryTimeline = historyTimeline
                         indexedHistoryTimestamps = timestamps
                         publishChat(rowsChanged = false)
+                        traceHistoryPublication("index")
                     }
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
                         indexedHistory?.index?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true &&
@@ -7837,6 +7844,7 @@ class MainActivity : ComponentActivity() {
                             expanded.presentations?.let { toolPresentations = it }
                             installPreparedToolReceipts(expanded)
                             publishChat()
+                            traceHistoryPublication("expanded")
                         }
                     }
                     break

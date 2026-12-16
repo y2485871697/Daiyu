@@ -63,6 +63,18 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         stage("published", attempt)
     }
 
+    // Index and expanded-window commits can follow firstDraw (which stops the watchdog),
+    // or coalesce before a single draw. Keep these sparse main-thread events separate.
+    internal fun historyPublished(drawnOwner: String?, generation: Long, stage: String,
+        rows: Int?, deferred: Int?, prefix: Int, turns: Int) {
+        if (drawnOwner != owner || shownGeneration != generation || !ChatGeometryTrace.active) return
+        val elapsed = SystemClock.uptimeMillis() - started
+        if (elapsed >= LIMIT_MS || closed.get() && !firstDrawObserved) return
+        ChatGeometryTrace.sample("sidebar_switch_history", "switch" to token, "since_click_ms" to elapsed,
+            "stage" to stage, "after_first_draw" to firstDrawObserved, "source_rows" to rows,
+            "deferred_rows" to deferred, "history_prefix" to prefix, "turn_count" to turns)
+    }
+
     fun presentation(drawnOwner: String?, generation: Long, kind: ChatPresentationPhase, snapshot: ChatPresentationSnapshot) {
         if (drawnOwner != owner || shownGeneration != generation) return
         val flags = snapshot.flags

@@ -198,10 +198,33 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         for private in (' to currentTailKey', ' to reply?.id', ' to reply?.text', ' to item.key', ' to tail.followDiagnostic'):
             self.assertNotIn(private, capture)
 
+    def test_switch_history_commits_and_exposed_rows_share_a_private_trace(self):
+        source = (SRC / 'MainActivity.kt').read_text().split('fun traceHistoryPublication(stage: String)', 1)[1]
+        stages = ['sidebarSwitchTrace !== switchTrace', 'switchTrace.historyPublished(chatState.conversationKey, editorGeneration',
+                  'traceHistoryPublication("recent")', 'val asyncIndex =', 'indexedHistory = asyncIndex',
+                  'publishChat(rowsChanged = false)', 'traceHistoryPublication("index")', 'displayWindow = expanded.display',
+                  'publishChat()', 'traceHistoryPublication("expanded")']
+        positions = [source.index(stage) for stage in stages]
+        self.assertEqual(positions, sorted(positions))
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        events = trace.split('fun historyPublished(', 1)[1].split('fun presentation(', 1)[0]
+        for signal in ('drawnOwner != owner', 'shownGeneration != generation', '!ChatGeometryTrace.active',
+                       'elapsed >= LIMIT_MS', 'closed.get() && !firstDrawObserved', '"switch" to token',
+                       '"deferred_rows" to deferred', '"history_prefix" to prefix', '"after_first_draw" to firstDrawObserved'):
+            self.assertIn(signal, events)
+        self.assertNotIn(' to owner', events)
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        capture = chat.split('if (switchTrace?.captureGeometry == true)', 1)[1].split('"first=${listState', 1)[0]
+        for signal in ('visibleTop(layout)', 'layout.viewportEndOffset - currentOcclusionPx',
+                       'it.size > 0 && it.offset + it.size > top && it.offset < bottom',
+                       '"top_gap_px" to firstExposed?.let { (it.offset - top).coerceAtLeast(0) }',
+                       '"first_indexed"', '"first_projected"', '"first_revealed"', '"live_turns"'):
+            self.assertIn(signal, capture)
+
     def test_switch_draws_have_independent_retention_export_and_clear(self):
         log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         self.assertIn('sidebarSwitchFileBytes = minOf(maxFileBytes, 128L * 1024)', log)
-        self.assertIn('row.optString("event") == "sidebar_switch_draw")\n'
+        self.assertIn('row.optString("event") == "sidebar_switch_draw" || row.optString("event") == "sidebar_switch_history"))\n'
                       '                                        writeRow(bytes, "sidebar-switch", sidebarSwitchFileBytes)', log)
         self.assertIn('.put("sidebar_switch_draws", exportRows("sidebar-switch", sidebarSwitchFileBytes))', log)
         self.assertIn('"sidebar-switch"', log.split('fun clear() =', 1)[1].split('fun export()', 1)[0])

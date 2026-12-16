@@ -653,10 +653,13 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
         node("drawer-search").assertIsNotDisplayed()
         assertEquals(initialFooter, fixedTags.map(::bounds))
 
+        // Lazy-list semantics dispatch on the test clock; observe each placement after its frame.
         list.performScrollToKey("second")
+        awaitVisualIdle()
         node("drawer-conversation:second").assertIsDisplayed().performClick()
         assertEquals("conversation:second", action)
         list.performScrollToIndex(0)
+        awaitVisualIdle()
         ui.onNode(searchInList, useUnmergedTree = true).assertIsDisplayed()
         assertEquals(initialFooter, fixedTags.map(::bounds))
     }

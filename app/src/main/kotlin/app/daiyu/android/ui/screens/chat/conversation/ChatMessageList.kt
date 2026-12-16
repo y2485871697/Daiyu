@@ -1284,11 +1284,19 @@ private fun ChatMessageListContent(
             },
         )
     }
+    val compressionBounds = remember(listState) { mutableSetOf<CompressionBoundaryTrace>() }
     DisposableEffect(chatView, disclosureViewport) {
         // Run outside positioned callbacks; correction may synchronously remeasure the list.
         val observer = chatView.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             disclosureViewport.correctBeforeDraw()
+            if (compressionBounds.isNotEmpty() && ChatGeometryTrace.active && pageActive && presentationActive) {
+                val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
+                if (list != null) compressionBounds.forEach { boundary ->
+                    boundary.sample(list, listState.layoutInfo, nestedStates, disclosureViewport.traceTraversal,
+                        disclosureViewport.gesture, followBottom)
+                }
+            }
             true
         }
         observer.addOnPreDrawListener(listener)
@@ -3072,6 +3080,17 @@ private fun ChatMessageListContent(
                         }
                     }
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
+                    val entries = fallbackAfter[turn.listKey].orEmpty()
+                    val firstCompression = if (ChatGeometryTrace.active) entries.firstOrNull {
+                        it is ChatTimelineEntry.Compression && it.showsDivider()
+                    } else null
+                    val boundary = if (firstCompression == null) null else remember(turn.listKey, firstCompression.id) {
+                        CompressionBoundaryTrace(turn.listKey)
+                    }
+                    if (boundary != null) DisposableEffect(compressionBounds, boundary) {
+                        compressionBounds.add(boundary)
+                        onDispose { compressionBounds.remove(boundary) }
+                    }
                     when (turn) {
                         is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,
                             userMessageEntrance.takeUnless { revisionExit != null && turn.listKey in revisionExit.suffix })
@@ -3085,6 +3104,7 @@ private fun ChatMessageListContent(
                             val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
+                            LocalCompressionBoundary provides boundary,
                             LocalReplySegments provides replySegments,
                             LocalEarlierHistory provides (replySegments != null && !isTailRow &&
                                 turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
@@ -3181,7 +3201,6 @@ private fun ChatMessageListContent(
                         } }
                         }
                     }
-                    val entries = fallbackAfter[turn.listKey].orEmpty()
                     val activeNotices = compressionAfter[turn.listKey].orEmpty()
                     val lastDivider = entries.lastOrNull { it.showsDivider() }
                     val externalGap = if (turn.listKey != currentTailKey || replacementSpace.placeholderKey != null)
@@ -3189,7 +3208,8 @@ private fun ChatMessageListContent(
                     entries.forEach { entry ->
                         val trailingGap = if (entry is ChatTimelineEntry.Compression && entry === lastDivider && activeNotices.isEmpty())
                             externalGap else 0.dp
-                        key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap) }
+                        key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap,
+                            boundary = if (entry === firstCompression) boundary else null) }
                     }
                     activeNotices.forEachIndexed { index, activity ->
                         val gap = if (index == activeNotices.lastIndex) externalGap else 0.dp

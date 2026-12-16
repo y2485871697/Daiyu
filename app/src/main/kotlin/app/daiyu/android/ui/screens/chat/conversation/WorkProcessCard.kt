@@ -152,6 +152,14 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val colors = conversationColors()
     val headerHeight = remember(ownerKey) { androidx.compose.runtime.mutableIntStateOf(0) }
     val surfaceTrace = remember(ownerKey) { WorkflowSurfaceTrace() }
+    val boundary = LocalCompressionBoundary.current
+    val boundaryCard = if (boundary == null) null else remember(surfaceTrace) {
+        CompressionBoundaryTrace.Card(surfaceTrace.id) { surfaceTrace.coordinates }
+    }
+    if (boundary != null && boundaryCard != null) DisposableEffect(boundary, boundaryCard) {
+        boundary.cards.add(boundaryCard)
+        onDispose { boundary.cards.remove(boundaryCard) }
+    }
     val timelineGeometry = remember(ownerKey) { WorkflowTimelineGeometry() }
     val title = work.title
     val progressSummary = displayedWork.progressSummary
@@ -250,7 +258,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation("chain"),
                         null, Modifier.size(18.dp).testTag("work-process-icon"), tint = colors.accent)
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f).then(boundaryCard?.titleProbe ?: Modifier)) {
                         Text(title, Modifier.fillMaxWidth(), color = colors.text,
                             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
                             maxLines = 2, overflow = TextOverflow.Ellipsis)

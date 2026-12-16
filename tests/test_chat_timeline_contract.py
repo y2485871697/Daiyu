@@ -108,6 +108,24 @@ class ChatTimelineContractTest(unittest.TestCase):
             'stored', 'matched', 'anchors', 'latest_created_ms', 'latest_exact_anchor', 'latest_owner_present',
         })
 
+    def test_compression_boundary_diagnostics_are_scoped_and_retained_without_message_data(self):
+        chat = 'ui/screens/chat/conversation/'
+        listing = source(chat + 'ChatMessageList.kt')
+        self.assertIn('compressionBounds.isNotEmpty() && ChatGeometryTrace.active', listing)
+        self.assertLess(listing.index('disclosureViewport.correctBeforeDraw()'), listing.index('boundary.sample('))
+        self.assertIn('onDispose { compressionBounds.remove(boundary) }', listing)
+        self.assertIn('onDispose { boundary.cards.remove(boundaryCard) }', source(chat + 'WorkProcessCard.kt'))
+        probe = source(chat + 'CompressionBoundaryTrace.kt')
+        event = probe.split('ChatGeometryTrace.sample("compression_boundary"', 1)[1]
+        for field in ('card_gap_px', 'divider_gap_px', 'next_gap_px', 'title_width_px', 'prior_title_draws'):
+            self.assertIn('"' + field + '" to ', event)
+        for private in ('rowKey', '.key', '.text', '.summary', 'ownerKey'):
+            self.assertNotIn(private, event)
+        log = source('diagnostics/FramePerformanceLog.kt')
+        self.assertIn('writeRow(bytes, "compression-boundary", compressionBoundaryBytes)', log)
+        self.assertIn('exportRows("compression-boundary", compressionBoundaryBytes)', log)
+        self.assertRegex(log, r'for \(prefix in listOf\([^\n]*"compression-boundary"')
+
     def test_compression_uses_frozen_anchor_and_only_unanchored_items_extend_tail(self):
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
         self.assertIn('item(key = "chat-context-compressing:${activity.id}"', listing)

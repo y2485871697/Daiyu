@@ -87,7 +87,7 @@ internal fun ChatTimelineEntry.showsDivider(): Boolean = when (this) {
 
 @Composable
 internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.dp,
-    nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    boundary: CompressionBoundaryTrace? = null, nowMs: () -> Long = SystemClock::elapsedRealtime) {
     if (!entry.showsDivider()) return
     val supplied = (entry as? ChatTimelineEntry.Reconnect)?.elapsedMs ?: 0L
     var elapsed by remember(entry.id) { mutableLongStateOf(supplied) }
@@ -129,7 +129,7 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.d
     }
     val model = (entry as? ChatTimelineEntry.Compression)?.model
     TimelineNotice(entry.id, label, title, hasDetails, entry is ChatTimelineEntry.Compression, summary,
-        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "", trailingGap)
+        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "", trailingGap, boundary)
 }
 
 @Composable
@@ -146,7 +146,8 @@ internal fun ChatFailureDivider(id: String, details: String) {
 
 @Composable
 private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
-    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp) {
+    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp,
+    boundary: CompressionBoundaryTrace? = null) {
     var showDetails by remember(id) { mutableStateOf(false) }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -156,7 +157,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
     // Rebalance it without shrinking the existing gap or moving the click target independently.
     val bottom = (10.dp - trailingGap / 2f).coerceAtLeast(0.dp)
     val top = bottom + trailingGap
-    Row(Modifier.fillMaxWidth().onGloballyPositioned { coordinates[0] = it }
+    Row(Modifier.fillMaxWidth().onGloballyPositioned { coordinates[0] = it; boundary?.divider = it }
         .drawWithContent {
             drawContent()
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {

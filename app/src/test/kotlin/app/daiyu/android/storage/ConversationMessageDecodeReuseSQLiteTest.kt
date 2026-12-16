@@ -926,6 +926,36 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeFieldUpperBoundStillChecksExactLimitAndMixedUnicode() {
+        val limit = 4 * 1024 * 1024
+        fun segment(text: String) = MessageHistorySegment(assistant.id, assistant.role,
+            listOf(MessageBlock.Text("body", text)), createdAt = assistant.createdAt)
+        val prefix = "中".repeat(limit / 3)
+        MessageHistoryCodec.validateSegment(segment(prefix))
+        MessageHistoryCodec.validateSegment(segment(prefix + "a"))
+        rejected { MessageHistoryCodec.validateSegment(segment(prefix + "ab")) }
+        val text = "🙂".repeat(limit / 4)
+        MessageHistoryCodec.validateSegment(segment(text))
+        rejected { MessageHistoryCodec.validateSegment(segment(text + "x")) }
+        val mixed = "a\\b\"🙂中\n".repeat(125000)
+        val part = segment(mixed)
+        val row = assistant.copy(blocks = part.blocks, historySegments = listOf(part))
+        transaction { db, reuse ->
+            val writer = CheckpointJsonWriter()
+            database.writeRuntimeMessage(db, row, reuse, writer)
+            val restored = database.runtimeMessage(db, assistant, reuse)
+            assertEquals(row, restored)
+            assertNotSame(part, restored.historySegments.single())
+            assertEquals(1L, reuse.pairHits)
+            val h = writer.writeRunningColumnUtf8(MessageHistoryCodec.encode(listOf(part)), RunCheckpointCodec.MAX_BYTES)
+            val b = writer.writeRunningColumnUtf8(database.encodeStoredBlocks(part.blocks), RunCheckpointCodec.MAX_BYTES)
+            val wrong = segment(mixed.dropLast(1) + "x")
+            val result = checkNotNull(reuse.takeWrittenPair(db, row.id.value, h, b,
+                (wrong.blocks.single() as MessageBlock.Text).text, writer, wrong))
+            assertEquals(part, result.history.value.single())
+        }
+    }
+
     @Test fun postWriteUsesOnlyExactHistoryBytesAndStillValidatesTriggerChanges() {
         val blocks = listOf(MessageBlock.Text("body", "中🙂".repeat(160000) + "Aa"))
         val large = assistant.copy(blocks = blocks, historySegments = listOf(

@@ -121,7 +121,11 @@ object MessageHistoryCodec {
     internal fun validateSegment(segment: MessageHistorySegment, reuse: ScreenHistoryReceiptReuse? = null) {
         MessageHistory.validateSegment(segment)
         require(segment.blocks.size <= MAX_BLOCKS && segment.protocolItems.size <= 10_000)
-        fun field(value: String) { app.daiyu.android.context.Utf8Payload.byteCount(value, 4L * 1024 * 1024) }
+        fun field(value: String) {
+            val limit = 4L * 1024 * 1024
+            // No UTF-16 code unit can require more than three bytes on average.
+            if (value.length > limit / 3) app.daiyu.android.context.Utf8Payload.byteCount(value, limit)
+        }
         segment.blocks.forEach { block -> when (block) {
             is MessageBlock.Text -> field(block.text)
             is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.

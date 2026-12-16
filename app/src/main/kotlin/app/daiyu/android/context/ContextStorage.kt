@@ -493,7 +493,9 @@ object ArchiveCodec {
         require(value.isNotBlank() && value.length <= MAX_ID_LENGTH) { "$field 身份非法" }
     }
     private fun checkSize(value: String?, field: String) {
-        if (value != null) require(Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES) { "$field 超过大小上限" }
+        // At most three UTF-8 bytes per UTF-16 unit, including surrogate replacement.
+        // A pair consumes two units and four bytes. Above the sufficient bound measure exactly.
+        if (value != null && value.length > MAX_FIELD_BYTES / 3) require(Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES) { "$field 超过大小上限" }
     }
     /** Digest helper for callers which have a separately persisted blob hash. */
     fun digest(bytes: ByteArray): String = PrivateBlobs.digest(bytes)

@@ -237,17 +237,28 @@ internal class CommitMessageDecodeReuse(
     // the caller's domain objects nor the checkpoint cache have an array alias.
     // Never transfer an externally supplied buffer through this entry point.
     internal fun takeWrittenPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
-        textHint: String?): BoundPair? = checkedPair(db, id, history, blocks, textHint, true)
+        textHint: String?, writer: CheckpointJsonWriter? = null, segment: MessageHistorySegment? = null): BoundPair? =
+        checkedPair(db, id, history, blocks, textHint, true, writer, segment)
 
     private fun checkedPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
-        textHint: String?, owned: Boolean): BoundPair? {
+        textHint: String?, owned: Boolean, writer: CheckpointJsonWriter? = null,
+        segment: MessageHistorySegment? = null): BoundPair? {
         check(!closed && db.inTransaction())
         val limit = historyWitnessLimit
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
             history.size.toLong() > limit || blocks.size.toLong() > limit ||
             history.size.toLong() + blocks.size > maxCharacters) return null
         val witness = if (owned) blocks else blocks.copyOf()
-        val pair = provePair(db, id, history, witness, textHint, cold = false) ?: return null
+        // Rebuild a private single-text candidate, not the caller's lists. It never
+        // participates in the proof of the independent owner column.
+        val block = segment?.blocks?.singleOrNull() as? MessageBlock.Text
+        val candidate = if (owned && writer != null && segment != null && block != null &&
+            block.text === textHint && segment.role == Message.ASSISTANT_ROLE && segment.messageId.value == id &&
+            segment.protocolItems.isEmpty() && segment.reportedReasoning.isEmpty()) {
+            val single = MessageHistorySegment(segment.messageId, segment.role, listOf(block), createdAt = segment.createdAt)
+            MessageHistoryCodec.encode(listOf(single), historyReceipts)
+        } else null
+        val pair = provePair(db, id, history, witness, textHint, cold = false, writer = writer, canonical = candidate) ?: return null
         if (owned && packing) { ownedHistory = history; ownedBody = witness }
         if (owned) RuntimeDiagnostics.checkpointPressure?.transferredBlock(witness.size)
         return pair
@@ -289,11 +300,14 @@ internal class CommitMessageDecodeReuse(
             }
         }
         if (!same) return null
-        // The only canonical candidate is newly built from a strictly decoded
-        // single-text segment, with no protocol or reasoning. The SQL proof above
-        // and exact (non-replacing) encoding below must BOTH match. Decode fresh
-        // values with the same segment validator as the strict streaming reader.
-        val decoded = if (cold && canonical != null && writer != null && writer.matchesColumn(canonical, history)) {
+        // Both origins require the complete SQL proof AND a non-replacing
+        // canonical byte match. Decode fresh with the same segment validator.
+        val decoded = if (canonical != null && writer != null && writer.matchesColumn(canonical, history)) {
+            if (!cold) {
+                boundHistoryHits++
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
+                    size = history.size.toLong())
+            }
             SQLiteText.Streamed(MessageHistoryCodec.decode(canonical, historyReceipts), history)
         } else decodeProvenHistory(history, textHint)
         if (cold) {

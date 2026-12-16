@@ -56,11 +56,14 @@ def percentiles(values):
     return {f'p{p}_ns': nums[(len(nums) * p - 1) // 100] for p in (50, 95, 99)} | {'max_ns': nums[-1]}
 
 
+TIMES = ('cp_held_us_total', 'cp_encode_us_total', 'cp_prior_us_total', 'cp_row_us_total', 'cp_write_us_total')
+
+
 def storage(key, text):
     fields = ('writers', 'cp_proven_total', 'cp_absent_total', 'cp_mismatch_total', 'cp_retire_hit_total')
     if key == 'CP_BURST':
         fields += ('cp_admitted_total', 'cp_pending', 'cp_wait_us_total', 'recovered', 'p50_us', 'p95_us',
-                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total')
+                   'max_us', 'cp_bound_blocks_bytes_total', 'cp_history_read_bytes_total') + TIMES
     else:
         fields += ('largest_kib', 'writes', 'new_payload_bytes', 'output_bytes')
     raw = json.loads(text)
@@ -72,6 +75,7 @@ def storage(key, text):
         require(row['cp_admitted_total'] == width * 6 and row['recovered'] == width and row['cp_pending'] == 0,
                 'incomplete SQLite burst')
         require(0 < row['p50_us'] <= row['p95_us'] <= row['max_us'], 'invalid SQLite distribution')
+        require(all(row[k] > 0 for k in TIMES) and sum(row[k] for k in TIMES[1:]) <= row[TIMES[0]], 'invalid monitor times')
         return str(width), row
     group = 'mixed' if width == 4 and row['largest_kib'] == 7296 else str(width)
     require((group == 'mixed' or row['largest_kib'] == 1152) and row['writes'] == width * 8 and
@@ -181,6 +185,11 @@ def report(now, prior=None):
         spans = [r['sqlite'][width]['p95_us'] / 1000 for r in now['rounds']]
         change = delta('sqlite', width, 'p95_us')
         lines.append(f'|{w}|{6*w}|{p50:.2f}|{p95:.2f}|{wait/(6*w):.2f}|{min(spans):.2f}–{max(spans):.2f}|{change}|')
+    lines += ['', '锁内耗时按每次进入取平均（毫秒），分别取三轮中位数。持锁含下列子项及事务收尾，不含入口等待。', '',
+              '|写入者|持锁|编码|旧检查点核验或交接|消息初读|检查点与消息写入及复核|', '|---:|---:|---:|---:|---:|---:|']
+    for w in WIDTHS:
+        cells = [f"{current('sqlite', str(w), k)/(6000*w):.3f}" for k in TIMES]
+        lines.append('|' + str(w) + '|' + '|'.join(cells) + '|')
     lines += ['', '每轮均验证写入、故障回滚、重获存储租约后的恢复。这里只测后台保存，不能换算为主线程等待。', '',
               '## 固定顺序轮转（MiB）', '', '每组各轮转 8 次。新数组是累计分配的输出数组，不是峰值内存、GC 或磁盘写入量。', '',
               '|组别|总输出|新数组|校验证据命中/机会|新数组变化|', '|---|---:|---:|---:|---:|']

@@ -11,6 +11,11 @@ internal class CheckpointPressure {
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()
+    private val heldUs = AtomicLong()
+    private val encodeUs = AtomicLong()
+    private val priorUs = AtomicLong()
+    private val rowUs = AtomicLong()
+    private val writeUs = AtomicLong()
     private val proven = AtomicLong()
     private val absent = AtomicLong()
     private val mismatch = AtomicLong()
@@ -31,6 +36,18 @@ internal class CheckpointPressure {
     fun retireReferenceCleared() { retireCleared.incrementAndGet() }
     fun retireLengthMiss() { retireOtherSize.incrementAndGet() }
     fun retireReused() { retireHit.incrementAndGet() }
+
+    // Completed intervals only. The monitor total includes exceptional exits and
+    // wraps the individual stages; a transaction can still roll back later.
+    fun mark() = System.nanoTime()
+    private fun add(total: AtomicLong, start: Long) {
+        total.addAndGet((System.nanoTime() - start).coerceAtLeast(0L) / 1_000L)
+    }
+    fun held(start: Long) = add(heldUs, start)
+    fun encoded(start: Long) = add(encodeUs, start)
+    fun priorChecked(start: Long) = add(priorUs, start)
+    fun rowChecked(start: Long) = add(rowUs, start)
+    fun written(start: Long) = add(writeUs, start)
 
     fun entering() { pending.incrementAndGet() }
     fun acquired(elapsedNs: Long) {
@@ -57,6 +74,9 @@ internal class CheckpointPressure {
             .put("cp_retire_hit_total", retireHit.get())
             .put("cp_bound_blocks_bytes_total", boundBlocksBytes.get())
             .put("cp_history_read_bytes_total", historyReadBytes.get())
+            .put("cp_held_us_total", heldUs.get()).put("cp_encode_us_total", encodeUs.get())
+            .put("cp_prior_us_total", priorUs.get()).put("cp_row_us_total", rowUs.get())
+            .put("cp_write_us_total", writeUs.get())
     }
 }
 
@@ -70,6 +90,7 @@ internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: Checkpoint
     }
     return synchronized(monitor) {
         pressure?.acquired(System.nanoTime() - started)
-        work()
+        val acquired = pressure?.mark() ?: 0L
+        try { work() } finally { pressure?.held(acquired) }
     }
 }

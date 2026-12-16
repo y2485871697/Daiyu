@@ -307,6 +307,16 @@ class RuntimeCheckpointReuseTest {
         catch (caught: IllegalStateException) { assertSame(failure, caught) }
         assertTrue(withCheckpointMonitor(monitor, null) { Thread.holdsLock(monitor) })
         assertEquals(2L, snapshot().getLong("cp_admitted_total"))
+        val before = snapshot().getLong("cp_held_us_total")
+        val caught = runCatching { withCheckpointMonitor(monitor, pressure) {
+            val start = pressure.mark()
+            Thread.sleep(5)
+            pressure.encoded(start)
+            throw failure
+        } }.exceptionOrNull()
+        assertSame(failure, caught)
+        assertTrue(snapshot().getLong("cp_encode_us_total") > 0L)
+        assertTrue(snapshot().getLong("cp_held_us_total") - before >= snapshot().getLong("cp_encode_us_total"))
         assertEquals(0, snapshot().getInt("cp_pending"))
         assertTrue(snapshot().getLong("cp_wait_us_total") > 0L)
     }
@@ -357,7 +367,7 @@ class RuntimeCheckpointReuseTest {
         assertEquals(16L, row.getLong("cp_absent_total"))
         assertEquals(1L, row.getLong("cp_proven_total"))
         assertEquals(1L, row.getLong("cp_mismatch_total"))
-        assertEquals(13, row.length())
+        assertEquals(18, row.length())
         assertTrue(row.keys().asSequence().all { row.get(it) is Number })
         assertFalse(row.toString().contains("fixture"))
         val fresh = JSONObject().also { CheckpointPressure().appendTo(it) }

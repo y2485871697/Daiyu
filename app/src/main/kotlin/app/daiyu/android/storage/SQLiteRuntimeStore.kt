@@ -172,10 +172,12 @@ internal class SQLiteRuntimeStore private constructor(
         }
         var contextChanged = false
         try {
+            val encodeStart = pressure?.mark() ?: 0L
             val encoded = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                     historyReceipts = messageDecodeReuse.historyReceipts)
             }
+            pressure?.encoded(encodeStart)
             // Message columns use this writer too; snapshot the padding before their writes.
             if (checkpointJsonWriter.recycledFragmentBytes > 0 && RuntimeDiagnostics.enabled) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
@@ -192,6 +194,7 @@ internal class SQLiteRuntimeStore private constructor(
             transactions.run { db ->
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
+                val priorStart = pressure?.mark() ?: 0L
                 val prior = db.rawQueryWithFactory({ _, driver, table, query ->
                     query.bindBlob(1, checkpointReuse.expectedPayload(m.id.value))
                     query.bindString(2, m.id.value)
@@ -218,8 +221,12 @@ internal class SQLiteRuntimeStore private constructor(
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
                     else preparations.preserve(requireNotNull(read(db, m.id.value)).value, checkpoint)
                 }
+                pressure?.priorChecked(priorStart)
+                val rowStart = pressure?.mark() ?: 0L
                 val persisted = database.runtimeMessage(db, m, decodeReuse)
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
+                pressure?.rowChecked(rowStart)
+                val writeStart = pressure?.mark() ?: 0L
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
                 // Initial admission, supplemental admission and terminal writes retain their
@@ -229,6 +236,7 @@ internal class SQLiteRuntimeStore private constructor(
                 } else {
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 }
+                pressure?.written(writeStart)
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)
                 }

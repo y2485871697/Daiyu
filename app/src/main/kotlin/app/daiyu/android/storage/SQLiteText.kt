@@ -134,7 +134,6 @@ internal object SQLiteText {
         var units = bytes.size
         if (bytes.size >= 64 * 1024) {
             var ascii = true
-            var firstMixed = -1
             var at = 0
             while (at < bytes.size) {
                 checkCancelled()
@@ -147,7 +146,6 @@ internal object SQLiteText {
                     val word = input.getLong(at)
                     at += 8
                     if ((word and high) == 0L) continue
-                    if (ascii) firstMixed = at - 8
                     ascii = false
                     val leads = word and (word shl 1) and high
                     units -= java.lang.Long.bitCount(leads) + java.lang.Long.bitCount(leads and (word shl 2))
@@ -155,7 +153,6 @@ internal object SQLiteText {
                 while (at < end) {
                     val c = bytes[at++].toInt()
                     if (c < 0) {
-                        if (ascii) firstMixed = at - 1
                         ascii = false
                         if (c >= -32) units -= 2 else if (c >= -64) units--
                     }
@@ -163,20 +160,6 @@ internal object SQLiteText {
             }
             checkCancelled()
             if (ascii) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
-            // A long ASCII prefix ends at a proven code point boundary. Validate
-            // the ENTIRE small mixed suffix, including the first high bit, before
-            // using the platform constructor. Never interpret replacement as proof.
-            if (firstMixed >= 0 && bytes.size - firstMixed <= 8192) {
-                val strict = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-                input.position(firstMixed)
-                val tail = java.nio.CharBuffer.allocate(bytes.size - firstMixed)
-                val result = strict.decode(input, tail, true)
-                if (!result.isUnderflow) result.throwException()
-                check(!input.hasRemaining() && strict.flush(tail).isUnderflow)
-                checkCancelled()
-                return String(bytes, Charsets.UTF_8).also { checkCancelled() }
-            }
             // Corrupt input can predict too little space. Never accept it as a prefix.
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
         }

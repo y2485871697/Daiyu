@@ -40,6 +40,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
             check(reference.size == 6)
             DatabaseTransactions { db }.run {
                 val scratch = HistoryStringReader.Scratch()
+                val proof = ContextMessageColumns.Proof()
                 val rebuilt = reference.map { row ->
                     val key = row.id.value
                     val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
@@ -51,6 +52,12 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                     val columns = ContextMessageColumns(db, key, null, segments)
                     val protocol = sample("protocol") { columns.protocol() }
                     val blocks = sample("blocks") { columns.blocks() }
+                    val direct = ContextMessageColumns(db, key, null, segments, proof)
+                    val proofItems = sample("sql_protocol") { direct.protocol() }
+                    val proofBlocks = sample("sql_blocks") { direct.blocks() }
+                    check(proofItems == protocol && proofItems.last() === protocol.last())
+                    check(proofBlocks == blocks && (proofBlocks.single() as MessageBlock.Tool).result ===
+                        (blocks.single() as MessageBlock.Tool).result)
                     val copy = row.copy(historySegments = segments, protocolItems = protocol, blocks = blocks)
                     sample("owner") { MessageHistoryCodec.validate(copy, receipt) }
                     check(copy == row && receipt.validationCalls == 1L && receipt.hits == 1L)

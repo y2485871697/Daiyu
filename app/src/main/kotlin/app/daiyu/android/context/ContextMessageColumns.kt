@@ -18,17 +18,55 @@ internal class ContextMessageColumns(
     private val id: String,
     private val signal: CancellationSignal?,
     private val segments: List<MessageHistorySegment>,
+    private val proof: Proof? = null,
 ) {
     private fun cancelled() {
         signal?.throwIfCanceled()
         if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
     }
 
-    private fun matches(column: String, array: JSONArray): Boolean =
-        SQLiteText.withUtf8Bytes(db, "messages", column, "id", id, ::cancelled, signal) { source ->
+    // One bounded scratch per traversal, allocated only for a large column.
+    // The SQLite cursor is closed before any byte in the slab can be reused.
+    internal class Proof {
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }
+    }
+
+    private fun matches(column: String, array: JSONArray, large: Boolean): Boolean {
+        val local = proof
+        if (local != null && large) {
+            check(db.inTransaction() && (column == "blocks" || column == "protocol"))
+            cancelled()
+            val slab = local.slab
+            return app.daiyu.android.diagnostics.RuntimeDiagnostics.measure(
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+                local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
+                    cancelled()
+                    // No text collation, conversion to a C string, or hash. The
+                    // tail of a reused buffer is not part of the last comparison.
+                    val op = if (last) "=" else ">"
+                    val sql = "SELECT length(CAST($column AS BLOB)) $op ? AND " +
+                        "length(CAST($column AS BLOB)) <= 67108864 AND " +
+                        "substr(CAST($column AS BLOB),?,?)=substr(?,1,?) FROM messages WHERE id=?"
+                    val equal = db.rawQueryWithFactory({ _, driver, table, query ->
+                        query.bindLong(1, offset + count)
+                        query.bindLong(2, offset + 1)
+                        query.bindLong(3, count.toLong())
+                        query.bindBlob(4, slab)
+                        query.bindLong(5, count.toLong())
+                        query.bindString(6, id)
+                        android.database.sqlite.SQLiteCursor(driver, table, query)
+                    }, sql, null, "messages", signal).use { it.moveToFirst() && it.getInt(0) == 1 }
+                    cancelled()
+                    equal
+                }
+            }
+        }
+        return SQLiteText.withUtf8Bytes(db, "messages", column, "id", id, ::cancelled, signal) { source ->
             CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
                 .matchesUtf8(array, source, ::cancelled)
         } == true
+    }
 
     private fun <T : Any> read(column: String, decode: (JsonReader) -> T): T = requireNotNull(
         SQLiteText.withReader(db, "messages", column, "id", id, signal) { source ->
@@ -44,7 +82,8 @@ internal class ContextMessageColumns(
         // different byte (including alternate escapes) falls back to the actual SQL row.
         val candidate = segments.asSequence().filter { it.role == Message.ASSISTANT_ROLE }
             .flatMap { it.protocolItems.asSequence() }.toList()
-        if (candidate.any { it.length >= 64 * 1024 } && matches("protocol", JSONArray(candidate))) return candidate
+        if (candidate.any { it.length >= 64 * 1024 } && matches("protocol", JSONArray(candidate),
+                candidate.any { it.length >= SQLiteText.CHUNK_BYTES / 2 })) return candidate
         return read("protocol") { reader ->
             reader.beginArray()
             val items = buildList<String> {
@@ -71,7 +110,11 @@ internal class ContextMessageColumns(
             } }) {
             val candidate = ArchiveCodec.blocks(segment.blocks)
             // Still run owner-side field limits and duplicate tool ID checks.
-            if (matches("blocks", candidate)) return ArchiveCodec.decodeBlocks(candidate)
+            if (matches("blocks", candidate, segment.blocks.any { block -> when (block) {
+                is MessageBlock.Text -> block.text.length >= SQLiteText.CHUNK_BYTES / 2
+                is MessageBlock.Tool -> (block.result?.length ?: 0) >= SQLiteText.CHUNK_BYTES / 2
+                else -> false
+            } })) return ArchiveCodec.decodeBlocks(candidate)
         }
         return read("blocks") { reader ->
             reader.beginArray()

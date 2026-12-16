@@ -54,6 +54,7 @@ PROBES = {
     'service': '原始完整读取', 'history': '历史列读取、解码及首次校验',
     'protocol': '协议列核对与读取', 'blocks': '消息块核对与读取',
     'owner': '所有者及回执复核', 'sequence': '历史序列校验',
+    'sql_protocol': '配对：SQL 逐段核对协议', 'sql_blocks': '配对：SQL 逐段核对消息块',
     'reference_history': '配对：原始历史列解码及首次校验',
     'history_stream': '对照：历史列只读字符流', 'history_json': '对照：历史列读至 JSON 对象',
     'receipt': '对照：独立完整回执校验', 'envelope': '对照：协议项 JSON 解析',

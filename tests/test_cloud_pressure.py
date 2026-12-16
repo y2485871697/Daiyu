@@ -147,6 +147,7 @@ class CloudPressureTest(unittest.TestCase):
                 for key in cp.PROBES for n in (3, 1, 2)]
         lines = cp.history_profile('ignored private text\n' + '\n'.join(rows))
         self.assertNotIn('private', '\n'.join(lines))
+        self.assertTrue(any('配对：SQL 逐段核对协议' in line for line in lines))
         self.assertTrue(any('配对：原始历史列解码及首次校验' in line for line in lines))
         self.assertTrue(any('配对：分组计量同一结果与协议' in line for line in lines))
         self.assertTrue(any('配对：完整解析图片字段再分块验证' in line for line in lines))

@@ -164,6 +164,34 @@ internal class CheckpointJsonWriter(
         } catch (_: UnequalUtf8) { false }
     }
 
+    // The last slab may be full. Defer its check until the next nonempty
+    // emission or EOF so the SQL consumer can enforce the exact final length.
+    internal fun matchesChunks(root: Any, slab: ByteArray, checkCancelled: () -> Unit,
+        compare: (offset: Long, count: Int, last: Boolean) -> Boolean): Boolean {
+        check(!retainUtf8Fragments && slab.isNotEmpty())
+        var offset = 0L
+        var used = 0
+        return try {
+            appendUtf8(root, exact = true) { bytes, start, length ->
+                checkCancelled()
+                var index = start
+                while (index < start + length) {
+                    if (used == slab.size) {
+                        if (!compare(offset, used, false)) throw UnequalUtf8()
+                        offset += used
+                        used = 0
+                    }
+                    val n = minOf(slab.size - used, start + length - index)
+                    bytes.copyInto(slab, used, index, index + n)
+                    used += n
+                    index += n
+                }
+            }
+            checkCancelled()
+            compare(offset, used, true)
+        } catch (_: UnequalUtf8) { false }
+    }
+
     private class UnequalUtf8 : RuntimeException()
 
     internal class ByteLimitExceeded : IllegalArgumentException("检查点超过字节上限")

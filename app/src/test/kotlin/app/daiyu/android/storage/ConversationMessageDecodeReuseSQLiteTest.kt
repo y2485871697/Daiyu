@@ -945,6 +945,37 @@ class ConversationMessageDecodeReuseSQLiteTest {
         check(changed.historySegments == original.historySegments)
     }
 
+    @Test fun contextChunkProofRequiresExactBytesLengthAndCancellation() {
+        val proof = app.daiyu.android.context.ContextMessageColumns.Proof()
+        val size = SQLiteText.CHUNK_BYTES
+        transaction { db, _ ->
+            for (n in listOf(size, size + 1, size - 1, 2 * size)) {
+                val text = "a".repeat(n - 4)
+                val segment = MessageHistorySegment(assistant.id, "assistant", emptyList(), listOf(text))
+                val wire = "[\"$text\"]"
+                fun save(value: String) = db.execSQL("UPDATE messages SET protocol=? WHERE id='assistant'", arrayOf(value))
+                fun read(signal: android.os.CancellationSignal? = null) = app.daiyu.android.context.ContextMessageColumns(
+                    db, "assistant", signal, listOf(segment), proof).protocol().single()
+                save(wire)
+                check(read() === text)
+                for (i in listOf(0, text.length / 2, text.lastIndex)) {
+                    val changed = text.replaceRange(i, i+1, "b")
+                    save("[\"$changed\"]")
+                    check(read() == changed)
+                }
+                save(wire + "[]")
+                rejected { read() }
+                save(wire.dropLast(1))
+                rejected { read() }
+                save(wire)
+                val signal = android.os.CancellationSignal().apply { cancel() }
+                assertThrows(android.os.OperationCanceledException::class.java) { read(signal) }
+            }
+        }
+        val array = org.json.JSONArray().put("x".repeat(size) + "\uD800")
+        check(!proof.writer.matchesChunks(array, proof.slab, {}) { _, _, _ -> true })
+    }
+
     @Test fun contextLegacyProtocolStreamsAcrossWindowsAndRejectsTruncation() {
         val db = database.writableDatabase
         val long = "a".repeat(SQLiteText.CHUNK_BYTES - 3) + "🙂中\n\"\\".repeat(110_000)

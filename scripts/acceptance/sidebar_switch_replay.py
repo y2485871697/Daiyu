@@ -14,7 +14,8 @@ CLASS = 'app.daiyu.android.SidebarSwitchReplayTest'
 ORDER_METHOD = 'testDeferredDrawOrder'
 ARMS = ('NATURAL', 'LATE_WINDOW', 'LATE_INDEX')
 RUNNING_METHOD = 'testRunningSidebarSwitch'
-DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48, ORDER_METHOD: 48, RUNNING_METHOD: 0}
+HANDOFF_METHOD = 'testRunningHandoffPairs'
+DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48, ORDER_METHOD: 48, RUNNING_METHOD: 0, HANDOFF_METHOD: 0}
 ENDPOINTS = ('click', 'accepted', 'published', 'recent', 'list_draw', 'first_draw', 'owner_draw')
 INTERVALS = (
     ('accepted', 'recent'), ('recent', 'list_draw'), ('accepted', 'list_draw'),
@@ -63,7 +64,11 @@ def trace(lines):
 def summarize(data, frames, logs, method):
     visits = data['visits']
     require(type(data['geometry_drops']) is int and data['geometry_drops'] >= 0, 'invalid_drop_count')
-    require(len(visits) <= 32, 'extra_visits')
+    planned = 40 if method == HANDOFF_METHOD else 30
+    intervals = INTERVALS
+    if method == HANDOFF_METHOD:
+        intervals += (('ready', 'handoff'), ('handoff', 'list_draw'))
+    require(len(visits) <= planned + 2, 'extra_visits')
     seen = set()
     last = 0
     samples = []
@@ -83,7 +88,7 @@ def summarize(data, frames, logs, method):
         if verified:
             require(token and row.get('open') is True and 'not_published' not in row and
                     row['rows'] == 2 and row['deferred'] == DEFERRED[method], 'wrong_fixture')
-            if method == RUNNING_METHOD:
+            if method in (RUNNING_METHOD, HANDOFF_METHOD):
                 require(row.get('running') is (ordinal % 2 == 0) and row.get('draw_number') == 1,
                         'wrong_running_target')
             times = [row[k] for k in ENDPOINTS]
@@ -108,7 +113,7 @@ def summarize(data, frames, logs, method):
             continue
         start, end = row['accepted'], row['list_draw']
         sample = {'ordinal': ordinal}
-        for a, b in INTERVALS:
+        for a, b in intervals:
             if a in row and b in row and row[a] <= row[b]:
                 sample[f'{a}_to_{b}'] = (row[b] - row[a]) / 1e6
         counts['at_least_200ms'] += end - start >= 200_000_000
@@ -145,7 +150,7 @@ def summarize(data, frames, logs, method):
                     sample['max_' + stage + '_ms'] = max(values) / 1e6
         samples.append(sample)
     measured = max(0, len(visits) - 2)
-    keys = [a + '_to_' + b for a, b in INTERVALS] + list(SPANS) + ['visible_projection_ready']
+    keys = [a + '_to_' + b for a, b in intervals] + list(SPANS) + ['visible_projection_ready']
     # Peak of each individual phase per visit, not the components of one
     # arbitrarily selected frame. Exclude missing/unsupported metrics, never sum peaks.
     def peaks(group, n):
@@ -153,7 +158,7 @@ def summarize(data, frames, logs, method):
                 ('max_frame_ms', 'max_delay_ms', 'max_animation_ms', 'max_layout_ms', 'max_draw_ms', 'max_gpu_ms')}
 
     by_target = {}
-    if method == RUNNING_METHOD:
+    if method in (RUNNING_METHOD, HANDOFF_METHOD):
         for parity, label in enumerate(('running', 'settled')):
             group = [s for s in samples if s['ordinal'] % 2 == parity]
             n = len(visits[2 + parity::2])
@@ -161,10 +166,10 @@ def summarize(data, frames, logs, method):
                                     ms={k: stats([s[k] for s in group if k in s], n) for k in keys},
                                     frames=sum(s['regular_frames'] for s in group),
                                     ge50ms=sum(s['ge50ms'] for s in group))
-    return dict(method=method, attempted=measured, not_attempted=30 - measured,
+    return dict(method=method, attempted=measured, not_attempted=planned - measured,
                 peaks_ms=peaks(samples, measured), by_target=by_target,
                 warmups=min(2, len(visits)), counts=dict(counts),
-                verified_series=(len(visits) == 32 and all(v.get('verified') is True for v in visits)),
+                verified_series=(len(visits) == planned + 2 and all(v.get('verified') is True for v in visits)),
                 ms={k: stats(stages[k], measured) for k in keys},
                 frames=dict(regular=len(durations), ge50ms=sum(t >= 50_000_000 for t in durations),
                             max_ms=max(durations) / 1e6 if durations else None,
@@ -252,6 +257,69 @@ def compare_order(data, frames, logs):
                             capture_drops=sum(f['drops'] for f in frames), geometry_drops=data['geometry_drops']))
 
 
+def compare_handoff(data, frames, logs):
+    """Intention to treat: keep slower fallbacks, unmatched trials and missing frames visible."""
+    visits = data['visits']
+    require(len(visits) <= 84, 'extra_handoff_visits')
+    groups = {'FRAME': [], 'CURRENT': []}
+    seen, last = set(), 0
+    for i, v in enumerate(visits):
+        arm = ('FRAME', 'CURRENT')[(i // 4 + i // 2) % 2]
+        require(v['ordinal'] == i and v['arm'] == arm and v['warmup'] is (i < 4), 'wrong_handoff_rotation')
+        if 'switch' in v:
+            require(v['switch'] not in seen, 'reused_switch')
+            seen.add(v['switch'])
+        if v.get('verified') is True:
+            times = [v[k] for k in ('recent', 'placed', 'ready', 'handoff', 'list_draw')]
+            require(all(type(t) is int for t in times) and times == sorted(times) and v['click'] > last,
+                    'incoherent_handoff_clock')
+            require(type(v['direct']) is bool and not (arm == 'FRAME' and v['direct']), 'bad_control')
+            require(v['streaming'] is (i % 2 == 0) and v['pending'] == 0 and
+                    type(v['gap_px']) is int and v['gap_px'] >= 0 and (i % 2 or v['gap_px'] <= 1),
+                    'wrong_first_viewport')
+            last = max(v['owner_draw'], v['accepted'] + 300_000_000 - 1)
+        # Every complete four-visit block contributes B,A in each arm, in that order.
+        groups[arm].append(dict(v, ordinal=len(groups[arm]), warmup=i < 4))
+
+    results = {}
+    for arm, group in groups.items():
+        r = summarize(dict(data, visits=group), frames, logs, HANDOFF_METHOD)
+        for sample in r['samples']:
+            v = group[sample['ordinal']]
+            for key in ('switch', 'direct', 'gap_px', 'pending', 'pending_running'):
+                if key in v:
+                    sample[key] = v[key]
+            # Do not mistake a shorter selection interval for a lower long-frame count.
+            fixed = [f['total_ns'] for f in frames if not f['first'] and f['total_ns'] > 0
+                     and 0 <= f['vsync_ns'] - v['accepted'] < 300_000_000]
+            if fixed:
+                sample.update(fixed_peak_ms=max(fixed) / 1e6, fixed_frames=len(fixed),
+                              fixed_ge50=sum(t >= 50_000_000 for t in fixed),
+                              fixed_ge100=sum(t >= 100_000_000 for t in fixed))
+        for parity, target in enumerate(('running', 'settled')):
+            part = [s for s in r['samples'] if s['ordinal'] % 2 == parity]
+            r['by_target'][target].update(direct=sum(s['direct'] for s in part),
+                fixed_peak_ms=stats([s['fixed_peak_ms'] for s in part if 'fixed_peak_ms' in s], 20),
+                **{k: sum(s[k] for s in part if k in s) for k in ('fixed_frames', 'fixed_ge50', 'fixed_ge100')})
+        for k in ('capture_drops', 'geometry_drops'):
+            del r['frames'][k]
+        results[arm] = r
+
+    x, y = ({s['ordinal']: s for s in results[a]['samples']} for a in ('CURRENT', 'FRAME'))
+    paired = {}
+    for parity, target in enumerate(('running', 'settled')):
+        paired[target] = {}
+        for key in ('accepted_to_list_draw', 'ready_to_handoff', 'handoff_to_list_draw',
+                    'visible_projection_ready', 'max_frame_ms', 'fixed_peak_ms'):
+            delta = [x[i][key] - y[i][key] for i in x.keys() & y.keys()
+                     if i % 2 == parity and key in x[i] and key in y[i]]
+            paired[target][key] = dict(stats(delta, 20), faster=sum(d < 0 for d in delta))
+    return dict(method=HANDOFF_METHOD, arms=results, current_minus_frame_ms=paired,
+                verified_series=all(r['verified_series'] for r in results.values()),
+                frames=dict(regular=sum(r['frames']['regular'] for r in results.values()),
+                            capture_drops=sum(f['drops'] for f in frames), geometry_drops=data['geometry_drops']))
+
+
 def report(archive):
     names = archive.namelist()
     require(len(names) == len(set(names)), 'duplicate_entries')
@@ -284,8 +352,9 @@ def report(archive):
     # Use just one snapshot: adding the exit and pre-exit buffers double-counts attempts.
     log = next((p for p in ('logcat.txt', 'logcat-exit.txt') if p in names), None)
     logs = trace(read(log, 64 << 20).decode(errors='replace').splitlines()) if log else {}
-    summary = compare_order(data, rows, logs) if method == ORDER_METHOD else summarize(data, rows, logs, method)
-    have_frames = (all(r['frames']['regular'] for r in summary['arms'].values()) if method == ORDER_METHOD
+    compare = {ORDER_METHOD: compare_order, HANDOFF_METHOD: compare_handoff}.get(method)
+    summary = compare(data, rows, logs) if compare else summarize(data, rows, logs, method)
+    have_frames = (all(r['frames']['regular'] for r in summary['arms'].values()) if compare
                    else summary['frames']['regular'])
     passed = (result['job_status'] == 'success' and result['smoke_exit_code'] == '0' and
               json.loads(read('instrumentation-result.json')) == dict(valid=True, tests_passed=1))

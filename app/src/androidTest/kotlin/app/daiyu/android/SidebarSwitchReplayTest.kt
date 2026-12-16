@@ -38,6 +38,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testShortHistory() = replay(false)
     fun testDeferredHistory() = replay(true)
     fun testRunningSidebarSwitch() = replay(deferred = false, running = true)
+    fun testRunningHandoffPairs() = replay(deferred = false, running = true, compareHandoff = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
 
     // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
@@ -156,9 +157,20 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         controlMain { send(MotionEvent.ACTION_UP) }
     }
 
-    private class Visit(val owner: String, ordinal: Int, val trial: Trial?) {
-        val row = JSONObject().put("ordinal", ordinal).put("warmup", ordinal < (if (trial == null) 2 else 6))
-        init { if (trial != null) row.put("arm", trial.order.name) }
+    // One warmup block then 20 measured blocks. Each has both B,A directions
+    // twice; reverse the order of the two policies on every other block.
+    private enum class Handoff { FRAME, CURRENT }
+
+    private class Visit(val owner: String, ordinal: Int, val trial: Trial?, val handoff: Handoff?) {
+        val row = JSONObject().put("ordinal", ordinal).put("warmup", ordinal < when {
+            handoff != null -> 4
+            trial != null -> 6
+            else -> 2
+        })
+        init {
+            if (trial != null) row.put("arm", trial.order.name)
+            if (handoff != null) row.put("arm", handoff.name)
+        }
         val done = CountDownLatch(1)
         fun mark(key: String, time: Long = System.nanoTime()) {
             if (!row.has(key)) row.put(key, time)
@@ -205,6 +217,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                             .put("first_live", event.opt("live_turns"))
                             .put("gap_px", event.opt("top_gap_px"))
                             .put("pending", event.opt("pending_settled"))
+                            .put("pending_running", event.opt("pending_running"))
                             .put("draw_number", event.opt("draw"))
                     }
                     mark("list_draw", ns)
@@ -224,7 +237,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
-        deferred: Boolean, compareOrder: Boolean, running: Boolean) {
+        deferred: Boolean, compareOrder: Boolean, running: Boolean, compareHandoff: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -252,6 +265,13 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 check(previous == null)
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
+                    waitForFrame = { owner -> target?.let { it.owner == owner && it.handoff == Handoff.FRAME } == true },
+                    onHandoff = { owner, direct ->
+                        target?.takeIf { it.owner == owner && !it.row.has("handoff") }?.let {
+                            it.mark("handoff")
+                            it.row.put("direct", direct)
+                        }
+                    },
                     onPlaced = { owner, size -> if (size.width > 0 && size.height > 0)
                         target?.takeIf { it.owner == owner }?.mark("placed") },
                     onDraw = { owner, _, _ ->
@@ -277,9 +297,11 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 hit(host, pair[0].id.value)?.selected == true && hit(host, pair[1].id.value)?.selected == false
             }
             Thread.sleep(500) // drawer entrance, outside all measured intervals
-            repeat(if (compareOrder) 96 else 32) { ordinal ->
+            val count = if (compareHandoff) 84 else if (compareOrder) 96 else 32
+            repeat(count) { ordinal ->
                 val trial = if (compareOrder) Trial(ordinal) else null
-                val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal, trial)
+                val handoff = if (compareHandoff) Handoff.values()[(ordinal / 4 + ordinal / 2) % 2] else null
+                val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal, trial, handoff)
                 visits.put(visit.row)
                 controlMain {
                     target = visit
@@ -318,6 +340,14 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         val live = ordinal % 2 == 0
                         check(row.getBoolean("running") == live && row.getInt("draw_number") == 1)
                         check(fixture.controller.activeFor(pair[1].id)?.status == RunStatus.RUNNING)
+                        if (handoff != null) {
+                            check(row.getBoolean("streaming") == live && row.getInt("pending") == 0)
+                            check(!live || row.getInt("gap_px") in 0..1)
+                            check(listOf("recent", "placed", "ready", "handoff", "list_draw")
+                                .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
+                            // A changed body may legitimately take the slower path. Keep it in its planned arm.
+                            check(handoff != Handoff.FRAME || !row.getBoolean("direct"))
+                        }
                     }
                     // Inspect state only after the passive interval. An installed prefix or
                     // window is not a draw, and identical geometry need not be logged twice.
@@ -362,7 +392,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         check(frames.isNotEmpty() && frames.size < 16384)
     }
 
-    private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false) {
+    private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false,
+        compareHandoff: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -405,7 +436,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                measure(activity, fixture, pair, deferred, compareOrder, running)
+                measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff)
             } finally {
                 try {
                     controlMain { host?.finish() }

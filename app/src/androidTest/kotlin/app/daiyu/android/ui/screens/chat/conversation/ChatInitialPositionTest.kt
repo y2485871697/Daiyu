@@ -145,7 +145,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                             Box(Modifier.size(320.dp, 420.dp)) {
                                 val incoming = switching
                                 val page = if (incoming) "new" else "old"
-                                ChatPageHost(page, onSidebarSwitchListDraw = { if (incoming) presented += it() }) { _, ready ->
+                                ChatPageHost(page, completeSidebarWindow = incoming && !archiveGap,
+                                    onSidebarSwitchListDraw = { if (incoming) presented += it() }) { _, ready ->
                                     val rows = listOf(ChatTurnUi.User("$page-q", "$page question"),
                                         ChatTurnUi.Assistant("$page-a", status = RunStatus.COMPLETED,
                                             finalText = if (incoming && !archiveGap) source else ""))
@@ -202,7 +203,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                         Box(Modifier.size(320.dp, 260.dp)) {
                             val page = visit
                             val switching = page == "new"
-                            ChatPageHost(page, onSidebarSwitchListDraw = { if (switching) frames += it() }) { _, ready ->
+                            ChatPageHost(page, completeSidebarWindow = switching,
+                                onSidebarSwitchListDraw = { if (switching) frames += it() }) { _, ready ->
                                 val turns = listOf(ChatTurnUi.User("$page-user", "$page question"),
                                     ChatTurnUi.Assistant("$page-tail", status = RunStatus.COMPLETED))
                                 ChatMessageList(turns, ChatScreenActions(),

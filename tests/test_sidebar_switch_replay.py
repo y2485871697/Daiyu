@@ -63,12 +63,63 @@ def archive(data, *, passed=True, method='testShortHistory', sha='a' * 40, api='
         z.writestr(base + 'frames.tsv', 'vsync_ns\ttotal_ns\tfirst\tdrops\n3001000000\t50000000\t0\t1\n'
                    '3201000000\t70000000\t1\t0\n3201000001\t99000000\t0\t0\n' +
                    (''.join(f'{r["accepted"]}\t30000000\t0\t0\n' for r in data['visits'])
-                    if method == 'testDeferredDrawOrder' else ''))
+                    if method in ('testDeferredDrawOrder', 'testRunningHandoffPairs') else ''))
         for log in ('logcat.txt', 'logcat-exit.txt'):
             z.writestr(log, '\n'.join(lines('click ms=0', 'first_draw ms=211',
                                                'visible_projection_ready ms=255 stack=PRIVATE')))
     with zipfile.ZipFile(stream) as z:
         return report(z)
+
+
+def handoffs():
+    data = visits(84)
+    for i, v in enumerate(data['visits']):
+        baseline = (i % 8) in (0, 1, 6, 7)
+        v.update(arm='FRAME' if baseline else 'CURRENT', warmup=i < 4, running=i % 2 == 0,
+                 streaming=i % 2 == 0, pending=0, gap_px=11 if i % 2 else 0, draw_number=1,
+                 direct=not baseline, placed=v['recent'] + 1, ready=v['recent'] + 2,
+                 handoff=v['recent'] + (50_000_003 if baseline else 3))
+        if not baseline:
+            v['list_draw'] -= 50_000_000
+    return data
+
+
+class HandoffTests(unittest.TestCase):
+    def test_matches_target_within_block_and_keeps_fallbacks_and_missing_metrics(self):
+        data = handoffs()
+        data['visits'][4]['direct'] = False
+        data['visits'][6]['verified'] = False
+        r = archive(data, method='testRunningHandoffPairs')
+        self.assertFalse(r['complete'])
+        diffs = r['current_minus_frame_ms']
+        self.assertEqual(diffs['running']['ready_to_handoff']['n'], 19)
+        self.assertEqual(diffs['settled']['accepted_to_list_draw']['faster'], 20)
+        self.assertEqual(diffs['running']['visible_projection_ready']['missing'], 20)
+        self.assertEqual(r['arms']['CURRENT']['by_target']['running']['direct'], 19)
+        self.assertEqual(diffs['running']['fixed_peak_ms']['n'], 19)
+
+    def test_fixed_window_includes_post_draw_not_next_visit_or_endpoint(self):
+        from sidebar_switch_replay import compare_handoff
+        data = handoffs()
+        start = data['visits'][4]['accepted']
+        frames = [dict(vsync_ns=start + offset, total_ns=value, first=0, drops=0)
+                  for offset, value in ((299_999_999, 110_000_000), (300_000_000, 200_000_000))]
+        r = compare_handoff(data, frames, {})
+        sample = r['arms']['CURRENT']['samples'][0]
+        self.assertNotIn('max_frame_ms', sample)
+        self.assertEqual((sample['fixed_peak_ms'], sample['fixed_ge100']), (110, 1))
+        self.assertEqual(r['current_minus_frame_ms']['running']['fixed_peak_ms']['missing'], 20)
+
+    def test_rejects_mixed_control_geometry_or_cross_arm_clocks(self):
+        self.assertTrue(archive(handoffs(), method='testRunningHandoffPairs')['complete'])
+        for row, patch, reason in [(4, dict(arm='FRAME'), 'wrong_handoff_rotation'),
+                                   (6, dict(direct=True), 'bad_control'), (4, dict(gap_px=4), 'wrong_first_viewport'),
+                                   (4, dict(handoff=0), 'incoherent_handoff_clock'),
+                                   (6, dict(switch=5), 'reused_switch')]:
+            data = handoffs()
+            data['visits'][row].update(patch)
+            with self.assertRaisesRegex(ValueError, reason):
+                archive(data, method='testRunningHandoffPairs')
 
 
 class SidebarReplayTests(unittest.TestCase):

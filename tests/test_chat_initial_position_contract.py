@@ -26,7 +26,17 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('currentScrollSerial == consumedScrollSerial', chat)
         self.assertIn('currentPresentationReady(ready)', chat)
         self.assertIn('val visits = if (front != null && front !== wanted) listOf(front, wanted)', page)
-        self.assertIn('val wanted = front?.takeIf { it.owner == owner } ?: candidate', page)
+        self.assertIn('val retained = committed', page)
+        self.assertIn('val wanted = retained?.takeIf { it.owner == owner } ?: candidate', page)
+        self.assertIn('val front = if (direct) wanted else retained', page)
+        self.assertIn('if (direct) committed = wanted', page)
+        direct = page.split('val direct = ', 1)[1].split('val front = ', 1)[0]
+        for gate in ('completeSidebarWindow', 'retained != null', 'retained !== wanted',
+                     'active && parentAuthorized && routeVisible && allowed && wanted.placed',
+                     'wanted.content === content', 'Lifecycle.State.RESUMED', 'waitForFrame'):
+            self.assertIn(gate, direct)
+        self.assertIn('completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let', host)
+        self.assertIn('it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null', host)
         self.assertIn('it.measure(Constraints.fixed(width, height))', page)
         self.assertIn('pages[it].placeRelative(0, 0)', page)
         self.assertIn('if (drawn)', page)

@@ -2942,6 +2942,9 @@ class MainActivity : ComponentActivity() {
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
+                                completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let {
+                                    it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null
+                                } == true,
                                 onPresentedDraw = reportSwitchDraw,
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,

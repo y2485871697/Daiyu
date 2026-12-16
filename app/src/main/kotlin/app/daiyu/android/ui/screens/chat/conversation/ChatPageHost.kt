@@ -58,6 +58,8 @@ internal object ChatPageHostProbe {
         val onDraw: (Any?, Any, Any) -> Unit = { _, _, _ -> },
         val onPlaced: (Any?, IntSize) -> Unit = { _, _ -> },
         val onDisposed: (Any) -> Unit = {},
+        val waitForFrame: (Any?) -> Boolean = { false },
+        val onHandoff: (Any?, Boolean) -> Unit = { _, _ -> },
     )
     var observer: Observer? by mutableStateOf(null)
     var drawEpoch by mutableIntStateOf(0)
@@ -103,6 +105,7 @@ internal fun ChatPageHost(
     onPresentedDraw: (() -> Unit)? = null,
     onPresentationProgress: ChatPresentationObserver? = null,
     onSidebarSwitchListDraw: SidebarSwitchListDrawObserver? = null,
+    completeSidebarWindow: Boolean = false,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -115,14 +118,27 @@ internal fun ChatPageHost(
     val rootToken = remember { Any() }
     var committed by remember { mutableStateOf<ChatPageVisit?>(null) }
     val candidate = remember(owner) { ChatPageVisit(owner, content) }
-    val front = committed
-    val wanted = front?.takeIf { it.owner == owner } ?: candidate
+    val retained = committed
+    val wanted = retained?.takeIf { it.owner == owner } ?: candidate
     val currentWanted by rememberUpdatedState(wanted)
-    SideEffect { wanted.content = content }
     // History and layout own the handoff; optional pixels never hold a page.
     val allowed = wanted.ready &&
         (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
-    LaunchedEffect(wanted, allowed, wanted.placed, active) {
+    // The ready signal already invalidated this composition. Use that pass only for
+    // an unchanged, fully loaded sidebar visit. Never advance a newly rebound body,
+    // an archive landing, a cold entry, or an inactive page on a previous layout.
+    val direct = completeSidebarWindow && retained != null && retained !== wanted &&
+        active && parentAuthorized && routeVisible && allowed && wanted.placed &&
+        wanted.content === content && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) &&
+        ChatPageHostProbe.observer?.waitForFrame?.invoke(owner) != true
+    val front = if (direct) wanted else retained
+    SideEffect {
+        wanted.content = content
+        // Persist only after successful apply. An abandoned composition cannot evict the old visit.
+        if (direct) committed = wanted
+        if (front === wanted && active && parentAuthorized) ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
+    }
+    if (!direct) LaunchedEffect(wanted, allowed, wanted.placed, active) {
         if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect
         withFrameNanos { }
         if (currentWanted === wanted && wanted.ready && wanted.placed &&

@@ -26,7 +26,7 @@ class StreamRefreshCostContract(unittest.TestCase):
     def test_plain_refresh_prepares_cards_on_worker_and_only_adopts_after_admission(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
         setup, worker = body.split("withContext(Dispatchers.IO)", 1)
-        worker, admission = worker.split("Triple(rows, presentations, receipts)", 1)
+        worker, admission = worker.split("RefreshedWindow(rows, presentations, receipts, timeline)", 1)
         self.assertIn("toolPresentations.copyForRefresh()", setup)
         self.assertNotIn("capturedDisplay == null", worker)
         self.assertLess(worker.index("runInterruptible"), worker.index("val live = controller.activeFor(id)"))
@@ -43,7 +43,7 @@ class StreamRefreshCostContract(unittest.TestCase):
     def test_sidebar_hydration_publishes_delivery_receipts_with_the_rows(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
         setup, worker = body.split("withContext(Dispatchers.IO)", 1)
-        worker, admission = worker.split("Triple(rows, presentations, receipts)", 1)
+        worker, admission = worker.split("RefreshedWindow(rows, presentations, receipts, timeline)", 1)
         self.assertIn("val readReceipts = toolReceiptReader", setup)
         read = worker.index("ChatHistoryPayload.readOne { readReceipts(messages, null) }")
         for guard in ("if (capturedDisplay != null)", "RetainedToolOutcomes.sources(messages)",
@@ -62,6 +62,35 @@ class StreamRefreshCostContract(unittest.TestCase):
         snapshot = admission.index("toolReceiptSnapshot = receipts.snapshot")
         self.assertLess(install, snapshot)
         self.assertLess(snapshot, admission.index("if (changed) publishChat()"))
+
+    def test_wider_sidebar_window_has_its_reconnect_and_compression_timeline_before_first_publish(self):
+        source = (SOURCE / "MainActivity.kt").read_text()
+        body = source.split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
+        setup, worker = body.split("withContext(Dispatchers.IO)", 1)
+        worker, admission = worker.split("RefreshedWindow(rows, presentations, receipts, timeline)", 1)
+        self.assertIn("timelineReadAnchors.takeIf { timelineConversation == id }", setup)
+        timeline = worker.split("val timeline = if (capturedDisplay != null)", 1)[1]
+        read = timeline.index("runInterruptible { controller.timelineHistory(id, anchors) }")
+        for guard in ("val revision = controller.timelineVersion", "TimelineAnchor.keys(messages)",
+                      "revision == previousTimelineRevision && anchors == previousAnchors"):
+            self.assertLess(timeline.index(guard), read)
+        self.assertIn("RefreshTimeline(revision, anchors, entries)", timeline[read:])
+        self.assertIn("catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }", timeline[read:])
+        self.assertIn("catch (_: Exception) { null }", timeline[read:])
+        self.assertNotIn("controller.timelineHistory(", admission)
+        restored = admission.index("shown = refreshed.toMutableList()")
+        install = admission.index("timelineEntries = timeline.entries")
+        for guard in ("selected?.id != id", "editorGeneration != generation", "acceptedRequest != historyRequestSerial",
+                      "capturedDisplay !== displayWindow", "data != controller.dataRevision", "owner != loadedHistoryOwner(id)"):
+            self.assertLess(admission.index(guard), restored)
+        for guard in ("timelineConversation == id", "timeline.revision == controller.timelineVersion",
+                      "timeline.anchors == currentTimelineAnchors()", "timelineRead?.cancel()"):
+            self.assertLess(restored, admission.index(guard))
+            self.assertLess(admission.index(guard), install)
+        publish = admission.index("if (changed) publishChat()")
+        for marker in ("timelineReadRevision = timeline.revision", "timelineReadAnchors = timeline.anchors"):
+            self.assertLess(install, admission.index(marker))
+            self.assertLess(admission.index(marker), publish)
 
     def test_read_failure_and_stale_result_guards_remain(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]

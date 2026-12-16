@@ -6563,6 +6563,12 @@ class MainActivity : ComponentActivity() {
     private data class RefreshReceipts(val key: ToolReceiptKey,
         val snapshot: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot)
 
+    private data class RefreshTimeline(val revision: Long, val anchors: Set<String>,
+        val entries: List<app.daiyu.android.timeline.ChatTimelineEntry>)
+
+    private data class RefreshedWindow(val rows: List<Pair<Long, Message>>, val presentations: ToolPresentationCache?,
+        val receipts: RefreshReceipts?, val timeline: RefreshTimeline?)
+
     private fun loadRefreshedHistory(conversation: Conversation) {
         refreshHistoryPending = true
         if (refreshHistoryLoading || !activityUsable() || !controller.ready || controller.dataBusy ||
@@ -6592,6 +6598,8 @@ class MainActivity : ComponentActivity() {
         val read = loadedWindowReader
         val readReceipts = toolReceiptReader
         val previousReceipts = toolReceiptKey
+        val previousAnchors = timelineReadAnchors.takeIf { timelineConversation == id }
+        val previousTimelineRevision = timelineReadRevision
         // Snapshot mounted projections only. The worker prunes them against the actual read;
         // the live cache may still be receiving streaming updates until admission below.
         val presentationSeed = toolPresentations.copyForRefresh()
@@ -6626,7 +6634,19 @@ class MainActivity : ComponentActivity() {
                                 catch (_: Exception) { null } // Keep intact history and the ordinary async retry.
                             } else null
                         } else null
-                        Triple(rows, presentations, receipts)
+                        // An indexed reply already has its reconnect cuts and compression boundaries.
+                        // Do not replace it with an unsplit copy while refreshTimeline reads the wider window.
+                        val timeline = if (capturedDisplay != null) {
+                            val revision = controller.timelineVersion
+                            val anchors = app.daiyu.android.timeline.TimelineAnchor.keys(messages)
+                            if (revision == previousTimelineRevision && anchors == previousAnchors) null
+                            else try {
+                                val entries = runInterruptible { controller.timelineHistory(id, anchors) }
+                                RefreshTimeline(revision, anchors, entries)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { null } // The normal timeline reader can retry independently.
+                        } else null
+                        RefreshedWindow(rows, presentations, receipts, timeline)
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -6654,7 +6674,7 @@ class MainActivity : ComponentActivity() {
                         count = request, size = controller.dataRevision)
                     streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch
                 }
-                val (rows, presentations, receipts) = prepared
+                val (rows, presentations, receipts, timeline) = prepared
                 val cutPreview = controller.regenerationPreview(id)?.takeIf { reloadTail && it.cutWithoutReply }
                 if (reloadTail) refreshHistoryTailConversation = null
                 cutPreview?.let(controller::acknowledgeRegenerationPreview)
@@ -6672,6 +6692,14 @@ class MainActivity : ComponentActivity() {
                     }
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
+                    // The live overlay may have changed segments without changing the run owner.
+                    if (timeline != null && timelineConversation == id && timeline.revision == controller.timelineVersion &&
+                        timeline.anchors == currentTimelineAnchors()) {
+                        timelineRead?.cancel(); timelineRead = null
+                        timelineEntries = timeline.entries
+                        timelineReadRevision = timeline.revision
+                        timelineReadAnchors = timeline.anchors
+                    }
                     if (receipts != null) {
                         // Keep the actual read key. If live tools advanced, displayReader will
                         // retain only matching terminal evidence and prepareToolReceipts refreshes it.

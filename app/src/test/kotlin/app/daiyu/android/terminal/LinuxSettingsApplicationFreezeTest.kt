@@ -1,5 +1,6 @@
 package app.daiyu.android.terminal
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.integration.tools.TerminalPtyLaunch
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -14,6 +15,15 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Tests the exact trust/admission components of the worker-only application freeze seam. */
 class LinuxSettingsApplicationFreezeTest {
+    @Test fun startupWorkspaceRejectionSeparatesTransportFromStorageWithoutExposingIdentity() {
+        val pinned = listOf("/private/root\nfile-key", "chroot-transport\nold")
+        assertEquals(Code.LINUX_WORKSPACE_TRANSPORT_CHANGED,
+            workspaceSnapshotChange(pinned, listOf(pinned.first(), "chroot-transport\nnew")))
+        assertEquals(Code.LINUX_WORKSPACE_INSTALLATION_CHANGED,
+            workspaceSnapshotChange(pinned, listOf("/private/other\nother-key", pinned.last())))
+        assertEquals(Code.LINUX_WORKSPACE_INSTALLATION_CHANGED, workspaceSnapshotChange(pinned, emptyList()))
+    }
+
     @Test fun revokedOrUnknownReferenceNeverEntersFreezeAction() {
         val ref = LinuxGenerationRef("environment", "generation")
         val admission = LinuxSettingsAdmission(setOf(ref))

@@ -74,7 +74,13 @@ data class RootScopeLaunch internal constructor(val rootfs: File, val su: File, 
         else -> listOf("-c", "cd -- \"\$1\" && exec /bin/sh", "daiyu-workspace", guestWorkingDirectory)
     }
 }
-internal class BackendUnavailable(val code: String, val cleanup: BackendProbeCleanup? = null) : Exception(code)
+internal const val BACKEND_PATH_CHANGED = "backend_path_changed_not_executed"
+internal class BackendUnavailable(val code: String, val cleanup: BackendProbeCleanup? = null,
+    val pathChange: String? = null) : Exception(code) {
+    // Only a new request can recheck a previously pinned backend, never a first selection.
+    fun canRecheckPaths(pinned: Boolean): Boolean =
+        pinned && cleanup == null && code == BACKEND_PATH_CHANGED && pathChange != null
+}
 
 /** Failed identity probes also own real processes; a destroy request is not exit evidence. */
 internal class BackendProbeCleanup(private val process: Process, private val reader: Thread) {
@@ -101,12 +107,44 @@ internal data class SelectedBackend(val name: String, val uid: Int, val root: Bo
     }
 }
 internal sealed interface BackendPathIdentity {
-    data class FileSystem(val path: String, val realPath: String, val key: String?,
+    val path: String
+    data class FileSystem(override val path: String, val realPath: String, val key: String?,
         val created: java.nio.file.attribute.FileTime?) : BackendPathIdentity
-    data class ChrootTransport(val path: String, val identity: String) : BackendPathIdentity
+    data class ChrootTransport(override val path: String, val identity: String) : BackendPathIdentity
 }
 
 internal object BackendSelection {
+    // Diagnostics only, after equality failed. Never emit paths, file keys, times or transport values.
+    internal fun describeChange(config: TerminalConfiguration, expected: List<BackendPathIdentity>?,
+        observed: List<BackendPathIdentity>): String {
+        if (expected == null || expected.size != observed.size) return "layout"
+        val index = expected.indices.firstOrNull { expected[it] != observed[it] } ?: return "unchanged"
+        val old = expected[index]
+        val current = observed[index]
+        val role = when {
+            index == 0 -> "cwd"
+            old.path == "/system/bin/sh" -> "shell"
+            old.path == "/system/bin/su" || (config.root && old.path == config.rootExecutable) -> "su"
+            old.path == "/system/bin/chroot" -> "chroot"
+            old.path == "/system/bin/env" -> "env"
+            old.path == config.linux?.rootScope?.rootfs?.path -> "rootfs"
+            config.linux?.sharedMounts?.containsKey(old.path) == true -> "mount"
+            old.path == config.linux?.shellArgv?.firstOrNull() -> "launcher"
+            else -> "other"
+        }
+        val field = when {
+            old.path != current.path -> "path"
+            old is BackendPathIdentity.FileSystem && current is BackendPathIdentity.FileSystem -> when {
+                old.realPath != current.realPath -> "realpath"
+                old.key != current.key -> "key"
+                else -> "created"
+            }
+            old is BackendPathIdentity.ChrootTransport && current is BackendPathIdentity.ChrootTransport -> "transport"
+            else -> "kind"
+        }
+        return "$role:$field"
+    }
+
     fun paths(context: Context, config: TerminalConfiguration): List<BackendPathIdentity> {
         val paths = mutableListOf<File>()
         val roles = mutableMapOf<String, String>()

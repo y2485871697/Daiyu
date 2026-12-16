@@ -2,6 +2,8 @@ package app.daiyu.android.terminal
 
 import android.content.Context
 import android.os.Looper
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.runningmode.AndroidRunningModeStore
 import app.daiyu.android.runningmode.RunningMode
 import app.daiyu.android.integration.tools.TerminalPtyLaunch
@@ -131,12 +133,21 @@ class LinuxSettingsApplication private constructor(
         val selected = terminalOwner.host.state.value.linux.selected
         return workspaceSnapshot.mapNotNull { (installation, identity) ->
             val ref = LinuxGenerationRef(installation.environmentId, installation.generation)
-            try {
+            var rejection = Code.LINUX_WORKSPACE_NOT_ADMITTED
+            val candidate = try {
                 admission.freeze(ref) {
-                    if (workspaceInspector.installationIdentity(installation) == identity)
-                        installation.copy(sharedMounts = installation.sharedMounts.toMap()) else null
+                    rejection = Code.LINUX_WORKSPACE_INSPECTION_FAILED
+                    val current = workspaceInspector.installationIdentity(installation)
+                    if (current == identity) installation.copy(sharedMounts = installation.sharedMounts.toMap())
+                    else {
+                        rejection = workspaceSnapshotChange(identity, current)
+                        null
+                    }
                 }
             } catch (_: Exception) { null }
+            // No identifiers, filesystem paths, exception text or raw identity material leave this check.
+            if (candidate == null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.TOOL_EXECUTION, rejection)
+            candidate
         }.sortedBy { if (LinuxGenerationRef(it.environmentId, it.generation) == selected) 0 else 1 }
     }
 
@@ -217,6 +228,15 @@ class LinuxSettingsApplication private constructor(
             }
         }
     }
+}
+
+// Only classify a rejected snapshot; this never grants admission or updates the startup pin.
+internal fun workspaceSnapshotChange(expected: List<String>, current: List<String>): Code {
+    if (expected.size == current.size && expected.indices.any { i ->
+            expected[i] != current[i] && expected[i].startsWith("chroot-transport\n") &&
+                current[i].startsWith("chroot-transport\n")
+        }) return Code.LINUX_WORKSPACE_TRANSPORT_CHANGED
+    return Code.LINUX_WORKSPACE_INSTALLATION_CHANGED
 }
 
 /** A monotone, process-local denial set. Persistence failure never restores a revoked capability. */

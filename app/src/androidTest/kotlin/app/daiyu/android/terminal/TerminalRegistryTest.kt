@@ -149,6 +149,24 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             assertEquals("not_executed",result.getString("execution"))
             assertFalse(File(workspace,"marker").exists())
             assertFalse(File(retained,"marker").exists())
+            assertTrue(result.toString(), result.getString("path_change").startsWith("reuse:cwd:"))
+            val stillChanged = registry.execute("terminal_exec", command(session, "still-replaced", "sync")
+                .put("command", "printf rejected > marker"))
+            assertEquals("backend_path_changed_not_executed", stillChanged.getString("error"))
+            assertFalse(File(workspace, "marker").exists())
+            assertTrue(workspace.delete())
+            assertTrue(retained.renameTo(workspace))
+
+            // The original request remains refused even after the original directory is back.
+            val replay = registry.execute("terminal_exec", command(session, "replaced", "sync")
+                .put("command", "printf forbidden > marker"))
+            assertTrue(replay.getBoolean("replayed_execution"))
+            assertEquals("not_executed", replay.getString("execution"))
+            val recovered = registry.execute("terminal_exec", command(session, "restored", "sync")
+                .put("command", "printf restored"))
+            assertTrue(recovered.toString(), recovered.getBoolean("ok"))
+            assertEquals("restored", recovered.getString("stdout"))
+            assertFalse(File(workspace, "marker").exists())
         } finally { registry.close(); root.deleteRecursively() }
     }
 

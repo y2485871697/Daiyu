@@ -36,6 +36,26 @@ class BackendPathIdentityTest {
         assertEquals(failure.code, failure.message)
     }
 
+    @Test fun onlyAnObservedPathMismatchWithAPinAllowsANewCheck() {
+        val changed = BackendUnavailable(BACKEND_PATH_CHANGED, pathChange = "reuse:cwd:key")
+        assertTrue(changed.canRecheckPaths(pinned = true))
+        assertFalse(changed.canRecheckPaths(pinned = false))
+        assertFalse(BackendUnavailable("backend_identity_changed_not_executed").canRecheckPaths(true))
+        assertFalse(BackendUnavailable("root_unavailable").canRecheckPaths(true))
+        assertFalse(BackendUnavailable(BACKEND_PATH_CHANGED).canRecheckPaths(true))
+    }
+
+    @Test fun changeDiagnosticsNameOnlyTheRoleAndField() {
+        val config = TerminalConfiguration(root = true)
+        val cwd = BackendPathIdentity.FileSystem("/private/name", "/private/real", "private-key", null)
+        val su = BackendPathIdentity.ChrootTransport("/system/bin/su", "private-transport")
+        val pin = listOf(cwd, su)
+        assertEquals("cwd:key", BackendSelection.describeChange(config, pin, listOf(cwd.copy(key = "new-key"), su)))
+        assertEquals("cwd:realpath", BackendSelection.describeChange(config, pin, listOf(cwd.copy(realPath = "/other"), su)))
+        assertEquals("su:transport", BackendSelection.describeChange(config, pin, listOf(cwd, su.copy(identity = "new"))))
+        assertEquals("layout", BackendSelection.describeChange(config, pin, listOf(cwd)))
+    }
+
     @Test fun cwdDiagnosticKeepsRoleAndStageWithoutLeakingPath() {
         val missing = File(temporary.root, "private-missing-directory")
         val failure = assertThrows(BackendUnavailable::class.java) {

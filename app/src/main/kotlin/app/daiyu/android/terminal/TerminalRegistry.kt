@@ -257,6 +257,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     "terminal_close" -> closeSession(arguments.getString("session_id"))
                     else -> error("unknown_tool")
                 } } catch(e:BackendUnavailable) { error(e.code).apply {
+                    e.pathChange?.let { put("path_change", it) }
                     if(e.code.startsWith("linux_")) put("installation_entry",configuration.linux?.installationEntry ?: "settings://terminal/linux")
                     if(e.code.startsWith("root_")) put("required_identity","root; user command not executed")
                 } } catch(_:IllegalArgumentException) { error("invalid_arguments") }
@@ -268,25 +269,37 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         catch(_:org.json.JSONException) { return error("invalid_arguments") }
         catch(_:Exception) { return error("operation_journal_unavailable").put("execution","unknown") }
     }
+    private fun pathError(expected: List<BackendPathIdentity>?, actual: List<BackendPathIdentity>,
+        phase: String): BackendUnavailable? {
+        if (expected == actual) return null
+        return BackendUnavailable(BACKEND_PATH_CHANGED,
+            pathChange = "$phase:${BackendSelection.describeChange(configuration, expected, actual)}")
+    }
+
     private fun backend():SelectedBackend {
         return synchronized(backendLock) {
             backendOverride?.let { return@synchronized it }
             selectionError?.let { throw BackendUnavailable(it) }
             try {
-                selectedPaths?.let { if (BackendSelection.paths(context, configuration) != it) throw BackendUnavailable("backend_path_changed_not_executed") }
+                selectedPaths?.let { pin ->
+                    pathError(pin, BackendSelection.paths(context, configuration), "reuse")?.let { throw it }
+                }
                 if (configuration.backend == "linux" && configuration.linux == null) throw BackendUnavailable("linux_backend_not_configured")
                 if (configuration.backend == "android" && configuration.root)
                     BackendSelection.requireRootExecutable(configuration.rootExecutable)
                 val before = BackendSelection.paths(context, configuration)
+                selectedPaths?.let { pin -> pathError(pin, before, "before_probe")?.let { throw it } }
                 val fresh = BackendSelection.select(context, configuration)
                 val paths = BackendSelection.paths(context, configuration)
-                if (before != paths) throw BackendUnavailable("backend_path_changed_not_executed")
+                pathError(before, paths, "probe")?.let { throw it }
                 selected?.let { if (fresh != it || paths != selectedPaths) throw BackendUnavailable("backend_identity_changed_not_executed") }
                 if (selected == null) { selected = fresh; selectedPaths = paths }
                 fresh
             } catch(e:BackendUnavailable) {
                 e.cleanup?.let { synchronized(probeCleanups) { probeCleanups.add(it) } }
-                selectionError=e.code; throw e
+                // Preserve the original pin. Never retry this request or accept a new baseline.
+                if (!e.canRecheckPaths(selected != null && selectedPaths != null)) selectionError = e.code
+                throw e
             }
         }
     }
@@ -342,9 +355,11 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     job.state = "dispatching"
                 }
             }
-            if (backendOverride == null && BackendSelection.paths(context, configuration) != selectedPaths) {
-                job.state="start_failed"
-                return error("backend_path_changed_not_executed").put("job_id", id)
+            if (backendOverride == null) {
+                pathError(selectedPaths, BackendSelection.paths(context, configuration), "dispatch")?.let { failure ->
+                    job.state = "start_failed"
+                    return error(failure.code).put("job_id", id).put("path_change", failure.pathChange)
+                }
             }
             val startedAt=System.nanoTime()
             val process=try {

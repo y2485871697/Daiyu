@@ -94,6 +94,25 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('eligible && allowed && LocalChatPresentationActive.current', entrance)
         self.assertIn('} ?: return this\n    val active = allowed && LocalChatPresentationActive.current', entrance)
 
+    def test_navigation_actions_are_read_at_the_footer_and_never_replace_the_reply(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        source = (CHAT / 'ReplySectionBindings.kt').read_text()
+        self.assertIn('rememberReplySectionBindings(replies, suppliedActions, onVisibleAdvance, dedicatedTool, toolContent)', listing)
+        self.assertIn('AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions,', listing)
+        section = listing.split('private fun AssistantTurnSection(', 1)[1].split('private fun rememberWorkflowEntrances', 1)[0]
+        self.assertIn('actions: ReplySectionBindings,', section)
+        self.assertNotIn('actions.current.value', section)
+        self.assertIn('if (actionsVisible || reserveHistoryActionSlot) ReplyActionSlot(actions) { actions ->', section)
+        self.assertIn('remember(actions.replyAdmissionKeys, actions.workflowClosingKeys)', source)
+        self.assertIn('content(bindings.current.value)', source)
+        for gate in ('replyAdmissionKeys', 'workflowClosingKeys'):
+            for owner in ('turn', 'actionTurn'):
+                self.assertIn(f'{owner}.listKey in actions.{gate}', section)
+        self.assertIn('ReplyBodyWait(workflow, scope, reveal, bodyVisible, reasoningReady)', listing)
+        wait = listing.split('private fun ReplyBodyWait(', 1)[1].split('private fun AssistantTextContent(', 1)[0]
+        self.assertIn('if (LocalChatPresentationActive.current &&', wait)
+        self.assertIn('RecordReplyUiWait(scope, text.itemId, stage)', wait)
+
     def test_reply_gates_invalidate_readers_and_question_baselines_skip_workflow_partitioning(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         reply = (CHAT / 'ReplyPresentationControl.kt').read_text()

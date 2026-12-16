@@ -277,7 +277,7 @@ class MarkdownTypingContract(unittest.TestCase):
             "        else -> actionResponseVisible && generationComplete && revealSettled\n",
             assistant)
         self.assertIn(
-            "        if (actionsVisible || reserveHistoryActionSlot) {\n"
+            "        if (actionsVisible || reserveHistoryActionSlot) ReplyActionSlot(actions) { actions ->\n"
             "            MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,\n",
             assistant)
         self.assertIn('val reserveHistoryActionSlot = actionSlotOwner && showSettledHistory && generationComplete', assistant)

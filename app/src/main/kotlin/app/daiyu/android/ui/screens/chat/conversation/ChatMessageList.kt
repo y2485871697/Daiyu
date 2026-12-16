@@ -3718,7 +3718,7 @@ internal fun AssistantTurn(
 @Composable
 private fun AssistantTurnContent(
     replies: SectionReplies,
-    actions: ChatScreenActions,
+    suppliedActions: ChatScreenActions,
     imageLoader: MessageImageLoader?,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit,
@@ -3737,6 +3737,7 @@ private fun AssistantTurnContent(
     onTerminalDrawn: (Boolean) -> Unit,
 ) = key(replies.section.listKey) {
     val replyWork = navigationDetail(NavigationStage.REPLY)
+    val actions = rememberReplySectionBindings(replies, suppliedActions, onVisibleAdvance, dedicatedTool, toolContent)
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
@@ -3827,8 +3828,7 @@ private fun AssistantTurnContent(
                             if (!value) receipts.remove(index)
                             else if (receipts[index] !== receiptSources[index]) receipts[index] = receiptSources[index]
                         }
-                        AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
-                            onVisibleAdvance,
+                        AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, imageLoader, speaking, revealResetEpoch,
                             onRevealSettled = {
                                 update(settled, it)
                                 if (it && !last && index > passedThrough) passedThrough = index
@@ -3864,13 +3864,10 @@ internal class SectionReplies(val section: ChatTurnUi.Assistant, val owner: Chat
 @Composable
 private fun AssistantTurnSection(
     replies: SectionReplies,
-    actions: ChatScreenActions,
-    imageLoader: MessageImageLoader? = null,
-    dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
-    toolContent: @Composable (WorkStepUi) -> Unit = {},
-    speaking: Boolean = false,
-    revealResetEpoch: Long = 0L,
-    onVisibleAdvance: () -> Unit = {},
+    actions: ReplySectionBindings,
+    imageLoader: MessageImageLoader?,
+    speaking: Boolean,
+    revealResetEpoch: Long,
     onRevealSettled: (Boolean) -> Unit = {},
     onContentDisplayed: (Boolean) -> Unit = {},
     showIdentity: Boolean = true,
@@ -3887,6 +3884,7 @@ private fun AssistantTurnSection(
     backgroundBodyComplete: Boolean,
 ) = key(replies.section.listKey) {
     val sectionWork = navigationDetail(NavigationStage.SECTION)
+    val onVisibleAdvance = actions.onVisibleAdvance
     val turn = replies.section
     val actionTurn = replies.owner
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
@@ -4093,7 +4091,7 @@ private fun AssistantTurnSection(
                 style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp))
         }
         AssistantTextContent(ReplySnapshotKey(turn), NavigationInput(ordered), bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete,
-            revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
+            revealResetEpoch, onVisibleAdvance, handoff, imageLoader, actions.dedicatedTool, actions.toolContent,
             firstReplyPart = showIdentity, replyEntranceAllowed = replyEntranceAllowed,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
@@ -4102,7 +4100,7 @@ private fun AssistantTurnSection(
             ChatFailureDivider(turn.listKey, turn.error)
         }
         if (turn.cleanupUnconfirmed) ChatCleanupDivider(turn.listKey)
-        if (actionsVisible || reserveHistoryActionSlot) {
+        if (actionsVisible || reserveHistoryActionSlot) ReplyActionSlot(actions) { actions ->
             MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,
                 modifier = Modifier.onSizeChanged { actionSlotHeightPx = it.height }.then(
                     if (actionsVisible) Modifier else Modifier.clearAndSetSemantics { }.layout { measurable, constraints ->
@@ -4126,6 +4124,26 @@ private fun rememberWorkflowEntrances(turn: ChatTurnUi.Assistant, ordered: Assis
     handoff: ReasoningHandoff): WorkflowEntrances {
     val entrances = remember(turn.listKey) { WorkflowEntrances(visibleWorkflowKeys(ordered.steps, handoff)) }
     return entrances
+}
+
+// The diagnostic needs to pause and resume immediately, but the surrounding body
+// does not need to rebuild a workflow just to restart that wait.
+@Composable
+private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, scope: WorkflowVisualScope?,
+    reveal: MarkdownReveal, bodyVisible: Boolean, reasoningReady: Boolean) {
+    if (LocalChatPresentationActive.current &&
+        LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true) {
+        workflow.value.body.filterIsInstance<MessageContentUi.Text>().firstOrNull {
+            it.text.isNotBlank() && (!bodyVisible || !reveal.wasDrawn(it.itemId, it.text, it.markdownWindow))
+        }?.let { text ->
+            val stage = when {
+                !reasoningReady -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_REASONING
+                !bodyVisible -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_ADMISSION
+                else -> reveal.waitStage(text)
+            }
+            RecordReplyUiWait(scope, text.itemId, stage)
+        }
+    }
 }
 
 @Composable
@@ -4171,18 +4189,8 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
             ?.let { RecordReplyUiWait(scope, it.itemId, reveal.waitStage(it)) }
     }
     val answerPending = ordered.body.isNotEmpty()
-    if (app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled && LocalChatPresentationActive.current &&
-        LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true) {
-        ordered.body.filterIsInstance<MessageContentUi.Text>().firstOrNull {
-            it.text.isNotBlank() && (!bodyVisible || !reveal.wasDrawn(it.itemId, it.text, it.markdownWindow))
-        }?.let { text ->
-            val stage = when {
-                !reasoningReady -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_REASONING
-                !bodyVisible -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_ADMISSION
-                else -> reveal.waitStage(text)
-            }
-            RecordReplyUiWait(scope, text.itemId, stage)
-        }
+    if (app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled) {
+        ReplyBodyWait(workflow, scope, reveal, bodyVisible, reasoningReady)
     }
     val currentVisibleAdvance = rememberUpdatedState(onVisibleAdvance)
     val notifyVisibleAdvance = remember { { currentVisibleAdvance.value() } }

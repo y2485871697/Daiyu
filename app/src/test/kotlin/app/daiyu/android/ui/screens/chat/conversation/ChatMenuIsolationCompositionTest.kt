@@ -97,6 +97,109 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Composable
+    private fun SectionCommit(replies: SectionReplies, binding: Any, record: (String, Any) -> Unit) {
+        SideEffect { record(replies.section.finalText, binding) }
+    }
+
+    @Test fun navigationActionHandoffIsolatesSevenSectionsButUpdatesTheRealFooterAndToolReaders() = runBlocking {
+        val host = Host(this)
+        val version = mutableStateOf(0)
+        val sections = List(7) { ChatTurnUi.Assistant("s$it", finalText = "text$it") }
+        val owners = List(3) { ChatTurnUi.Assistant("r$it") }
+        val step = WorkStepUi("call", "tool", "result")
+        var wide = 0
+        var narrow = 0
+        val record: (String, Any) -> Unit = { _, input ->
+            if (input is ChatScreenActions) wide++ else narrow++
+        }
+        val clicks = mutableListOf<Int>()
+        val advances = mutableListOf<Int>()
+        var footer: ChatScreenActions? = null
+        var live: ReplySectionBindings? = null
+        var toolVersion = -1
+        var dedicated = false
+        try {
+            host.composition.setContent {
+                val n = version.value
+                val active = n % 2 == 0
+                val raw = ChatScreenActions(onCopy = { clicks.add(n) }, onVisibleTextAdvance = { advances.add(n) })
+                val actions = rememberRetainedPageActions(active, "chat", 1L, raw)
+                val stable = rememberStableChatActions(actions)
+                for (index in sections.indices) {
+                    val reply = SectionReplies(sections[index], owners[index % owners.size])
+                    val bindings = rememberReplySectionBindings(reply, stable,
+                        onVisibleAdvance = { stable.onVisibleTextAdvance("s$index") },
+                        dedicatedTool = { active }, toolContent = { SideEffect { toolVersion = n } })
+                    // Same runtime, same snapshots and restart boundary. Only vary the action input.
+                    SectionCommit(reply, stable, record)
+                    SectionCommit(reply, bindings, record)
+                    if (index == 0) {
+                        ReplyActionSlot(bindings) { current -> SideEffect { footer = current } }
+                        val admitted = bindings.dedicatedTool(step)
+                        bindings.toolContent(step)
+                        SideEffect { live = bindings; dedicated = admitted }
+                    }
+                }
+            }
+            host.settle()
+            val first = checkNotNull(live)
+            for (n in 0..24) {
+                version.value = n
+                host.settle()
+                assertSame(first, live)
+                assertEquals(n, toolVersion)
+                assertEquals(n % 2 == 0, dedicated)
+                val current = checkNotNull(footer)
+                assertEquals(n % 2 != 0, current.messageActionsCovered)
+                current.onCopy("s0")
+                first.onVisibleAdvance()
+            }
+            assertEquals((0..24 step 2).toList(), clicks)
+            assertEquals(clicks, advances)
+            assertEquals(7 * 25, wide)
+            assertEquals(7, narrow)
+        } finally { host.close() }
+    }
+
+    @Test fun sectionBindingsKeepTheExactSnapshotsAdmissionClosingAndVisitBoundaries() = runBlocking {
+        val host = Host(this)
+        val first = ChatTurnUi.Assistant("same", finalText = "old")
+        val section = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        val owner = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        val actions = mutableStateOf(ChatScreenActions())
+        val commits = mutableListOf<String>()
+        val record: (String, Any) -> Unit = { body, _ -> commits.add(body) }
+        val events = mutableListOf<String>()
+        var live: ReplySectionBindings? = null
+        try {
+            host.composition.setContent {
+                val pair = SectionReplies(section.value, owner.value)
+                val current = pair.owner.listKey
+                val input = rememberReplySectionBindings(pair, actions.value, { events.add(current) }, { false }, {})
+                SectionCommit(pair, input, record)
+                SideEffect { live = input }
+            }
+            host.settle()
+            actions.value = ChatScreenActions(messageActionsCovered = true, messageSpeechEnabled = false)
+            host.settle()
+            assertEquals(listOf("old"), commits)
+            section.value = first.copy(finalText = "new"); host.settle()
+            owner.value = first.copy(); host.settle()
+            assertEquals(listOf("old", "new", "new"), commits)
+            actions.value = actions.value.copy(replyAdmissionKeys = setOf(first.listKey)); host.settle()
+            assertTrue(first.listKey in checkNotNull(live).replyAdmissionKeys)
+            actions.value = actions.value.copy(workflowClosingKeys = setOf(first.listKey)); host.settle()
+            assertTrue(first.listKey in checkNotNull(live).workflowClosingKeys)
+            assertEquals(5, commits.size)
+            val previous = checkNotNull(live)
+            owner.value = ChatTurnUi.Assistant("other"); host.settle()
+            assertNotSame(previous, live)
+            previous.onVisibleAdvance(); checkNotNull(live).onVisibleAdvance()
+            assertEquals(listOf(first.listKey, owner.value.listKey), events)
+        } finally { host.close() }
+    }
+
     @Test fun reconnectHandoffSharesOneExactCheckAcrossFiveReceiptsButUsesCurrentContent() = runBlocking {
         val host = Host(this)
         var comparisons = 0

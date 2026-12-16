@@ -21,3 +21,11 @@ adb logcat -T 1 -v brief -s DaiyuChatSwitch:I > sidebar-switch.log
 每组分别汇报到 `first_draw`、`visible_projection_ready` 的 p50/p95、有效样本数和未观测数，以及各段耗时。不要将未观测的展示就绪当作零或用首绘代替。`revision_retry` 单独统计（`reason=pane` 或 `timeline`）；端到端耗时保留重试，但分段不拼接不同 `attempt`。分段日志最多记录前两次尝试；超出时仍可用首绘终点，但不能拼出完整分段。`cancelled`、`not_published`、`no_first_draw` 单列，不能从成功样本里剔除后不报。
 
 只有实测表明某一段拖慢首屏时才试改：媒体段高就优先评估推迟缩略图；展示准备段高再评估延后可选投影。保留旧页到目标页可交接、最后一次点击生效、首屏工具状态不靠猜测这三项行为。
+
+## 云端合成回放（不替代真机验收）
+
+复用同一源码 SHA 的增量 Release 和配套测试包。用 `smoke-diagnostic.yml` 在同一 API **分两次**选择 `app.daiyu.android.SidebarSwitchReplayTest` 的 `testShortHistory`、`testDeferredHistory`，一次一个方法。两组末轮相同。短组只有 2 行；补载组共 50 行，倒数第二轮含 4 条合成工具结果，要求最近窗口 2 行、暂缓 48 行。这是对照两种窗口形状，不是只测某一种工具或还原某条聊天。
+
+每次用隔离的 `RunControlFixture` 启动完整 Activity，等 A 恢复后用触摸事件打开侧栏，逐次重新定位未选中的行。B、A 各预热 1 次，然后 B、A 交替 30 次。使用系统时钟，不用 Compose 测试时钟推进动画；下一次输入在首绘、选择任务结束、选中行和实际绘制归属都确认以后。等待期不计入上次首绘。缺少端点或点错页时保留已发起样本并失败，不补点。
+
+`visual-diagnostics/sidebar-switch/<方法>/visits.json` 仅含序号、匿名切换编号、时间和计数/标志。以 `accepted` 到 `recent`、`recent` 到 `list_draw` 对齐帧备份；`first_draw` 是页宿主确认，`owner_draw` 核实目标归属。`placed`、`ready` 是页面首次布局和就绪检查，不是 Markdown 展示就绪。`frames.tsv` 为同一单调时钟下的主窗口帧，按预期 VSYNC 对齐，不以回调抵达时间匹配；缺失帧、回调丢失和首帧标记单列。云端只比较同 API、相同输入及渲染设置，不能拿软件渲染帧率和真机作加速比。读取既有 `DaiyuChatSwitch` 时，注意工具准备与时间线、缩略图等可能并行，不能把重叠区间相加。

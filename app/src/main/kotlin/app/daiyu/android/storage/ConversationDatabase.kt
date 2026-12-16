@@ -571,7 +571,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 if (c.isNull(3)) null else c.getLong(3), c.getLong(4))
         }
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
-        val bound = if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
+        val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
+            boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
+            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks) else null
+        val bound = pair?.history ?: if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
             decodeReuse?.readBoundHistory(db, messageId, boundHistory) else null
         val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
         val history = bound ?: if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
@@ -584,7 +587,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // existing charge. Decode and validate it normally on every cache miss.
         val copyEligible = bound != null && boundBlocks != null && boundBlocks.size >= SQLiteText.CHUNK_BYTES &&
             metadata.status == RunStatus.RUNNING.name && !strictBlocks
-        val blockBytes = if (copyEligible) decodeReuse?.copyBoundBlocks(db, messageId, checkNotNull(boundBlocks))
+        val blockBytes = pair?.blocks ?: if (copyEligible) decodeReuse?.copyBoundBlocks(db, messageId, checkNotNull(boundBlocks))
             else verified?.blocks
         // Reuse only after proving all persisted fields at this read, including changes made by triggers.
         val columns = StoredMessageColumns(messageId, conversation.value, metadata.runId, metadata.role,

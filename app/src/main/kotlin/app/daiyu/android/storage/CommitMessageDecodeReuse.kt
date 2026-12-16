@@ -132,6 +132,36 @@ internal class CommitMessageDecodeReuse(
         return null
     }
 
+    internal class BoundPair(val history: SQLiteText.Streamed<List<MessageHistorySegment>>, val blocks: ByteArray)
+    internal var pairHits = 0L
+        private set
+
+    // Both inputs are the fresh non-recycled columns of this UPDATE. Retain
+    // only the same private block copy and history witness as the separate
+    // proofs. On either mismatch the normal independent SQL reads still run.
+    internal fun readBoundPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray): BoundPair? {
+        check(!closed && db.inTransaction())
+        val limit = historyWitnessLimit
+        if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
+            history.size.toLong() > limit || blocks.size.toLong() > limit ||
+            history.size.toLong() + blocks.size > maxCharacters) return null
+        val copy = blocks.copyOf()
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT CAST(history_segments AS BLOB)=? AND CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
+                it.bindBlob(1, history)
+                it.bindBlob(2, copy)
+                it.bindString(3, id)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (!same) return null
+        val decoded = decodeProvenHistory(history)
+        boundBlocksHits++
+        pairHits++
+        RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
+        return BoundPair(decoded, copy)
+    }
+
     // Only the post-UPDATE validation can supply the writer-owned, non-recycled array.
     // A trigger can replace the column even at equal length. Prove the entire blob before
     // reading it, then run the normal strict history decoder, not the caller's object graph.
@@ -147,6 +177,10 @@ internal class CommitMessageDecodeReuse(
             }
         }
         if (!same) return null
+        return decodeProvenHistory(bytes)
+    }
+
+    private fun decodeProvenHistory(bytes: ByteArray): SQLiteText.Streamed<List<MessageHistorySegment>> {
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val source = object : java.io.ByteArrayInputStream(bytes) {

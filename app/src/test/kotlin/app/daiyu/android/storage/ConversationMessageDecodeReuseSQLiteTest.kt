@@ -305,6 +305,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         if (System.getProperty("daiyu.context.soak") == "true") {
             val long = System.getProperty("daiyu.checkpoint.long") == "true"
             stressWriters(8, if (long) 256 else 64)
+            compareBoundProofs(::used)
         }
     }
 
@@ -737,6 +738,76 @@ class ConversationMessageDecodeReuseSQLiteTest {
         check(decode(row("third", "BB")) == prefix + "BB")
         scratch.previous(assistant.copy(historySegments = emptyList()))
         check(decode(row("fourth", "Aa")) !== text)
+    }
+
+    private fun compareBoundProofs(allocated: () -> Long) {
+        // Recovery above may have finalized every running fixture. Use an
+        // independent row only after all original observations are complete.
+        val id = database.create("default").id
+        val question = user.copy(id = MessageId("dual-question"), conversationId = id, runId = RunId("dual-run"))
+        val reply = assistant.copy(id = MessageId("dual-reply"), conversationId = id, runId = question.runId)
+        database.send(question, reply)
+        val blocks = listOf(MessageBlock.Text("body", "z".repeat(1_120_000) + "追加🙂"))
+        val history = MessageHistorySegment(reply.id, "assistant", blocks, createdAt = reply.createdAt)
+        val row = reply.copy(blocks = blocks, historySegments = listOf(history))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, row, reuse)
+            val proved = checkNotNull(reuse.verifiedHistory(db, reply.id.value))
+            val h = proved.witness
+            val b = checkNotNull(proved.blocks)
+            fun one(pair: Boolean): Pair<Long, Long> {
+                val before = allocated()
+                val t = System.nanoTime()
+                val decoded: List<MessageHistorySegment>
+                val copy: ByteArray
+                if (pair) {
+                    val result = checkNotNull(reuse.readBoundPair(db, reply.id.value, h, b))
+                    decoded = result.history.value
+                    copy = result.blocks
+                } else {
+                    decoded = checkNotNull(reuse.readBoundHistory(db, reply.id.value, h)).value
+                    copy = checkNotNull(reuse.copyBoundBlocks(db, reply.id.value, b))
+                }
+                val ns = System.nanoTime() - t
+                val bytes = allocated() - before
+                check(decoded == row.historySegments && copy !== b && copy.contentEquals(b))
+                return ns to bytes
+            }
+            for (n in -1..6) {
+                val a = one(n % 2 == 0)
+                val bNext = one(n % 2 != 0)
+                val single = if (n % 2 == 0) bNext else a
+                val paired = if (n % 2 == 0) a else bNext
+                if (n > 0) println("CP_DUAL n=$n split=${single.first} paired=${paired.first} old=${single.second} new=${paired.second}")
+            }
+        }
+    }
+
+    @Test fun boundPairChecksBothSqlBlobsAndStrictHistoryBeforeReturning() {
+        val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "🙂中Aa"))
+        val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)
+        val row = assistant.copy(blocks = blocks, historySegments = listOf(history))
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db, row, reuse)
+            check(reuse.pairHits == 1L)
+            val proved = checkNotNull(reuse.verifiedHistory(db, assistant.id.value))
+            val h = proved.witness.copyOf()
+            val b = checkNotNull(proved.blocks).copyOf()
+            val pair = checkNotNull(reuse.readBoundPair(db, assistant.id.value, h, b))
+            check(pair.history.value == row.historySegments && pair.blocks !== b && pair.blocks.contentEquals(b))
+            fun changed(bytes: ByteArray) = bytes.copyOf().apply { this[SQLiteText.CHUNK_BYTES] = 0xff.toByte() }
+            check(reuse.readBoundPair(db, assistant.id.value, h, changed(b)) == null)
+            check(reuse.readBoundPair(db, assistant.id.value, changed(h), b) == null)
+            CommitMessageDecodeReuse(maxCharacters = h.size.toLong() + b.size - 1).use { tiny ->
+                check(tiny.readBoundPair(db, assistant.id.value, h, b) == null)
+            }
+            val bad = changed(h)
+            db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT) WHERE id='assistant'", arrayOf(bad))
+            check(reuse.readBoundPair(db, assistant.id.value, h, b) == null)
+            rejected { reuse.readBoundPair(db, assistant.id.value, bad, b) }
+            check(reuse.pairHits == 2L)
+            db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT) WHERE id='assistant'", arrayOf(h))
+        }
     }
 
     @Test fun pairedRawWitnessRechecksBothColumnsChargesBytesAndRejectsCorruption() {

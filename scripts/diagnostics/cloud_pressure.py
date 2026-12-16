@@ -88,6 +88,16 @@ def checkpoint_soak(output, extended=False):
     require(len(body) == 6 and len(summary) == 1, 'missing checkpoint soak')
     p95, later, peak, wait, held, write = summary[0]
     require(all(natural(v) and v > 0 for v in summary[0]) and max(p95, later) <= peak and write <= held, 'invalid soak counters')
+    dual = []
+    for line in output.splitlines():
+        if line.startswith('CP_DUAL'):
+            m = re.fullmatch(r'CP_DUAL n=(\d+) split=(\d+) paired=(\d+) old=(\d+) new=(\d+)', line)
+            require(m, 'invalid paired SQL control')
+            n, *values = map(int, m.groups())
+            require(n == len(dual)+1 and all(natural(i) and i > 0 for i in values), 'paired SQL counters')
+            dual.append(values)
+    require(len(dual) == 6, 'incomplete paired SQL control')
+    single, paired, old_alloc, new_alloc = map(median, zip(*dual))
     parts = [l for l in output.splitlines() if l.startswith('CP_PARTS')]
     require(len(parts) == 1 and re.fullmatch(r'CP_PARTS us=[0-9]+(,[0-9]+){4}', parts[0]), 'write phases')
     intervals = list(map(int, parts[0].split('=')[1].split(',')))
@@ -104,6 +114,7 @@ def checkpoint_soak(output, extended=False):
             f'保存 P95 {p95/1000:.2f} ms，去首波 P95 {later/1000:.2f} ms，最大 {peak/1000:.2f} ms。\n'
             f'平均等待 {wait/(1000*expected):.2f} ms，持锁 {held/(1000*expected):.2f} ms，其中写入复核 {write/(1000*expected):.2f} ms。\n'
             f'写入子段均值：检查点 SQL / 消息再读校验 / 列编码 / 消息 SQL / 全组复核 {times} ms。\n'
+            f'同一行历史与正文复核（含历史解码，六轮中位数）：分开 / 合并 {single/1e6:.3f} / {paired/1e6:.3f} ms，{old_alloc/2**20:.3f} / {new_alloc/2**20:.3f} MiB。\n'
             f'单文本列解码独立配对（六轮中位数，非整个保存）：完整解析 / 逐字符核对 {old/2**20:.3f} / {proof/2**20:.3f} MiB，'
             f'{old_ns/1e6:.3f} / {proof_ns/1e6:.3f} ms。' + table)
 

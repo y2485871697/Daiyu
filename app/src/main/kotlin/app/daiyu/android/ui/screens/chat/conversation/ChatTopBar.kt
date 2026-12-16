@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
@@ -178,6 +179,7 @@ internal fun ChatIconButton(
     animateChanges: Boolean = false,
     motion: ChatActionMotion? = null,
     iconCrossfade: Boolean = true,
+    tracePrimaryIcon: Boolean = false,
 ) {
     val actionMotion = if (animateChanges) motion ?: rememberChatActionMotion() else null
     val interactionSource = actionMotion?.interactionSource ?: remember { MutableInteractionSource() }
@@ -207,7 +209,27 @@ internal fun ChatIconButton(
                                 androidx.compose.animation.ExitTransition.None).using(null)
                         }
                     }, label = "chat-action-icon") { image ->
-                    Icon(image.first, contentDescription = null, modifier = Modifier.size(imageSize), tint = if (visualEnabled) tint else tint.copy(alpha = 0.38f))
+                    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+                    val size = Modifier.size(imageSize)
+                    val iconModifier = if (!tracePrimaryIcon || !trace.active) size else {
+                        // One draw per transition side, including the outgoing icon. Never log draft text.
+                        val observed = remember(image.first, icon, enabled, visualEnabled) { booleanArrayOf(false) }
+                        size.drawWithContent {
+                            drawContent()
+                            if (!observed[0] && trace.active) {
+                                observed[0] = true
+                                val drawn = when (image.first) {
+                                    ChatPreviewIcons.Send -> "send"
+                                    ChatPreviewIcons.Pause -> "pause"
+                                    ChatPreviewIcons.Play -> "resume"
+                                    else -> "other"
+                                }
+                                trace.sample("chat_primary_icon_draw", "icon" to drawn, "target" to (image.first == icon),
+                                    "visual_enabled" to visualEnabled, "clickable" to enabled)
+                            }
+                        }
+                    }
+                    Icon(image.first, contentDescription = null, modifier = iconModifier, tint = if (visualEnabled) tint else tint.copy(alpha = 0.38f))
                 }
             } else {
                 Icon(icon, contentDescription = label, modifier = Modifier.size(imageSize), tint = if (visualEnabled) tint else tint.copy(alpha = 0.38f))

@@ -28,11 +28,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
     val parser = LocalMarkdownParser.current
     val traceHost = WindowFramePerformance.forContext(LocalContext.current)
-    val currentBackground by rememberUpdatedState(background)
+    val activityBackground by rememberUpdatedState(background)
     val currentRead by rememberUpdatedState(read)
     val currentAdvance by rememberUpdatedState(onAdvance)
     val currentLivePart by rememberUpdatedState(livePart)
     val currentViewportDetached by rememberUpdatedState(viewportDetached)
+    // The viewport predicate is authoritative for a resumed window. Never require a
+    // second, independently remembered callback to agree about which tail is clipped.
+    fun currentBackground() = currentViewportDetached() || activityBackground()
     val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
     // The mounted row suspends its ink on this same derived layout edge. Commit the
@@ -69,7 +72,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val away = currentViewportDetached()
                 // Don't let the outgoing effect acquire the same viewport cursor first.
                 // Activity background playback must still start without a composition frame.
-                if ((!away || viewportOwner) && currentBackground() && !currentPlayback.paused &&
+                if ((if (away) viewportOwner else activityBackground()) && !currentPlayback.paused &&
                     !playback.control.finished && !playback.control.stopped) currentRead(key)?.let {
                     BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away)
                 } else null
@@ -100,7 +103,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     if (viewportOwner && currentViewportDetached() && !currentPlayback.paused &&
                         !playback.control.finished && !playback.control.stopped) {
                         withFrameNanos { }
-                        if (currentViewportDetached() && currentBackground() && !currentPlayback.paused &&
+                        if (currentViewportDetached() && !currentPlayback.paused &&
                             !playback.control.finished && !playback.control.stopped) {
                             progress?.let { it.rechecks++ }
                             recheck.intValue++

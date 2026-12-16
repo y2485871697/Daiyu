@@ -585,7 +585,8 @@ class FramePerformanceLogTest {
         val epoch = log.captureEpoch()!!
         fun event(name: String) = JSONObject().put("kind", "chat_geometry").put("event", name)
         val sparse = listOf("reply_running_viewport", "reply_running_body", "reply_ink_wait",
-            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body")
+            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body",
+            "chat_composer_primary", "chat_primary_icon_draw")
         log.appendRows(epoch, sparse.map { event(it) })
         val frequent = listOf("disclosure_draw", "chat_tail_follow_draw", "reply_reveal_source", "reply_text_draw")
         log.appendRows(epoch, List(128) { event(frequent[it % frequent.size]).put("seq", it).put("fixed", "x".repeat(210)) })

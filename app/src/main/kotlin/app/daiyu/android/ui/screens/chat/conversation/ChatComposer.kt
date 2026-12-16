@@ -368,7 +368,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         state.videoSendAvailable, compressionBlocked, state.presentationOnly) {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (textAction && !primaryEnabled && !state.drawerKeepsComposerAppearance) traceTextAction(tap = false)
-        if (trace.active) trace.record("chat_composer_primary", "phase" to state.phase.name,
+        if (trace.active) trace.sample("chat_composer_primary", "phase" to state.phase.name,
             "action" to primaryLabel, "clickable" to primaryClickable, "visual_enabled" to primaryVisualEnabled,
             "page_active" to pageActive, "draft_present" to hasDraftText,
             "edit_available" to state.editingMessageCanSubmit, "image_available" to state.imageSendAvailable,
@@ -674,6 +674,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     else (if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContainer else appearance.sendContainer)
                                         .copy(alpha = if (primaryVisualEnabled) 1f else .4f),
                                 enabled = primaryClickable, containerSize = 28.dp, visualEnabled = primaryVisualEnabled, animateChanges = true, motion = primaryMotion, iconCrossfade = !mediaSubmitting && !regenerating,
+                                tracePrimaryIcon = true,
                                 tint = if (needsParameters || compressionBlocked) MiuixTheme.colorScheme.onSurface
                                     else if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContent else appearance.sendContent,
                                 iconSize = if (submitting || !textAction && state.phase != ComposerPhase.IDLE) 14.dp else 16.dp,

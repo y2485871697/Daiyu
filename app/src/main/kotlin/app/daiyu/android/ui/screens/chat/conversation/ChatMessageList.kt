@@ -1248,12 +1248,15 @@ private fun ChatMessageListContent(
     }
     // The retained foreground row can still recompose while the Activity is paused.
     // Give the same tail cursor to exactly one owner in either detached mode.
-    fun detachedReplyOwnsCursor() = detachedBody.value || !scrollResumed && pageInputOwned && !currentRetainingRows
+    // Local function references compare equal across row changes even when they
+    // capture different derived states. Keep layout out of the Activity callback.
+    val activityBackground = { !scrollResumed && pageInputOwned && !currentRetainingRows }
+    fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
         // A lazy row can disappear while the Activity is still resumed. The same retained
         // lane must advance the entire workflow, not just visible answer/reasoning glyphs.
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
-            revealResetEpoch, ::detachedReplyOwnsCursor,
+            revealResetEpoch, background = activityBackground,
             read = { key ->
                 if (!scrollResumed) actions.readBackgroundReply(key)
                 else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&

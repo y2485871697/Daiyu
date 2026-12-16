@@ -87,7 +87,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
     def test_detached_history_view_uses_the_full_retained_workflow_clock(self):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         call = chat.split('BackgroundReplyBody(tailAssistant.listKey', 1)[1].split('requestComplete =', 1)[0]
-        for token in ('::detachedReplyOwnsCursor', 'actions.readBackgroundReply(key)',
+        for token in ('background = activityBackground', 'actions.readBackgroundReply(key)',
                       'currentAssistants[key]?.takeIf', 'viewportDetached = { detachedBody.value }',
                       'actions.onVisibleTextAdvance(key)', 'actions.onBackgroundTextAdvance(key, reasoning)'):
             self.assertIn(token, call)
@@ -102,8 +102,13 @@ class BackgroundReplyCursorContract(unittest.TestCase):
 
     def test_mounted_tail_cannot_replace_narration_while_background_owns_the_cursor(self):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
-        self.assertIn('fun detachedReplyOwnsCursor() = detachedBody.value || !scrollResumed', chat)
-        self.assertIn('revealResetEpoch, ::detachedReplyOwnsCursor,', chat)
+        self.assertNotIn('::detachedReplyOwnsCursor', chat)
+        self.assertIn('val activityBackground = { !scrollResumed && pageInputOwned && !currentRetainingRows }', chat)
+        self.assertIn('fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()', chat)
+        self.assertIn('revealResetEpoch, background = activityBackground,', chat)
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        self.assertIn('fun currentBackground() = currentViewportDetached() || activityBackground()', body)
+        self.assertIn('if (away) viewportOwner else activityBackground()', body)
         self.assertIn('LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor())', chat)
         typing = (CHAT / 'MarkdownTyping.kt').read_text()
         self.assertIn('if (!cursorDetached) motion.receive', typing)

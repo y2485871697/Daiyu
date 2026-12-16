@@ -1706,6 +1706,56 @@ class MarkdownAdmissionCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun visiblePreviousRowCannotRevokeTheClippedReplyOrRearmItsComposer() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val turn = ChatTurnUi.Assistant("current-tail", finalText = "文".repeat(1719), status = RunStatus.COMPLETED)
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val playback = ReplyPlayback(control, false)
+        val lane = control.lane("body:${turn.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val ink = MarkdownInk(0, MarkdownTypingSource("final", turn.finalText))
+        lane.inks["final"] = ink
+        ink.targetLength(1719)
+        ink.restorePrefix(1150)
+        val currentClipped = mutableStateOf(true)
+        val previousOffscreen = mutableStateOf(true)
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            if (clock.hasAwaiters) { time += 16_000_000L; clock.sendFrame(time) }
+            delay(2)
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    // Reproduce the conflicting signals at handoff: the old predicate
+                    // becomes false as the previous row enters, the actual tail is still clipped.
+                    BackgroundReplyBody(turn.listKey, playback, control.workflowScope, 0L,
+                        background = { previousOffscreen.value }, read = { if (currentClipped.value) turn else null },
+                        onAdvance = { _, _ -> }, requestComplete = true, viewportDetached = { currentClipped.value })
+                }
+            }
+            withTimeout(5_000) { while (ink.position < 1173) frame() }
+            previousOffscreen.value = false
+            val atCrossing = ink.position
+            repeat(10) { frame() }
+            assertTrue(ink.detached)
+            assertTrue(ink.position > atCrossing)
+            assertTrue(control.needsComposerControls(turn))
+            withTimeout(5_000) { while (ink.position < 1719 || ink.detached) frame() }
+            assertSame(ink, lane.inks["final"])
+            assertFalse(control.needsComposerControls(turn))
+            currentClipped.value = false
+            repeat(5) { frame() }
+            currentClipped.value = true
+            repeat(5) { frame() }
+            assertFalse(control.needsComposerControls(turn))
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

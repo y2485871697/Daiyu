@@ -856,7 +856,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
         // Do not admit per-frame draws or per-chunk handoffs here: these evicted a stall before export.
         private val replyProgressEvents = setOf("reply_switch_entry", "reply_switch_body",
             "reply_running_viewport", "reply_running_body", "reply_ink_wait",
-            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body")
+            "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body",
+            "chat_composer_primary", "chat_primary_icon_draw")
         private val chatTailFollowEvents = setOf("chat_tail_follow_source", "chat_tail_follow_draw",
             "chat_tail_follow_press", "reply_body_blocked", "chat_tail_scroll_transfer",
             "chat_tail_edge_handoff", "chat_tail_inner_edge")

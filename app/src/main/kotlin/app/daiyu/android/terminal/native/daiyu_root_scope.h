@@ -43,6 +43,19 @@ static int root_read(int fd,char *bytes,size_t size) {
 }
 static int root_flush(int timeout_ms);
 static int root_open_directory(const char *path);
+/* B is only a diagnostic prefix for F, never a cleanup or execution receipt.
+ * Keep stage names in sync with RootStartupStep. No paths or system text. */
+static void root_refusal(const char *step,int error) {
+    const char *receipt="DROOT0 guest=0 scope_clean=1";
+    unsigned char detail[4+32];
+    size_t len=strlen(step);
+    if(len>0 && len<=32 && error>0 && error<=4095) {
+        put32(detail,(uint32_t)error);
+        memcpy(detail+4,step,len);
+        (void)frame('B',detail,len+4);
+    }
+    if(frame('F',receipt,strlen(receipt))==0) (void)root_flush(500);
+}
 /* Android may split system UIDs from apps. Only a missing flat parent
  * selects the split layout; never create a UID group or retry a failed scope. */
 static int root_scope_parent(void) {
@@ -53,8 +66,13 @@ static int root_scope_parent(void) {
 static int root_create(void) {
     unsigned char nonce[16]; size_t at=0; int made=0,have_identity=0,typefd=-1;
     struct statfs fs; char type[64];
+    const char *step="ROOT_UID";
     if(getuid()!=0 || geteuid()!=0) { errno=EPERM; goto fail; }
-    if(signal(SIGCHLD,SIG_DFL)==SIG_ERR || prctl(PR_SET_CHILD_SUBREAPER,1,0,0,0)<0) goto fail;
+    step="CHILD_SIGNAL";
+    if(signal(SIGCHLD,SIG_DFL)==SIG_ERR) goto fail;
+    step="SUBREAPER";
+    if(prctl(PR_SET_CHILD_SUBREAPER,1,0,0,0)<0) goto fail;
+    step="RANDOM";
     while(at<sizeof(nonce)) {
         ssize_t n=syscall(SYS_getrandom,nonce+at,sizeof(nonce)-at,0);
         if(n<0 && errno==EINTR) continue;
@@ -63,31 +81,43 @@ static int root_create(void) {
     }
     memcpy(root_scope.name,"daiyu-",6);
     for(size_t i=0;i<sizeof(nonce);i++) snprintf(root_scope.name+6+2*i,3,"%02x",nonce[i]);
+    step="CGROUP_PARENT";
     root_scope.parent=root_scope_parent();
-    if(root_scope.parent<0 || fstatfs(root_scope.parent,&fs)<0) goto fail;
+    if(root_scope.parent<0) goto fail;
+    step="CGROUP_FS";
+    if(fstatfs(root_scope.parent,&fs)<0) goto fail;
     if((unsigned long)fs.f_type!=CGROUP2_SUPER_MAGIC) { errno=ENODEV; goto fail; }
     /* EEXIST is never adopted. No existing scope control file is written. */
+    step="CGROUP_CREATE";
     if(mkdirat(root_scope.parent,root_scope.name,0700)<0) goto fail;
     made=1;
+    step="CGROUP_STAT";
     int stat_result;
     do { stat_result=fstatat(root_scope.parent,root_scope.name,&root_scope.identity,AT_SYMLINK_NOFOLLOW); }
     while(stat_result<0 && errno==EINTR);
     if(stat_result<0) goto fail;
     have_identity=1;
+    step="CGROUP_OPEN";
     root_scope.dir=openat(root_scope.parent,root_scope.name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     struct stat opened;
     if(root_scope.dir<0 || fstat(root_scope.dir,&opened)<0) goto fail;
     if(opened.st_dev!=root_scope.identity.st_dev || opened.st_ino!=root_scope.identity.st_ino) {
         errno=ESTALE; goto fail;
     }
+    step="CGROUP_TYPE";
     typefd=openat(root_scope.dir,"cgroup.type",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if(typefd<0 || root_read(typefd,type,sizeof(type))<0) goto fail;
     close(typefd); typefd=-1;
     if(strcmp(type,"domain\n")) { errno=EOPNOTSUPP; goto fail; }
+    step="CGROUP_PROCS";
     root_scope.procs=openat(root_scope.dir,"cgroup.procs",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(root_scope.procs<0) goto fail;
+    step="CGROUP_KILL";
     root_scope.killfd=openat(root_scope.dir,"cgroup.kill",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(root_scope.killfd<0) goto fail;
+    step="CGROUP_EVENTS";
     root_scope.events=openat(root_scope.dir,"cgroup.events",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-    if(root_scope.procs<0 || root_scope.killfd<0 || root_scope.events<0) goto fail;
+    if(root_scope.events<0) goto fail;
     return 0;
 fail: {
     int saved=errno;
@@ -106,8 +136,7 @@ fail: {
         }
     }
     if(removed) {
-        const char *receipt="DROOT0 guest=0 scope_clean=1";
-        (void)frame('F',receipt,strlen(receipt)); (void)root_flush(500);
+        root_refusal(step,saved);
     } else {
         unsigned char bytes[4]; put32(bytes,(uint32_t)saved);
         (void)frame('S',root_scope.name,strlen(root_scope.name));

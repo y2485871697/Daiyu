@@ -10,6 +10,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
+internal enum class RootStartupStep {
+    SIGNALS, PARENT_SIGNAL, PARENT_CHANGED, PTY_OPEN, PTY_GRANT, PTY_UNLOCK, PTY_NAME, EXEC_PIPE, PTY_SIZE,
+    ROOT_UID, CHILD_SIGNAL, SUBREAPER, RANDOM, CGROUP_PARENT, CGROUP_FS, CGROUP_CREATE, CGROUP_STAT,
+    CGROUP_OPEN, CGROUP_TYPE, CGROUP_PROCS, CGROUP_KILL, CGROUP_EVENTS
+}
+
 /** Trusted host entrypoint; helpers must be packaged executables, never model-supplied paths. */
 class PtySession internal constructor(
     private val process: Process,
@@ -21,6 +27,7 @@ class PtySession internal constructor(
     private val reportedRootDrain = java.util.concurrent.atomic.AtomicReference<RuntimeDiagnostics.Code?>()
     @Volatile private var helloSeen = false
     private var execErrorSeen = false
+    @Volatile private var rootSetupFailure: Pair<RootStartupStep, Int>? = null
     @Volatile private var execErrno: Int? = null
     private var truncationSeen = false
     private var transportTruncated = false
@@ -133,9 +140,11 @@ class PtySession internal constructor(
     }
 
     internal fun startupDiagnostics(): JSONObject {
+        val detail = rootSetupFailure
         val exit = try { process.exitValue() } catch (_: Exception) { null }
         return JSONObject().put("session_created", true)
             .put("failure", failure ?: JSONObject.NULL).put("exec_errno", execErrno ?: JSONObject.NULL)
+            .put("root_setup_step", detail?.first?.name).put("root_setup_errno", detail?.second)
             .put("launcher_exit", exit ?: JSONObject.NULL).put("scope_seen", nativeScope != null)
             .put("root_scope", nativeScope ?: JSONObject.NULL)
             .put("hello_seen", helloSeen).put("reader_finished", readerFinished.count == 0L)
@@ -150,10 +159,13 @@ class PtySession internal constructor(
             }
         }
         try {
+            // A diagnostic prefix is not proof of termination. Only the exact F can complete it.
+            var pendingRefusal: Pair<RootStartupStep, Int>? = null
             DataInputStream(process.inputStream).use { input ->
                 while (true) {
                     val type = input.read()
                     if (type < 0) break
+                    check(pendingRefusal == null || type == 'F'.code)
                     check(!rootDrained) { "Frame after root drain" }
                     val length = input.readInt()
                     check(length in 0..65536) { "Invalid PTY frame length" }
@@ -211,9 +223,18 @@ class PtySession internal constructor(
                             failure = "pty_exec_failed"
                             ready.countDown()
                         }
+                        'B' -> {
+                            check(rootScoped && nativeScope == null && !helloSeen && !execErrorSeen && waitStatus == null)
+                            check(length in 5..36)
+                            val error = java.nio.ByteBuffer.wrap(bytes).int
+                            check(error in 1..4095)
+                            val step = RootStartupStep.valueOf(String(bytes, 4, length - 4, Charsets.US_ASCII))
+                            pendingRefusal = step to error
+                        }
                         'F' -> {
                             check(rootScoped && nativeScope == null && !helloSeen && !execErrorSeen && waitStatus == null)
                             check(bytes.contentEquals("DROOT0 guest=0 scope_clean=1".toByteArray(Charsets.US_ASCII)))
+                            rootSetupFailure = pendingRefusal
                             rootDrained = true
                             failure = "pty_root_scope_unavailable"
                             ready.countDown()

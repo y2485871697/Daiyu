@@ -3,6 +3,7 @@ package app.daiyu.android.terminal.install
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.terminal.LinuxExecutionMode
 import app.daiyu.android.terminal.PtyStartupFailure
+import app.daiyu.android.terminal.RootStartupStep
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -95,6 +96,12 @@ internal class LinuxInstallTrace private constructor(
                     }
                     for (key in listOf("exec_errno", "launcher_exit")) {
                         (startup.opt(key) as? Int)?.let { row.put(key, it) }
+                    }
+                    val stepName = startup.optString("root_setup_step")
+                    val setup = RootStartupStep.entries.firstOrNull { it.name == stepName }
+                    val errno = startup.optInt("root_setup_errno", 0)
+                    if (setup != null && errno in 1..4095) {
+                        row.put("root_setup_step", setup.name).put("root_setup_errno", errno)
                     }
                     row.put("startup", when (startup.optString("failure")) {
                         "pty_root_scope_unavailable" -> "ROOT_SCOPE_UNAVAILABLE"

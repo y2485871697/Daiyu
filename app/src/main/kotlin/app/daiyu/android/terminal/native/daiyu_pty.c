@@ -60,12 +60,12 @@ static int positive(const char *s) {
 #include "daiyu_storage.h"
 #include "daiyu_workspace_repair.h"
 /* Called only before root_create(), when no scope or guest can exist. */
-static int root_pre_scope_failure(int result) {
-    if(root_mode && signal(SIGPIPE,SIG_IGN)!=SIG_ERR) {
-        const char *receipt="DROOT0 guest=0 scope_clean=1";
-        if(frame('F',receipt,strlen(receipt))==0) (void)root_flush(500);
-    }
+static int root_setup_failure(int result,const char *step,int error) {
+    if(root_mode && signal(SIGPIPE,SIG_IGN)!=SIG_ERR) root_refusal(step,error);
     return result;
+}
+static int root_pre_scope_failure(int result) {
+    return root_setup_failure(result,"",0);
 }
 int main(int argc, char **argv) {
     int storage_result = storage_main(argc, argv);
@@ -105,17 +105,21 @@ int main(int argc, char **argv) {
     pid_t parent=getppid();
     struct sigaction action;
     memset(&action,0,sizeof(action)); action.sa_handler=on_signal; sigemptyset(&action.sa_mask);
-    if(sigaction(SIGTERM,&action,NULL)<0 || sigaction(SIGHUP,&action,NULL)<0 || sigaction(SIGINT,&action,NULL)<0) return root_pre_scope_failure(70);
-    if(prctl(PR_SET_PDEATHSIG,SIGTERM)<0 || getppid()!=parent) return root_pre_scope_failure(70);
+    if(sigaction(SIGTERM,&action,NULL)<0 || sigaction(SIGHUP,&action,NULL)<0 || sigaction(SIGINT,&action,NULL)<0) return root_setup_failure(70,"SIGNALS",errno);
+    if(prctl(PR_SET_PDEATHSIG,SIGTERM)<0) return root_setup_failure(70,"PARENT_SIGNAL",errno);
+    if(getppid()!=parent) return root_setup_failure(70,"PARENT_CHANGED",ESRCH);
     signal(SIGPIPE,SIG_IGN);
     int master=posix_openpt(O_RDWR|O_NOCTTY|O_CLOEXEC|O_NONBLOCK);
-    if(master<0 || grantpt(master)<0 || unlockpt(master)<0) return root_pre_scope_failure(70);
+    if(master<0) return root_setup_failure(70,"PTY_OPEN",errno);
+    if(grantpt(master)<0) return root_setup_failure(70,"PTY_GRANT",errno);
+    if(unlockpt(master)<0) return root_setup_failure(70,"PTY_UNLOCK",errno);
     char slave_name[256];
-    if(ptsname_r(master,slave_name,sizeof(slave_name))!=0) return root_pre_scope_failure(70);
+    int name_error=ptsname_r(master,slave_name,sizeof(slave_name));
+    if(name_error!=0) return root_setup_failure(70,"PTY_NAME",name_error>0 ? name_error : errno);
     int exec_error[2];
-    if(pipe2(exec_error,O_CLOEXEC)<0) return root_pre_scope_failure(70);
+    if(pipe2(exec_error,O_CLOEXEC)<0) return root_setup_failure(70,"EXEC_PIPE",errno);
     struct winsize size={(unsigned short)rows,(unsigned short)cols,0,0};
-    if(ioctl(master,TIOCSWINSZ,&size)<0) return root_pre_scope_failure(70);
+    if(ioctl(master,TIOCSWINSZ,&size)<0) return root_setup_failure(70,"PTY_SIZE",errno);
     if(root_mode) {
         if(root_create()<0) return 70;
         if(frame('S',root_scope.name,strlen(root_scope.name))<0 || root_flush(500)<0 || interrupted)

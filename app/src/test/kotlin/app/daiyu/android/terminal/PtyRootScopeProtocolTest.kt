@@ -85,6 +85,31 @@ class PtyRootScopeProtocolTest {
         verify(hello() + frame('E', byteArrayOf(0, 0, 0, 2)) + text('O', "late") + drain(), false, "unknown")
 
     private fun noGuest() = text('F', "DROOT0 guest=0 scope_clean=1")
+    private fun detail(name: String = "CGROUP_KILL", error: Int = 2) =
+        frame('B', java.nio.ByteBuffer.allocate(4).putInt(error).array() + name.toByteArray(Charsets.US_ASCII))
+
+    @Test fun preGuestDiagnosticsRequireAnExactRefusalAndNeverStartTheGuest() {
+        val root = Files.createTempDirectory("pty-refusal-").toFile()
+        val session = PtySession(EndedProcess(detail() + noGuest()), hostJournal(root, "scope"), true)
+        try {
+            assertTrue(session.awaitTermination(2_000))
+            val startup = session.startupDiagnostics()
+            assertEquals("CGROUP_KILL", startup.getString("root_setup_step"))
+            assertEquals(2, startup.getInt("root_setup_errno"))
+            assertEquals("pty_root_scope_unavailable", startup.getString("failure"))
+            assertFalse(startup.getBoolean("hello_seen"))
+            assertFalse(session.read().getBoolean("scope_drain_confirmed"))
+        } finally { session.close(); root.deleteRecursively() }
+    }
+
+    @Test fun preGuestDetailsAloneOrOutOfOrderNeverConfirmDrain() {
+        for (bytes in listOf(detail(), detail() + detail() + noGuest(), detail() + hello() + status() + drain(),
+            hello() + detail() + noGuest(), detail() + text('F', "bad"), detail("OTHER") + noGuest(),
+            detail(error = 0) + noGuest(), detail(error = 4096) + noGuest(), frame('B', ByteArray(3)) + noGuest())) {
+            verify(bytes, false, "unknown")
+        }
+    }
+
     @Test fun preGuestFailureReleasesOnlyCleanupNotExecution() = verify(noGuest(), true, "unknown", false)
     @Test fun repeatedPreGuestFailureNeverAuthenticatesCleanup() = verify(noGuest() + noGuest(), false, "unknown")
     @Test fun scopeAfterPreGuestFailureNeverAuthenticatesCleanup() = verify(noGuest() + hello(), false, "unknown")

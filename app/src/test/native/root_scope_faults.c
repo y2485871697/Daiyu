@@ -17,6 +17,7 @@
 static char fake_root[]="/tmp/daiyu-root-scope-test-XXXXXX";
 static char fake_parent[128];
 static int deny_flat,wrong_fs;
+static const char *missing_control;
 static int fail_open,fail_stat,fail_unlink,interrupt_unlink,interrupt_stat;
 static int preflight,pre_case,pre_ioctl_seen;
 static int proc_test,dev_test,mount_calls,mount_failure;
@@ -37,6 +38,7 @@ static int fake_open(const char *path,int flags,...) {
     return open(fake_root,flags);
 }
 static int fake_openat(int parent,const char *path,int flags,...) {
+    if(missing_control && !strcmp(path,missing_control)) { errno=ENOENT; return -1; }
     if(deny_flat && !strcmp(path,"uid_0")) { deny_flat=0; errno=EACCES; return -1; }
     if(fail_open && !strncmp(path,"daiyu-",6)) { fail_open=0; errno=EMFILE; return -1; }
     mode_t mode=0;
@@ -131,12 +133,23 @@ static int exists(void) {
     char path[256]; snprintf(path,sizeof(path),"%s/%s",fake_parent,root_scope.name);
     struct stat value; return stat(path,&value)==0;
 }
-static void clean_failure_receipt(int fd) {
-    unsigned char bytes[128];
+static void verify_refusal(const unsigned char *bytes,size_t size,const char *step,int error) {
     const char *receipt="DROOT0 guest=0 scope_clean=1";
-    ssize_t size=read(fd,bytes,sizeof(bytes));
-    assert(size==(ssize_t)(5+strlen(receipt)) && bytes[0]=='F' && be32(bytes+1)==strlen(receipt));
+    if(step) {
+        size_t n=strlen(step);
+        assert(size>=9+n && bytes[0]=='B' && be32(bytes+1)==4+n);
+        assert(be32(bytes+5)==(uint32_t)error && memcmp(bytes+9,step,n)==0);
+        bytes+=9+n; size-=9+n;
+    }
+    assert(size==5+strlen(receipt) && bytes[0]=='F' && be32(bytes+1)==strlen(receipt));
     assert(memcmp(bytes+5,receipt,strlen(receipt))==0);
+}
+static void clean_failure_receipt(int fd,const char *step) {
+    int error=errno;
+    unsigned char bytes[128];
+    ssize_t size=read(fd,bytes,sizeof(bytes));
+    assert(size>0);
+    verify_refusal(bytes,(size_t)size,step,error);
 }
 static void pre_scope_failures(void) {
     for(int which=0;which<8;which++) {
@@ -175,11 +188,9 @@ static void pre_scope_failures(void) {
         int expected=which==0 ? 77 : (which==1 || which==2 || which==5) ? 64 : 70;
         assert(WEXITSTATUS(status)==expected);
         if(which>=5) assert(size==0);
-        else {
-            const char *receipt="DROOT0 guest=0 scope_clean=1";
-            assert(size==5+strlen(receipt) && bytes[0]=='F' && be32(bytes+1)==strlen(receipt));
-            assert(memcmp(bytes+5,receipt,strlen(receipt))==0);
-        }
+        else if(which==3) verify_refusal(bytes,size,"PTY_OPEN",EMFILE);
+        else if(which==4) verify_refusal(bytes,size,"PTY_SIZE",EIO);
+        else verify_refusal(bytes,size,NULL,0);
     }
 }
 static void proc_mount_faults(void) {
@@ -270,21 +281,21 @@ static void layout_success(int output,const char *expected) {
 static int layout_faults(int output,int base) {
     int tests=0;
     char split[128]; snprintf(split,sizeof(split),"%s/sys/fs/cgroup/system/uid_0",fake_root);
-    assert(root_create()<0 && errno==ENOENT); clean_failure_receipt(output); tests++;
+    assert(root_create()<0 && errno==ENOENT); clean_failure_receipt(output,"CGROUP_PARENT"); tests++;
     assert(mkdirat(base,"system",0700)==0 && mkdir(split,0700)==0);
     layout_success(output,split); tests++;
     wrong_fs=1;
-    assert(root_create()<0 && errno==ENODEV); clean_failure_receipt(output); tests++;
+    assert(root_create()<0 && errno==ENODEV); clean_failure_receipt(output,"CGROUP_FS"); tests++;
     wrong_fs=0;
     assert(renameat(base,"system",base,"other")==0 && symlinkat("other",base,"system")==0);
-    assert(root_create()<0); clean_failure_receipt(output); tests++;
+    assert(root_create()<0); clean_failure_receipt(output,"CGROUP_PARENT"); tests++;
     assert(unlinkat(base,"system",0)==0 && renameat(base,"other",base,"system")==0);
     assert(symlink("system/uid_0",fake_parent)==0);
-    assert(root_create()<0); clean_failure_receipt(output); tests++;
+    assert(root_create()<0); clean_failure_receipt(output,"CGROUP_PARENT"); tests++;
     assert(unlink(fake_parent)==0 && mkdir(fake_parent,0700)==0);
     layout_success(output,fake_parent); tests++;
     deny_flat=1;
-    assert(root_create()<0 && errno==EACCES); clean_failure_receipt(output); tests++;
+    assert(root_create()<0 && errno==EACCES); clean_failure_receipt(output,"CGROUP_PARENT"); tests++;
     assert(rmdir(split)==0 && unlinkat(base,"system",AT_REMOVEDIR)==0);
     layout_success(output,fake_parent); tests++;
     return tests;
@@ -306,10 +317,19 @@ int main(void) {
     root_mode=1;
     int layout_tests=layout_faults(output[0],base);
     close(base);
-    fail_open=1; assert(root_create()<0 && errno==EMFILE && !exists()); clean_failure_receipt(output[0]);
-    fail_stat=1; assert(root_create()<0 && errno==EIO && !exists()); clean_failure_receipt(output[0]);
+    const char *controls[]={"cgroup.type","cgroup.procs","cgroup.kill","cgroup.events"};
+    const char *steps[]={"CGROUP_TYPE","CGROUP_PROCS","CGROUP_KILL","CGROUP_EVENTS"};
+    for(int i=0;i<4;i++) {
+        missing_control=controls[i];
+        assert(root_create()<0 && errno==ENOENT);
+        clean_failure_receipt(output[0],steps[i]);
+        assert(!exists());
+    }
+    missing_control=NULL;
+    fail_open=1; assert(root_create()<0 && errno==EMFILE); clean_failure_receipt(output[0],"CGROUP_OPEN"); assert(!exists());
+    fail_stat=1; assert(root_create()<0 && errno==EIO); clean_failure_receipt(output[0],"CGROUP_OPEN"); assert(!exists());
     fail_open=1; interrupt_unlink=1;
-    assert(root_create()<0 && errno==EMFILE && !exists()); clean_failure_receipt(output[0]);
+    assert(root_create()<0 && errno==EMFILE); clean_failure_receipt(output[0],"CGROUP_OPEN"); assert(!exists());
     fail_open=1; fail_unlink=1;
     assert(root_create()<0 && errno==EBUSY && exists());
     unsigned char transcript[2048];
@@ -338,5 +358,5 @@ int main(void) {
     assert(rmdir(fake_parent)==0 && unlinkat(tree,"sys/fs/cgroup",AT_REMOVEDIR)==0);
     assert(unlinkat(tree,"sys/fs",AT_REMOVEDIR)==0 && unlinkat(tree,"sys",AT_REMOVEDIR)==0);
     close(tree); assert(rmdir(fake_root)==0);
-    printf("root_scope_faults: %d passed\n",20+workspace_tests+dev_tests+layout_tests); return 0;
+    printf("root_scope_faults: %d passed\n",20+workspace_tests+dev_tests+layout_tests+4); return 0;
 }

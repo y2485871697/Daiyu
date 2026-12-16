@@ -398,6 +398,8 @@ class ChatController internal constructor(private val application:Application,
 
     internal class TextSendTicket(val pauseControl: ComposerSendPause? = null) {
         val previewKey = "pending-send:${UUID.randomUUID()}"
+        // Captured synchronously with the queue decision, not inferred after the run is removed.
+        var blockedByCleanup: String? = null
     }
 
     /** One pending composer submission, including the time before a preparation token exists.
@@ -3063,6 +3065,30 @@ class ChatController internal constructor(private val application:Application,
         handler.post(attempt)
     }
 
+    // Derive from the same conversation's installed run, never the global problem banner.
+    // A terminal presentation is not a receipt that all tools have stopped.
+    private fun RunResources.cleanupSignal(): Signal? {
+        if (!fenced && presented.status == RunStatus.RUNNING) return null
+        val unknown = deviceCleanup.result as? RunCatalogCloseResult.Unknown
+        return when {
+            unknown?.reason == "terminal_command_drain_unconfirmed" -> Signal.COMMAND_DRAIN_UNKNOWN
+            unknown != null -> Signal.DEVICE_CLEANUP_UNKNOWN
+            cleanupFailed || screenImagesCleanupFailed -> Signal.CLEANUP_FAILED
+            else -> Signal.CLEANUP_PENDING
+        }
+    }
+
+    @Synchronized internal fun cleanupSendNotice(owner: ConversationId?, tapped: Boolean = false): String? {
+        val signal = mainRuns[owner]?.cleanupSignal() ?: return null
+        if (tapped) traceComposer(owner, ComposerStep.SEND_BUSY)
+        return when (signal) {
+            Signal.COMMAND_DRAIN_UNKNOWN -> "上一轮终端命令未确认退出。请先核对执行结果，勿重复执行。"
+            Signal.DEVICE_CLEANUP_UNKNOWN -> "上一轮工具清理未确认，当前会话暂不能发送。可新建会话。"
+            Signal.CLEANUP_FAILED -> "上一轮清理失败，请重试停止。"
+            else -> "上一轮正在收尾，请稍后再发送。"
+        }
+    }
+
     // Only categorical evidence, never the draft, conversation or model identifiers.
     private fun traceComposer(owner: ConversationId?, step: ComposerStep) {
         if (!RuntimeDiagnostics.enabled) return
@@ -3090,7 +3116,7 @@ class ChatController internal constructor(private val application:Application,
                     pendingShizuku != null || pendingPlatformAction != null || unacceptedTools.isNotEmpty()) add(Signal.DEVICE_BUSY)
                 if (pendingVideoState != null) add(Signal.VIDEO_PENDING)
                 mainRuns[owner]?.let {
-                    if (it.fenced || it.presented.status != RunStatus.RUNNING) add(Signal.FENCED)
+                    it.cleanupSignal()?.let { reason -> add(Signal.FENCED); add(reason) }
                     if (it.browserVisual?.automationHeld == true) add(Signal.BROWSER_HELD)
                     if (it.initial.runId in videoSessions) add(Signal.VIDEO_SESSION)
                 }
@@ -3111,7 +3137,10 @@ class ChatController internal constructor(private val application:Application,
                 else parallelTextAvailable(conversation?.id) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
             if (!voiceConversation) traceComposer(owner.conversationId,
                 if (available) ComposerStep.SEND_RESERVED else ComposerStep.SEND_BUSY)
-            if (!available) return false
+            if (!available) {
+                if (!voiceConversation) ticket.blockedByCleanup = cleanupSendNotice(owner.conversationId)
+                return false
+            }
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
                 it.chatSendAttempt = !voiceConversation

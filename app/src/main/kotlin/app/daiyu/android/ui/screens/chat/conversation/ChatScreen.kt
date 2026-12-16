@@ -176,6 +176,7 @@ data class ChatScreenActions(
     val onTerminalTextAdvance: (String) -> Unit = onVisibleTextAdvance,
     val readBackgroundReply: (String) -> ChatTurnUi.Assistant? = { null },
     val onBackgroundTextAdvance: (String, Boolean) -> Unit = { _, _ -> },
+    val onCleanupSendBlocked: () -> Unit = {},
 )
 
 // A covered page can still receive background progress, never editor or message input.
@@ -213,6 +214,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
+        onCleanupSendBlocked = { latest.value.onCleanupSendBlocked() },
         onSend = { p0 -> latest.value.onSend(p0) },
         onSupplement = { p0 -> latest.value.onSupplement(p0) },
         onEditQueuedSupplement = { id -> latest.value.onEditQueuedSupplement(id) },

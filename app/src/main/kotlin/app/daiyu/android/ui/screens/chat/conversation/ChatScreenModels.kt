@@ -298,9 +298,10 @@ data class ComposerUi(
     val mediaSubmissionKey: String? = null,
     val presentationOnly: Boolean = false,
     val mainOutputRate: (() -> String)? = null,
+    val cleanupSendBlocked: Boolean = false,
 )
 
-internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {
+internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && !cleanupSendBlocked && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {
     phase == ComposerPhase.IDLE || presentationOnly -> text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable
     else -> (text.isNotBlank() || imageSendAvailable || videoSendAvailable) && supplementAvailable
 }

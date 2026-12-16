@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -163,6 +164,9 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, co
                 val here = coordinates
                 val list = session.viewport()
                 if (mount.built || here == null || !here.isAttached || list == null || !list.isAttached ||
+                    // A dialog can inherit the segment cache while both windows are attached.
+                    // Without a shared root, measure the actual child instead of clipping it.
+                    list.findRootCoordinates() !== here.findRootCoordinates() ||
                     segmentNearViewport(list.localPositionOf(here, Offset.Zero).y, known.height, list.size.height, margin)) {
                     val child = build()
                     if (child.width != known.width || child.height != known.height) mount.resized = true

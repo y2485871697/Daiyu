@@ -265,6 +265,58 @@ class ResponsesWebSearchTest {
             part.put("text", answer.toString())
         }
 
+    private val generationGuide = guide.replace("overview", "generation")
+
+    @Test fun lookupTextVideoSearchChecksRelayThenTheExactExampleWithoutSupplyingValues() {
+        val prompt = MediaCapabilityLookup.instructions(grok, true, false)
+        assertTrue(prompt.contains("先查 host") && prompt.indexOf("先查 host") < prompt.indexOf(generationGuide))
+        assertTrue(prompt.contains("必须继续核对") && prompt.contains("不要求中转 host、protocol 匹配"))
+        assertTrue(prompt.contains("Quick start") && prompt.contains("aspect_ratio") && prompt.contains("同一条文生视频请求"))
+        assertFalse(prompt.contains("720p") || prompt.contains("16:9") || prompt.contains("跟随原图"))
+        assertEquals(prompt, MediaCapabilityLookup.instructions("xai/$grok", true, false))
+        assertFalse(MediaCapabilityLookup.instructions(grok, true, true).contains(generationGuide))
+        assertFalse(MediaCapabilityLookup.instructions("$grok-lite", true, false).contains(generationGuide))
+        assertFalse(MediaCapabilityLookup.instructions(grok, false, false).contains(generationGuide))
+    }
+
+    @Test fun lookupEmptyAnswerNeverUsesOpenedGuideAsAnOptionOrRetries() {
+        for (link in listOf(generationGuide, lookupSource, "$generationGuide?private=hidden")) {
+            val call = search().put("action", JSONObject().put("type", "open_page").put("url", link))
+            val empty = grokMessage(link).apply { getJSONArray("content").getJSONObject(0).put("text", "{}") }
+            val connection = Connection(wire(call, empty))
+            val snapshot = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true)).requestSnapshot()
+            var requests = 0
+            val prompt = MediaCapabilityLookup.instructions(grok, true, false)
+            val session = ResponsesModel(snapshot.asModelSettings(), { requests++; connection }, null, prompt)
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            val failure = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "api.example.org", grok, true, settings) {}
+            } }.exceptionOrNull()
+            assertTrue(failure.toString(), failure is MediaLookupFailure && failure.message.orEmpty().contains("未返回"))
+            assertEquals(1, requests)
+            assertEquals(prompt, connection.body().getString("instructions"))
+            val trace = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals("EMPTY_ANSWER", trace.getString("validation_site"))
+            assertEquals(1, trace.getInt("source_count"))
+            assertEquals(link == generationGuide, trace.getBoolean("reference_present"))
+            assertFalse(listOf("https", "hidden", "fixture", "untrusted", grok, "Quick start").any { it in trace.toString() })
+        }
+    }
+
+    @Test fun lookupTextVideoKeepsOnlyExplicitRowsWithMatchingEvidence() {
+        val call = search().put("action", JSONObject().put("type", "open_page").put("url", generationGuide))
+        val answer = grokMessage(generationGuide, "9:16", "1080p", 7)
+        answer.getJSONArray("content").getJSONObject(0).put("annotations", JSONArray())
+        val data = JSONObject(lookupResult(call, answer, model = grok))
+        assertEquals(generationGuide, data.getString("source"))
+        val rows = data.getJSONArray("options")
+        assertEquals(1, rows.length())
+        assertEquals("9:16", rows.getJSONObject(0).getString("ratio"))
+        assertEquals("1080p", rows.getJSONObject(0).getString("resolution"))
+        assertEquals(7, rows.getJSONObject(0).getInt("duration"))
+        assertTrue(runCatching { lookupResult(search(), answer, model = grok) }.isFailure)
+    }
+
     private fun withoutAction(id: String = "partial") = search().put("id", id).apply { remove("action") }
 
     @Test fun lookupMixedCallsDropMissingActionWithoutLosingTheOtherSearches() {

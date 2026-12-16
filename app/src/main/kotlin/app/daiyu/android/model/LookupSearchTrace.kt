@@ -8,9 +8,11 @@ internal class LookupSearchTrace {
         CALL_FIELDS, KIND, PAGE_FIELDS, PAGE_URL, PAGE_METADATA, SIGNATURE, ERROR, ID, STATUS,
         ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
         SOURCE_TITLE, SNIPPET, SITE_NAME, PUBLISHED_AT, SITE_ICON, PAGE_ACTION, PAGE_ACTION_URL,
-        CONTENT, TEXT, ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_RANGE, CITATION_URL, CITATION_TITLE;
+        CONTENT, TEXT, ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_RANGE, CITATION_URL, CITATION_TITLE,
+        EMPTY_ANSWER;
 
         val label: String get() = when (this) {
+            EMPTY_ANSWER -> "空的查询结果"
             CITATION_RANGE -> "网页引用位置"
             CITATION_URL, SOURCE_URL, PAGE_URL, PAGE_ACTION_URL -> "网页链接"
             ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_TITLE -> "引用信息"
@@ -34,6 +36,8 @@ internal class LookupSearchTrace {
     var completed = 0
     var terminalItems = 0
     var receipts = 0
+    var sourceCount: Int? = null
+    var referencePresent: Boolean? = null
     private var searchTool: Boolean? = null
     private var includeSources: Boolean? = null
 
@@ -51,6 +55,8 @@ internal class LookupSearchTrace {
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
             out.put("done_items", doneCount)
+            sourceCount?.let { out.put("source_count", it) }
+            referencePresent?.let { out.put("reference_present", it) }
             if (ignoredCallFields > 0) out.put("ignored_call_fields", ignoredCallFields)
             if (excludedCalls > 0) out.put("excluded_calls", excludedCalls)
             terminal?.let { out.put("terminal", it.name) }

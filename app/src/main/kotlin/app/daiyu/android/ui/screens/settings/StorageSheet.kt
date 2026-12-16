@@ -1,11 +1,11 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.attachments.AttachmentCopy
 import app.daiyu.android.spacemanagement.*
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.components.UsageDivider
@@ -34,9 +35,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Space, order: Int, days: Int,
-    chosen: Set<Reclaim>, dismiss: () -> Unit, change: (StoragePanel) -> Unit, select: (Set<Reclaim>) -> Unit,
-    sort: (Int) -> Unit, period: (Int) -> Unit, review: () -> Unit, rescan: () -> Unit, confirm: () -> Unit) {
-    val bytes = chosen.sumOf { data?.suggestions?.get(it) ?: 0L }
+    chosen: Set<Reclaim>, copies: Set<AttachmentCopy>, dismiss: () -> Unit, change: (StoragePanel) -> Unit, select: (Set<Reclaim>) -> Unit,
+    sort: (Int) -> Unit, period: (Int) -> Unit, selectCopies: (Set<AttachmentCopy>) -> Unit, confirm: () -> Unit) {
+    if (panel == StoragePanel.COPIES) {
+        CopyPicker(data?.copies.orEmpty(), copies, dismiss) {
+            selectCopies(it); change(StoragePanel.REVIEW)
+        }
+        return
+    }
+    val bytes = copies.sumOf { it.bytes } + chosen.sumOf { data?.suggestions?.get(it) ?: 0L }
     val title = if (panel == StoragePanel.DETAIL) detail.title else panel.title
     ChatSelectionSheet(title, onDismiss = dismiss, showCloseButton = false, titleFontSize = 20.sp,
         titleTextAlign = TextAlign.Start, titleEnd = {
@@ -53,16 +60,30 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                         Action("重新选择", false) { change(StoragePanel.REVIEW) }
                         Action("确认", true, bytes > 0, confirm)
                     }
-                    StoragePanel.STATS -> if (data?.partial == true) Action("重新统计", true, action = rescan)
-                    StoragePanel.DETAIL -> if (detail == Space.LINUX || detail == Space.CACHE)
-                        Action("查看清理建议", true, action = review)
                     else -> Unit
                 }
             }
         }) {
         key(panel) {
             WithoutPressRipple {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("storage-panel:${panel.name}"),
+                if (panel == StoragePanel.CONFIRM && data != null) {
+                    LazyColumn(Modifier.fillMaxWidth().testTag("storage-panel:CONFIRM")) {
+                        item {
+                            Details(listOf("当前占用" to data.total, "预计释放" to bytes,
+                                "预计剩余占用" to (data.total - bytes).coerceAtLeast(0L)))
+                            Spacer(Modifier.height(12.dp))
+                            if (chosen.isNotEmpty()) Details(chosen.map { it.title to data.suggestions.getValue(it) })
+                        }
+                        if (copies.isNotEmpty()) {
+                            item {
+                                Text("附件副本 · ${copies.size} 个", Modifier.padding(vertical = 8.dp), fontSize = 16.sp)
+                                Text("只删除所选副本，不删除原文件。相关会话或草稿将无法再读取这些副本。",
+                                    fontSize = 14.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            }
+                            items(copies.toList(), key = { it.id }) { CopyLine(it) }
+                        }
+                    }
+                } else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("storage-panel:${panel.name}"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (panel) {
                         StoragePanel.DAYS -> Options(StorageCaches.days.map { "$it 天" }, StorageCaches.days.indexOf(days)) {
@@ -83,8 +104,9 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                         }
                         StoragePanel.REVIEW -> if (data != null) {
                             Column(Modifier.fillMaxWidth().settingsOptionCardSurface()) {
-                                Reclaim.entries.forEachIndexed { index, kind ->
-                                    if (index > 0) UsageDivider()
+                                CopySuggestion(data, copies, selectCopies) { change(StoragePanel.COPIES) }
+                                Reclaim.entries.forEach { kind ->
+                                    UsageDivider()
                                     val checked = kind in chosen
                                     val value = data.suggestions.getValue(kind)
                                     val enabled = data.selectable(kind)
@@ -100,13 +122,7 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                                             select(if (it) chosen + kind else chosen - kind)
                                         }.alpha(if (!enabled) .68f else 1f).heightIn(min = 55.dp).padding(horizontal = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        val shape = RoundedCornerShape(8.dp)
-                                        val tint = DaiyuPalette.switchTrack
-                                        Box(Modifier.size(22.dp).then(if (checked) Modifier.background(tint, shape)
-                                            else Modifier.border(1.5.dp, MiuixTheme.colorScheme.onSurfaceVariantSummary, shape)),
-                                            contentAlignment = Alignment.Center) {
-                                            if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = Color.White, size = 17.dp)
-                                        }
+                                        StorageCheck(checked)
                                         Text(kind.title, Modifier.weight(1f), fontSize = 15.sp)
                                         Column(horizontalAlignment = Alignment.End) {
                                             val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -118,11 +134,7 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                                 }
                             }
                         }
-                        StoragePanel.CONFIRM -> if (data != null) {
-                            Details(chosen.map { it.title to data.suggestions.getValue(it) })
-                            Details(listOf("当前占用" to data.total, "预计释放" to bytes,
-                                "预计剩余占用" to (data.total - bytes).coerceAtLeast(0L)))
-                        }
+                        StoragePanel.COPIES, StoragePanel.CONFIRM -> Unit
                     }
                 }
             }
@@ -131,7 +143,7 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
 }
 
 @Composable
-private fun RowScope.Action(label: String, primary: Boolean, enabled: Boolean = true, action: () -> Unit) {
+internal fun RowScope.Action(label: String, primary: Boolean, enabled: Boolean = true, action: () -> Unit) {
     val tint = DaiyuPalette.switchTrack
     Box(Modifier.weight(1f).padding(top = 16.dp).alpha(if (enabled) 1f else .45f)
         .background(if (primary) tint else tint.copy(alpha = .12f), CircleShape)

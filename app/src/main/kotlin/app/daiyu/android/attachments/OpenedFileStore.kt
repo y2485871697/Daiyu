@@ -17,7 +17,7 @@ internal class OpenedFileStore(private val context: Context) {
         fun reference(): String = "文件引用（未读取）：$uri\n附件信息（按需读取）：$name（${if (size >= 0) "$size 字节" else "大小未知"}）；" +
             "用 file_metadata 查看元数据；用 read_text_file 按行或 query 检索，按 next_offset_bytes 续读；不支持的文档格式应明确说明。"
     }
-    private val root get() = File(context.filesDir, "opened-attachments")
+    private val root get() = File(context.filesDir, COPY_DIRECTORY)
     private val authority get() = "${context.packageName}.opened.attachments"
 
     fun import(uri: Uri, fallbackMime: String?, limit: Long, cancellation: CancellationSignal,
@@ -141,6 +141,8 @@ internal class OpenedFileStore(private val context: Context) {
     fun remove(document: Document) { directory(document.uri).deleteRecursively() }
 
     companion object {
+        const val COPY_DIRECTORY = "opened-attachments"
+        fun published(id: String) = ID.matches(id) && synchronized(active) { id !in active }
         private val active = mutableSetOf<String>()
         private val MIME = Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")
         private val ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

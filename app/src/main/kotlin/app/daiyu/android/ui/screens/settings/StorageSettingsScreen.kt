@@ -17,6 +17,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.attachments.AttachmentCopy
 import app.daiyu.android.R
 import app.daiyu.android.spacemanagement.*
 import app.daiyu.android.ui.app.DaiyuPalette
@@ -33,7 +34,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal enum class StoragePanel(val title: String) {
-    STATS("占用统计"), DETAIL(""), SORT("明细排序"), DAYS("缓存保留时间"), REVIEW("清理建议"), CONFIRM("清理预览")
+    STATS("占用统计"), DETAIL(""), SORT("明细排序"), DAYS("缓存保留时间"), REVIEW("清理建议"), COPIES("附件副本"), CONFIRM("清理预览")
 }
 internal val orderLabels = listOf("从大到小", "从小到大", "默认顺序")
 internal fun Modifier.spaceTap(enabled: Boolean = true, action: () -> Unit): Modifier = clickable(
@@ -50,16 +51,18 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
     var panel by remember { mutableStateOf<StoragePanel?>(null) }
     var detail by remember { mutableStateOf(Space.LINUX) }
     var chosen by remember { mutableStateOf(emptySet<Reclaim>()) }
+    var fromDetails by remember { mutableStateOf(false) }
+    var copies by remember { mutableStateOf(emptySet<AttachmentCopy>()) }
     fun notifyUser(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    fun update(review: Boolean = false, clean: Set<Reclaim> = emptySet()) {
+    fun update(review: Boolean = false, clean: Set<Reclaim> = emptySet(), remove: Set<AttachmentCopy> = emptySet()) {
         if (busy) return
         busy = true
         val source = snapshot
         scope.launch {
             try {
-                if (clean.isNotEmpty()) {
+                if (clean.isNotEmpty() || remove.isNotEmpty()) {
                     val done = withContext(Dispatchers.IO) {
-                        runCatching { StorageUsage.clean(context, checkNotNull(source), clean) }.getOrDefault(false)
+                        runCatching { StorageUsage.clean(context, checkNotNull(source), clean, remove) }.getOrDefault(false)
                     }
                     notifyUser(if (done) "清理完成" else "部分文件未清理，请重新检查")
                     snapshot = null
@@ -67,7 +70,9 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                 val result = withContext(Dispatchers.IO) { StorageUsage.scan(context) }
                 snapshot = result
                 if (review) {
+                    fromDetails = false
                     chosen = emptySet()
+                    copies = emptySet()
                     panel = StoragePanel.REVIEW
                 }
                 if (source != null && !review && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
@@ -124,12 +129,18 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                             Space.CHAT -> DaiyuIcons.NewChat
                             Space.CACHE -> DaiyuIcons.Compress
                             Space.WORK -> DaiyuIcons.Folder
+                            Space.COPIES -> DaiyuIcons.File
                             Space.MEDIA -> DaiyuIcons.Image
                             Space.TERMINAL -> DaiyuIcons.Context
                             Space.OTHER -> DaiyuIcons.Device
                         }
                         SettingsRow(part.title, leading = { SettingsIcon(icon) },
-                            modifier = Modifier.spaceTap(data != null && !busy) { detail = part; panel = StoragePanel.DETAIL },
+                            modifier = Modifier.spaceTap(data != null && !busy) {
+                                if (part == Space.COPIES) {
+                                    fromDetails = true
+                                    chosen = emptySet(); copies = emptySet(); panel = StoragePanel.COPIES
+                                } else { detail = part; panel = StoragePanel.DETAIL }
+                            },
                             trailing = { Amount(data?.sizes?.get(part)?.let(::storageSize) ?: "—") })
                     }
                 }
@@ -145,15 +156,17 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
             }
         }
         panel?.let { current ->
-            StorageSheet(current, data, detail, order, days, chosen,
-                dismiss = { panel = null }, change = { panel = it }, select = { chosen = it },
+            StorageSheet(current, data, detail, order, days, chosen, copies,
+                dismiss = {
+                    panel = if (current == StoragePanel.COPIES && !fromDetails) StoragePanel.REVIEW else null
+                }, change = { fromDetails = false; panel = it }, select = { chosen = it },
                 sort = { order = it; panel = null }, period = { setDays(it); panel = null },
-                review = { panel = null; update(review = true) },
-                rescan = { panel = null; update() },
+                selectCopies = { copies = it },
                 confirm = {
-                    if (panel == StoragePanel.CONFIRM && chosen.isNotEmpty() && data === snapshot && !busy) {
+                    if (panel == StoragePanel.CONFIRM && (chosen.isNotEmpty() || copies.isNotEmpty()) && data === snapshot && !busy) {
                         panel = null
-                        update(clean = chosen)
+                        update(clean = chosen, remove = copies)
+                        copies = emptySet()
                         chosen = emptySet()
                     }
                 })

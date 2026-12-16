@@ -880,6 +880,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                     protocol, segments, createdAt = createdAt).also {
                     signal?.throwIfCanceled()
                     MessageHistoryCodec.validate(it, receipt)
+                    scratch.previous(it)
                 }
             }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
         }

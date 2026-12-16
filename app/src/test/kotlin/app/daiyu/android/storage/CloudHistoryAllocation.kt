@@ -64,8 +64,14 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                     check(protocol.last() === segments.single().protocolItems.last())
                     check((blocks.single() as MessageBlock.Tool).result ===
                         (segments.single().blocks.single() as MessageBlock.Tool).result)
+                    scratch.previous(copy)
                     copy
                 }
+                check(rebuilt.zipWithNext().all { (a,b) ->
+                    a !== b && a.id != b.id && a.protocolItems !== b.protocolItems &&
+                        a.protocolItems.last() === b.protocolItems.last() &&
+                        (a.blocks.single() as MessageBlock.Tool).result === (b.blocks.single() as MessageBlock.Tool).result
+                })
                 sample("sequence") { MessageHistory.validate(rebuilt) }
                 check(rebuilt == reference)
                 check(scratch.completedLongStrings == 2 * rebuilt.size)

@@ -626,9 +626,34 @@ class ConversationDatabase internal constructor(context: Context, private val af
             .put("item", candidate.itemId).put("text", text))
     }
 
+    // Only a byte-for-byte writer match proves the SQL owner. Exact mode
+    // rejects unpaired surrogates. No raw UTF-16 copy of the column on a hit.
+    internal fun provenTextBytes(raw: ByteArray, candidate: MessageBlock.Text): JSONArray? {
+        if (candidate.text.length < 65536 || candidate.text.length > raw.size) return null
+        var end = raw.size
+        while (end > 0 && raw[end - 1] == 32.toByte()) {
+            end--
+            if (raw.size - end >= CheckpointJsonWriter.COLUMN_BUCKET) return null
+        }
+        val value = encodeStoredBlocks(listOf(candidate))
+        val source = java.io.ByteArrayInputStream(raw, 0, end)
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        return value.takeIf {
+            writer.matchesUtf8(value, source) {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            }
+        }
+    }
+
     private fun storedBlockArray(columns: StoredMessageColumns, strict: Boolean,
         segments: List<MessageHistorySegment>?): JSONArray {
-        val raw = columns.blocksWitness?.let { SQLiteText.decodeBoundUtf8(it) } ?: columns.blocks
+        val bytes = columns.blocksWitness
+        if (bytes != null && !strict && columns.role == Message.ASSISTANT_ROLE && columns.status == RunStatus.RUNNING.name) {
+            val owner = segments?.singleOrNull()?.takeIf { it.role == columns.role && it.messageId.value == columns.messageId }
+            val text = owner?.blocks?.singleOrNull() as? MessageBlock.Text
+            if (text != null) provenTextBytes(bytes, text)?.let { return it }
+        }
+        val raw = bytes?.let { SQLiteText.decodeBoundUtf8(it) } ?: columns.blocks
         // Only the strict streamed history read (or its byte-proven witness) can
         // lend a string. The actual owner column must match independently. Do
         // not borrow parser objects or cache an additional body or witness.

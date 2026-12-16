@@ -16,6 +16,30 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         val input = CharArray(8192)
         var spare: StringBuilder? = null
         var completedLongStrings = 0
+
+        // Borrow only immutable leaves already held in the immediately preceding
+        // result of this traversal. No row identity, field meaning or validation
+        // is inherited. The complete decoded UTF-16 sequence must match.
+        private var body: String? = null
+        private var item: String? = null
+        fun previous(row: app.daiyu.android.domain.Message) {
+            val history = row.historySegments.singleOrNull()
+            body = when (val block = history?.blocks?.singleOrNull()) {
+                is app.daiyu.android.domain.MessageBlock.Tool -> block.result
+                is app.daiyu.android.domain.MessageBlock.Text -> block.text
+                else -> null
+            }?.takeIf { it.length >= 64 * 1024 }
+            item = history?.protocolItems?.lastOrNull()?.takeIf { it.length >= 64 * 1024 }
+        }
+
+        fun copyOrShare(text: StringBuilder): String {
+            if (text.length >= 64 * 1024) {
+                // StringBuilder is private and cannot change during comparison.
+                body?.let { if (it.length == text.length && it.contentEquals(text)) return it }
+                item?.let { if (it.length == text.length && it.contentEquals(text)) return it }
+            }
+            return text.toString()
+        }
     }
     private val input = scratch.input
     private var at = 0
@@ -146,7 +170,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         pending = 0
         val text = checkNotNull(prefix)
         val result = when {
-            suffix.isEmpty() -> text.toString()
+            suffix.isEmpty() -> scratch.copyOrShare(text)
             suffix.length <= text.capacity() - text.length -> text.append(suffix).toString()
             else -> buildString(text.length + suffix.length) { append(text); append(suffix) }
         }

@@ -693,6 +693,52 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(large, rows().last())
     }
 
+    @Test fun canonicalTextBytesRequireEveryByteIncludingEscapesAndPadding() {
+        val prefix = "a".repeat(1_120_000) + "\"\\🙂中\n\u0000"
+        val block = MessageBlock.Text("body", prefix + "Aa")
+        val writer = CheckpointJsonWriter()
+        fun bytes(b: MessageBlock.Text) = writer.writeRunningColumnUtf8(database.encodeStoredBlocks(listOf(b)),
+            RunCheckpointCodec.MAX_BYTES)
+        val original = bytes(block)
+        val result = checkNotNull(database.provenTextBytes(original, block))
+        check(result.getJSONObject(0).getString("text") === block.text)
+        assertNull(database.provenTextBytes(original, MessageBlock.Text("body", prefix + "BB")))
+        assertNull(database.provenTextBytes(original, MessageBlock.Text("body2", block.text)))
+        for (at in listOf(0, 65536, 1048576, original.lastIndex)) {
+            val changed = original.copyOf().apply { this[at] = 0xff.toByte() }
+            assertNull(database.provenTextBytes(changed, block))
+        }
+        assertNull(database.provenTextBytes(original + ByteArray(4096) { 32 }, block))
+        assertNull(database.provenTextBytes(original + byteArrayOf(91,93), block))
+        val unpaired = MessageBlock.Text("body", prefix + "\uD800")
+        assertNull(database.provenTextBytes(bytes(MessageBlock.Text("body", prefix + "?")), unpaired))
+    }
+
+    @Test fun neighboringHistorySharesOnlyEqualImmutableLeavesNotReceiptsOrRows() {
+        val scratch = HistoryStringReader.Scratch()
+        val prefix = "x".repeat(131072) + "🙂\n"
+        fun row(id: String, tail: String): Message {
+            val body = listOf(MessageBlock.Text("body", prefix + tail))
+            val mid = MessageId(id)
+            return assistant.copy(id = mid, blocks = body, historySegments = listOf(
+                MessageHistorySegment(mid, "assistant", body, createdAt = assistant.createdAt)))
+        }
+        val first = row("first", "Aa")
+        scratch.previous(first)
+        fun decode(other: Message): String {
+            val raw = MessageHistoryCodec.encode(other.historySegments).toString()
+            val read = MessageHistoryCodec.read(raw.reader(), null, scratch)
+            check(read == other.historySegments && read !== first.historySegments)
+            check(read.single().blocks !== first.historySegments.single().blocks)
+            return (read.single().blocks.single() as MessageBlock.Text).text
+        }
+        val text = (first.blocks.single() as MessageBlock.Text).text
+        check(decode(row("second", "Aa")) === text)
+        check(decode(row("third", "BB")) == prefix + "BB")
+        scratch.previous(assistant.copy(historySegments = emptyList()))
+        check(decode(row("fourth", "Aa")) !== text)
+    }
+
     @Test fun pairedRawWitnessRechecksBothColumnsChargesBytesAndRejectsCorruption() {
         val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "🙂中Aa"))
         val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)

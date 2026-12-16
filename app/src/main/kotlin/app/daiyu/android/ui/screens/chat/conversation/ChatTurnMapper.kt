@@ -27,7 +27,8 @@ object ChatTurnMapper {
     ): List<ChatTurnUi> {
         // The host can pass either persisted owners or already-expanded history. Expansion
         // retains the segment's message id (especially supplemental user image ownership).
-        val history = if (messages.any { it.historySegments.isNotEmpty() }) MessageHistory.expand(messages) else messages
+        val hasSegments = messages.any { it.historySegments.isNotEmpty() }
+        val history = if (hasSegments) MessageHistory.expand(messages) else messages
         presentations?.retain(history)
         // Invocation ids are only unique within one provider response in practice. A restored
         // reply can contain several history segments with the same id, so an id-only map lets
@@ -38,7 +39,8 @@ object ChatTurnMapper {
         val toolSources = mutableMapOf<ToolSourceKey, Message>()
         history.forEach { source ->
             val owner = TurnOwner(source.conversationId.value, source.runId.value, source.id.value)
-            source.blocks.filterIsInstance<MessageBlock.Tool>().forEach { block ->
+            for (block in source.blocks) {
+                if (block !is MessageBlock.Tool) continue
                 val prefix = ToolSourceKey(owner, block.invocation.id.value, 0)
                 val occurrence = occurrenceByCall[prefix] ?: 0
                 occurrenceByCall[prefix] = occurrence + 1
@@ -49,13 +51,9 @@ object ChatTurnMapper {
             }
         }
         fun source(message: RenderMessage, block: MessageBlock.Tool): Message {
+            sourceMessages[block]?.let { return it }
             val owner = TurnOwner(message.conversationId.value, message.runId.value, message.id.value)
-            val occurrence = message.sourcePositions[block]
-                ?: message.blocks.asSequence().takeWhile { it !== block }
-                    .filterIsInstance<MessageBlock.Tool>()
-                    .count { it.invocation.id == block.invocation.id }
-            return message.sourceMessages[block]
-                ?: toolSources[ToolSourceKey(owner, block.invocation.id.value, occurrence)]
+            return toolSources[ToolSourceKey(owner, block.invocation.id.value, toolOccurrence(message, block))]
                 ?: checkNotNull(message.authoritative)
         }
         val errors: (RenderMessage, MessageBlock.Tool) -> Boolean? = { message, block -> confirmedToolError(source(message, block), block) }
@@ -65,10 +63,10 @@ object ChatTurnMapper {
             toolReceipt(original, block)?.state ?: toolState(original, block)
         }
         val activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi? = { message, block -> toolReceipt(source(message, block), block) }
-        val databaseOwners = messages.flatMap { owner -> owner.historySegments.map { segment ->
+        val databaseOwners = if (!hasSegments) emptyMap() else messages.flatMap { owner -> owner.historySegments.map { segment ->
             TurnOwner(owner.conversationId.value, owner.runId.value, segment.messageId.value) to owner.id.value
         } }.toMap()
-        return mapRows(history.map { renderMessage(it, sourcePositions, sourceMessages) }, databaseOwners,
+        return mapRows(history.map { renderMessage(it, sourcePositions) }, databaseOwners,
             errors,
             states,
             dedicated,
@@ -124,23 +122,14 @@ object ChatTurnMapper {
         val role: String, val blocks: List<MessageBlock>, val status: RunStatus, val error: String?,
         val createdAt: Long?, val reportedReasoning: List<app.daiyu.android.domain.ReportedReasoning>,
         val authoritative: Message? = null,
-        /** Absolute tool occurrence within this owner, retained when adjacent rows are merged. */
+        /** Built once per map call. Display projection and adjacent joins retain tool block identities. */
         val sourcePositions: Map<MessageBlock, Int> = emptyMap(),
-        val sourceMessages: Map<MessageBlock, Message> = emptyMap(),
         val coordinateBlocks: List<MessageBlock> = blocks)
 
-    private fun renderMessage(message: Message, positions: Map<MessageBlock, Int> = emptyMap(),
-        sources: Map<MessageBlock, Message> = emptyMap()): RenderMessage {
-        val local = IdentityHashMap<MessageBlock, Int>()
-        val localSources = IdentityHashMap<MessageBlock, Message>()
-        message.blocks.forEach { block ->
-            positions[block]?.let { local[block] = it }
-            sources[block]?.let { localSources[block] = it }
-        }
-        return RenderMessage(message.id, message.conversationId, message.runId, message.role,
+    private fun renderMessage(message: Message, positions: Map<MessageBlock, Int>): RenderMessage =
+        RenderMessage(message.id, message.conversationId, message.runId, message.role,
             message.blocks.map(app.daiyu.android.model.LegacySearchDisplay::display),
-            message.status, message.error, message.createdAt, message.reportedReasoning, message, local, localSources, message.blocks)
-    }
+            message.status, message.error, message.createdAt, message.reportedReasoning, message, positions, message.blocks)
 
     private fun mapRows(history: List<RenderMessage>, databaseOwners: Map<TurnOwner, String>,
         errors: (RenderMessage, MessageBlock.Tool) -> Boolean?,
@@ -206,14 +195,6 @@ object ChatTurnMapper {
                 display[display.lastIndex] = prior.copy(
                     message = prior.message.copy(blocks = prior.message.blocks + message.blocks,
                         coordinateBlocks = prior.message.coordinateBlocks + message.coordinateBlocks,
-                        sourcePositions = IdentityHashMap<MessageBlock, Int>().apply {
-                            putAll(prior.message.sourcePositions)
-                            putAll(message.sourcePositions)
-                        },
-                        sourceMessages = IdentityHashMap<MessageBlock, Message>().apply {
-                            putAll(prior.message.sourceMessages)
-                            putAll(message.sourceMessages)
-                        },
                         reportedReasoning = prior.message.reportedReasoning + message.reportedReasoning.map {
                             it.copy(blockOffset = (it.blockOffset ?: 0) + offset)
                         }, authoritative = prior.message.authoritative?.let { original -> original.copy(
@@ -249,7 +230,8 @@ object ChatTurnMapper {
                     }
                     ChatTurnUi.User(
                         id = message.id.value,
-                        text = visible.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text },
+                        text = (visible.blocks.singleOrNull() as? MessageBlock.Text)?.text
+                            ?: visible.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text },
                         timestamp = timestamp(message),
                         content = mixedContent(visible, errors, states, dedicated, ::activity, presentations = presentations,
                             childTaskNames = childTaskNames, videos = videos),
@@ -477,6 +459,13 @@ object ChatTurnMapper {
         activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi?,
         presentations: ToolPresentationCache?,
         childTaskNames: Map<ChildRunOwner, String>): ChatTurnUi.Assistant {
+        // A single text block without reasoning cannot produce a workflow or mixed content.
+        val onlyText = message.blocks.singleOrNull() as? MessageBlock.Text
+        if (onlyText != null && message.reportedReasoning.isEmpty()) {
+            val item = displayText(message, onlyText).withoutCitationMarkers(message.status == RunStatus.RUNNING)
+            return ChatTurnUi.Assistant(id = message.id.value, timestamp = timestamp,
+                finalText = item.text, finalContent = listOf(item), status = message.status, error = message.error)
+        }
         val hasTools = message.blocks.any { it is MessageBlock.Tool }
         val hasWorkflow = hasTools || message.reportedReasoning.any { hasReportedReasoningText(it.text) || it.activeSinceNanos != null }
         val reasoning = reasoningAtBoundaries(message)
@@ -494,7 +483,7 @@ object ChatTurnMapper {
             .filterIsInstance<MessageBlock.Text>()
             .map { displayText(message, it)
                 .withoutCitationMarkers(message.status == RunStatus.RUNNING) }
-        val finalText = finalContent.joinToString("\n\n") { it.text }
+        val finalText = finalContent.singleOrNull()?.text ?: finalContent.joinToString("\n\n") { it.text }
         val segments = mutableListOf<WorkSegmentUi>()
         if (hasWorkflow) {
             for (index in 0..message.blocks.size) {

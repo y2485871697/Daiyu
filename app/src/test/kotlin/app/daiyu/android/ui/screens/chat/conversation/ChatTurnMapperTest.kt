@@ -40,6 +40,7 @@ class ChatTurnMapperTest {
         for (turn in listOf(mapped(reply), loaded)) {
             assertEquals(body + links, turn.finalText)
             assertEquals(body + links, turn.finalContent.single().text)
+            assertSame(turn.finalContent.single().text, turn.finalText)
         }
         assertEquals(raw, (reply.blocks.single() as MessageBlock.Text).text)
         val user = ChatTurnMapper.map(listOf(reply.copy(role = Message.USER_ROLE))).single() as ChatTurnUi.User
@@ -367,6 +368,58 @@ class ChatTurnMapperTest {
         }
         assertTrue(flag(output = null, args = """{"operation":"screenshot"}"""))
     }
+
+    @Test fun singleTextRemapsUseTheCurrentVisibleStringInBothHistoryPaths() {
+        val prompt = "合成问题🙂".repeat(128)
+        val user = message(text("prompt", prompt)).copy(id = MessageId("u"), role = Message.USER_ROLE)
+        val cache = ToolPresentationCache()
+        for (body in listOf("合成回复".repeat(256), "合成回复".repeat(256) + "续")) {
+            val reply = message(text("body", body), status = RunStatus.RUNNING)
+            val rows = listOf(user, reply)
+            val window = app.daiyu.android.storage.MessageDisplayWindow(rows.mapIndexed { i, m ->
+                (i + 1L) to app.daiyu.android.storage.MessageDisplayRow(m.id, m.conversationId, m.runId,
+                    m.role, m.blocks, m.status, m.error, m.createdAt, emptyList())
+            })
+            val full = ChatTurnMapper.map(rows, presentations = cache)
+            val display = ChatTurnMapper.mapDisplay(window, presentations = cache)
+            assertEquals(full, display)
+            for (turns in listOf(full, display)) {
+                assertSame(prompt, (turns.first() as ChatTurnUi.User).text)
+                val tail = turns.last() as ChatTurnUi.Assistant
+                assertSame(body, tail.finalText)
+                assertSame(body, tail.finalContent.single().text)
+                assertEquals(RunStatus.RUNNING, tail.status)
+                assertNull(tail.workProcess)
+                assertTrue(tail.content.isEmpty())
+            }
+        }
+    }
+
+    @Test fun equalToolsInJoinedSegmentsKeepExactSourcesAndFreshReceipts() {
+        val a = tool("reused")
+        val b = a.copy()
+        val first = message(a)
+        val second = message(b)
+        val other = message(a.copy()).copy(runId = RunId("other"))
+        val cache = ToolPresentationCache()
+        for (current in listOf(WorkStepState.PENDING, WorkStepState.OK)) {
+            val turns = ChatTurnMapper.map(listOf(first, second, other), presentations = cache,
+                toolState = { source, block ->
+                    assertSame(block, source.blocks.single())
+                    when {
+                        source === first -> WorkStepState.FAILED
+                        source === second -> current
+                        source === other -> WorkStepState.UNKNOWN
+                        else -> error("Unexpected source")
+                    }
+                }).filterIsInstance<ChatTurnUi.Assistant>()
+            assertEquals(listOf(listOf(0, 1), listOf(0)), turns.map { it.sourceSegmentIndices })
+            val steps = turns.flatMap { it.workProcess!!.segments.flatMap { segment -> segment.steps } }
+            assertEquals(listOf(WorkStepState.FAILED, current, WorkStepState.UNKNOWN), steps.map { it.state })
+            assertEquals(3, steps.map { it.renderKey }.distinct().size)
+        }
+    }
+
     @Test fun textOnlyHasNoWorkCardAndPreservesAllText() {
         val turn = mapped(message(text("a", "Hello"), text("b", "world")))
         assertNull(turn.workProcess)

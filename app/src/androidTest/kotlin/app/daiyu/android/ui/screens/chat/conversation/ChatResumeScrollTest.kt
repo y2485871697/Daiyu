@@ -156,7 +156,15 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val resumeObservationArmed = java.util.concurrent.atomic.AtomicBoolean()
         val firstResumeEndSeen = java.util.concurrent.atomic.AtomicBoolean()
         val resumeAlignedAfterSections = java.util.concurrent.atomic.AtomicBoolean()
+        val bodyDrawn = java.util.concurrent.atomic.AtomicBoolean()
+        val latestDraw = java.util.concurrent.atomic.AtomicReference<String>("no foreground body draw")
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (resumeObservationArmed.get() && row.optString("event") == "reply_text_draw" &&
+                row.optInt("source_chars", -1) == prose.text.length) {
+                latestDraw.set(row.toString())
+                if (row.optInt("visible_chars", -1) >= prose.text.length && row.optBoolean("source_drawn"))
+                    bodyDrawn.set(true)
+            }
             if (row.optString("event") == "resume_follow_end" && resumeObservationArmed.get() &&
                 firstResumeEndSeen.compareAndSet(false, true))
                 resumeAlignedAfterSections.set(row.optBoolean("resume_sections_laid_out"))
@@ -201,8 +209,17 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             }
             assertTrue("The first resume alignment must wait until every background-admitted section is laid out",
                 resumeAlignedAfterSections.get())
-            ui.onNodeWithText(prose.text, substring = true).assertExists()
-            ui.onNodeWithTag("tool-step:after-pause").assertIsDisplayed()
+            // The scroll callback is not a paint fence. With autoAdvance off, let the
+            // foreground publish its draw receipt without a touch or another reply.
+            var remainingFrames = 60
+            while (remainingFrames-- > 0 && (!bodyDrawn.get() ||
+                    !ui.onNodeWithTag("tool-step:after-pause", useUnmergedTree = true).isDisplayed())) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+            }
+            assertTrue("No complete body draw after resume: ${latestDraw.get()}", bodyDrawn.get())
+            ui.onNodeWithText(prose.text, substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithTag("tool-step:after-pause", useUnmergedTree = true).assertIsDisplayed()
             val alignedBubbleTop = top("chat-turn:resume-running")
             repeat(12) { frameIndex ->
                 ui.mainClock.advanceTimeByFrame()
@@ -1212,7 +1229,16 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testTouchOwnershipSurvivesResumeAndTemporaryViewportChanges() {
         mount()
-        ui.onNodeWithTag("chat-messages").performTouchInput { click(center) }
+        // A stationary bottom tap intentionally preserves follow. Move into history
+        // and stop before releasing so a fling cannot change the sampled anchor.
+        ui.onNodeWithTag("chat-messages").performTouchInput {
+            down(center.copy(y = this.height * .15f))
+            moveTo(center.copy(y = this.height * .85f), delayMillis = 160)
+            advanceEventTime(200)
+            up()
+        }
+        ui.waitForIdle()
+        ui.onNodeWithText("resume tail marker").assertIsNotDisplayed()
         mainThread { owner.registry.currentState = Lifecycle.State.CREATED; viewport = 320.dp }
         ui.waitForIdle()
         val before = top("chat-turn:tail")

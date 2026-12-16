@@ -86,13 +86,21 @@ class ConversationPaneManagementActivityTest : WiredActivityTestCase() {
                 paneState().searchResults().map { it.id }.toSet() == expectedResults
         }
         for (conversation in listOf(second, second, first)) {
-            val generation = editorGeneration()
+            var generation = 0L
+            var reselect = false
+            controlMain {
+                generation = editorGeneration()
+                reselect = selectedConversation()?.id == conversation.id
+            }
             revealConversation(conversation)
-            awaitControl("each selection including reselection gets a fresh editor") {
-                editorGeneration() > generation
+            if (!reselect) awaitControl("switching owners gets a fresh editor") {
+                selectedConversation()?.id == conversation.id && editorGeneration() > generation
             }
             assertSelectedWithSidebarOpen(conversation, if (conversation.id == first.id) "甲编辑后的草稿" else "乙草稿")
-            mainThread { assertEquals(expectedResults, paneState().searchResults().map { it.id }.toSet()) }
+            mainThread {
+                if (reselect) assertEquals("reselecting the current row must not replay it", generation, editorGeneration())
+                assertEquals(expectedResults, paneState().searchResults().map { it.id }.toSet())
+            }
         }
         assertEquals(before, fixture.database.exportBackup())
         awaitNodeWindowFocus(node("conversation-drawer"))

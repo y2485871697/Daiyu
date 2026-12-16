@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import android.os.Looper
 import androidx.compose.runtime.MutableState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import app.daiyu.android.assistants.AssistantReplyIdentity
 import app.daiyu.android.domain.*
@@ -73,51 +74,68 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.getLong(activity)
     }
 
-    fun testDrawerMotionDefersOnlyPublicationAndSupersededRequestCannotLand() {
-        val (first, second, third) = prepareConversations()
-        val moving = androidx.compose.runtime.mutableStateOf(true)
-        val checked = CountDownLatch(1)
-        lateinit var detach: () -> Unit
+    fun testPreparedConversationLandsWhileDrawerIsStillBeingDragged() = checkSwitchDuringMotion(closing = false)
+
+    fun testPreparedConversationLandsBeforeDrawerFinishesClosing() = checkSwitchDuringMotion(closing = true)
+
+    private fun checkSwitchDuringMotion(closing: Boolean) {
+        val (first, second) = prepareConversations()
+        seedToolHistory(second)
+        val read = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reader = activity.paneConversationReader
         mainThread {
-            detach = activity.sidebarPublicationGate.attach {
-                checked.countDown()
-                moving.value
+            activity.paneConversationReader = { id ->
+                reader(id).also {
+                    if (id == second.id.value) {
+                        read.countDown()
+                        check(release.await(30, TimeUnit.SECONDS))
+                    }
+                }
             }
         }
+        val drawer = node("conversation-drawer")
+        fun rightEdge() = drawer.fetchSemanticsNode().boundsInRoot.right
+        val auto = ui.mainClock.autoAdvance
+        var held = false
         try {
             click(second)
-            assertTrue("prepared while moving", checked.await(10, TimeUnit.SECONDS))
-            lateinit var old: Job
-            mainThread {
-                old = selectionJob()
-                assertEquals(first.id, selectedConversation()?.id)
-                assertEquals(second.id.value, paneState().selectedConversationId)
-                assertEquals("draft-0", hostValue("getDraft"))
+            assertTrue(read.await(10, TimeUnit.SECONDS))
+            mainThread { assertEquals(first.id, selectedConversation()?.id) }
+            val open = rightEdge()
+            // Freeze only the Compose clock. The real read and Activity lifecycle scope still run.
+            ui.mainClock.autoAdvance = false
+            drawer.performTouchInput {
+                down(Offset(width * .82f, center.y))
+                repeat(6) { moveBy(Offset(-width * (if (closing) .10f else .04f), 0f), delayMillis = 32L) }
+                if (closing) up()
             }
-            click(third)
-            mainThread {
-                assertTrue(old.isCancelled)
-                assertEquals(first.id, selectedConversation()?.id)
-                moving.value = false
+            held = !closing
+            ui.mainClock.advanceTimeByFrame()
+            val moved = rightEdge()
+            assertTrue("expected a partially open drawer: $moved / $open", moved > 0f && moved < open - 1f)
+            release.countDown()
+            awaitControl("publish before the drawer is at rest, closing=$closing") {
+                selectedConversation()?.id == second.id && chatState().conversationKey == second.id.value
             }
-            assertSelected(third, "draft-2")
-        } finally { mainThread { detach() } }
-    }
-
-    fun testDrawerDetachReleasesPreparedSelectionAndKeepsItsDraft() {
-        val (first, second) = prepareConversations()
-        val checked = CountDownLatch(1)
-        lateinit var detach: () -> Unit
-        mainThread { detach = activity.sidebarPublicationGate.attach { checked.countDown(); true } }
-        try {
-            click(second)
-            assertTrue(checked.await(10, TimeUnit.SECONDS))
             mainThread {
-                assertEquals(first.id, selectedConversation()?.id)
-                detach()
+                assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
+                assertEquals("draft-1", hostValue("getDraft"))
+                assertEquals(true, hostValue("getSidebarVisible"))
             }
-            assertSelected(second, "draft-1")
-        } finally { mainThread { detach() } }
+            val edge = rightEdge()
+            assertTrue("drawer still in transit: $edge / $open", edge > 0f && edge < open - 1f)
+        } finally {
+            release.countDown()
+            ui.mainClock.autoAdvance = auto
+            if (held) drawer.performTouchInput { cancel() }
+            mainThread { activity.paneConversationReader = reader }
+        }
+        if (closing) mainThread {
+            assertEquals(false, hostValue("getSidebarVisible"))
+            assertEquals(second.id, selectedConversation()?.id)
+            assertEquals("draft-1", hostValue("getDraft"))
+        }
     }
 
     fun testRepeatedDrawerClickKeepsVisibleReplyAndCurrentVisit() {

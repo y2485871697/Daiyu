@@ -153,21 +153,22 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('hit.segmentIndex, ownerMessageId = hit.ownerMessageId', ' '.join(hit.split()))
         self.assertNotIn('shown =', hit)
 
-    def test_drawer_waits_only_on_publication_then_rechecks_identity_and_revisions(self):
+    def test_drawer_never_gates_a_prepared_destination_on_gesture_completion(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
-        self.assertIn('publicationGate = sidebarPublicationGate', host)
-        self.assertIn('drawerState.isAnimationRunning || (currentVisible && drawerState.currentOffset < -0.5f)', pane)
-        self.assertIn('onDispose { detach() }', pane)
         switch = host.split('private fun selectPaneConversation(id: String, target:', 1)[1]
-        order = ['preparePaneSnapshot(', 'sidebarPublicationGate.awaitRest()', 'paneSelectionRequest !== request',
-                 'revision != currentPaneRevision()', 'snapshot.timelineRevision != controller.timelineVersion',
-                 'select(snapshot.conversation, snapshot)', 'val asyncIndex', 'sidebarPublicationGate.awaitRest()',
-                 'historyTimeline == controller.timelineVersion', 'indexedHistory = asyncIndex', 'val expanded =',
-                 'sidebarPublicationGate.awaitRest()', 'displayWindow === firstWindow', 'displayWindow = expanded.display']
+        publish = switch.split('if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)', 1)[1]
+        publish = publish.split('traceHistoryPublication("expanded")', 1)[0]
+        order = ['paneSelectionRequest !== request', 'editorGeneration != editor', 'revision != currentPaneRevision()',
+                 'snapshot.timelineRevision != controller.timelineVersion', 'select(snapshot.conversation, snapshot)',
+                 'val asyncIndex', 'paneSelectionRequest === request', 'historyTimeline == controller.timelineVersion',
+                 'indexedHistory = asyncIndex', 'val expanded =', 'paneSelectionRequest === request',
+                 'displayWindow === firstWindow', 'displayWindow = expanded.display']
         pos = 0
         for step in order:
-            pos = switch.index(step, pos) + len(step)
+            pos = publish.index(step, pos) + len(step)
+        for wait in ('awaitRest', 'drawerState', 'delay(', 'withFrame', 'snapshotFlow'):
+            self.assertNotIn(wait, publish)
+        self.assertNotIn('sidebarVisible', publish.split('select(snapshot.conversation, snapshot)', 1)[0])
         dismissed = host.split('private fun onDrawerDismissed()', 1)[1].split('private fun dismissSidebar()', 1)[0]
         self.assertIn('dismissSidebarState()', dismissed)
         self.assertIn('displayWindow != null', dismissed)
@@ -255,13 +256,14 @@ class SidebarSelectionContractTest(unittest.TestCase):
                          'assertDraft(" B新稿\\n "); assertSelection(1, 2)']:
             self.assertIn(fragment, test)
 
-    def test_drawer_reveal_uses_lazy_key_and_reselection_requires_fresh_generation(self):
+    def test_drawer_reveal_uses_lazy_key_and_only_owner_changes_require_fresh_generation(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneManagementActivityTest.kt').read_text()
         helper = test.split('private fun revealConversation(', 1)[1].split('private fun assertSelectedWithSidebarOpen', 1)[0]
         self.assertLess(helper.index('performScrollToKey(conversation.id.value)'), helper.index('awaitUniqueTag(tag)'))
         self.assertLess(helper.index('awaitUniqueTag(tag)'), helper.index('assertIsDisplayed().performClick()'))
         self.assertIn('getDeclaredField("editorGeneration")', test)
-        self.assertIn('editorGeneration() > generation', test)
+        self.assertIn('selectedConversation()?.id == conversation.id && editorGeneration() > generation', test)
+        self.assertIn('if (reselect) assertEquals("reselecting the current row must not replay it", generation, editorGeneration())', test)
         self.assertIn('paneState().searchResults().map { it.id }.toSet() == expectedResults', test)
 
     def test_recreation_collapse_diagnostic_does_not_change_selection_acceptance(self):

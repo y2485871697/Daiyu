@@ -1169,6 +1169,11 @@ internal object RuntimeDiagnostics {
     private const val SUMMARY_LIMIT = 96
     private const val RECONNECT_FILE = "reconnect-attempts.jsonl"
     private const val RECONNECT_LIMIT = 192
+    private const val LINUX_INSTALL_FILE = "linux-install-attempts.jsonl"
+    private const val LINUX_INSTALL_LIMIT = 96
+    internal fun retainLinuxInstall(epoch: Long, row: JSONObject) =
+        retainAttempt(LINUX_INSTALL_FILE, LINUX_INSTALL_LIMIT, epoch, row)
+    internal fun exportLinuxInstalls(): JSONArray = exportAttempts(LINUX_INSTALL_FILE, LINUX_INSTALL_LIMIT)
     internal fun retainSummary(epoch: Long, row: JSONObject) = retainAttempt(SUMMARY_FILE, SUMMARY_LIMIT, epoch, row)
     internal fun retainReconnect(epoch: Long, row: JSONObject) = retainAttempt(RECONNECT_FILE, RECONNECT_LIMIT, epoch, row)
     private fun retainAttempt(name: String, limit: Int, epoch: Long, row: JSONObject) {
@@ -1316,7 +1321,7 @@ internal object RuntimeDiagnostics {
         synchronized(regenerationEvents) { regenerationEvents.clear() }
         synchronized(messageDeletes) { messageDeletes.clear() }
         directory?.let { root ->
-            for (name in (0..2).map { "trace-$it.jsonl" } + (retainedTraceFiles + SUMMARY_FILE + RECONNECT_FILE).flatMap { listOf(it, "$it.tmp") })
+            for (name in (0..2).map { "trace-$it.jsonl" } + (retainedTraceFiles + SUMMARY_FILE + RECONNECT_FILE + LINUX_INSTALL_FILE).flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }
         }
         dropped.set(0)

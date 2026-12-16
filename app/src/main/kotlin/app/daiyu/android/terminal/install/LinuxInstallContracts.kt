@@ -71,6 +71,7 @@ class DownloadInstallApproval internal constructor(internal val prepared: Prepar
  * Calling code must cancel this object when its operation/lifecycle is cancelled.
  */
 class LinuxInstallCancellation {
+    internal var trace: LinuxInstallTrace? = null
     private val lock = Any()
     private var cancelled = false
     private val listeners = LinkedHashSet<() -> Unit>()

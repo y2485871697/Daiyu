@@ -17,7 +17,7 @@ class LinuxInstallProbeUnknown internal constructor(
 ) : IllegalStateException("linux_install_probe_unknown_retained", cause)
 
 internal data class InstallProbeSnapshot(val waitStatus: Int?, val stdout: String,
-    val totalBytes: Int, val truncated: Boolean, val unknown: Boolean)
+    val totalBytes: Int, val truncated: Boolean, val unknown: Boolean, val error: String? = null)
 internal interface InstallProbeSession : AutoCloseable {
     fun snapshot(): InstallProbeSnapshot
     fun awaitTermination(timeoutMillis: Long): Boolean
@@ -54,6 +54,7 @@ class AndroidLinuxInstallProbeRunner internal constructor(
             val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
             while (System.nanoTime() < deadline) {
                 val state = session.snapshot().also { last = it }
+                cancellation.trace?.probeSnapshot(state)
                 check(!state.unknown && !state.truncated && state.totalBytes <= 4096) {
                     "linux_install_probe_protocol_or_output"
                 }
@@ -107,7 +108,7 @@ class AndroidLinuxInstallProbeRunner internal constructor(
                     return InstallProbeSnapshot(if (value.has("wait_status") && !value.isNull("wait_status"))
                         value.getInt("wait_status") else null, value.optString("stdout"),
                         value.optInt("total_bytes"), value.optBoolean("log_truncated"),
-                        installProbeUnknown(value, rootScoped = scope != null))
+                        installProbeUnknown(value, rootScoped = scope != null), value.optString("error"))
                 }
                 override fun awaitTermination(timeoutMillis: Long) = session.awaitTermination(timeoutMillis)
                 override fun close() = session.close()

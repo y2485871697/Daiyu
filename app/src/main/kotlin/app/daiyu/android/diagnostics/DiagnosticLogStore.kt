@@ -140,6 +140,7 @@ internal class DiagnosticLogStore(
             .put("runtime_trace", RuntimeDiagnostics.export())
             .put("summary_attempts", RuntimeDiagnostics.exportSummaries())
             .put("reconnect_attempts", RuntimeDiagnostics.exportReconnects())
+            .put("linux_install_attempts", RuntimeDiagnostics.exportLinuxInstalls())
             .put("child_task_trace", RuntimeDiagnostics.exportChildTasks())
             .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())
             .put("reply_body_draw_transitions", RuntimeDiagnostics.exportReplyBodyDraws())

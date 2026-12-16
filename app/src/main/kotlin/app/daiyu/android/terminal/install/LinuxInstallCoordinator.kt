@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import app.daiyu.android.terminal.install.LinuxInstallTrace.Step
 
 /** Publication, registration and selection receipts; none opens a terminal. */
 data class LinuxInstallState(
@@ -92,7 +93,7 @@ class LinuxInstallCoordinator internal constructor(
     init { recover() }
 
     /** Rebuild descriptions and retire recorded requests. Probes require fresh approval. */
-    internal fun recover(): Boolean = submit(recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) {
+    internal fun recover(): Boolean = submit(Step.RECOVER, recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) {
         val original = synchronized(lock) { mutable.value }
         val recovered = if (executionMode == LinuxExecutionMode.CHROOT) installer.recoverChroot(chrootAbi())
             else installer.recover(helpers())
@@ -125,7 +126,7 @@ class LinuxInstallCoordinator internal constructor(
 
     /** Only distribution and mirror IDs are accepted, never caller URLs, hashes, paths or ABI. */
     internal fun prepare(distribution: String, mirrorId: String): Boolean = submit(
-        eligible = { !it.unknown && !it.recoveryBlocked && !it.registrationPending && (it.prepared == null || it.registered) }
+        Step.PREPARE, distribution, eligible = { !it.unknown && !it.recoveryBlocked && !it.registrationPending && (it.prepared == null || it.registered) }
     ) {
         val packaged = if (executionMode == LinuxExecutionMode.PROOT) helpers() else null
         val abi = packaged?.abi ?: chrootAbi()
@@ -145,7 +146,7 @@ class LinuxInstallCoordinator internal constructor(
     internal fun discard(): Boolean = state.value.prepared?.let(::discard) ?: false
 
     internal fun discard(prepared: PreparedLinuxInstall): Boolean = submit(
-        eligible = { it.canDiscard && it.prepared === prepared },
+        Step.DISCARD, eligible = { it.canDiscard && it.prepared === prepared },
         before = { it.copy(discarding = true) },
     ) {
         installer.discard(prepared)
@@ -154,23 +155,24 @@ class LinuxInstallCoordinator internal constructor(
 
     /** One install click covers publication, trusted registration and persisted selection. */
     internal fun downloadAndInstall(prepared: PreparedLinuxInstall): Boolean = submit(
-        eligible = { it.prepared === prepared && it.receipt == null && !it.unknown && !it.recoveryBlocked },
+        Step.INSTALL, eligible = { it.prepared === prepared && it.receipt == null && !it.unknown && !it.recoveryBlocked },
         cancellable = true,
-    ) {
+    ) { trace ->
         val activeToken = synchronized(lock) { checkNotNull(token) }
+        activeToken.trace = trace
         val epoch = synchronized(lock) { operationEpoch }
         val receipt = installer.install(prepared, activeToken)
         // Never register from a visible marker without a durable publication receipt.
-        installedState(prepared, receipt, epoch)
+        installedState(prepared, receipt, trace, epoch)
     }
 
     /** A click explicitly retries publication durability, not another download or registration. */
     internal fun confirmPublishedDurability(prepared: PreparedLinuxInstall): Boolean = submit(
-        eligible = { it.prepared === prepared && it.receipt?.directorySyncConfirmed == false && !it.unknown }
-    ) { installedState(prepared, installer.confirmPublishedDurability(prepared)) }
+        Step.CONFIRM, eligible = { it.prepared === prepared && it.receipt?.directorySyncConfirmed == false && !it.unknown }
+    ) { trace -> installedState(prepared, installer.confirmPublishedDurability(prepared), trace) }
 
-    internal fun retryCleanup(prepared: PreparedLinuxInstall): Boolean = submit(cleaning = true,
-        eligible = { it.prepared === prepared && it.cleanupPending && !it.unknown }) {
+    internal fun retryCleanup(prepared: PreparedLinuxInstall): Boolean = submit(Step.CLEANUP, cleaning = true,
+        eligible = { it.prepared === prepared && it.cleanupPending && !it.unknown }) { trace ->
         val returnedReceipt = installer.retryCleanup(prepared)
         val receipt = synchronized(lock) {
             mutable.value = mutable.value.copy(cleanupPending = false)
@@ -178,11 +180,11 @@ class LinuxInstallCoordinator internal constructor(
         }
         if (receipt == null) LinuxInstallState(prepared = prepared,
             notice = "原任务资源已释放，请核对并重新批准原请求。")
-        else installedState(prepared, receipt)
+        else installedState(prepared, receipt, trace)
     }
 
     private suspend fun installedState(prepared: PreparedLinuxInstall, receipt: LinuxInstallReceipt,
-        epoch: Long = synchronized(lock) { operationEpoch }): LinuxInstallState {
+        trace: LinuxInstallTrace?, epoch: Long = synchronized(lock) { operationEpoch }): LinuxInstallState {
         val retainedRegistration = synchronized(lock) { mutable.value.registration }
         val published = LinuxInstallState(prepared = prepared, receipt = receipt, registration = retainedRegistration,
             notice = if (receipt.directorySyncConfirmed) "文件已持久化，正在启用环境。"
@@ -190,39 +192,41 @@ class LinuxInstallCoordinator internal constructor(
         // Even a later freeze failure must not erase a publication receipt or enable re-download.
         synchronized(lock) { mutable.value = published.copy(busy = true) }
         if (!receipt.directorySyncConfirmed) return published
+        trace?.enter(Step.FREEZE)
         val approval = retainedRegistration ?: catalog.freeze(receipt.installation)
         val frozen = published.copy(registration = approval)
         // Retain the original registration identity across persistence failures and restart.
         synchronized(lock) { mutable.value = frozen.copy(busy = true) }
-        return registerAndSelect(prepared, approval, epoch)
+        return registerAndSelect(prepared, approval, epoch, trace)
     }
 
-    internal fun prepareRegistration(): Boolean = submit(eligible = {
+    internal fun prepareRegistration(): Boolean = submit(Step.FREEZE, eligible = {
         it.receipt?.directorySyncConfirmed == true && it.registration == null && !it.unknown
-    }) {
+    }) { trace ->
         val current = synchronized(lock) { mutable.value }
         val approval = catalog.freeze(checkNotNull(current.receipt).installation)
         val frozen = current.copy(registration = approval,
             notice = "正在完成环境设置。")
         synchronized(lock) { mutable.value = frozen.copy(busy = true) }
-        registerAndSelect(checkNotNull(current.prepared), approval, synchronized(lock) { operationEpoch })
+        registerAndSelect(checkNotNull(current.prepared), approval, synchronized(lock) { operationEpoch }, trace)
     }
 
     /** Explicit retry retains the exact frozen object after registration or selection failure. */
     internal fun approveRegistration(approval: FrozenLinuxApproval): Boolean = synchronized(lock) {
         val epoch = admissionEpoch
         submit(
-            eligible = { it.registration === approval && it.receipt?.directorySyncConfirmed == true && !it.registered },
+            Step.REGISTER, eligible = { it.registration === approval && it.receipt?.directorySyncConfirmed == true && !it.registered },
             before = { it.copy(registrationPending = true) },
             fenceQueued = true,
-        ) {
+        ) { trace ->
             val prepared = checkNotNull(synchronized(lock) { mutable.value.prepared })
-            registerAndSelect(prepared, approval, epoch)
+            registerAndSelect(prepared, approval, epoch, trace)
         }
     }
 
     private suspend fun registerAndSelect(prepared: PreparedLinuxInstall, approval: FrozenLinuxApproval,
-        epoch: Long): LinuxInstallState {
+        epoch: Long, trace: LinuxInstallTrace?): LinuxInstallState {
+        trace?.enter(Step.REGISTER)
         synchronized(lock) { mutable.value = mutable.value.copy(registrationPending = true) }
         installer.rememberRegistration(prepared, approval)
         val entries = catalog.approveInstallation(approval) {
@@ -233,10 +237,12 @@ class LinuxInstallCoordinator internal constructor(
         val active = entries.any { it == approval.installation }
         if (active) {
             // A completed catalog write is retained, but leaving the page must not start a new selection write.
+            trace?.enter(Step.SELECT)
             catalog.select(approval.installation) {
                 synchronized(lock) { !closed && admissionEpoch == epoch && mutable.value.registration === approval }
             }
-        }
+        } else trace?.registrationRevoked()
+        trace?.enter(Step.COMPLETE)
         installer.completeRegistration(prepared, approval)
         return synchronized(lock) { mutable.value }.copy(registrationPending = false, registered = true,
             notice = if (active) "环境已启用，重启应用后可用。"
@@ -250,13 +256,15 @@ class LinuxInstallCoordinator internal constructor(
     }
 
     private fun submit(
+        action: Step,
+        distribution: String? = null,
         eligible: (LinuxInstallState) -> Boolean,
         cancellable: Boolean = false,
         fenceQueued: Boolean = false,
         recovering: Boolean = false,
         cleaning: Boolean = false,
         before: (LinuxInstallState) -> LinuxInstallState = { it },
-        operation: suspend () -> LinuxInstallState,
+        operation: suspend (LinuxInstallTrace?) -> LinuxInstallState,
     ): Boolean = synchronized(lock) {
         val original = mutable.value
         if (closed || original.unavailableReason != null || original.busy ||
@@ -267,6 +275,7 @@ class LinuxInstallCoordinator internal constructor(
         val identity = Any().also { activeOperation = it }
         mutable.value = before(original).copy(busy = true, notice = null, operationFailed = false)
         worker.launch {
+            val trace = LinuxInstallTrace.begin(executionMode, action, distribution ?: original.prepared?.artifact?.distribution)
             // Linearize admission against page revocation/close, before the FIRST IO.
             // Once admitted, cancellation cannot discard a save's durability receipt.
             if (fenceQueued && !synchronized(lock) {
@@ -277,8 +286,12 @@ class LinuxInstallCoordinator internal constructor(
                         notice = "已取消排队注册，请在本页重新提交原配置。")
                 }
                 admitted
-            }) return@launch
-            val result = runCatching { operation() }
+            }) {
+                trace?.queueCancelled()
+                return@launch
+            }
+            val result = runCatching { operation(trace) }
+            trace?.finish(result)
             synchronized(lock) {
                 activeOperation = null
                 token = null

@@ -171,7 +171,7 @@ class LinuxInstallButtonLayoutContract(unittest.TestCase):
         coordinator = (ROOT / 'app/src/main/kotlin/app/daiyu/android/terminal/install/LinuxInstallCoordinator.kt').read_text()
         install = coordinator.split('private suspend fun installedState(', 1)[1].split('internal fun prepareRegistration()', 1)[0]
         self.assertLess(install.index('if (!receipt.directorySyncConfirmed) return published'), install.index('catalog.freeze('))
-        self.assertIn('return registerAndSelect(prepared, approval, epoch)', install)
+        self.assertIn('return registerAndSelect(prepared, approval, epoch, trace)', install)
         chain = coordinator.split('private suspend fun registerAndSelect(', 1)[1].split('/** Direct token cancellation', 1)[0]
         self.assertLess(chain.index('catalog.approveInstallation'), chain.index('catalog.select('))
         self.assertLess(chain.index('catalog.select('), chain.index('installer.completeRegistration('))

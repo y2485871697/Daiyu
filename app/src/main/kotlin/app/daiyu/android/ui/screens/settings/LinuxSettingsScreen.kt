@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.runningmode.*
 import app.daiyu.android.terminal.*
 import app.daiyu.android.terminal.install.LinuxInstallState
+import app.daiyu.android.terminal.install.LinuxInstallTrace
+import app.daiyu.android.terminal.install.LinuxInstallTrace.SettingsState as InstallStatus
 import app.daiyu.android.terminal.install.PreparedLinuxInstall
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import app.daiyu.android.ui.components.OptionSelectionSheet
@@ -92,6 +94,23 @@ internal fun LinuxSettingsScreen(controller: LinuxSettingsController, page: Linu
     val choiceEnabled = enabled && terminal?.canOpen != false && !controller.installationBlocksManual
     val matching = state.entries.filter { it.distribution.equals(distribution, ignoreCase = true) && it.executionMode == mode }
     val installed = state.listConfirmed && matching.isNotEmpty()
+    if (tab == LinuxSettingsTab.BASIC && !filesOnly && !state.revoked) {
+        val status = when {
+            installation == null || installation.unavailableReason != null -> InstallStatus.UNAVAILABLE
+            installation.busy -> InstallStatus.BUSY
+            installation.unknown -> InstallStatus.UNKNOWN
+            installation.recoveryBlocked -> InstallStatus.RECOVERY_BLOCKED
+            installation.cleanupPending -> InstallStatus.CLEANUP_PENDING
+            installation.registrationPending -> InstallStatus.REGISTRATION_PENDING
+            installation.receipt?.directorySyncConfirmed == false -> InstallStatus.DURABILITY_PENDING
+            installation.prepared != null && !installation.registered -> InstallStatus.PREPARED
+            pendingMode != null && pendingMode != mode -> InstallStatus.OTHER_PENDING
+            !enabled -> InstallStatus.PAGE_BLOCKED
+            installed || installation.registered && installation.prepared?.artifact?.distribution == distribution -> InstallStatus.INSTALLED
+            else -> InstallStatus.IDLE
+        }
+        LaunchedEffect(mode, distribution, status) { LinuxInstallTrace.settings(mode, distribution, status) }
+    }
     val selectedReference = state.selected ?: terminal?.linux?.selected
     val switchTarget = matching.firstOrNull { LinuxGenerationRef(it.environmentId, it.generation) == selectedReference }
         ?: matching.firstOrNull()

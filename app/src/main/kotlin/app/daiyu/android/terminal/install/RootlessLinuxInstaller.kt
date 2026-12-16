@@ -403,14 +403,20 @@ class RootlessLinuxInstaller internal constructor(
             staging = stage
             val download = File(parent, stage.name + ".archive")
             archive = download
+            cancellation.trace?.enter(LinuxInstallTrace.Step.DOWNLOAD)
             downloader.download(prepared.artifact, prepared.mirror, download, cancellation)
             // Verify again at the transaction boundary, including injected transports.
+            cancellation.trace?.enter(LinuxInstallTrace.Step.VERIFY)
             verifyArchive(prepared.artifact, download, cancellation)
+            cancellation.trace?.enter(LinuxInstallTrace.Step.EXTRACT)
             extraction.extract(prepared.artifact, download, stage, cancellation)
             cancellation.check()
+            cancellation.trace?.enter(LinuxInstallTrace.Step.SHELL)
             validateShell(stage)
+            cancellation.trace?.enter(LinuxInstallTrace.Step.PROBE)
             probe(prepared.installation.copy(rootfs = stage), parent, cancellation)
             cancellation.check()
+            cancellation.trace?.enter(LinuxInstallTrace.Step.PUBLISH)
             val marker = File(stage, MARKER)
             FileChannel.open(marker.toPath(), CREATE_NEW, WRITE).use { channel ->
                 val buffer = ByteBuffer.wrap(markerBytes(prepared))
@@ -524,6 +530,7 @@ class RootlessLinuxInstaller internal constructor(
         val result = runner.run(TerminalConfiguration(backend = "linux", root = false,
             workingDirectory = hostDirectory, linux = linux), "id -u", cancellation)
         cancellation.check()
+        cancellation.trace?.probeExit(result.exitCode)
         check(result.exitCode == 0 && result.stdout.trim() == "0") { "linux_install_probe_failed" }
     }
 

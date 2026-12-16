@@ -126,30 +126,45 @@ internal object SQLiteText {
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
         }
         checkCancelled()
+        // This SQL-proven array is private and never recycled. For valid UTF-8 each
+        // 2-byte lead saves one UTF-16 unit, 3- and 4-byte leads save two. Only
+        // all-ASCII input is unconditionally valid; every other input still goes
+        // through the strict decoder, including truncated and overlong sequences.
+        var units = bytes.size
+        if (bytes.size >= 64 * 1024) {
+            var ascii = true
+            var at = 0
+            while (at < bytes.size) {
+                checkCancelled()
+                val end = at + minOf(8192, bytes.size - at)
+                while (at < end) {
+                    val c = bytes[at++].toInt()
+                    if (c < 0) {
+                        ascii = false
+                        if (c >= -32) units -= 2 else if (c >= -64) units--
+                    }
+                }
+            }
+            checkCancelled()
+            if (ascii) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
+            // Corrupt input can predict too little space. Never accept it as a prefix.
+            if (units < 0) throw java.nio.charset.MalformedInputException(1)
+        }
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val input = java.nio.ByteBuffer.wrap(bytes)
-        // This array belongs exclusively to the just-completed statement and is never
-        // recycled. Check the entire input with REPORT before constructing a String.
-        // Large columns must not need a temporary UTF-16 buffer per input byte.
-        val bounded = bytes.size >= 64 * 1024
-        val output = java.nio.CharBuffer.allocate(if (bounded) 8192 else bytes.size)
+        val output = java.nio.CharBuffer.allocate(units)
         var end = 0
         do {
             checkCancelled()
             end += minOf(8192, bytes.size - end)
             input.limit(end)
-            while (true) {
-                if (bounded) output.clear()
-                val result = decoder.decode(input, output, end == bytes.size)
-                if (result.isUnderflow) break
-                if (!bounded || !result.isOverflow) result.throwException()
-                checkCancelled()
-            }
+            val result = decoder.decode(input, output, end == bytes.size)
+            if (result.isOverflow) throw java.nio.charset.MalformedInputException(1)
+            if (!result.isUnderflow) result.throwException()
         } while (end < bytes.size)
         check(!input.hasRemaining() && decoder.flush(output).isUnderflow)
         checkCancelled()
-        if (bounded) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
         output.flip()
         return output.toString().also { checkCancelled() }
     }

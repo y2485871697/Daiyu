@@ -252,6 +252,12 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 SQLiteText.decodeBoundUtf8(prefix + bad.toByte())
             }
         }
+        for (b in listOf(0x80, 0xc0, 0xed, 0xf5, 0xff)) {
+            val malformed = ByteArray(65536) { b.toByte() }
+            assertThrows(java.nio.charset.CharacterCodingException::class.java) { SQLiteText.decodeBoundUtf8(malformed) }
+        }
+        val twoByte = "é".repeat(65536) + " " + "增🙂"
+        check(SQLiteText.decodeBoundUtf8(twoByte.toByteArray()) == twoByte)
         val large = ByteArray(65536)
         Thread.currentThread().interrupt()
         try {

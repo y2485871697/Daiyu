@@ -57,3 +57,13 @@ adb logcat -T 1 -v brief -s DaiyuChatSwitch:I > sidebar-switch.log
 `SidebarSwitchReplayTest#testRunningHandoffPairs` 复用上面的合成回复。在同一个进程内用同一对会话，每个区组先后对照 `FRAME`（通过测试观察器保留原来的下一帧复核）和 `CURRENT`（当前生产策略），每组各点 B、A 一次，逐区组颠倒两策略的顺序。预热 4 次后，每个目标各 20 对。测试不会让未就绪页面通过；`CURRENT` 如因内容更新走回原路径，仍计入原组，按实际 `direct` 报告命中数。
 
 使用同一汇总脚本。`ready` 是宿主首次读到就绪，`handoff` 是目标作为活动前页完成组合提交的回调，`list_draw` 是获准绘制的列表在绘制内容后首次报告，不等于屏幕呈现。`visible_projection_ready` 为原始日志从点击开始的可见回复投影就绪时间，含激活条件，并非纯 Markdown 或 CPU 耗时。先检查首绘的运行状态、顶部空隙与待显示的已结束回复；完整短会话的正常顶边距不当作缺失历史。另按预定垂直同步时间取受理后 `[0,300 ms)` 的常规帧，包含首绘后帧；缺帧、缺日志和未成功的配对不补零。不用更短首绘窗口内的长帧总数单独判断掉帧改善。
+
+## 已有真机记录：主线程内存等待核对
+
+只读已经备份的同一时段文件，不把手机日志提交到仓库。`page-frames/` 只需同一应用实例的一套 `frames-数字.jsonl`；不要拼接多次备份。`gfxinfo.txt` 和 `time.txt` 为同一次末端快照，时间文件首行为带时区的 `YYYY-MM-DD HH:MM:SS +0800`。`threadtime.txt` 是同一设备同一时段已保存的系统 `threadtime` 文本。先确认日志覆盖、PID 和时钟一致，再运行：
+
+```sh
+python3 scripts/acceptance/frame_gc_overlap.py page-frames/ threadtime.txt gfxinfo.txt time.txt
+```
+
+仅用主窗口帧，以几何日志的单调时间和墙钟配对中位数估计时间偏移。用 `PID == TID` 的 `WaitForGcToComplete blocked Alloc` 结束时刻回推主线程实际分配等待；不是所有线程的 GC 总时长，也不代表该线程分配了最多内存。总等待按时间区间取并集裁至首末预定垂直同步之间，次数按落在窗口内的等待终点计。单帧按预定时刻到该帧总时长末尾与等待时段相交，允许一次等待跨多帧，不能相加。`stable_ge50_overlap_10ms` 在偏移 0、±2 ms 下均要求重叠至少 10 ms。没有观测到同窗等待时相关计数按缺失处理。日志覆盖不全时只能描述观测值；同窗不证明哪项业务或哪次分配触发回收。脚本不输出原始日志、栈或消息内容，不向手机添加采样操作。

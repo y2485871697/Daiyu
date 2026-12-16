@@ -120,11 +120,15 @@ internal object TokenTailCompression {
 
     fun isSafeCut(history: List<Message>, cut: Int): Boolean = cut in availableCuts(history)
 
+    // The same per-message barrier is used when checking a streamed archive prefix.
+    internal fun blocksCut(message: Message): Boolean = !hasAbandonedToolCall(message) &&
+        message.blocks.any { it is MessageBlock.Tool && it.result == null }
+
     fun availableCuts(history: List<Message>): List<Int> {
         val cuts = mutableListOf(0)
         var blocked = false
         history.forEachIndexed { index, message ->
-            if (!hasAbandonedToolCall(message) && message.blocks.any { it is MessageBlock.Tool && it.result == null }) {
+            if (blocksCut(message)) {
                 blocked = true
             }
             if (!blocked) cuts.add(index + 1)

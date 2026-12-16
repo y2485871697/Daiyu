@@ -12,7 +12,6 @@ import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
-import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.SQLiteRuntimeStore
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import app.daiyu.android.domain.*
@@ -227,11 +226,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
         return ArchiveFit(physicalCount, logical.drop(cut))
     }
 
-    internal fun managementHistory(id: ConversationId, revisionOnly: Boolean = false): Pair<List<Message>, PreparedContext> =
+    internal fun managementHistory(id: ConversationId, revisionOnly: Boolean = false,
+        frozen: List<Message>? = null): Pair<List<Message>, PreparedContext> =
         RuntimeDiagnostics.measure(Stage.CONTEXT_READ) {
             transactions.run { db ->
                 require(RecordedContextUsageAdapter.isOwner(db, id.value, null)) { "会话不存在" }
-                val originals = readHistory(db, id, null)
+                val originals = ContextHistoryRows(db, id).all(frozen)
                 originals to effective(db, id, originals, activeOnly = true, estimate = !revisionOnly)
             }
         }
@@ -282,21 +282,26 @@ class ContextService internal constructor(private val store: ConversationDatabas
         pendingMessages: List<Message> = emptyList(), cancelled: () -> Boolean = { false },
         onStarted: () -> Unit = {}, retainTail: Boolean = true,
         replayProtocol: app.daiyu.android.model.ProviderProtocol? = null, activityId: String? = null): String? =
-        RuntimeDiagnostics.measure(
-            Stage.SUMMARY_TOTAL,
-            size = pendingMessages.size.toLong()) {
-            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol, activityId)
+        compressChecked(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol,
+            activityId, frozen = null)
+
+    internal fun compressChecked(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
+        pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
+        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?): String? =
+        RuntimeDiagnostics.measure(Stage.SUMMARY_TOTAL, size = pendingMessages.size.toLong()) {
+            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol,
+                activityId, frozen)
         }
 
     private fun compressInternal(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
         pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
-        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?): String? {
+        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?): String? {
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (snapshot, currentSurface, historyRevision) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
             ensureIdle(db, id)
-            val messages = read(db, id)
+            val messages = ContextHistoryRows(db, id).all(frozen)
             Triple(messages, if (policy.tokenTail) effective(db, id, messages, activeOnly = true, estimate = false).messages else messages,
                 CompressionHistoryRevision.read(db, id))
         } }
@@ -399,11 +404,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val text = SummaryCheckpoint.unframe(wrapped) ?: return
         val archiveId = summary.id.value.removePrefix("summary-")
         if (db.rawQuery("SELECT 1 FROM chat_timeline_events WHERE id=?", arrayOf(archiveId)).use { it.moveToFirst() }) return
-        val originals = MessageHistory.expand(read(db, checkpoint.message.conversationId))
         val tail = effective.drop(summaryIndex + 1)
+        val originals = DatabaseTransactions { db }.run {
+            ContextHistoryRows(it, checkpoint.message.conversationId).positions(measure = true)
+        }
         val cut = originals.size - tail.size
-        if (cut <= 0 || tail.isEmpty() || originals.drop(cut).zip(tail).any { (original, projected) ->
-                original.conversationId != projected.conversationId || original.runId != projected.runId ||
+        if (cut <= 0 || tail.isEmpty() || tail.indices.any { index ->
+                val original = originals[cut + index]
+                val projected = tail[index]
+                checkpoint.message.conversationId != projected.conversationId || original.runId != projected.runId ||
                     original.id != projected.id || original.role != projected.role
             }) return
         val attempt = activity?.takeIf { it.id == archiveId &&
@@ -413,7 +422,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
             archiveId, app.daiyu.android.timeline.TimelineAnchor.at(boundary, boundary.lastIndex),
             System.currentTimeMillis(), SummaryCheckpoint.body(text, archiveId), attempt?.model ?: model, attempt?.messages ?: 0,
-            estimateTokens(originals.take(cut)), estimateTokens(listOf(summary)), countIsPerCompression = attempt != null))
+            originals.subList(0, cut).sumOf { it.tokens }, estimateTokens(listOf(summary)), countIsPerCompression = attempt != null))
     }
 
     /** Publish the accepted run projection in its terminal checkpoint transaction. Originals stay intact. */
@@ -422,10 +431,11 @@ class ContextService internal constructor(private val store: ConversationDatabas
         check(db === store.writableDatabase && db.inTransaction())
         val accepted = acceptedRunArchive(db, checkpoint, null) ?: return
         insertSummary(db, checkpoint.message.conversationId, accepted.id, accepted.body,
-            SummaryReference.LOGICAL, accepted.prefix.size, ContextRevision.digest(accepted.prefix))
+            SummaryReference.LOGICAL, accepted.count, ContextRevision.digest(accepted.prefix(0, accepted.count)))
     }
 
-    private data class RunArchive(val id: String, val body: String, val prefix: List<Message>)
+    private class RunArchive(val id: String, val body: String, val count: Int,
+        val prefix: (Int, Int) -> Sequence<Message>)
 
     /** Same cut and replay validation for live reads and terminal publication. */
     private fun acceptedRunArchive(db: SQLiteDatabase, checkpoint: RunCheckpoint, requested: String?): RunArchive? {
@@ -442,16 +452,22 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val archive = summary.id.value.removePrefix("summary-")
         if (requested != null && (archive != requested || summary.runId.value != summary.id.value ||
                 SummaryCheckpoint.forReplay(text, archive) != text)) return null
-        val original = readHistory(db, checkpoint.message.conversationId, null)
-        val logical = MessageHistory.expand(original)
+        val rows = ContextHistoryRows(db, checkpoint.message.conversationId)
+        val logical = rows.positions(measure = false)
         val tail = effective.drop(summaryIndex + 1)
         val cut = logical.size - tail.size
         fun normalized(message: Message) = app.daiyu.android.media.ScreenHistoryProjection.messages(listOf(
             message.copy(status = RunStatus.COMPLETED, error = null, reportedReasoning = emptyList()))).single()
-        // A stopped partial batch may not be a replayable suffix; it leaves the prior archive intact.
-        if (tail.isEmpty() || cut <= 0 || !TokenTailCompression.isSafeCut(logical, cut) ||
-            logical.drop(cut).map(::normalized) != tail.map(::normalized)) return null
-        return RunArchive(archive, SummaryCheckpoint.body(text, archive), logical.take(cut))
+        // Identity alone is insufficient for a replayable archive. Compare the entire
+        // retained tail before publishing a digest or returning even one requested row.
+        if (tail.isEmpty() || cut <= 0 || logical.subList(0, cut).any { it.blocksCut }) return null
+        val retained = rows.messages(logical, cut, logical.size).iterator()
+        for (message in tail) if (normalized(retained.next()) != normalized(message)) return null
+        check(!retained.hasNext())
+        return RunArchive(archive, SummaryCheckpoint.body(text, archive), cut) { start, end ->
+            require(start in 0..end && end <= cut)
+            rows.messages(logical, start, end)
+        }
     }
 
     /** A live reference is not an active archive. Never publish it or expose the retained tail,
@@ -469,7 +485,9 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val checkpoint = requireNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, messageId))
             require((checkpoint.context?.compactions ?: 0) > 0)
             val accepted = requireNotNull(acceptedRunArchive(db, checkpoint, id))
-            archiveSlice(accepted.prefix, offset, limit, emptyMap())
+            val start = minOf(offset, accepted.count)
+            val end = start + minOf(limit, accepted.count - start)
+            ArchivePage(accepted.prefix(start, end).toList(), end.takeIf { it < accepted.count }, accepted.count)
         }
 
     private fun insertSummary(db: SQLiteDatabase, id: ConversationId, archive: String, summary: String,
@@ -854,39 +872,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         }
         private fun readHistory(db: SQLiteDatabase, id: ConversationId, signal: CancellationSignal?): List<Message> {
             signal?.throwIfCanceled()
-            val rows=db.rawQuery("SELECT id,run_id,role,status FROM messages WHERE conversation_id=? ORDER BY seq",
-                arrayOf(id.value), signal).use { c ->
-                buildList { while(c.moveToNext()) {
-                    signal?.throwIfCanceled()
-                    add(listOf(c.getString(0),c.getString(1),c.getString(2),c.getString(3)))
-                } }
-            }
-            val scratch = app.daiyu.android.storage.HistoryStringReader.Scratch()
-            val proof = ContextMessageColumns.Proof()
-            var adjacent = emptyList<MessageHistorySegment>()
-            return rows.map { row ->
-                signal?.throwIfCanceled()
-                // Only this row can share its own expensive native receipt proof. The owner,
-                // segment limits, tools, protocol items and SQL columns are still checked.
-                val receipt = app.daiyu.android.storage.ScreenHistoryReceiptReuse(maxEntries = 1)
-                val proposed = if (row[2] == Message.ASSISTANT_ROLE && adjacent.size == 1)
-                    ContextMessageColumns(db, row[0], signal, adjacent, proof).adjacentHistory(receipt) else null
-                val segments = proposed ?: requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
-                    cancellationSignal = signal) { MessageHistoryCodec.read(it, receipt, scratch) })
-                val columns = ContextMessageColumns(db, row[0], signal, segments, proof)
-                val protocol = columns.protocol()
-                val createdAt = db.rawQuery("SELECT created_at FROM messages WHERE id=?", arrayOf(row[0]), signal).use {
-                    check(it.moveToFirst()); if (it.isNull(0)) null else it.getLong(0)
-                }
-                Message(MessageId(row[0]), id, RunId(row[1]), row[2], columns.blocks(), RunStatus.valueOf(row[3]),
-                    SQLiteText.read(db, "messages", "error", "id", row[0], cancellationSignal = signal),
-                    protocol, segments, createdAt = createdAt).also {
-                    signal?.throwIfCanceled()
-                    MessageHistoryCodec.validate(it, receipt)
-                    scratch.previous(it)
-                    adjacent = it.historySegments
-                }
-            }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
+            return ContextHistoryRows(db, id, signal).all()
         }
         internal fun messageValues(m: Message): ContentValues {
             MessageHistoryCodec.validate(m)

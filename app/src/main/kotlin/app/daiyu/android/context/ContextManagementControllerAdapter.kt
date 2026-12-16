@@ -34,6 +34,17 @@ internal interface ContextManagementControllerAdapter : AutoCloseable {
     fun cancel()
 }
 
+/** Returned under the same controller lock as admission; no second, racy status probe. */
+internal enum class CompressionAdmission(val notice: String? = null) {
+    ACCEPTED,
+    RECOVERY("上次回复未完整保存。请等其他任务结束后重启代鱼，恢复历史后再压缩。"),
+    RUNNING("这轮回复暂时不能接受新的压缩请求，请等本轮结束后再试。"),
+    COMPRESSING("当前会话已在压缩或排队，请等待完成。"),
+    BUSY("当前有任务占用，请稍后再压缩"),
+    STALE("会话已变化，请重新打开压缩窗口。"),
+    UNAVAILABLE("未能启动压缩，请重新打开压缩窗口。"),
+}
+
 /** Minimal seam to implement INSIDE ChatController. tryReserve must use idleAvailable(),
  * hasLiveChildTasks(owner), reservePreparation(), the exact selection generation and existing
  * owner. Never implement this with an independent lock or a Boolean "idle" from UI state.
@@ -43,7 +54,7 @@ internal interface ContextManagementAdmission {
     fun isCurrent(owner: ContextManagementOwner): Boolean
     fun tryReserve(owner: ContextManagementOwner): ContextManagementLease?
     fun submitCompression(owner: ContextManagementOwner, expected: ContextManagementSnapshot?,
-        selection: ContextManagementSelection?): Boolean = false
+        selection: ContextManagementSelection?): CompressionAdmission = CompressionAdmission.UNAVAILABLE
 }
 
 /** UI-thread confined commands/completions; worker uses the parent's executor. A stale callback
@@ -100,7 +111,11 @@ internal class ControlledContextManagementAdapter(
         val expected = if (selection == null) {
             state.snapshot?.takeIf { it.configuration?.contextWindowTokens != null } ?: return false
         } else null
-        if (!admission.submitCompression(state.owner, expected, selection)) return false
+        val decision = admission.submitCompression(state.owner, expected, selection)
+        if (decision != CompressionAdmission.ACCEPTED) {
+            mutable.value = state.copy(notice = decision.notice)
+            return false
+        }
         confirmedSnapshot = null
         mutable.value = state.copy(confirmingCompression = false, compressionAccepted = true, notice = null)
         return true

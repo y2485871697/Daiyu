@@ -75,6 +75,89 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
         it.moveToFirst(); it.getInt(0)
     }
 
+    fun testStreamedCompressionMatchesExpansionAcrossSupplementOrderAndPartialOwnerCut() {
+        val original = seed()
+        val id = original.first().conversationId
+        // Standalone before its owner, and only the standalone has the timestamp.
+        db.writableDatabase.execSQL("UPDATE messages SET seq=-1,created_at=1234 WHERE id=?",
+            arrayOf(original[2].id.value))
+        val full = service.displayHistory(id)
+        val logical = MessageHistory.expand(full)
+        val cut = logical.indexOfFirst { it.id == original[2].id }
+        assertTrue(cut > 0)
+        assertEquals(1234L, logical[cut].createdAt)
+        val summary = logical.first().copy(id = MessageId("summary-receipt"), runId = RunId("summary-receipt"),
+            blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame("测试摘要"))))
+        val checkpoint = app.daiyu.android.domain.runtime.RunCheckpoint(full.last(), listOf(summary) + logical.drop(cut),
+            app.daiyu.android.domain.runtime.ExecutionPhase.TERMINAL,
+            context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
+        DatabaseTransactions { db.writableDatabase }.run { sql ->
+            val reader = ContextHistoryRows(sql, id)
+            val index = reader.positions(measure = true)
+            assertEquals(logical, reader.messages(index, 0, index.size).toList())
+            assertEquals(logical.subList(cut, cut + 2), reader.messages(index, cut, cut + 2).toList())
+            assertEquals(estimateTokens(logical.take(cut)), index.take(cut).sumOf { it.tokens })
+            service.publishRunCompression(sql, checkpoint, null)
+            val modified = checkpoint.history.toMutableList()
+            modified[1] = modified[1].copy(blocks = text("same id, different content"))
+            service.publishRunArchive(sql, checkpoint.copy(history = modified))
+            assertEquals(0, archiveCount())
+            service.publishRunArchive(sql, checkpoint)
+            sql.rawQuery("SELECT prefix_count,revision FROM context_archives WHERE id='receipt'", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(cut, it.getInt(0))
+                assertEquals(ContextRevision.digest(logical.take(cut)), it.getString(1))
+            }
+        }
+        val event = service.timeline(id).single() as app.daiyu.android.timeline.ChatTimelineEntry.Compression
+        assertEquals(estimateTokens(logical.take(cut)), event.beforeTokens)
+    }
+
+    fun testStreamedHistoryRejectsConflictingSupplementAndCannotReuseChangedManualRow() {
+        val original = seed()
+        val id = original.first().conversationId
+        val frozen = freezeContextMessages(service.displayHistory(id))
+        DatabaseTransactions { db.writableDatabase }.run { sql ->
+            val verified = ContextHistoryRows(sql, id).all(frozen)
+            assertTrue(verified.indices.all { verified[it] === frozen[it] })
+            sql.execSQL("UPDATE messages SET protocol=? WHERE id=?", arrayOf("[\"replacement\"]", original[0].id.value))
+            val current = ContextHistoryRows(sql, id).all(frozen)
+            assertEquals(listOf("replacement"), current[0].protocolItems)
+            assertNotSame(frozen[0], current[0])
+            sql.execSQL("UPDATE messages SET blocks=? WHERE id=?",
+                arrayOf(ArchiveCodec.blocks(text("conflicting supplement")).toString(), original[2].id.value))
+            reject { ContextHistoryRows(sql, id).positions(measure = true) }
+        }
+        assertEquals(0, archiveCount())
+    }
+
+    fun testLongProtocolTimelineUsesScalarIndexAndPreservesExactWeightsAndBarriers() {
+        val id = db.create("default").id
+        val size = 192 * 1024
+        val count = 64
+        // Keep the load generator itself bounded. The protocol values differ per row.
+        var expected = 0L
+        for (i in 0 until count) {
+            val block = MessageBlock.Tool(ToolInvocation(ToolCallId("call-$i"), "read", "{}"),
+                if (i >= count - 2) null else "receipt-$i")
+            val row = Message(MessageId("large-$i"), id, RunId("run-$i"), Message.ASSISTANT_ROLE,
+                listOf(block), if (i == count - 2) RunStatus.INTERRUPTED else RunStatus.COMPLETED,
+                protocolItems = listOf("protocol-$i-" + "x".repeat(size) + "中文"))
+            insert(row)
+            expected += estimateTokens(listOf(row))
+        }
+        DatabaseTransactions { db.writableDatabase }.run { sql ->
+            val reader = ContextHistoryRows(sql, id)
+            val index = reader.positions(measure = true)
+            assertEquals(count, index.size)
+            assertEquals(expected, index.sumOf { it.tokens })
+            assertEquals(listOf(count - 1), index.indices.filter { index[it].blocksCut })
+            val last = reader.messages(index, count - 1, count).single()
+            assertTrue(last.protocolItems.single().endsWith("中文"))
+            assertTrue(last.protocolItems.single().length > size)
+        }
+    }
+
     fun testCompressionUsesExpandedAuthorityButArchivesOriginalPhysicalRowsAfterReopen() {
         val original = seed(); val id = original.first().conversationId
         assertEquals(original, service.displayHistory(id))

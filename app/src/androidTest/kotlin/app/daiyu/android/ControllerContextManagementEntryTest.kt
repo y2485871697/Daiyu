@@ -111,6 +111,33 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         controlMain { f.controller.invalidateContextManagement(adapter) }
     }
 
+    fun testInterruptedSaveKeepsFenceAndExplainsRecoveryWithoutReadingOrSubmitting() {
+        val f = fresh { _, _ -> error("recovery must not construct a compression backend") }
+        val before = f.db.exportBackup()
+        val failed = f.db.messages(f.conversation.id).last().second.copy(status = RunStatus.INTERRUPTED,
+            error = "内存不足，运行已停止")
+        val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
+        val adapter = open(f)
+        controlMain {
+            f.controller.fixtureGatePresentation(failed)
+            try {
+                repeat(2) {
+                    assertFalse(adapter.submitCompression(selection))
+                    assertTrue(adapter.state.value.notice.orEmpty().contains("重启代鱼"))
+                    assertFalse(adapter.state.value.compressionAccepted)
+                    assertNull(idleCompression(f))
+                    assertNull(preparation(f))
+                    assertSame(failed, f.controller.activeFor(f.conversation.id))
+                }
+            } finally {
+                f.controller.fixtureGatePresentation(null)
+                f.controller.invalidateContextManagement(adapter)
+            }
+        }
+        assertEquals(0, f.calls.get())
+        assertEquals(before, f.db.exportBackup())
+    }
+
     fun testOneConfirmationReservesBeforeReadingAndReportsWorkerFailureWithoutRetry() {
         val entered = CountDownLatch(1)
         val unblock = release()

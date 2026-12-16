@@ -30,6 +30,7 @@ import app.daiyu.android.context.ContextManagementOwner
 import app.daiyu.android.context.ContextManagementControllerAdapter
 import app.daiyu.android.context.ControlledContextManagementAdapter
 import app.daiyu.android.context.ContextManagementAdmission
+import app.daiyu.android.context.CompressionAdmission
 import app.daiyu.android.context.ContextManagementLease
 import app.daiyu.android.context.ContextManagementBackend
 import app.daiyu.android.context.ContextManagementSnapshot
@@ -615,8 +616,8 @@ class ChatController internal constructor(private val application:Application,
                     contextVisit?.adapter === visit.adapter
             val admission = object : ContextManagementAdmission {
                 override fun submitCompression(owner: ContextManagementOwner, expected: ContextManagementSnapshot?,
-                    selection: ContextManagementSelection?): Boolean = synchronized(this@ChatController) {
-                    if (!current(owner)) false else submitContextCompression(owner, expected, selection)
+                    selection: ContextManagementSelection?): CompressionAdmission = synchronized(this@ChatController) {
+                    if (!current(owner)) CompressionAdmission.STALE else submitContextCompression(owner, expected, selection)
                 }
                 override fun isCurrent(owner: ContextManagementOwner) = synchronized(this@ChatController) {
                     current(owner)
@@ -698,9 +699,14 @@ class ChatController internal constructor(private val application:Application,
     }
 
     private fun submitContextCompression(owner: ContextManagementOwner,
-        expected: ContextManagementSnapshot?, selection: ContextManagementSelection?): Boolean {
-        if (closed || dataBusy || owner.conversationId in idleCompressions ||
-            (expected != null && expected.conversationId != owner.conversationId)) return false
+        expected: ContextManagementSnapshot?, selection: ContextManagementSelection?): CompressionAdmission {
+        if (closed || (expected != null && expected.conversationId != owner.conversationId)) return CompressionAdmission.STALE
+        // A stopped presentation is not a live stream, but its persisted checkpoint may
+        // still be RUNNING. Keep the write fence until durable recovery has happened.
+        val target = owner.conversationId
+        if (target in failedPresentation || mainRuns[target]?.recoveryRequired == true) return CompressionAdmission.RECOVERY
+        if (target in idleCompressions) return CompressionAdmission.COMPRESSING
+        if (dataBusy) return CompressionAdmission.BUSY
         val original = activeFor(owner.conversationId)?.takeIf { it.status == RunStatus.RUNNING }
         val running = mainRuns[owner.conversationId]?.runner
         val submitted = app.daiyu.android.timeline.CompressionActivity(java.util.UUID.randomUUID().toString(),
@@ -711,9 +717,9 @@ class ChatController internal constructor(private val application:Application,
                 }
             })
         if (original != null && running != null) {
-            if (!running.canAcceptCompactionRequest()) return false
+            if (!running.canAcceptCompactionRequest()) return CompressionAdmission.RUNNING
             val waiting = submitted.copy(waiting = true)
-            val currentProvider = runFor(original)?.takeIf { it.runner === running }?.provider ?: return false
+            val currentProvider = runFor(original)?.takeIf { it.runner === running }?.provider ?: return CompressionAdmission.STALE
             val cancellation = ContextPreparationCancellation()
             val lease = object : ContextManagementLease {
                 override val owner = owner
@@ -741,11 +747,11 @@ class ChatController internal constructor(private val application:Application,
                 } }
             })
             if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
-            return accepted
+            return if (accepted) CompressionAdmission.ACCEPTED else CompressionAdmission.RUNNING
         }
         // Only the other conversations' summary reservations can overlap. All other
         // preparation, storage, child and exclusive-device guards still apply.
-        if (preparation != null || !historyStorageAvailable() || !historyOwnerAvailable(owner.conversationId)) return false
+        if (preparation != null || !historyStorageAvailable() || !historyOwnerAvailable(owner.conversationId)) return CompressionAdmission.BUSY
         val token = IdleCompression(owner.conversationId)
         idleCompressions[token.owner] = token
         val queued = idleCompressions.size > manualCompressionParallelism
@@ -797,9 +803,9 @@ class ChatController internal constructor(private val application:Application,
             }
         } } catch (_: Exception) {
             finishIdleCompression()
-            return false
+            return CompressionAdmission.UNAVAILABLE
         }
-        return true
+        return CompressionAdmission.ACCEPTED
     }
 
     internal fun invalidateContextManagement(expected: ContextManagementControllerAdapter) {
@@ -1966,7 +1972,7 @@ class ChatController internal constructor(private val application:Application,
         val deviceCleanup=ControllerShizukuCleanup()
         var result:Message?=null
         var terminalCommitted=false
-        var replyStartRejected=false
+        var recoveryRequired=false
     }
     // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
     private val mainRuns = linkedMapOf<ConversationId, RunResources>()
@@ -5721,11 +5727,14 @@ class ChatController internal constructor(private val application:Application,
                     } else {
                         lifetime.waiting=false
                         // End the presentation without rewriting the durable send/checkpoint.
-                        val error = if (startRejected) "消息已保存，但回复启动失败"
-                            else "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史"
+                        val error = when {
+                            startRejected -> "消息已保存，但回复启动失败"
+                            it is OutOfMemoryError -> "代鱼可用内存不足，运行已停止。请等其他任务结束后重启代鱼，只恢复上次保存的历史，不会自动续跑。"
+                            else -> "保存失败，运行已停止；原检查点保留，重启代鱼后仅恢复历史"
+                        }
                         val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = error)
                         lifetime.result = interrupted
-                        lifetime.replyStartRejected = startRejected
+                        lifetime.recoveryRequired = true
                         if (!closed) lifetime.presented = interrupted
                         problem = interrupted.error
                         if (!startRejected) refreshBalancesAfterStreaming(lifetime)
@@ -5944,7 +5953,7 @@ class ChatController internal constructor(private val application:Application,
         }
         val result=checkNotNull(lifetime.result)
         if(!closed) {
-            if(lifetime.replyStartRejected || result.error?.startsWith("保存失败")==true) {
+            if(lifetime.recoveryRequired) {
                 failedPresentation[result.conversationId] = result;problem=result.error
             }
             else if (mainRuns.isEmpty() && problem?.startsWith("提问")==true) problem=null

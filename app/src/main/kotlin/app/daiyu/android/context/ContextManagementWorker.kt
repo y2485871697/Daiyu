@@ -220,7 +220,7 @@ internal class ContextManagementWorker(
                 else ModelContextSummarizer(bound, lease.cancellation, nextModel = ::nextSummaryModel)
             checkLease(lease)
             require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
-            val archive = service.compress(expected.conversationId, policy, summarizer,
+            val archive = service.compressChecked(expected.conversationId, policy, summarizer, frozen = expected.originals,
                 pendingMessages = emptyList(), cancelled = { lease.cancellation.isCancelled },
                 // Explicit manual compression uses the same protected token tail as the runner.
                 // Legacy preconfigured callers retain their original idle-archive semantics.
@@ -251,7 +251,7 @@ internal class ContextManagementWorker(
         lease.cancellation.check()
         val id = lease.owner.conversationId
         require(id == expected.conversationId && service.isUsageOwner(id.value)) { "会话已变化或已删除" }
-        val (originals, effective) = service.managementHistory(id, revisionOnly = true)
+        val (originals, effective) = service.managementHistory(id, revisionOnly = true, frozen = expected.originals)
         require(ContextRevision.digest(originals) == expected.historyRevision) { "完整历史已变化；请刷新" }
         require(effective.archiveId == expected.effective.archiveId) { "活动档案已变化；请刷新" }
     }

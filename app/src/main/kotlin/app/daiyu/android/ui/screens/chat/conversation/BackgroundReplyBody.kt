@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -59,8 +60,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
             viewportGate = code
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.REPLY_WAIT_DRAW, code, size = remaining.toLong())
         }
+        // A transient null cancels collectLatest's active cursor. A completed reply has
+        // no next delta to wake it, so observe one extra invalidation on that edge.
+        val recheck = mutableIntStateOf(0)
         try {
             snapshotFlow {
+                recheck.intValue
                 val away = currentViewportDetached()
                 // Don't let the outgoing effect acquire the same viewport cursor first.
                 // Activity background playback must still start without a composition frame.
@@ -89,6 +94,18 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     ticks.close()
                     ticks = ticker()
                     viewportTickAt = null
+                    // Re-read the original snapshot, never spend the previous turn. A second
+                    // null is equal in snapshotFlow: no polling when the source really left.
+                    // A valid input, return to foreground or effect disposal cancels the wait.
+                    if (viewportOwner && currentViewportDetached() && !currentPlayback.paused &&
+                        !playback.control.finished && !playback.control.stopped) {
+                        withFrameNanos { }
+                        if (currentViewportDetached() && currentBackground() && !currentPlayback.paused &&
+                            !playback.control.finished && !playback.control.stopped) {
+                            progress?.let { it.rechecks++ }
+                            recheck.intValue++
+                        }
+                    }
                     return@collectLatest
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input

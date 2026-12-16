@@ -1641,6 +1641,71 @@ class MarkdownAdmissionCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun detachedTerminalCursorRechecksOneMissingProjectionWithoutAnotherGesture() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val text = "文".repeat(1282)
+        val turn = ChatTurnUi.Assistant("away-again", finalText = text, status = RunStatus.COMPLETED)
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val playback = ReplyPlayback(control, false)
+        val lane = control.lane("body:${turn.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val ink = MarkdownInk(0, MarkdownTypingSource("final", text))
+        lane.inks["final"] = ink
+        ink.targetLength(text.length)
+        ink.restorePrefix(550)
+        val publication = mutableStateOf(0)
+        var misses = 0
+        var missingReads = 0
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            if (clock.hasAwaiters) { time += 16_000_000L; clock.sendFrame(time) }
+            delay(2)
+        }
+        suspend fun invalidateWithoutFrame(value: Int) {
+            publication.value = value
+            withTimeout(5_000) {
+                while (ink.detached) { Snapshot.sendApplyNotifications(); delay(2) }
+            }
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody(turn.listKey, playback, control.workflowScope, 0L, { true }, {
+                        when (publication.value) {
+                            1 -> if (misses++ == 0) null else turn
+                            2 -> { missingReads++; null }
+                            else -> turn
+                        }
+                    }, { _, _ -> }, requestComplete = true, viewportDetached = { true })
+                }
+            }
+            withTimeout(5_000) { while (ink.position < 572) frame() }
+            assertTrue(ink.detached)
+            invalidateWithoutFrame(1)
+            val stalled = ink.position
+            // No touch, publication, pause toggle or foreground paint follows the lost read.
+            withTimeout(5_000) { while (ink.position <= stalled) frame() }
+            assertTrue(ink.detached)
+            assertSame(ink, lane.inks["final"])
+            invalidateWithoutFrame(2)
+            val absent = ink.position
+            repeat(6) { frame() }
+            val reads = missingReads
+            repeat(12) { frame() }
+            assertEquals(reads, missingReads)
+            assertEquals(absent, ink.position, 0.0)
+            assertFalse(ink.detached)
+            publication.value = 3
+            withTimeout(5_000) { while (ink.position < text.length || ink.detached) frame() }
+            assertEquals(text.length.toDouble(), ink.layoutPosition, 0.0)
+            assertFalse(control.needsComposerControls(turn))
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

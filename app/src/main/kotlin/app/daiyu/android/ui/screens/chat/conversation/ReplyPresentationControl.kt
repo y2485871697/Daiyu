@@ -19,6 +19,7 @@ internal fun ChatTurnUi.Assistant.diagnosticTextLength(): Long = if (content.isN
 internal class DetachedReplyProgress {
     var inputs = 0L
     var acquisitions = 0L
+    var rechecks = 0L
     var frames = 0L
     var gate: app.daiyu.android.diagnostics.RuntimeDiagnostics.Code? = null
 }
@@ -222,7 +223,7 @@ internal class ReplyPresentationControl(
             "all_body_cursor_chars" to bodies.sumOf { body -> body.inks.values.sumOf { it.position.toLong() } },
             "all_body_target_chars" to bodies.sumOf { body -> body.inks.values.sumOf { it.diagnosticTargetChars.toLong() } },
             "away_inputs" to away?.inputs, "away_acquisitions" to away?.acquisitions,
-            "away_frames" to away?.frames, "away_gate" to away?.gate?.name,
+            "away_frames" to away?.frames, "away_gate" to away?.gate?.name, "away_rechecks" to away?.rechecks,
             "gesture" to gesture, "body_lanes" to bodies.size, "lane_instance" to lane?.diagnosticId,
             "part_index" to index, "part_chars" to part?.length,
             "admitted_chars" to admitted, "cursor_chars" to ink?.position, "layout_chars" to ink?.layoutPosition,

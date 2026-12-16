@@ -174,6 +174,14 @@ class CloudPressureTest(unittest.TestCase):
                 cp.checkpoint_soak(out.replace('CP_DUAL n=1','CP_DUAL '+bad))
         extended = out.replace('count=512', 'count=2048') + '\n' + '\n'.join(f'CP_WINDOW index={i} used=104857600 p95=88000' for i in range(1,17))
         self.assertIn('|16|100.0|88.00|', cp.checkpoint_soak(extended, extended=True))
+        wide = extended.replace('count=2048','count=5120').replace('recovered=8','recovered=20') + (
+            '\nCP_TWENTY writers=20 waves=256 p50=45000 p99=89000 first=90000 worst=86000 hits=1000 misses=4100 encode=10000 prior=70000 row=30000')
+        report = cp.checkpoint_soak(wide, extended=True, width=20)
+        for word in ['5120 次提交','20 路重新恢复','320 次保存','P99 89.00','命中 1000/5100']:
+            self.assertIn(word, report)
+        for key in ['writers=20','count=5120','recovered=20','misses=4100','p99=89000','worst=86000','waves=256']:
+            with self.assertRaises(ValueError):
+                cp.checkpoint_soak(wide.replace(key, key+'0'), extended=True, width=20)
         for bad in [out, extended + ' extra', extended.replace('index=16','index=15'), extended.replace('p95=88000','p95=98000'),
                     extended.replace('used=104857600','used=0'), extended.replace('count=2048','count=512')]:
             with self.assertRaises(ValueError):
@@ -185,6 +193,20 @@ class CloudPressureTest(unittest.TestCase):
                     ('recovered=8','recovered=7'), ('round=1','round=6'), ('old=1048576','old=0'), ('max=90000','max=1')]]]:
             with self.assertRaises(ValueError):
                 cp.checkpoint_soak(bad)
+
+    def test_twenty_reader_width_and_natural_windows_are_proved(self):
+        out = 'CONTEXT_TWENTY width=20 rows=6\n' + ''.join(
+            f'CONTEXT_ALLOC round={n} reader_bytes=209715200\nCONTEXT_GC round={n} cycles=0\n'
+            f'CONTEXT_NATURAL round={n} cap=536870912 before=1000 sampled=419430400 held=2000 ms={n} shared_chars=300000000\n'
+            for n in range(1,37)) + 'CONTEXT_NATURAL_END used=104857600'
+        report = cp.twenty_reads('private\n'+out)
+        for token in ('36/36','400.0 MiB','100.0 MiB','整轮 P95 35 ms','200.0 MiB'):
+            self.assertIn(token,report)
+        self.assertNotIn('private',report)
+        for a,b in [('width=20','width=4'),('sampled=419430400','sampled=888888888'),('round=36','round=35'),
+                    ('rows=6','rows=1'),('used=104857600','used=0'),('cycles=0','cycles=0 private')]:
+            with self.assertRaises(ValueError):
+                cp.twenty_reads(out.replace(a,b))
 
     def test_only_manual_fixed_scope_and_summary_artifacts(self):
         source = Path('.github/workflows/cloud-pressure.yml').read_text()

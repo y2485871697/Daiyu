@@ -84,6 +84,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             return RunCheckpoint(reply.copy(blocks = blocks, historySegments = listOf(history)), listOf(question),
                 ExecutionPhase.BOUNDARY, owner = "load-owner-$index", revision = step.toLong())
         }
+        check(inputs.map { it.second.conversationId }.toSet().size == width)
         val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
         val prior = diagnostics.enabled
         val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
@@ -173,7 +174,18 @@ class ConversationMessageDecodeReuseSQLiteTest {
             stats.put("wave_${wave + 1}_tail_count", times.count { it[wave] >= stats.getLong("p95_us") })
         }
         if (steps == 6) println("CP_BURST $stats") else {
-            check(width == 8 && (steps == 64 || steps == 256) && Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+            check((width == 8 && (steps == 64 || steps == 256) || width == 20 && steps == 256) &&
+                Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+            if (width == 20) {
+                val worst = times.maxOf { it.sorted()[(95 * steps - 1) / 100] }
+                val hits = stats.getLong("cp_proven_total")
+                val misses = stats.getLong("cp_absent_total")
+                check(hits + misses == width.toLong() * (steps - 1))
+                println("CP_TWENTY writers=$width waves=$steps p50=${samples[(samples.size-1)/2]} " +
+                    "p99=${samples[(99*samples.size-1)/100]} first=${times.maxOf { it.first() }} worst=$worst " +
+                    "hits=$hits misses=$misses encode=${stats.getLong("cp_encode_us_total")} " +
+                    "prior=${stats.getLong("cp_prior_us_total")} row=${stats.getLong("cp_row_us_total")}")
+            }
             if (steps == 256) {
                 check(windows.size == 16)
                 for (n in windows.indices) {
@@ -304,7 +316,9 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
         if (System.getProperty("daiyu.context.soak") == "true") {
             val long = System.getProperty("daiyu.checkpoint.long") == "true"
-            stressWriters(8, if (long) 256 else 64)
+            val twenty = System.getProperty("daiyu.pressure.twenty") == "true"
+            check(!twenty || long)
+            stressWriters(if (twenty) 20 else 8, if (long) 256 else 64)
             compareBoundProofs(::used)
         }
     }
@@ -1007,7 +1021,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
         fun used() = heap.totalMemory() - heap.freeMemory()
         val db = database.writableDatabase
         val seed = nativeHistoryMessage()
-        val ids = List(4) { index ->
+        val width = if (System.getProperty("daiyu.pressure.twenty") == "true") 20 else 4
+        val ids = List(width) { index ->
             val id = database.create("default").id
             repeat(6) { n ->
                 val mid = MessageId("history-$index-$n")
@@ -1019,10 +1034,10 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
         val service = app.daiyu.android.context.ContextService
         check(service.read(db, ids.first()).size == 6)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
         val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
         val unit = java.util.concurrent.TimeUnit.MILLISECONDS
-        // Host-only counter: sampled on the four actual reader threads, not the sampler.
+        // Host-only counter: sampled on the actual reader threads, not the sampler.
         // A missing or disabled counter must not be represented by a measurement of zero.
         val soak = System.getProperty("daiyu.context.soak") == "true"
         val allocated: (() -> Long)? = if (!soak) null else {
@@ -1046,8 +1061,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
             val before = used()
             val peak = java.util.concurrent.atomic.AtomicLong(before)
             val task = sampler.scheduleAtFixedRate({ peak.accumulateAndGet(used()) { a, b -> maxOf(a, b) } }, 0, 5, unit)
-            val allocations = LongArray(4)
-            val gate = java.util.concurrent.CyclicBarrier(4)
+            val allocations = LongArray(width)
+            val gate = java.util.concurrent.CyclicBarrier(width)
             val start = System.nanoTime()
             val results = try {
                 ids.mapIndexed { index, id -> pool.submit<List<Message>> {
@@ -1084,6 +1099,13 @@ class ConversationMessageDecodeReuseSQLiteTest {
             println("$label round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")
         }
         try {
+            if (width == 20) {
+                check(soak && ids.toSet().size == 20 && heap.maxMemory() == 512L * 1024 * 1024)
+                println("CONTEXT_TWENTY width=$width rows=6")
+                repeat(36) { measure(it + 1, natural = true) }
+                println("CONTEXT_NATURAL_END used=${used()}")
+                return
+            }
             repeat(3) { round ->
                 // Test-only collection outside the timed interval, never in production.
                 System.gc()

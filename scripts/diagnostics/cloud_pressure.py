@@ -65,8 +65,44 @@ PROBES = {
 }
 
 
-def checkpoint_soak(output, extended=False):
-    expected = 2048 if extended else 512
+def twenty_reads(output):
+    def series(key, pattern, count=36):
+        rows = []
+        for line in output.splitlines():
+            if line.startswith(key):
+                m = re.fullmatch(pattern, line)
+                require(m, 'invalid twenty reader record')
+                row = list(map(int, m.groups()))
+                require(all(natural(x) for x in row), 'invalid twenty reader number')
+                if count > 1:
+                    require(row.pop(0) == len(rows)+1, 'reader order')
+                rows.append(row)
+        require(len(rows) == count, 'reader coverage')
+        return rows
+    require([l for l in output.splitlines() if l.startswith('CONTEXT_TWENTY')] == ['CONTEXT_TWENTY width=20 rows=6'], 'reader width')
+    reads = series('CONTEXT_NATURAL ', r'CONTEXT_NATURAL round=(\d+) cap=(\d+) before=(\d+) sampled=(\d+) held=(\d+) ms=(\d+) shared_chars=(\d+)')
+    alloc = series('CONTEXT_ALLOC', r'CONTEXT_ALLOC round=(\d+) reader_bytes=(\d+)')
+    gc = series('CONTEXT_GC', r'CONTEXT_GC round=(\d+) cycles=(\d+)')
+    [[end]] = series('CONTEXT_NATURAL_END', r'CONTEXT_NATURAL_END used=(\d+)', 1)
+    require(0 < end <= 512*2**20, 'invalid final heap')
+    for i, (cap, before, peak, held, ms, chars) in enumerate(reads):
+        require(cap == 512*2**20 and 0 < min(before,held) <= max(before,held) <= peak <= cap and ms > 0 and
+                chars == reads[0][-1] > 240000000 and alloc[i][0] > 0, 'invalid twenty reader window')
+    peaks = [r[2] for r in reads]
+    times = sorted(r[4] for r in reads)
+    text = ['\n## 20 会话同时读取 · 独立 512 MiB JVM，连续 36 轮，无主动 GC',
+            '每轮 20 线程同闸起跑，各读 6 条带大截图的历史，全部返回后一起核对。合成内容有重复，5 ms 采样可能漏峰。',
+            f'最高采样 {max(peaks)/2**20:.1f} MiB，超过 350 MiB 共 {sum(x>350*2**20 for x in peaks)}/36 轮，末轮返回 {end/2**20:.1f} MiB。',
+            f'每轮耗时中位数 {median(times):.1f} ms，整轮 P95 {times[34]} ms，20 线程累计分配中位数 {median(a[0] for a in alloc)/2**20:.1f} MiB。',
+            '', '|轮|开始 MiB|采样最高 MiB|持有 MiB|整轮 ms|分配 MiB|JVM GC 增量|','|---|---|---|---|---|---|---|']
+    for i, (_, before, peak, held, ms, _) in enumerate(reads):
+        text.append(f'|{i+1}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{alloc[i][0]/2**20:.1f}|{gc[i][0]}|')
+    return '\n'.join(text)
+
+
+def checkpoint_soak(output, extended=False, width=8):
+    require(width == 8 or (width == 20 and extended), 'unsupported writer width')
+    expected = width * (256 if extended else 64)
     body, summary, windows = [], [], []
     for line in output.splitlines():
         if line.startswith('CP_BODY'):
@@ -82,7 +118,7 @@ def checkpoint_soak(output, extended=False):
             require(n == len(windows)+1 and 0 < used <= 512*2**20 and natural(tail) and tail > 0, 'window counters')
             windows.append((used, tail))
         if line.startswith('CP_SOAK'):
-            m = re.fullmatch(rf'CP_SOAK count={expected} pending=0 mismatch=0 recovered=8 p95=(\d+) later=(\d+) max=(\d+) wait=(\d+) held=(\d+) write=(\d+)', line)
+            m = re.fullmatch(rf'CP_SOAK count={expected} pending=0 mismatch=0 recovered={width} p95=(\d+) later=(\d+) max=(\d+) wait=(\d+) held=(\d+) write=(\d+)', line)
             require(m, 'incomplete checkpoint soak')
             summary.append(list(map(int, m.groups())))
     require(len(body) == 6 and len(summary) == 1, 'missing checkpoint soak')
@@ -106,12 +142,23 @@ def checkpoint_soak(output, extended=False):
     times = ' / '.join(f'{v/(1000*expected):.3f}' for v in intervals)
     old, proof, old_ns, proof_ns = map(median, zip(*body))
     require(len(windows) == (16 if extended else 0) and all(t <= peak for _, t in windows), 'window coverage')
+    detail = ''
+    wide = [l for l in output.splitlines() if l.startswith('CP_TWENTY')]
+    require(len(wide) == int(width == 20), 'writer coverage')
+    if wide:
+        m = re.fullmatch(r'CP_TWENTY writers=20 waves=256 p50=(\d+) p99=(\d+) first=(\d+) worst=(\d+) hits=(\d+) misses=(\d+) encode=(\d+) prior=(\d+) row=(\d+)', wide[0])
+        require(m, 'invalid writer record')
+        p50,p99,first,worst,hits,misses,encode,prior,row = map(int,m.groups())
+        require(0 < p50 <= p95 <= p99 <= peak and 0 < first <= peak and p95 <= worst <= peak and
+                hits+misses == 5100 and min(encode,prior,row)>0 and encode+prior+row+write <= held, 'invalid writer counters')
+        detail = (f'保存 P50 {p50/1000:.2f} ms，P99 {p99/1000:.2f} ms，首波最大 {first/1000:.2f} ms，最慢会话 P95 {worst/1000:.2f} ms。\n'
+                  f'旧检查点证据命中 {hits}/5100；平均编码 / 旧检查点核验或交接 / 初读 {encode/5120000:.2f} / {prior/5120000:.2f} / {row/5120000:.2f} ms。\n')
     table = ''
     if extended:
-        table = '\n\n每 16 波记录一次返回后的已用堆（非采样峰值，非存活集）。\n\n|窗口|已用堆 MiB|128 次保存 P95 ms|\n|---|---|---|\n'
+        table = f'\n\n每 16 波记录一次返回后的已用堆（非采样峰值，非存活集）。\n\n|窗口|已用堆 MiB|{width*16} 次保存 P95 ms|\n|---|---|---|\n'
         table += '\n'.join(f'|{n}|{b/2**20:.1f}|{p/1000:.2f}|' for n, (b,p) in enumerate(windows,1))
-    return (f'\n## 八写者连续 {expected//8} 波（独立 512 MiB JVM，无主动 GC）\n'
-            f'{expected} 次提交，排队剩余 0，证据不匹配 0；注入失败后 8 路重新恢复。\n'
+    return (f'\n## {"八" if width == 8 else "20"}写者连续 {expected//width} 波（独立 512 MiB JVM，无主动 GC）\n'
+            f'{expected} 次提交，排队剩余 0，证据不匹配 0；注入失败后 {width} 路重新恢复。\n{detail}'
             f'保存 P95 {p95/1000:.2f} ms，去首波 P95 {later/1000:.2f} ms，最大 {peak/1000:.2f} ms。\n'
             f'平均等待 {wait/(1000*expected):.2f} ms，持锁 {held/(1000*expected):.2f} ms，其中写入复核 {write/(1000*expected):.2f} ms。\n'
             f'写入子段均值：检查点 SQL / 消息再读校验 / 列编码 / 消息 SQL / 全组复核 {times} ms。\n'

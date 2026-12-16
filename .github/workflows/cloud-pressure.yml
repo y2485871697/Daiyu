@@ -25,7 +25,7 @@ jobs:
   pressure:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
@@ -173,6 +173,27 @@ jobs:
           text = checkpoint_soak(root.findtext('system-out',''), extended=True)
           with Path('cloud-pressure/report.md').open('a') as f: print(text, file=f)
           PY
+      - name: 20 会话极限负载，分开执行 5120 次保存和 36 轮长历史读取
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed "/systemProperty 'daiyu.checkpoint.long'/a\      systemProperty 'daiyu.pressure.twenty', 'true'" "$RUNNER_TEMP/long.init.gradle" > "$RUNNER_TEMP/twenty.init.gradle"
+          for test in sustainedCheckpointDecodeControl contextFourRetainedConversationsUnderPressure; do
+            ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/twenty.init.gradle" \
+              :app:testDebugUnitTest --rerun --tests "app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.$test"
+            python3 -B - "$test" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+          from scripts.diagnostics.cloud_pressure import checkpoint_soak, twenty_reads
+          [suite] = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')
+          root = ET.parse(suite).getroot()
+          assert root.get('tests') == '1' and all(root.get(k) == '0' for k in ('errors','failures','skipped'))
+          assert root.find('testcase').get('name') == sys.argv[1]
+          out = root.findtext('system-out','')
+          text = checkpoint_soak(out, extended=True, width=20) if sys.argv[1] == 'sustainedCheckpointDecodeControl' else twenty_reads(out)
+          with Path('cloud-pressure/report.md').open('a') as f: print(text, file=f)
+          PY
+          done
           cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

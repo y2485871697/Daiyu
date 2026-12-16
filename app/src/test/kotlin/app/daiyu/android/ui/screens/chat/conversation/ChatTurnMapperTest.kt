@@ -420,6 +420,85 @@ class ChatTurnMapperTest {
         }
     }
 
+    @Test fun displayToolOccurrencesStayLinearWithRepeatedIdsAndReconnects() {
+        for (count in listOf(64, 512)) {
+            val calls = List(count) { tool("repeat-${it % 7}") }
+            var reads = 0
+            val blocks = object : AbstractList<MessageBlock>() {
+                override val size get() = calls.size
+                override fun get(index: Int): MessageBlock { reads++; return calls[index] }
+            }
+            val original = message(*calls.toTypedArray())
+            val row = app.daiyu.android.storage.MessageDisplayRow(original.id, original.conversationId, original.runId,
+                original.role, blocks, original.status, null, null, emptyList())
+            val window = app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row))
+            val anchor = app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0)
+            val cut = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("cut", anchor, 1L,
+                "succeeded", 2L, "NETWORK", 0, "model", app.daiyu.android.timeline.ReconnectPosition(8))
+            val cache = ToolPresentationCache()
+            val expected = (ChatTurnMapper.map(listOf(original), presentations = cache).single() as ChatTurnUi.Assistant)
+                .workProcess!!.segments.single().steps.map { it.renderKey }
+            assertEquals(count, expected.toSet().size)
+            // The former prefix lookup alone, on the same synthetic list, as a reference.
+            reads = 0
+            calls.forEachIndexed { index, target ->
+                val occurrence = blocks.asSequence().takeWhile { it !== target }
+                    .filterIsInstance<MessageBlock.Tool>().count { it.invocation.id == target.invocation.id }
+                assertEquals(index / 7, occurrence)
+            }
+            val prefixReads = reads
+            assertEquals(count * (count + 1) / 2, prefixReads)
+            reads = 0
+            val turn = ChatTurnMapper.mapDisplay(window, presentations = cache,
+                reconnects = listOf(cut)).single() as ChatTurnUi.Assistant
+            val visits = reads
+            assertEquals(expected, turn.workProcess!!.segments.single().steps.map { it.renderKey })
+            assertEquals(expected, turn.reconnectSource!!.content.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey })
+            // Count synthetic list accesses, not elapsed time. Includes both complete projections.
+            println("DISPLAY_TOOL_READS blocks=$count oldLookup=$prefixReads fullDisplay=$visits")
+            assertTrue("$visits reads for $count blocks", visits in count..(24 * count))
+        }
+    }
+
+    @Test fun displayOccurrenceIndexesBelongToTheirActualCoordinateLists() {
+        val a = tool("same")
+        val b = a.copy()
+        val c = a.copy()
+        val row = app.daiyu.android.storage.MessageDisplayRow(MessageId("assistant"), ConversationId("conversation"),
+            RunId("run"), Message.ASSISTANT_ROLE, listOf(a, b, a, c), RunStatus.COMPLETED, null, null, emptyList(),
+            coordinateBlocks = listOf(a.copy(), b.copy(), a.copy(), c.copy()))
+        val anchor = app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0)
+        val cut = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("split", anchor, 1L, "succeeded", 2L,
+            "NETWORK", 0, "model", app.daiyu.android.timeline.ReconnectPosition(2))
+        val turn = ChatTurnMapper.mapDisplay(app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row)),
+            reconnects = listOf(cut)).single() as ChatTurnUi.Assistant
+        val keys = turn.reconnectSource!!.content.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey }
+        assertEquals(4, keys.toSet().size)
+        assertEquals(listOf(keys[0], keys[1], keys[0], keys[3]),
+            turn.workProcess!!.segments.single().steps.map { it.renderKey })
+    }
+
+    @Test fun groupedStepsRespectEmptyReasoningGroupsAndNeverMutateEarlierTurns() {
+        fun thought(id: String, at: Int) = app.daiyu.android.domain.ReportedReasoning(id, id, blockOffset = at)
+        val thoughts = listOf(thought("first", 2), thought("second", 2), thought("tail", 5))
+        val row = message(tool("a"), tool("b"), tool("c"), text("middle", "between"), tool("d"),
+            status = RunStatus.RUNNING).copy(reportedReasoning = thoughts)
+        val cache = ToolPresentationCache()
+        fun render(source: Message, state: WorkStepState) = ChatTurnMapper.map(listOf(source), presentations = cache,
+            toolReceipt = { _, _ -> ToolReceiptUi(state) }).single() as ChatTurnUi.Assistant
+        val first = render(row, WorkStepState.PENDING)
+        val second = render(row.copy(blocks = row.blocks + tool("e")), WorkStepState.OK)
+        val before = first.workProcess!!.segments
+        val after = second.workProcess!!.segments
+        assertEquals(thoughts, before.mapNotNull { it.reasoning })
+        assertEquals(listOf(listOf("a", "b"), emptyList(), listOf("c", "d"), emptyList()),
+            before.map { group -> group.steps.map { it.id } })
+        assertEquals(listOf(2, 0, 2, 1), after.map { it.steps.size })
+        assertTrue(before.flatMap { it.steps }.all { it.state == WorkStepState.PENDING })
+        assertTrue(after.flatMap { it.steps }.all { it.state == WorkStepState.OK })
+        assertEquals(after.flatMap { it.steps }, second.content.filterIsInstance<MessageContentUi.Tool>().map { it.step })
+    }
+
     @Test fun textOnlyHasNoWorkCardAndPreservesAllText() {
         val turn = mapped(message(text("a", "Hello"), text("b", "world")))
         assertNull(turn.workProcess)

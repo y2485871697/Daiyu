@@ -53,7 +53,7 @@ object ChatTurnMapper {
         fun source(message: RenderMessage, block: MessageBlock.Tool): Message {
             sourceMessages[block]?.let { return it }
             val owner = TurnOwner(message.conversationId.value, message.runId.value, message.id.value)
-            return toolSources[ToolSourceKey(owner, block.invocation.id.value, toolOccurrence(message, block))]
+            return toolSources[ToolSourceKey(owner, block.invocation.id.value, message.toolOccurrence(block))]
                 ?: checkNotNull(message.authoritative)
         }
         val errors: (RenderMessage, MessageBlock.Tool) -> Boolean? = { message, block -> confirmedToolError(source(message, block), block) }
@@ -124,7 +124,30 @@ object ChatTurnMapper {
         val authoritative: Message? = null,
         /** Built once per map call. Display projection and adjacent joins retain tool block identities. */
         val sourcePositions: Map<MessageBlock, Int> = emptyMap(),
-        val coordinateBlocks: List<MessageBlock> = blocks)
+        val coordinateBlocks: List<MessageBlock> = blocks) {
+        // Display-only rows have no authoritative index. Build one after adjacent joins,
+        // scoped to this block order; copy() for reconnect coordinates starts fresh.
+        private var displayPositions: Map<MessageBlock.Tool, Int>? = null
+
+        fun atCoordinates(): RenderMessage = if (blocks === coordinateBlocks) this else copy(blocks = coordinateBlocks)
+
+        fun toolOccurrence(block: MessageBlock.Tool): Int {
+            sourcePositions[block]?.let { return it }
+            displayPositions?.let { return checkNotNull(it[block]) }
+            if (blocks.firstOrNull() === block) return 0
+            val positions = IdentityHashMap<MessageBlock.Tool, Int>()
+            val counts = mutableMapOf<String, Int>()
+            for (item in blocks) if (item is MessageBlock.Tool) {
+                val id = item.invocation.id.value
+                val occurrence = counts[id] ?: 0
+                // Like the original identity scan, the first occurrence owns an aliased object.
+                if (!positions.containsKey(item)) positions[item] = occurrence
+                counts[id] = occurrence + 1
+            }
+            displayPositions = positions
+            return checkNotNull(positions[block])
+        }
+    }
 
     private fun renderMessage(message: Message, positions: Map<MessageBlock, Int>): RenderMessage =
         RenderMessage(message.id, message.conversationId, message.runId, message.role,
@@ -259,7 +282,7 @@ object ChatTurnMapper {
                                 it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
                                 it.anchor.messageId == owner.messageId }) ReconnectSourceUi(
                                 app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
-                                source.start, mixedContent(message.copy(blocks = message.coordinateBlocks), errors, states, dedicated, ::activity,
+                                source.start, mixedContent(message.atCoordinates(), errors, states, dedicated, ::activity,
                                     integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true)) else null,
                         )
                     }
@@ -381,7 +404,7 @@ object ChatTurnMapper {
                     is MessageBlock.Image -> MessageContentUi.Image(MessageImageUi(owner, block.reference))
                     is MessageBlock.Tool -> MessageContentUi.Tool(
                         steps?.next() ?: workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
-                            toolOccurrence(message, block), childTaskNames),
+                            message.toolOccurrence(block), childTaskNames),
                     )
                 })
             }
@@ -394,15 +417,11 @@ object ChatTurnMapper {
         .filter { hasReportedReasoningText(it.text) || it.activeSinceNanos != null }
         .groupBy { it.blockOffset ?: 0 }
 
-    private fun toolOccurrence(message: RenderMessage, block: MessageBlock.Tool): Int =
-        message.sourcePositions[block] ?: message.blocks.asSequence().takeWhile { it !== block }
-            .filterIsInstance<MessageBlock.Tool>().count { it.invocation.id == block.invocation.id }
-
     private fun toolRenderKey(message: RenderMessage, block: MessageBlock.Tool, occurrence: Int): String =
         listOf(message.conversationId.value, message.runId.value, message.id.value,
             block.invocation.id.value, occurrence.toString()).joinToString("", prefix = "tool:") { "${it.length}:$it" }
 
-    private fun workStep(message: RenderMessage, block: MessageBlock.Tool, confirmedError: Boolean?, receipt: WorkStepState?, dedicatedKey: String?, projection: ToolReceiptUi?, presentations: ToolPresentationCache?, occurrence: Int = toolOccurrence(message, block),
+    private fun workStep(message: RenderMessage, block: MessageBlock.Tool, confirmedError: Boolean?, receipt: WorkStepState?, dedicatedKey: String?, projection: ToolReceiptUi?, presentations: ToolPresentationCache?, occurrence: Int = message.toolOccurrence(block),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap()): WorkStepUi {
         val cached = presentations?.present(block) ?: ToolCardPresentations.presentForChat(block.invocation.name, block.invocation.arguments, block.result)
         val display = childTaskNamedPresentation(cached, message.conversationId.value, block.invocation.name,
@@ -486,17 +505,23 @@ object ChatTurnMapper {
         val finalText = finalContent.singleOrNull()?.text ?: finalContent.joinToString("\n\n") { it.text }
         val segments = mutableListOf<WorkSegmentUi>()
         if (hasWorkflow) {
+            // One list per group, owned only by this mapping until the turn is published.
+            var currentSteps: MutableList<WorkStepUi>? = null
             for (index in 0..message.blocks.size) {
+                if (index in reasoning) currentSteps = null
                 reasoning[index].orEmpty().forEach { segments += WorkSegmentUi(reasoning = it) }
                 val block = message.blocks.getOrNull(index) ?: continue
                 when (block) {
                     is MessageBlock.Video, is MessageBlock.Image, is MessageBlock.Text -> Unit
                     is MessageBlock.Tool -> {
                         val step = workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
-                            toolOccurrence(message, block), childTaskNames)
-                        if (segments.isEmpty()) segments += WorkSegmentUi()
-                        val previous = segments.last()
-                        segments[segments.lastIndex] = previous.copy(steps = previous.steps + step)
+                            message.toolOccurrence(block), childTaskNames)
+                        val group = currentSteps ?: ArrayList<WorkStepUi>(1).also {
+                            if (segments.isEmpty()) segments += WorkSegmentUi(steps = it)
+                            else segments[segments.lastIndex] = segments.last().copy(steps = it)
+                            currentSteps = it
+                        }
+                        group.add(step)
                     }
                 }
             }

@@ -1023,6 +1023,11 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                     replyPlayback = ReplyPlayback(control, false))
             }
         }
+        val headers = ui.onAllNodesWithTag("work-process-header")
+        val body = ui.onNodeWithText(source, useUnmergedTree = true)
+        headers.assertCountEquals(1)
+        headers[0].assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
+        ui.onNodeWithTag("tool-step:first", useUnmergedTree = true).assertExists()
         ui.mainClock.autoAdvance = false
         try {
             ui.runOnUiThread {
@@ -1037,16 +1042,29 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             release.countDown()
             repeat(15) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
             assertTrue(receipts.isEmpty())
+            headers.assertCountEquals(1)
+            ui.onNodeWithTag("tool-step:last", useUnmergedTree = true).assertDoesNotExist()
             val beforeFinalDraw = draws.get()
             ui.runOnUiThread { control.pause(false) }
-            advanceUntilObserved("open workflow narration final draw", maxFrames = source.length * 4 + 24) {
-                ui.onNodeWithTag("work-process-header").assert(SemanticsMatcher.expectValue(
-                    androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "已展开"))
+            // Nonblank inter-tool prose ends the first section. The running card that
+            // must stay open across the receipt is the next one, not its predecessor.
+            advanceUntilObserved("inter-card prose and running workflow final draw", maxFrames = source.length * 4 + 24) {
+                val cards = headers.fetchSemanticsNodes()
+                assertTrue("Expected the finished card and at most one live card", cards.size in 1..2)
+                assertEquals("已折叠", cards.first().config[SemanticsProperties.StateDescription])
+                if (cards.size == 2) {
+                    body.assertIsDisplayed()
+                    assertEquals("已展开", cards.last().config[SemanticsProperties.StateDescription])
+                } else assertTrue("Receipt preceded the live card", receipts.isEmpty())
                 receipts.isNotEmpty()
             }
             assertEquals(listOf(2L), receipts.map { it.first })
             assertTrue(receipts.single().second > beforeFinalDraw)
-            ui.onNodeWithText(source, useUnmergedTree = true).assertTextEquals(source)
+            body.assertTextEquals(source)
+            ui.onNodeWithTag("tool-step:first", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithTag("tool-step:last", useUnmergedTree = true).assertExists()
+            headers.assertCountEquals(2)
+            headers[1].assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
             assertTrue(opened.isEmpty())
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }
@@ -2165,24 +2183,30 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                 ParsedMessageMarkdown(text, blocks, visibleCharacters = text.length, generationComplete = false)
             }
         }
-        repeat(40) {
-            ui.waitForIdle()
-            awaitNativeWindowDraw(activity.window.decorView)
-            var done = false
-            mainThread {
-                done = ink.position >= text.length
-                if (!done) {
-                    assertTrue("Draw receipt missing at cursor ${ink.position}", ink.canStep(text, text.length))
-                    ink.advance(text, bounds, text.length, .05)
+        // Only mainThread's explicit frame advances the clock. The native draw
+        // must acknowledge that cursor before the next ink step is allowed.
+        val autoAdvance = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            repeat(40) {
+                ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
+                var done = false
+                mainThread {
+                    done = ink.position >= text.length
+                    if (!done) {
+                        assertTrue("Draw receipt missing at cursor ${ink.position}", ink.canStep(text, text.length))
+                        ink.advance(text, bounds, text.length, .05)
+                    }
+                }
+                if (done) {
+                    ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).assertTextEquals(code.text.removeSuffix("\n"))
+                    ui.onNodeWithText(tail).assertIsDisplayed()
+                    return
                 }
             }
-            if (done) {
-                ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).assertTextEquals(code.text.removeSuffix("\n"))
-                ui.onNodeWithText(tail).assertIsDisplayed()
-                return
-            }
-        }
-        fail("The reply did not reach the prose after the code block")
+            fail("The reply did not reach the prose after the code block")
+        } finally { ui.mainClock.autoAdvance = autoAdvance }
     }
 
     fun testCodeRevealSemanticsAndLayoutContainOnlyItsGraphemeSafePrefix() {

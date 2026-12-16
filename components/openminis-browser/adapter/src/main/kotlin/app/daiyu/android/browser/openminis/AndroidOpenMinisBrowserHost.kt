@@ -687,13 +687,19 @@ private class AndroidPageResource(
                     if (hasPage) { check(navigation.manualOverride(checkNotNull(view.url), true)); view.reload() }
                 }
                 "set_viewport" -> {
-                    nativeViewport = if (args["reset"] == true) null else (args["viewport_width"] as Int) to (args["viewport_height"] as Int)
-                    val dimensions = nativeViewport ?: nativeProfile.viewportSize
-                    active.applyViewport(dimensions.first, dimensions.second)
-                    if (hasPage) { check(navigation.manualOverride(checkNotNull(view.url), true)); view.reload() }
+                    // A resize is not a navigation. The original response may be one-shot,
+                    // and reloading would also discard unsaved page state.
+                    val overrideSize = if (args["reset"] == true) null
+                        else (args["viewport_width"] as Int) to (args["viewport_height"] as Int)
+                    val (width, height) = overrideSize ?: nativeProfile.viewportSize
+                    active.applyViewport(width, height)
+                    val density = view.resources.displayMetrics.density
+                    check(!destroyed && live() && view.width == (width * density).toInt().coerceAtLeast(1) &&
+                        view.height == (height * density).toInt().coerceAtLeast(1))
+                    nativeViewport = overrideSize
                 }
             }
-            if (hasPage) {
+            if (hasPage && command.action != "set_viewport") {
                 // Observe a real new start and matching finish, not an upstream timeout's Unit.
                 mark("wait-finish")
                 while (navigation.manualSequence == sequence || navigation.phase != NavigationCallbacks.Phase.IDLE) {

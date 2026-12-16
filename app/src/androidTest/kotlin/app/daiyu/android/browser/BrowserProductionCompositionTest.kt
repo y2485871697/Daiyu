@@ -585,6 +585,29 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         } finally { main { assertTrue(prefs.edit().remove(key).commit()) } }
     }
 
+    fun testViewportResizeAndResetKeepOneShotDocument() {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val host = host(mainFrameRequests = requests, fixturePage = {
+            if (requests.get() == 1) "<html><body>one-shot preview</body></html>"
+            else "<html><body>expired</body></html>"
+        })
+        confirmed(host, "action" to "new_tab")
+        confirmed(host, "action" to "navigate", "url" to "https://browser-fixture.invalid/once")
+        val visits = historyApprovals.size
+        fun assertOriginal() {
+            assertTrue(confirmed(host, "action" to "get_text", "selector" to "body").result.text.contains("one-shot preview"))
+            assertEquals(1, requests.get())
+            assertEquals(visits, historyApprovals.size)
+        }
+        assertOriginal()
+        confirmed(host, "action" to "set_viewport", "viewport_width" to 390, "viewport_height" to 844)
+        assertOriginal()
+        confirmed(host, "action" to "set_viewport", "viewport_width" to 844, "viewport_height" to 390)
+        assertOriginal()
+        confirmed(host, "action" to "set_viewport", "reset" to true)
+        assertOriginal()
+    }
+
     fun testModelConfigurationInvalidatesVisibleConfigurationCache() {
         fun assertViewport(view: android.webkit.WebView, width: Int, height: Int) {
             val density = view.resources.displayMetrics.density
@@ -631,7 +654,11 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
                 "reset_viewport" -> confirmed(host, "action" to "set_viewport", "reset" to true)
             }
             main {
-                assertTrue("$action must reload with a fresh main-frame response", requests.get() > beforeModelReload)
+                if (action == "set_user_agent") {
+                    assertTrue("$action must reload with a fresh main-frame response", requests.get() > beforeModelReload)
+                } else {
+                    assertEquals("$action must not reload", beforeModelReload, requests.get())
+                }
                 assertEquals(url, originalView.url)
                 assertEquals("Browser fixture ${requests.get()}", originalView.title)
                 val modelViewport = when (action) {

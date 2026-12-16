@@ -83,7 +83,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         }
         // Compare the exact suffix, including any fragment. Never build, repair or normalize a URL.
         val matches = if (path == null) sameTitle else sameTitle.filter { (link, _) ->
-            link.startsWith("https://$domain/") && link.substring("https://".length + domain.length) == path
+            domain != null && link.startsWith("https://$domain/") && link.substring("https://".length + domain.length) == path
         }
         if (matches.isEmpty()) {
             trace?.check = Check.ANSWER_CITATION_PATH_MISMATCH

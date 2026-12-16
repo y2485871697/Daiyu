@@ -283,7 +283,11 @@ class ProviderDetailedFailureTest {
                 val enabled = FrozenReconnectAdapter.freeze(ReconnectSettings(), protocol).runnerPolicy()
                 val disabled = FrozenReconnectAdapter.freeze(ReconnectSettings(ReconnectDurationPreset.NONE), protocol).runnerPolicy()
                 assertTrue(label, failure.failure in enabled.failures)
-                assertFalse(label, failure.failure in disabled.failures)
+                assertNotNull(label, enabled.budgetFactory)
+                // The default policy lists TIMEOUT but has no budget and zero retries.
+                assertEquals(label, 0, disabled.maxAttempts)
+                assertNull(label, disabled.budgetFactory)
+                if (expected != ModelFailure.TIMEOUT) assertFalse(label, failure.failure in disabled.failures)
                 var sends = 0
                 retry.replay { assertTrue(label, restored); sends++ }
                 assertEquals(label, 1, sends)

@@ -278,6 +278,9 @@ class AllProtocolRequestRetryTest {
     @Test fun http408RetriesOnlyWhenEnabledForEveryProtocol() =
         checkReconnectForEveryProtocol("", 408)
 
+    @Test fun streamTimeoutRetriesOnlyWhenEnabledForEveryProtocol() =
+        checkReconnectForEveryProtocol("data: {\"type\":\"error\",\"error\":{\"type\":\"error\",\"code\":\"request_timeout\"}}\n\n", 200)
+
     private fun checkReconnectForEveryProtocol(firstBody: String, firstStatus: Int) {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
             for (duration in listOf(ReconnectDurationPreset.WINDOW_30S, ReconnectDurationPreset.NONE)) {

@@ -142,6 +142,19 @@ class CloudPressureTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cp.check_baseline(data, data, '123')
 
+    def test_history_profile_requires_three_complete_closed_numeric_rounds(self):
+        rows = [f'HISTORY_PROBE round={n} rows=6 phase={key} bytes={n*1048576} ns={n*1000000}'
+                for key in cp.PROBES for n in (3, 1, 2)]
+        lines = cp.history_profile('ignored private text\n' + '\n'.join(rows))
+        self.assertNotIn('private', '\n'.join(lines))
+        self.assertIn('|1.000 / 2.000 / 3.000|2.000|2.000|', lines[-1])
+        for invalid in (rows[:-1], rows + rows[:1],
+                        *([rows[0].replace(a, b)] + rows[1:] for a, b in (
+                            ('service', 'unknown'), ('round=3', 'round=4'), ('rows=6', 'rows=5'),
+                            ('ns=3000000', 'ns=0'), ('bytes=3145728', 'bytes=-1'), ('ns=', 'name=')))):
+            with self.assertRaises(ValueError):
+                cp.history_profile('\n'.join(invalid))
+
     def test_only_manual_fixed_scope_and_summary_artifacts(self):
         source = Path('.github/workflows/cloud-pressure.yml').read_text()
         self.assertIn('workflow_dispatch:', source)

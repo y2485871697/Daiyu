@@ -131,6 +131,8 @@ jobs:
               text.append(f'|{n}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{allocated/2**20:.1f}|')
           [end] = re.findall(r'CONTEXT_NATURAL_END used=(\d+)', out)
           text.append(f'\n末轮返回后立即采样：{int(end)/2**20:.1f} MiB（未请求回收）。')
+          from scripts.diagnostics.cloud_pressure import history_profile
+          text += history_profile(out)
           with Path('cloud-pressure/report.md').open('a') as f: print('\n'.join(text), file=f)
           PY
           cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"

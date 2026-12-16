@@ -1,0 +1,111 @@
+package app.daiyu.android.storage
+
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.context.ContextMessageColumns
+import app.daiyu.android.context.ContextService
+import app.daiyu.android.context.DatabaseTransactions
+import app.daiyu.android.context.readJsonValue
+import app.daiyu.android.domain.*
+import app.daiyu.android.media.NativeScreenImage
+import app.daiyu.android.model.MessagesRequest
+import app.daiyu.android.model.ScreenToolImageInput
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import org.json.JSONObject
+
+/** Host-only, after the soak. Paired single-reader controls, never in a production APK. */
+internal class CloudHistoryAllocation(private val count: () -> Long) {
+    private val bytes = linkedMapOf<String, Long>()
+    private val ns = linkedMapOf<String, Long>()
+
+    private inline fun <T> sample(key: String, work: () -> T): T {
+        val before = count()
+        val start = System.nanoTime()
+        val result = work()
+        val elapsed = System.nanoTime() - start
+        val delta = count() - before
+        check(delta >= 0 && elapsed >= 0)
+        bytes[key] = bytes.getOrDefault(key, 0L) + delta
+        ns[key] = ns.getOrDefault(key, 0L) + elapsed
+        return result
+    }
+
+    fun run(db: SQLiteDatabase, id: ConversationId) {
+        // Round zero warms the probes. The unmodified service is the reference,
+        // not an estimate from the sum of isolated operations.
+        for (round in 0..3) {
+            bytes.clear(); ns.clear()
+            val reference = sample("service") { ContextService.read(db, id) }
+            check(reference.size == 6)
+            DatabaseTransactions { db }.run {
+                val rebuilt = reference.map { row ->
+                    val key = row.id.value
+                    val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
+                    val segments = sample("history") {
+                        checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) {
+                            MessageHistoryCodec.read(it, receipt)
+                        })
+                    }
+                    val columns = ContextMessageColumns(db, key, null, segments)
+                    val protocol = sample("protocol") { columns.protocol() }
+                    val blocks = sample("blocks") { columns.blocks() }
+                    val copy = row.copy(historySegments = segments, protocolItems = protocol, blocks = blocks)
+                    sample("owner") { MessageHistoryCodec.validate(copy, receipt) }
+                    check(copy == row && receipt.validationCalls == 1L && receipt.hits == 1L)
+                    check(protocol.last() === segments.single().protocolItems.last())
+                    check((blocks.single() as MessageBlock.Tool).result ===
+                        (segments.single().blocks.single() as MessageBlock.Tool).result)
+                    copy
+                }
+                sample("sequence") { MessageHistory.validate(rebuilt) }
+                check(rebuilt == reference)
+                // Independent, overlapping controls. Do not subtract or add them
+                // to the full read. No partially validated result escapes the test.
+                reference.forEach { row -> controls(db, row) }
+            }
+            if (round > 0) bytes.forEach { (key, value) ->
+                println("HISTORY_PROBE round=$round rows=${reference.size} phase=$key bytes=$value ns=${ns.getValue(key)}")
+            }
+        }
+    }
+
+    private fun controls(db: SQLiteDatabase, row: Message) {
+        val key = row.id.value
+        val segment = row.historySegments.single()
+        val items = segment.protocolItems
+        val tool = segment.blocks.single() as MessageBlock.Tool
+        val result = checkNotNull(tool.result)
+        val parsed = sample("history_json") {
+            checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) { input ->
+                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+                reader.beginArray()
+                val obj = readJsonValue(reader, 0, Int.MAX_VALUE) as JSONObject
+                reader.endArray()
+                check(reader.peek() == JsonToken.END_DOCUMENT)
+                obj
+            })
+        }
+        check(parsed.getJSONArray("protocol").getString(1) == items.last())
+        val length = sample("history_stream") {
+            checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) { input ->
+                val buffer = CharArray(8192)
+                var chars = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    chars += n
+                }
+                chars
+            })
+        }
+        check(length >= items.last().length.toLong() + result.length)
+        check(sample("receipt") { ScreenToolImageInput.boundedHistoryReceipt(items, segment.blocks, 1) })
+        val objects = sample("envelope") { items.map { MessagesRequest.jsonObject(it) } }
+        check(objects.last().getString("output") == result)
+        val metadata = sample("metadata") {
+            NativeScreenImage.verifiedInlineMetadata(tool.invocation.name, tool.invocation.arguments, result)
+        }
+        check(!metadata.isNullOrEmpty())
+    }
+}

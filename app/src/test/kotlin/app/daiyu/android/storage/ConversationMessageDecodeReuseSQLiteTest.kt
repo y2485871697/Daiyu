@@ -742,6 +742,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             if (soak) {
                 repeat(12) { measure(it + 1, natural = true) }
                 println("CONTEXT_NATURAL_END used=${used()}")
+                CloudHistoryAllocation(checkNotNull(allocated)).run(db, ids.first())
             }
         } finally {
             sampler.shutdownNow()

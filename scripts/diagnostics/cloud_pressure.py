@@ -50,6 +50,41 @@ def natural(n):
     return type(n) is int and 0 <= n <= 2**63 - 1
 
 
+PROBES = {
+    'service': '原始完整读取', 'history': '历史列读取、解码及首次校验',
+    'protocol': '协议列核对与读取', 'blocks': '消息块核对与读取',
+    'owner': '所有者及回执复核', 'sequence': '历史序列校验',
+    'history_stream': '对照：历史列只读字符流', 'history_json': '对照：历史列读至 JSON 对象',
+    'receipt': '对照：独立完整回执校验', 'envelope': '对照：协议项 JSON 解析',
+    'metadata': '对照：图片元数据验证',
+}
+
+
+def history_profile(output):
+    samples = {}
+    for line in output.splitlines():
+        if not line.startswith('HISTORY_PROBE'):
+            continue
+        match = re.fullmatch(r'HISTORY_PROBE round=([123]) rows=6 phase=([a-z_]+) bytes=([0-9]+) ns=([0-9]+)', line)
+        require(match, 'invalid history probe')
+        i, key, size, ns = match.groups()
+        pair = (key, int(i))
+        require(key in PROBES and pair not in samples, 'unexpected or duplicate history probe')
+        values = (int(size), int(ns))
+        require(all(natural(v) and v > 0 for v in values), 'invalid history counters')
+        samples[pair] = values
+    require(len(samples) == 3 * len(PROBES), 'incomplete history probes')
+    lines = ['\n### 同进程单线程分段对照（连续读取结束后）',
+             '固定首个合成会话的 6 行，预热一次后测三轮。原始读取走完整服务；分段重放复用参考行的元数据。',
+             '独立对照彼此有包含关系，不可相加。仅计当前线程 JVM 累计分配，不是堆峰值。各列中位数独立计算。', '',
+             '|步骤|三轮分配 MiB|分配中位 MiB|耗时中位 ms|', '|---|---|---|---|']
+    for key, label in PROBES.items():
+        sizes, times = zip(*(samples[key, i] for i in range(1, 4)))
+        series = ' / '.join(f'{v/2**20:.3f}' for v in sizes)
+        lines.append(f'|{label}|{series}|{median(sizes)/2**20:.3f}|{median(times)/1e6:.3f}|')
+    return lines
+
+
 def percentiles(values):
     """Nearest ranks; the distribution is for one operation, never pooled across scenarios."""
     nums = sorted(values)
@@ -141,6 +176,7 @@ def workload_id():
     digest = hashlib.sha256(json.dumps(CASES, sort_keys=True).encode())
     for name in sorted(CASES.keys() - {CARD}):  # both cloud classes live in one file
         digest.update((root / (name.replace('.', '/') + '.kt')).read_bytes())
+    digest.update((root / 'app/daiyu/android/storage/CloudHistoryAllocation.kt').read_bytes())
     return digest.hexdigest()
 
 

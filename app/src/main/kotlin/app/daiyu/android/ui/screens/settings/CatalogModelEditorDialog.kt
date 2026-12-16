@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.catalog.CatalogModelEdit
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.app.resolveAppearanceActions
@@ -53,6 +54,7 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
     onSave: (CatalogModelEdit) -> Unit, onDismiss: () -> Unit,
     canSave: Boolean = true, canDelete: Boolean = false, onDelete: () -> Unit = {}, errorText: String? = null,
     saving: Boolean = false, confirmingDelete: Boolean = false, canDismiss: Boolean = enabled,
+    showUpstreamFormat: Boolean = false,
     nativeSearchSupported: (String) -> Boolean = { false },
 ) {
     val interactive = enabled && !saving
@@ -161,6 +163,18 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                                     interactive && value.searchTools && searchExpanded,
                                     leading = { Spacer(Modifier.width(18.dp)) }) {
                                     if (nativeSupported || !it) value = value.copy(preferNativeSearch = it)
+                                }
+                            }
+                            if (showUpstreamFormat) {
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = modelDividerColor())
+                                val formats = listOf(null, ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES,
+                                    ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)
+                                val labels = listOf("自动识别", "Responses", "Messages", "Chat Completions", "Gemini")
+                                val selected = formats.indexOf(value.upstreamProtocol)
+                                ProviderChoiceRow("上游格式", labels[selected], "catalog-model-upstream-format", interactive,
+                                    choices = labels, optionTags = formats.map { "catalog-model-format-${it?.wireName ?: "auto"}" },
+                                    selectedIndex = selected, dismissOnSelection = true) {
+                                    value = value.copy(upstreamProtocol = formats[it])
                                 }
                             }
                         }

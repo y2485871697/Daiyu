@@ -1,0 +1,95 @@
+package app.daiyu.android.stapi
+
+import app.daiyu.android.balance.BalanceJsonSyntax
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONTokener
+
+/** Only the two fixed usage routes receive the complete ST credential. */
+internal object StUsageApi {
+    private const val GROUP = "https://api.123336.xyz/api/usage/group/"
+    private const val TOKEN = "https://api.123336.xyz/api/usage/token/"
+    private const val LIMIT = 64 * 1024L
+    private val client = OkHttpClient.Builder()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(8, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            // OkHttp can otherwise replay a 503 with Retry-After: 0.
+            if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+        }.build()
+
+    class Limited(val delayMs: Long) : Exception()
+    class Denied : Exception()
+    class InvalidGroup : Exception()
+
+    private fun get(url: String, key: String): BalanceJsonSyntax {
+        val request = Request.Builder().url(url).get()
+            .header("Authorization", "Bearer $key")
+            .header("Cache-Control", "no-store").header("Accept", "application/json").build()
+        return client.newCall(request).execute().use { response ->
+            when (response.code) {
+                429 -> throw Limited(retryDelay(response.header("Retry-After")))
+                401, 403 -> throw Denied()
+            }
+            check(response.isSuccessful)
+            val source = checkNotNull(response.body).source()
+            check(!source.request(LIMIT + 1))
+            BalanceJsonSyntax(source.readByteArray().decodeToString(throwOnInvalidSequence = true))
+        }
+    }
+
+    private fun retryDelay(header: String?): Long {
+        val value = header?.trim() ?: return 600_000L
+        value.toLongOrNull()?.let { return it.coerceIn(600L, 86400L) * 1000 }
+        val date = runCatching {
+            ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: return 600_000L
+        return (date - System.currentTimeMillis()).coerceIn(600_000L, 86_400_000L)
+    }
+
+    fun group(key: String): StAccountInfo {
+        val json = get(GROUP, key)
+        if (json.select("/success") != "true") throw InvalidGroup()
+        val group = json.label("/data/group", 64) ?: throw InvalidGroup()
+        val ratio = when (val raw = json.select("/data/ratio")) {
+            "\"auto\"" -> "自动"
+            else -> {
+                val value = decimal(raw)?.takeIf { it.signum() >= 0 } ?: throw InvalidGroup()
+                "${value.stripTrailingZeros().toPlainString()}×"
+            }
+        }
+        return StAccountInfo(group.ifEmpty { "继承" }, ratio, json.label("/data/desc", 256).orEmpty(), null, "—")
+    }
+
+    fun token(key: String, info: StAccountInfo): StAccountInfo {
+        val json = get(TOKEN, key)
+        if (json.select("/code") != "true" && json.select("/success") != "true") throw Denied()
+        val balance = json.money("/data/user_quota/total_available")
+        val quota = if (json.select("/data/unlimited_quota") == "true") "无限额"
+            else json.money("/data/total_available") ?: "—"
+        return info.copy(balance = balance, quota = quota)
+    }
+
+    // Use the strict, duplicate-rejecting balance parser; never coerce null/missing to zero.
+    private fun BalanceJsonSyntax.label(path: String, limit: Int): String? {
+        val raw = select(path)?.takeIf { it.startsWith('"') } ?: return null
+        val text = (JSONTokener(raw).nextValue() as? String)?.trim() ?: return null
+        return text.takeIf { it.length <= limit && !it.contains("sk-", ignoreCase = true) &&
+            it.none { c -> c.isISOControl() || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' } }
+    }
+
+    private fun BalanceJsonSyntax.money(path: String): String? {
+        val raw = select(path) ?: return null
+        val amount = decimal(if (raw.startsWith('"')) JSONTokener(raw).nextValue() as? String else raw) ?: return null
+        return "¥" + amount.divide(BigDecimal(500_000), 2, RoundingMode.HALF_UP).toPlainString()
+    }
+
+    private fun decimal(raw: String?): BigDecimal? = raw?.takeIf { it.length in 1..48 }
+        ?.toBigDecimalOrNull()?.takeIf { it.scale() in -16..24 && it.precision() <= 32 }
+}

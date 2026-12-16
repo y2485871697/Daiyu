@@ -308,7 +308,7 @@ internal fun ModelSettingsScreen(
                     SettingsTextField("模型名", draft.model, { changeDraft(draft.copy(model = it)) }, enabled = enabled, compact = true)
                 }
             }
-            val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly
+            val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly && !isStApi(draft.endpoint)
             if (!speechOnly) item(key = "provider_headers") {
                 if (providerName == null) SettingsSectionTitle("自定义请求头") else Spacer(Modifier.height(10.dp))
                 ProviderGroupItem(first = true, last = !groupBalance) {
@@ -328,6 +328,7 @@ internal fun ModelSettingsScreen(
                 }
             }
             if (providerName != null) {
+                if (!isStApi(draft.endpoint))
                 if (!speechOnly && onOAuthLogin == null) item(key = "provider_balance") {
                     ProviderGroupItem(first = !groupBalance, last = true) {
                         SettingsRow("余额查询", if (enabled) ({ advanced = "余额查询" }) else null,

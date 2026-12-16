@@ -47,7 +47,9 @@ class ProviderSavePositionContractTest(unittest.TestCase):
 
     def test_partial_registration_and_paused_callbacks_do_not_forge_or_lose_receipts(self):
         route = source("ProviderManagementRoute.kt")
-        creation = route.split("onSave = { submitted ->", 1)[1].split("}, onFetchCatalog", 1)[0]
+        creation = route.split("val saveNew: (ModelSettingsDraftUi) -> Unit = { submitted ->", 1)[1].split("if (newProvider.stSignup)", 1)[0]
+        self.assertIn("onSave = saveNew", route)
+        self.assertIn("saveNew(verified)", route)
         self.assertLess(creation.index("runtime.save("), creation.index("newProvider.pageUi.configurationSaveCommitted = true"))
         self.assertIn("newProvider.pageUi.configurationSaveCommitted = false", creation)
         callback = route.split("balanceConfiguration = submitted.providerBalanceConfiguration(d.editor.slotId)", 1)[1].split("} catch", 1)[0]

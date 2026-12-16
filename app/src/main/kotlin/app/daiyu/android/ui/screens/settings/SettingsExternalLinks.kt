@@ -11,6 +11,7 @@ internal fun openRetainedSettingsLink(context: Context, id: String) {
     val target = when (id) {
         "telegram" -> "https://t.me/+6JhB2iRjjDExYWM1"
         "qq" -> "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=174109605&card_type=group&source=qrcode"
+        "st_invite" -> "https://st.123336.xyz/i/jc7"
         "relay_st" -> "https://st.123336.xyz/join/ZKjSNbdYUh6RbF5_Kdxjrp-_AoAVcMH9"
         "relay_moyu" -> "https://www.u354483.nyat.app:35119/register?aff=5U8U292F5RG6"
         else -> error("unsupported_retained_settings_link")

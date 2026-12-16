@@ -2651,6 +2651,7 @@ class MainActivity : ComponentActivity() {
             else -> ChatMenuAction.VOICE_INPUT
         }
         refreshAutomaticCompression()
+        app.daiyu.android.stapi.StPickerAccounts.start(applicationContext, this, controller.providers)
         controller.providerBalances.start(lifecycleScope, controller.providers::providerIdsFlow,
             { controller.providers.snapshot().providers.map { it.slotId } })
         refreshConfirmedModelLabel()
@@ -10081,6 +10082,7 @@ class MainActivity : ComponentActivity() {
                 val groups = registry.providers.filter { it.enabled && it.slotId in choices }.map { provider ->
                     ChatModelProviderUi(provider.slotId, provider.name,
                         choices[provider.slotId]?.catalog?.models.orEmpty().map { ModelCatalogEntryUi(it.id, it.displayName) },
+                        stAccount = app.daiyu.android.stapi.StPickerAccounts.observe(choices[provider.slotId]?.settings),
                         balance = controller.providerBalances.get(provider.slotId).state.value)
                 }
                 ChatModelCatalogLoad(binding?.providerSlotId?.let { id -> choices[id]?.editor }, choices, groups)

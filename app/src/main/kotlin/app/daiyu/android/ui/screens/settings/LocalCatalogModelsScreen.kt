@@ -264,18 +264,19 @@ internal fun <T> LocalCatalogModelsScreen(
     val editorEnabled = enabled && resumed && request == null && !catalog.refreshing && !catalog.failed
     // A failed refresh must not trap the user inside a read-only draft.
     val editorDismissible = resumed && request == null
+    val showUpstreamFormat = app.daiyu.android.model.catalog.isStModelEndpoint(managementEndpoint)
     val addVisit = adding
     if (addVisit != null) CatalogModelEditorDialog(CatalogModelEdit("", ""), isNew = true,
         enabled = editorEnabled, canSave = !editorStale && editingEnabled, canDismiss = editorDismissible,
         errorText = notice, saving = savingEditor,
-        nativeSearchSupported = actions.nativeSearchSupported,
+        showUpstreamFormat = showUpstreamFormat, nativeSearchSupported = actions.nativeSearchSupported,
         onSave = { if (adding === addVisit) saveForm(it, null) }, onDismiss = { if (request == null && adding === addVisit) adding = null })
     editing?.let { selection ->
         val form = actions.form
         if (form != null) CatalogModelEditorDialog(form(selection.record), isNew = false,
             enabled = editorEnabled, canSave = !editorStale && editingEnabled, canDismiss = editorDismissible,
             errorText = notice, saving = savingEditor,
-            nativeSearchSupported = actions.nativeSearchSupported,
+            showUpstreamFormat = showUpstreamFormat, nativeSearchSupported = actions.nativeSearchSupported,
             canDelete = !editorStale, confirmingDelete = deleting != null,
             onDelete = { if (editing === selection && deleting == null && current() && currentEnabled && request == null && matches(selection)) { deleting = selection.copy() } },
             onSave = { if (editing === selection && deleting == null) saveForm(it, selection) },

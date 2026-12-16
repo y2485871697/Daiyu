@@ -16,6 +16,10 @@ internal class ProviderTemplate(
 }
 
 internal val providerTemplates = listOf(
+    ProviderTemplate("st", "ST API", "聚合", "stapi 中转站 123336",
+        "https://api.123336.xyz", ProviderProtocol.RESPONSES,
+        R.drawable.dy_mark_st, R.drawable.dy_card_day_st, R.drawable.dy_card_night_st,
+        0xFFE8F1FF, 0xFFBACDF7, 0xFF203861, 0xFF182B49),
     ProviderTemplate("deepseek", "DeepSeek", "国内", "深度求索 deepseek r1 v3",
         "https://api.deepseek.com", ProviderProtocol.CHAT_COMPLETIONS,
         R.drawable.dy_mark_deepseek, R.drawable.dy_card_day_deepseek, R.drawable.dy_card_night_deepseek,
@@ -198,7 +202,7 @@ internal val providerTemplates = listOf(
         0xFFEDF5F8, 0xFFBBCEDD, 0xFF263C4D, 0xFF172D3C),
  )
 
-internal val popularProviders = listOf("deepseek", "gemini", "qwen", "kimi", "zhipu", "minimax",
+internal val popularProviders = listOf("st", "deepseek", "gemini", "qwen", "kimi", "zhipu", "minimax",
     "xiaomimimo", "grok", "volcengine", "siliconcloud", "openrouter", "ollama")
     .map { key -> providerTemplates.first { it.id == key } }
 

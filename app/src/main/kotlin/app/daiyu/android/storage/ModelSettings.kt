@@ -145,18 +145,20 @@ class ModelSettingsStore internal constructor(
         modelCatalog.current()
     }
     /** Effective target for local consent; never decrypts credentials or connection headers. */
-    internal fun catalogRequestEndpoint(apiModel: String): String = synchronized(lock) {
-        checkCatalogConfiguration()
-        val editing = editingWithoutCredential(includeHeadersState = false)
-        check(!editing.requestOptionsUnavailable) { "模型请求策略不可用" }
-        editing.settings.copy(model = apiModel).requestEndpoint()
-    }
+    internal fun catalogRequestEndpoint(apiModel: String): String = summaryRequestMetadata(apiModel).requestEndpoint()
+
     /** Consent metadata only: never decrypt keys/headers or validate an empty credential. */
-    internal fun summaryRequestMetadata(apiModel: String? = null): ModelSettings = synchronized(lock) {
-        checkCatalogConfiguration()
-        val editing = editingWithoutCredential(includeHeadersState = false)
-        check(!editing.requestOptionsUnavailable) { "模型请求策略不可用" }
-        editing.settings.copy(model = apiModel ?: editing.settings.model)
+    internal fun summaryRequestMetadata(apiModel: String? = null): ModelSettings {
+        val metadata = synchronized(lock) {
+            checkCatalogConfiguration()
+            val editing = editingWithoutCredential(includeHeadersState = false)
+            check(!editing.requestOptionsUnavailable) { "模型请求策略不可用" }
+            editing.settings.copy(model = apiModel ?: editing.settings.model)
+        }
+        if (!isStModelEndpoint(metadata.endpoint) || metadata.model.isBlank()) return metadata
+        val parameters = modelCatalog.readRegisteredModel(metadata.model)?.settings
+        return if (apiModel != null && parameters != null) parameters.applyTo(metadata, apiModel)
+        else metadata.withStModelProtocol(parameters?.upstreamProtocol)
     }
 
     internal fun loadForRun(modelId: String? = null): ModelSettings = modelCatalog.readConfiguration {
@@ -170,7 +172,7 @@ class ModelSettingsStore internal constructor(
                 preferNativeSearch = selected?.settings?.requestOptions?.preferNativeSearch ?: current.requestOptions.preferNativeSearch),
             contextWindowOverride = selected?.settings?.contextWindowOverride,
             reasoningOverride = selected?.settings?.reasoningOverride, visionOverride = selected?.settings?.visionOverride,
-            defaultVisionSupported = true)
+            defaultVisionSupported = true).withStModelProtocol(selected?.settings?.upstreamProtocol)
         else checkNotNull(selected) { "摘要模型不在本地目录中" }.let { it.settings.applyTo(current, it.id) }
     }
 
@@ -195,8 +197,8 @@ class ModelSettingsStore internal constructor(
             val current = load()
             check(current == expected) { "模型配置已变更，请重新打开选择器" }
             check(!cancelled()) { "模型选择页面已关闭" }
-            val selected = record.settings.applyTo(current, record.id)
-            selected.validate()
+            val selected = record.settings.forSelection(current, record.id)
+            selected.withStModelProtocol(record.settings.upstreamProtocol).validate()
             if (selected != current) save(selected)
         } }
 
@@ -433,7 +435,7 @@ class ModelSettingsStore internal constructor(
         if (local != null) selectCatalogModel(expected, local)
         else if (model != expected.model) {
             // A remotely discovered, not-yet-local model uses detached defaults, NEVER active overrides.
-            save(CatalogModelParameters().applyTo(expected, model))
+            save(CatalogModelParameters().forSelection(expected, model))
         }
     } }
     fun save(settings:ModelSettings, protocolChangeAuthorized: Boolean = false, requestOptionsReplacementAuthorized: Boolean = false, headersReplacementAuthorized: Boolean = false, allowUnselectedModel: Boolean = false):Unit=modelCatalog.configurationChange { synchronized(lock) {

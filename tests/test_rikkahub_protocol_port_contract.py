@@ -16,7 +16,7 @@ class RikkaHubProtocolPortContractTest(unittest.TestCase):
 
     def test_only_explicit_save_grants_protocol_change_authority(self):
         route = (S/'ui/screens/settings/ProviderManagementRoute.kt').read_text()
-        creation_save = route.split('onSave = { submitted ->', 1)[1].split('controller.registerProvider(', 1)[0]
+        creation_save = route.split('val saveNew: (ModelSettingsDraftUi) -> Unit = { submitted ->', 1)[1].split('controller.registerProvider(', 1)[0]
         self.assertIn('if (current(p) && configurationEnabled && creating === newProvider && '
                       'newProvider.draft === submitted && expected != null)', creation_save)
         self.assertRegex(route, r'controller\.registerProvider\(expected\.revision, p\.save, '

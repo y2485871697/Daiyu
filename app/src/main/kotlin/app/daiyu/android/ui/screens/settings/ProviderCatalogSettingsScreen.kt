@@ -84,6 +84,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     configurationEnabled: Boolean = enabled,
     providerDeleteEnabled: Boolean = enabled,
     canPruneCatalog: () -> Boolean = { true },
+    stSlotId: String? = null,
     beforeModels: (() -> Unit)? = null,
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
@@ -129,13 +130,14 @@ internal fun <T> ProviderCatalogSettingsScreen(
             catch (_: Exception) { /* The model page exposes the retry action. */ }
         }
     }
-    val fetch: (ModelSettingsDraftUi) -> Unit = { value ->
+    var autoSaving by remember(session) { mutableStateOf(false) }
+    fun fetchModels(value: ModelSettingsDraftUi, initialStImport: Boolean) {
             if (ownerCurrent() && enabled && !state.saving) {
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     // Install the token now, before any queued draft edit/disposal can invalidate it.
                     // begin suspends for the disk/OS-lock read; edits/disposal fence its result.
                     // A fetch begun during a run stays append-only even if the run ends first.
-                    val pruneAtStart = canPruneCatalog()
+                    val pruneAtStart = !initialStImport && canPruneCatalog()
                     val request = session.begin(providerIdentity, catalogConnectionSaved)
                     if (request != null) {
                         val accepted = try {
@@ -151,6 +153,20 @@ internal fun <T> ProviderCatalogSettingsScreen(
                                             }
                                         }
                                     }
+                                    // Only the first verified registration imports all new remote models.
+                                    // Never prune, change the active chat, or bypass catalog revision checks.
+                                    if (initialStImport && ownerCurrent() && !request.isCancelled()) {
+                                        state.selection?.selectAllVisible()?.let { all ->
+                                            session.select(all)
+                                            session.prepareCommit(all)?.let { commit ->
+                                                autoSaving = true
+                                                try {
+                                                    val result = withContext(Dispatchers.IO) { session.performCommit(commit) }
+                                                    session.completed(commit, result)
+                                                } finally { autoSaving = false }
+                                            }
+                                        }
+                                    }
                                     localRevision++
                                 }
                             }
@@ -160,6 +176,14 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 }
             }
         }
+    val fetch: (ModelSettingsDraftUi) -> Unit = { fetchModels(it, false) }
+    LaunchedEffect(session, providerIdentity, modelTab, enabled, catalogConnectionSaved) {
+        if (pageUi != null && pageUi.pendingStImport && modelTab && enabled && catalogConnectionSaved &&
+            ownerCurrent() && !state.saving && !state.loading && isStApi(draft.endpoint)) {
+            pageUi.pendingStImport = false
+            fetchModels(draft, true)
+        }
+    }
     val tabs: LazyListScope.() -> Unit = {
         if (twoTabs) item(key = "provider-tabs") {
             ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving,
@@ -186,6 +210,10 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     tabs()
+                    if (stSlotId != null && isStApi(draft.endpoint) && catalogConnectionSaved && !credentialUnavailable &&
+                        draft.apiKey.isNotBlank() && draft.oauth == null) {
+                        item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled) }
+                    }
                     item {
                         state.status?.let { SettingsNote(it) }
                     }
@@ -220,7 +248,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
             saveSucceeded = configurationSaveSucceeded, hasChanges = configurationHasChanges,
             // Deliberately no legacy clickable remote result list: that list changes the active draft.
         ))
-        state.selection?.let { selection ->
+        if (!autoSaving) state.selection?.let { selection ->
             ProviderModelSelectionDialog(
                 selection = selection, providerName = providerName.orEmpty(),
                 onSelectionChange = session::select,

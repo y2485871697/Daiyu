@@ -39,13 +39,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.daiyu.android.balance.BalanceState
+import app.daiyu.android.balance.ui.ProviderBalanceAmount
 import app.daiyu.android.balance.ui.ProviderBalanceIndicator
+import app.daiyu.android.stapi.StAccountInfo
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
 import app.daiyu.android.voice.providers.SpeechModelCapabilities
+import kotlinx.coroutines.flow.StateFlow
 import top.yukonga.miuix.kmp.basic.Text
 import kotlin.math.roundToInt
 
@@ -54,6 +58,7 @@ internal data class ChatModelProviderUi(
     val name: String,
     val models: List<ModelCatalogEntryUi>,
     val balance: BalanceState? = null,
+    val stAccount: StateFlow<StAccountInfo?>? = null,
 )
 
 internal data class ChatModelPickerState(
@@ -218,15 +223,26 @@ private fun ChatModelPickerContent(
                                 .semantics { heading(); stateDescription = if (open) "已展开" else "已折叠" }
                                 .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                val st = provider.stAccount?.let { flow ->
+                                    key(flow) { flow.collectAsStateWithLifecycle().value }
+                                }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
+                                    Text(if (st == null) provider.name else "${provider.name}  ${st.group} · ${st.ratio}",
+                                        color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
                                         fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.testTag("chat-model-provider-name:${provider.id}"))
                                     Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
                                         lineHeight = 18.sp, maxLines = 1,
                                         modifier = Modifier.testTag("chat-model-count:${provider.id}"))
                                 }
-                                modelPickerProviderBalance(provider)?.let { balance ->
+                                if (provider.stAccount != null) {
+                                    val context = androidx.compose.ui.platform.LocalContext.current
+                                    if (st?.balance != null && app.daiyu.android.stapi.StPickerAccounts.showBalance(context, provider.id)) {
+                                        ProviderBalanceAmount(st.balance.removePrefix("¥"),
+                                            modifier = Modifier.testTag("chat-model-provider-balance:${provider.id}"),
+                                            textStyle = TextStyle(fontSize = 12.sp, lineHeight = 18.sp))
+                                    }
+                                } else modelPickerProviderBalance(provider)?.let { balance ->
                                     ProviderBalanceIndicator(state = balance,
                                         modifier = Modifier.testTag("chat-model-provider-balance:${provider.id}"),
                                         textStyle = TextStyle(fontSize = 12.sp, lineHeight = 18.sp))

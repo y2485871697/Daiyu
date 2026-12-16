@@ -69,7 +69,7 @@ class ProviderVisualContractTest(unittest.TestCase):
                 count -= 1
             calls.extend([path.name] * count)
         self.assertCountEqual(calls, ['ProviderBalanceFields.kt',
-                                      'ProviderBrandCards.kt', 'ProviderModelsComponents.kt'])
+                                      'ProviderBrandCards.kt', 'ProviderModelsComponents.kt', 'StProviderSheets.kt'])
 
     def test_connection_action_inside_header_preserves_regular_screen(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()

@@ -1,0 +1,151 @@
+package app.daiyu.android.stapi
+
+import app.daiyu.android.balance.BalancePersistence
+import java.security.MessageDigest
+import java.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+/** Display values only; neither credentials nor raw HTTP diagnostics enter the UI. */
+data class StAccountInfo(
+    val group: String,
+    val ratio: String,
+    val desc: String,
+    val balance: String?,
+    val quota: String,
+)
+
+object StAccountService {
+    private const val GROUP_TTL = 24 * 60 * 60_000L
+    private const val BALANCE_TTL = 10 * 60_000L
+    private const val RETRY = 60_000L
+    private const val INVALID = "无法确认 ST API 分组，请检查密钥和分组配置"
+    private const val LIMITED = "ST API 查询过于频繁，请稍后再试"
+    private const val UNAVAILABLE = "ST API 分组暂不可用，请稍后再试"
+
+    private class Account(initial: StCacheRecord = StCacheRecord()) {
+        val lock = Mutex()
+        val state = MutableStateFlow(initial.info)
+        @Volatile var record = initial
+        var lastError: String? = null
+        var callers = 0
+    }
+
+    private val accounts = LinkedHashMap<String, Account>(16, .75f, true)
+    private val network = Semaphore(3)
+    private val cache = StAccountCache()
+
+    /** Called once by the activity data source, before loading any ST providers. */
+    internal fun attach(store: BalancePersistence) = cache.attach(store)
+
+    /** Admission requires an actual successful group check, never a stale fallback. */
+    suspend fun lookup(key: String): StAccountInfo = query(key, admission = true)
+
+    suspend fun refresh(key: String, allowBalance: Boolean = true): StAccountInfo =
+        query(key, admission = false, allowBalance = allowBalance)
+
+    /** Local only. The picker receives a read-only flow, not a key, digest or network callback. */
+    internal suspend fun observe(key: String): StateFlow<StAccountInfo?>? {
+        if (!valid(key)) return null
+        return withAccount(key) { it.state.asStateFlow() }
+    }
+
+    private fun valid(key: String) = key.length in 4..8192 && key.startsWith("sk-") && key.all { it.code in 33..126 }
+
+    private suspend fun <T> withAccount(key: String, block: suspend (Account) -> T): T = withContext(Dispatchers.IO) {
+        val id = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(key.toByteArray()))
+        cache.restore { saved ->
+            synchronized(accounts) {
+                saved.forEach { (digest, record) -> accounts.putIfAbsent(digest, Account(record)) }
+            }
+        }
+        val account = synchronized(accounts) { accounts.getOrPut(id) { Account() }.also { it.callers++ } }
+        try {
+            block(account)
+        } finally {
+            synchronized(accounts) {
+                account.callers--
+                if (accounts.size > 128) accounts.entries.firstOrNull {
+                    it.value.callers == 0 && it.value.state.subscriptionCount.value == 0
+                }?.let { accounts.remove(it.key) }
+            }
+        }
+    }
+
+    private suspend fun query(key: String, admission: Boolean, allowBalance: Boolean = true): StAccountInfo {
+        require(valid(key)) { "请输入完整的 sk- 密钥" }
+        return withAccount(key) { account ->
+            val before = account.record
+            account.lock.withLock {
+                val previous = account.record
+                val now = System.currentTimeMillis()
+                if (previous.limitedUntil > now) {
+                    if (admission) error(LIMITED)
+                    return@withLock previous.info ?: error(LIMITED)
+                }
+                // Concurrent admissions share success or failure, but a later lookup must revalidate.
+                if (admission && previous !== before && previous.retryAt > now) error(account.lastError ?: UNAVAILABLE)
+                val checkGroup = if (admission) previous.groupAt == before.groupAt || previous.info == null else
+                    (previous.info == null || now - previous.groupAt !in 0L until GROUP_TTL) && previous.retryAt <= now
+                val checkToken = allowBalance && previous.tokenDueAt <= now
+                if (!checkGroup && !checkToken) return@withLock previous.info ?: error(account.lastError ?: UNAVAILABLE)
+                var next = previous
+                var failure: String? = null
+                if (checkGroup) {
+                    try {
+                        val group = network.withPermit { StUsageApi.group(key) }
+                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota) } ?: group
+                        next = previous.copy(info = info, groupAt = System.currentTimeMillis(), retryAt = 0, limitedUntil = 0)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: StUsageApi.Limited) {
+                        next = previous.copy(limitedUntil = System.currentTimeMillis() + e.delayMs)
+                        failure = LIMITED
+                    } catch (e: Exception) {
+                        if (e is StUsageApi.InvalidGroup || e is StUsageApi.Denied) {
+                            next = StCacheRecord(retryAt = now + BALANCE_TTL)
+                            failure = INVALID
+                        } else {
+                            next = previous.copy(retryAt = now + RETRY)
+                            failure = UNAVAILABLE
+                        }
+                    }
+                }
+                val info = next.info
+                if (failure == null && info != null && checkToken) {
+                    currentCoroutineContext().ensureActive()
+                    // A token cooldown must not block a successful group admission.
+                    var delayMs = BALANCE_TTL
+                    val updated = try {
+                        network.withPermit { StUsageApi.token(key, info) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: StUsageApi.Limited) {
+                        delayMs = e.delayMs
+                        info
+                    } catch (_: StUsageApi.Denied) {
+                        info.copy(balance = null, quota = "—")
+                    } catch (_: Exception) { info }
+                    next = next.copy(info = updated, tokenDueAt = System.currentTimeMillis() + delayMs)
+                }
+                if (next != previous) {
+                    account.lastError = failure
+                    account.state.value = next.info
+                    account.record = next
+                    cache.save { synchronized(accounts) { accounts.mapValues { it.value.record } } }
+                }
+                if (admission && failure != null) error(failure)
+                next.info ?: error(failure ?: account.lastError ?: UNAVAILABLE)
+            }
+        }
+    }
+}

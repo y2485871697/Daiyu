@@ -1,5 +1,6 @@
 package app.daiyu.android.model.catalog
 
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.storage.EditingSettings
 import app.daiyu.android.storage.ModelSettings
@@ -18,12 +19,19 @@ internal data class CatalogModelParameters(
     val reasoningOverride: Boolean? = null,
     val visionOverride: Boolean? = null,
     val source: CatalogModelSource = CatalogModelSource.LOCAL,
+    val upstreamProtocol: ProviderProtocol? = null,
 ) {
+    init { require(upstreamProtocol != ProviderProtocol.UNKNOWN) }
+
     val reasoningSupported: Boolean get() = reasoningOverride ?: true
     val visionSupported: Boolean get() = visionOverride ?: true
 
     /** Retain only the CURRENT connection/credential; model-local policy comes from this record. */
-    fun applyTo(current: ModelSettings, model: String): ModelSettings = current.copy(
+    fun applyTo(current: ModelSettings, model: String): ModelSettings =
+        forSelection(current, model).withStModelProtocol(upstreamProtocol)
+
+    // Selecting a model persists provider preferences, not the run's protocol.
+    fun forSelection(current: ModelSettings, model: String): ModelSettings = current.copy(
         model = model, batteryEnabled = batteryEnabled, deviceStatusEnabled = deviceStatusEnabled,
         requestOptions = requestOptions,
         contextWindowOverride = contextWindowOverride,
@@ -72,12 +80,13 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         .put("request_options", record.requestOptions.encode())
         .put("context_window_override", record.contextWindowOverride ?: JSONObject.NULL)
         .put("reasoning_override", record.reasoningOverride ?: JSONObject.NULL)
-        .put("vision_override", record.visionOverride ?: JSONObject.NULL).toString()
+        .put("vision_override", record.visionOverride ?: JSONObject.NULL)
+        .apply { record.upstreamProtocol?.let { put("upstream_protocol", it.wireName) } }.toString()
 
     override fun decode(encoded: String): CatalogModelParameters {
         val value = JSONObject(encoded)
         val required = setOf("local_identity", "battery", "device_status", "request_options")
-        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source")
+        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source", "upstream_protocol")
         val keys = value.keys().asSequence().toSet()
         require(keys.containsAll(required) && keys.all { it in required || it in optional })
         fun optionalBoolean(key: String): Boolean? = if (!value.has(key) || value.isNull(key)) null
@@ -92,6 +101,9 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
             value.get("device_status") as? Boolean ?: error("Invalid device flag"),
             ProviderRequestOptions.decode(value.get("request_options") as? String ?: error("Invalid model options")),
             context, optionalBoolean("reasoning_override"), optionalBoolean("vision_override"),
-            if (value.has("source")) CatalogModelSource.valueOf(value.getString("source")) else CatalogModelSource.LOCAL)
+            if (value.has("source")) CatalogModelSource.valueOf(value.getString("source")) else CatalogModelSource.LOCAL,
+            upstreamProtocol = if (value.isNull("upstream_protocol")) null else requireNotNull(
+                ProviderProtocol.entries.singleOrNull { it.wireName == value.get("upstream_protocol") }
+            ) { "Invalid upstream protocol" })
     }
 }

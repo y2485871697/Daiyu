@@ -14,7 +14,8 @@ class ProviderBrandCardsTest(unittest.TestCase):
 
     def test_complete_unique_resources(self):
         keys = {entry[0] for entry in self.brands}
-        self.assertEqual(45, len(keys))
+        self.assertEqual(46, len(keys))
+        self.assertIn('popularProviders = listOf("st", "deepseek"', self.source)
         self.assertEqual(len(keys), len(self.brands))
         self.assertEqual({'国内', '海外', '聚合', '本地'}, {entry[2] for entry in self.brands})
         for kind in ('mark', 'card_day', 'card_night'):

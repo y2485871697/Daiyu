@@ -67,6 +67,7 @@ internal class NewProviderDraft(protocol: ProviderProtocol, val speechOnly: Bool
     private val discardOAuth: (app.daiyu.android.model.oauth.CodexAuth) -> Unit = app.daiyu.android.model.oauth.CodexOAuthRuntime::discard,
 ) {
     val pageUi by lazy { ProviderPageUiState() }
+    var stSignup = false
     var error by mutableStateOf<String?>(null)
     var draft by mutableStateOf((if (speechOnly) ModelSettingsDraftUi(
         providerName = "豆包语音", endpoint = app.daiyu.android.voice.providers.DoubaoSpeech.BASE_URL,
@@ -294,6 +295,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         directoryListState.requestScrollToItem(0)
                     }
                     if (savedPageUi.configurationSaveCommitted && (registered || savedPageUi.manageAfterSave)) {
+                        if (registered && creating?.stSignup == true) savedPageUi.pendingStImport = true
                         savedPageUi.modelTab.value = true
                         savedPageUi.modelListState.requestScrollToItem(0)
                     }
@@ -498,13 +500,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
                 } }
             }
-            if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs, "请先在配置页保存提供商配置，再添加或拉取模型。",
-                onConfigure = { modelTab = false }, listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
-            else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
-                newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null
-                newProvider.pageUi.configurationSaved.value = false; newProvider.draft = it
-            } },
-                onSave = { submitted ->
+            val saveNew: (ModelSettingsDraftUi) -> Unit = { submitted ->
                     val expected = registry
                     if (current(p) && configurationEnabled && creating === newProvider && newProvider.draft === submitted && expected != null) {
                         newProvider.pageUi.configurationSaved.value = false
@@ -545,7 +541,34 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                                 }, completed = complete)
                         }
                     }
-                }, onFetchCatalog = {}, onBack = { back() }, pageTitle = creationTitle, providerName = "",
+                }
+            if (newProvider.stSignup) {
+                ProviderDirectoryPage(registry, summaries, query, {}, false, notice,
+                    onBack = {}, onAddOpenAi = {}, onAddAnthropic = {}, onOpen = {}, onSelect = {},
+                    listState = directoryListState, currentProviderSlotId = currentProviderSlotId)
+                StConnectSheet(configurationEnabled, configurationSavePending, newProvider.error,
+                    onDismiss = { if (creating === newProvider && busy == null && !loading) {
+                        back(discard = true); directory.showTemplates = true
+                    } },
+                    onVerified = { apiKey ->
+                        if (current(p) && configurationEnabled && creating === newProvider && busy == null &&
+                            newProvider.draft === draft && newProvider.registration.registeredSlot == null) {
+                            newProvider.error = null
+                            val names = registry?.providers.orEmpty().map { it.name }.toSet()
+                            val name = if ("ST API" !in names) "ST API" else generateSequence(2) { it + 1 }
+                                .map { "ST API $it" }.first { it !in names }
+                            val verified = draft.copy(providerName = name, apiKey = apiKey, responsesPath = "/v1/responses")
+                            newProvider.prefill(verified)
+                            saveNew(verified)
+                        }
+                    })
+            } else if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs, "请先在配置页保存提供商配置，再添加或拉取模型。",
+                onConfigure = { modelTab = false }, listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
+            else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
+                newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null
+                newProvider.pageUi.configurationSaved.value = false; newProvider.draft = it
+            } },
+                onSave = saveNew, onFetchCatalog = {}, onBack = { back() }, pageTitle = creationTitle, providerName = "",
                 headerContent = tabs, showCatalog = false, enabled = configurationEnabled && oauthAttempt == null,
                 savePending = configurationSavePending, errorText = newProvider.error,
                 engineeringUi = engineeringUi,
@@ -781,7 +804,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     } ?: false
                 }, modifier = connectionModifier, pageTitle = detailTitle, providerName = d.name,
                 // A normal list visit uses the configuration/model split for every provider.
-                twoTabs = true, ownerCurrent = live,
+                twoTabs = true, ownerCurrent = live, stSlotId = d.editor.slotId,
                 beforeModels = if (dirty) ({ requestSave(draft, true) }) else null,
                 enabled = configurationEnabled, providerDeleteEnabled = enabled, canPruneCatalog = controller::providerMaintenanceAvailable,
                 modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
@@ -848,6 +871,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     if (current(p) && configurationEnabled && registry === displayedRegistry && selectedSlots == null &&
                         creating == null && detail == null && !authentication && displayedRegistry != null) {
                         creating = NewProviderDraft(template.protocol).apply {
+                            stSignup = template.id == "st"
                             val value = draft.copy(providerName = template.name, endpoint = template.endpoint)
                             val preset = when (template.id) {
                                 "newapi" -> app.daiyu.android.balance.BalanceOption.PRESET_NEW_API

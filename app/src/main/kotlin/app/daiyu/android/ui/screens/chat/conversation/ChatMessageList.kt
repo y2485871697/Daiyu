@@ -4092,7 +4092,7 @@ private fun AssistantTurnSection(
             Text(identity?.name ?: "助手", color = conversationColors().text,
                 style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp))
         }
-        AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete,
+        AssistantTextContent(ReplySnapshotKey(turn), NavigationInput(ordered), bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete,
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
             firstReplyPart = showIdentity, replyEntranceAllowed = replyEntranceAllowed,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
@@ -4129,9 +4129,11 @@ private fun rememberWorkflowEntrances(turn: ChatTurnUi.Assistant, ordered: Assis
 }
 
 @Composable
-private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean) {
+    val turn = snapshot.reply
+    val ordered = workflow.value
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)

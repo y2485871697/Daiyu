@@ -91,11 +91,18 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
     var currentKey: Any? = null
         private set
 
-    fun enter(key: Any, contentKey: Any = key): Departure? {
+    fun enter(key: Any, contentKey: Any = key, nextBackTarget: Any? = null): Departure? {
         val previous = frames[currentKey]?.takeIf { currentKey != key }
         val returning = pending?.let { it.target == key && it.frame === previous } == true || previous?.backTargetKey == key
         if (currentKey != key) frames[currentKey]?.let {
-            JankDiagnostics.section("daiyu.back-preview=route-change") {
+            // A drawer and its uncovered root are distinct frames. On a push targeting the
+            // root, transition() below uses only the root. Never read back the discarded
+            // overlay as well. A pop, a local stack or a route targeting the drawer itself
+            // must still freeze the exact outgoing visit.
+            val discardedOverlay = !returning && pending == null && it.backTargetKey == null &&
+                it.key != it.sourceKey && it.contentKey == it.sourceKey && it.sourceKey == nextBackTarget &&
+                key != nextBackTarget && !it.holdingForChild && it.childChangeCaptured == null
+            if (!discardedOverlay) JankDiagnostics.section("daiyu.back-preview=route-change") {
                 if (returning) freeze(it) else freezeForNavigation(it)
             }
         }
@@ -120,7 +127,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
     fun transition(key: Any, backTargetKey: Any?, animateEnter: Boolean, size: IntSize, contentKey: Any = key): Departure? {
         return synchronousTrace("daiyu.back.layers.transition") {
             val previous = frames[currentKey]?.takeIf { currentKey != key }
-            val departure = enter(key, contentKey)
+            val departure = enter(key, contentKey, nextBackTarget = backTargetKey)
             if (departure != null) return@synchronousTrace departure
             if (!animateEnter || previous == null || !previous.animateReturn ||
                 previous.sourceKey != backTargetKey || previous.childChangeCaptured == false) return@synchronousTrace null

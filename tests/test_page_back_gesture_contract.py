@@ -314,7 +314,7 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn('it.canDrawPreview', layers)
         self.assertIn('frame.layer.toImageBitmap()', layers)
         self.assertIn('scope.launch(start = CoroutineStart.UNDISPATCHED)', layers)
-        enter = layers.split('    fun enter(key: Any, contentKey: Any = key): Departure? {', 1)[1].split('    fun transition(', 1)[0]
+        enter = layers.split('    fun enter(key: Any, contentKey: Any = key, nextBackTarget: Any? = null): Departure? {', 1)[1].split('    fun transition(', 1)[0]
         self.assertIn('if (currentKey != key) frames[currentKey]?.let {', enter)
         self.assertIn('JankDiagnostics.section("daiyu.back-preview=route-change")', enter)
         self.assertIn('if (returning) freeze(it) else freezeForNavigation(it)', enter)
@@ -568,7 +568,7 @@ class PageBackGestureContractTest(unittest.TestCase):
                        'it.animateReturn && it.backTargetKey == key && it.size != IntSize.Zero',
                        'Departure(it, key, 0f, predictive = false, direction = it.returnDirection, targetImage = frames[key]?.image)'):
             self.assertIn(wiring, layers)
-        enter = layers.split('fun enter(key: Any, contentKey: Any = key): Departure?', 1)[1].split('fun freezeCurrent(', 1)[0]
+        enter = layers.split('fun enter(key: Any, contentKey: Any = key, nextBackTarget: Any? = null): Departure?', 1)[1].split('fun freezeCurrent(', 1)[0]
         self.assertLess(enter.index('departure?.takeIf'), enter.index('previous?.takeIf'))
         for forbidden in ('back()', 'dispatchBack', 'launch', 'predictiveBackEnabled', 'swipeDismissEnabled'):
             self.assertNotIn(forbidden, enter)

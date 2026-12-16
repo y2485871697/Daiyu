@@ -2776,7 +2776,10 @@ class MainActivity : ComponentActivity() {
                         listState = conversationDrawerListState,
                         state = paneState, visible = chatRouteSelected && sidebarVisible, backHandlerEnabled = routeActive,
                         assistants = projectedAssistants, selectedAssistantId = if (selected == null) activeAssistant else selected?.assistantId.orEmpty(),
-                        onOpen = { openSidebar() }, onDismiss = { dismissSidebar() },
+                        // snapTo(Closed) also reports a close through snapshotFlow. After a page
+                        // action the drawer has already been dismissed; the old composition's
+                        // visible flag may still be true. Only a live chat owns a close refresh.
+                        onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) dismissSidebar() },
                         onSearchChange = { paneState = paneState.copy(searchQuery = it) },
                         onConversationSelected = { id -> selectPaneConversation(id) },
                         onConversationRename = { item -> editRetainedConversation(item, false) },

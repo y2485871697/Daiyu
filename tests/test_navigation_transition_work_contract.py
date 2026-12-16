@@ -65,6 +65,23 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         test = (ANDROID / 'SettingsDiagnosticsActivityTest.kt').read_text()
         self.assertIn('fun testDiagnosticsHostDoesNotPublishOrStartUntilForwardIsIdle()', test)
 
+    def test_reconnect_receipt_reuse_never_replaces_live_display_or_action_owner(self):
+        source = (CHAT / 'ReconnectedAssistantTurn.kt').read_text()
+        for gate in ('ready', 'displayed', 'settled', 'terminalDrawn', 'resumeSections'):
+            self.assertIn('parts.parts.all { ' + gate + '[it.turn.listKey] == it }', source)
+            self.assertIn(gate + '.recordReconnectReceipt(receipt, it)', source)
+        for token in ('val current = publication.value', 'val parts = rememberReconnectReceiptSources(publication)',
+                      'current.parts.forEachIndexed { index, part -> key(part.turn.listKey)',
+                      'val receipt = parts.parts[index]', 'AssistantTurn(part.turn, actions,', 'actionTurn = turn',
+                      'workflowContent = part.workflow', 'part.after.forEach',
+                      'rememberEqualNavigationInput(NavigationInput(part))', 'if (this[key] !== part)'):
+            self.assertIn(token, source)
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('AssistantTextContent(ReplySnapshotKey(turn), NavigationInput(ordered),', listing)
+        renderer = listing.split('private fun AssistantTextContent(', 1)[1]
+        self.assertIn('val turn = snapshot.reply', renderer)
+        self.assertIn('val ordered = workflow.value', renderer)
+
     def test_message_actions_do_not_invalidate_the_pure_body_renderer(self):
         body = (CHAT / 'MessageContent.kt').read_text()
         self.assertNotIn('ChatScreenActions', body)

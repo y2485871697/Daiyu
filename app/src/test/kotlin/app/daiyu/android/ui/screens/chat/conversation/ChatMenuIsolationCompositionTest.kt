@@ -97,6 +97,84 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun reconnectHandoffSharesOneExactCheckAcrossFiveReceiptsButUsesCurrentContent() = runBlocking {
+        val host = Host(this)
+        var comparisons = 0
+        fun prefix(detail: String): ReconnectPart {
+            val steps = object : AbstractList<MessageContentUi>() {
+                override val size = 256
+                override fun get(index: Int) = MessageContentUi.Tool(WorkStepUi("tool:$index", "test",
+                    if (index == lastIndex) detail else "common"))
+                override fun equals(other: Any?): Boolean { comparisons++; return super.equals(other) }
+            }
+            val workflow = AssistantWorkflowContent(null, steps, emptyList())
+            return ReconnectPart(ChatTurnUi.Assistant("owner", listKey = "prefix"), emptyList(), workflow)
+        }
+        fun parts(part: ReconnectPart, text: String) = ReconnectParts(listOf(part, ReconnectPart(
+            ChatTurnUi.Assistant("owner", listKey = "tail", finalText = text), emptyList(),
+            AssistantWorkflowContent(null, emptyList(), emptyList()))), emptySet())
+        val original = prefix("old")
+        val equal = prefix("old")
+        val changed = prefix("new")
+        val source = mutableStateOf(parts(original, "a"), androidx.compose.runtime.referentialEqualityPolicy())
+        val frame = mutableStateOf(0)
+        val receipts = List(5) { androidx.compose.runtime.mutableStateMapOf<String, ReconnectPart>() }
+        var rendered = source.value
+        var selected = source.value
+        var tick = -1
+        fun checkAndReport() {
+            receipts.forEach { channel ->
+                assertTrue(selected.parts.all { channel[it.turn.listKey] == it })
+                selected.parts.forEach { channel.recordReconnectReceipt(it, true) }
+            }
+        }
+        try {
+            host.composition.setContent {
+                val current = source.value
+                val keys = rememberReconnectReceiptSources(NavigationInput(current))
+                val index = frame.value
+                SideEffect { rendered = current; selected = keys; tick = index }
+            }
+            host.settle()
+            receipts.forEach { channel -> selected.parts.forEach { channel.recordReconnectReceipt(it, true) } }
+            source.value = parts(equal, "b"); host.settle()
+            assertSame(equal, rendered.parts.first())
+            assertSame(original, selected.parts.first())
+            assertSame(rendered.parts.last(), selected.parts.last())
+            receipts.forEach { channel ->
+                assertNotEquals(channel["tail"], selected.parts.last())
+                channel.recordReconnectReceipt(selected.parts.last(), true)
+            }
+            repeat(12) { frame.value++; host.settle(); checkAndReport() }
+            assertEquals(12, tick)
+            assertEquals("compare the fully equal prefix once, not per gate/read/write/frame", 1, comparisons)
+            val optimized = comparisons
+            repeat(12) {
+                receipts.forEach { channel ->
+                    assertEquals(channel["prefix"], equal)
+                    channel["prefix"] = equal
+                }
+            }
+            assertTrue("same workload without shared sources must traverse at least once per read",
+                comparisons - optimized >= 12 * receipts.size)
+            println("RECONNECT_NAVIGATION comparison_count old=${comparisons - optimized} shared=$optimized frames=12 gates=5 tools=256")
+            source.value = parts(changed, "b"); host.settle()
+            assertSame(changed, selected.parts.first())
+            receipts.forEach { assertNotEquals(it["prefix"], selected.parts.first()) }
+            receipts.first().recordReconnectReceipt(changed, true)
+            assertSame(changed, receipts.first()["prefix"])
+            assertTrue(receipts.drop(1).all { it["prefix"] === original })
+            receipts.first().recordReconnectReceipt(changed, false)
+            assertFalse(receipts.first().containsKey("prefix"))
+            val cut = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("cut",
+                app.daiyu.android.timeline.TimelineAnchor("c", "r", "a", 0), 1L, "running", 10L,
+                "network", 0, "model", app.daiyu.android.timeline.ReconnectPosition(2L))
+            val moved = changed.copy(after = listOf(cut))
+            source.value = parts(moved, "b"); host.settle()
+            assertSame(moved, selected.parts.first())
+        } finally { host.close() }
+    }
+
     @Test fun navigationChecksEqualStepsOnceButAlwaysUsesTheNewBodyAndChangedTools() = runBlocking {
         val host = Host(this)
         var comparisons = 0

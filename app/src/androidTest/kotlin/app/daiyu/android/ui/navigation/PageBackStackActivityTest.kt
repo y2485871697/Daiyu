@@ -322,6 +322,53 @@ class PageBackStackActivityTest : WiredActivityTestCase() {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun testDrawerPushCapturesOnlyTheRealPredecessorAndNeverDropsARequiredCopy() {
+        withFrozenCopies { layers, scheduler, copies ->
+            layers.setActive(true)
+            val size = IntSize(2, 2)
+            fun record(key: String, source: String = key) = layers.frame(key, source, source).apply {
+                recorded(size)
+                animateReturn = true
+            }
+            layers.enter("chat")
+            val root = record("chat")
+            layers.transition("drawer", null, true, size, "chat")
+            assertEquals(1, copies.size)
+            val pixels = ImageBitmap(2, 2)
+            copies.single().complete(pixels); scheduler.runCurrent()
+            val overlay = record("drawer", "chat")
+            val push = checkNotNull(layers.transition("providers", "chat", true, size))
+            assertTrue(push.forward)
+            assertSame(root, push.frame)
+            assertSame(pixels, push.frame.image)
+            assertEquals("no discarded drawer readback", 1, copies.size)
+            assertNull(overlay.capture)
+            val child = record("providers").apply { backTargetKey = "chat" }
+            val pop = checkNotNull(layers.transition("chat", null, true, size))
+            assertFalse(pop.forward)
+            assertSame(child, pop.frame)
+            assertSame(pixels, pop.targetImage)
+            assertEquals("real child still freezes on pop", 2, copies.size)
+        }
+        withFrozenCopies { layers, _, copies ->
+            layers.setActive(true)
+            val size = IntSize(2, 2)
+            layers.enter("drawer", "chat")
+            val overlay = layers.frame("drawer", "chat", "chat").apply { recorded(size); animateReturn = true }
+            val root = checkNotNull(layers.rootBehindOverlay("chat")).apply { recorded(size); animateReturn = true }
+            layers.transition("settings", "chat", true, size)
+            assertEquals("new scope still submits the uncovered root", 1, copies.size)
+            assertNotNull(root.capture)
+            assertNull(overlay.capture)
+            layers.enter("drawer", "chat")
+            val target = layers.frame("drawer", "chat", "chat").apply { recorded(size); animateReturn = true }
+            layers.transition("detail", "drawer", false, size)
+            assertEquals("a drawer that is itself a back target must freeze", 2, copies.size)
+            assertNotNull(target.capture)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun testNavigationFinalCopyNeverQueuesBehindWarmCopyAndRespectsPauseEpoch() {
         lateinit var graphics: androidx.compose.ui.graphics.GraphicsContext
         mainThread { activity.setContent { graphics = LocalGraphicsContext.current; Box(Modifier.fillMaxSize()) } }

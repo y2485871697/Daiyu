@@ -31,7 +31,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         chat = (BASE / 'ChatMessageList.kt').read_text()
         for token in ['val contentReady = hasNoBodyText || (projection?.sources == sources',
                       '(turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady',
-                      'AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete']:
+                      'AssistantTextContent(ReplySnapshotKey(turn), NavigationInput(ordered), bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete']:
             self.assertIn(token, chat)
         self.assertIn('val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)', chat)
         assistant = chat.split('private fun AssistantTextContent(', 1)[1].split(

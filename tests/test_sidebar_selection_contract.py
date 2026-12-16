@@ -161,7 +161,9 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('if (managing) selectedIds =', pane)
         self.assertIn('else onConversationSelected(conversation.id)', pane)
         host = (SRC / 'MainActivity.kt').read_text()
-        self.assertIn('onOpen = { openSidebar() }, onDismiss = { dismissSidebar() }', host)
+        self.assertIn('onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) dismissSidebar() }', host)
+        self.assertIn('val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }', host)
+        self.assertIn('onOpenModelProviders = { dismissSidebarState(); guard { modelSettings() } }', host)
         self.assertIn(
             'private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && '
             'controller.ready && selectionReady && controller.problem?.startsWith("会话恢复失败") != true && '

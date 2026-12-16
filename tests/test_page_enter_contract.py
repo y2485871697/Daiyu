@@ -13,7 +13,7 @@ class PageEnterContractTest(unittest.TestCase):
 
     def test_entry_requires_an_exact_predecessor_and_gives_pop_priority(self):
         transition = self.layers.split('fun transition(', 1)[1].split('fun freezeCurrent(', 1)[0]
-        self.assertLess(transition.index('val departure = enter(key, contentKey)'), transition.index('if (!animateEnter'))
+        self.assertLess(transition.index('val departure = enter(key, contentKey, nextBackTarget = backTargetKey)'), transition.index('if (!animateEnter'))
         self.assertIn('if (departure != null) return@synchronousTrace departure', transition)
         self.assertIn('previous.sourceKey != backTargetKey || previous.childChangeCaptured == false', transition)
         self.assertIn('val source = frames[previous.sourceKey]?.takeIf', transition)
@@ -22,6 +22,14 @@ class PageEnterContractTest(unittest.TestCase):
         self.assertIn('val forward: Boolean = false', self.layers)
         self.assertIn('layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)', self.host)
         self.assertIn('frame.sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey', self.host)
+
+    def test_overlay_copy_is_elided_only_for_a_push_which_returns_to_its_source(self):
+        enter = self.layers.split('val discardedOverlay = ', 1)[1].split('currentKey = key', 1)[0]
+        for gate in ('!returning && pending == null && it.backTargetKey == null',
+                     'it.key != it.sourceKey && it.contentKey == it.sourceKey && it.sourceKey == nextBackTarget',
+                     'key != nextBackTarget && !it.holdingForChild && it.childChangeCaptured == null',
+                     'if (!discardedOverlay)', 'if (returning) freeze(it) else freezeForNavigation(it)'):
+            self.assertIn(gate, enter)
 
     def test_open_drawer_scope_change_rebuilds_only_the_uncovered_chat_source(self):
         # Switching conversations can leave chat-sidebar as the first route of a fresh scope.

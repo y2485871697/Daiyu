@@ -50,7 +50,7 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         chat = (chat_dir / 'ChatMessageList.kt').read_text()
         self.assertIn('ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey]', chat)
         reconnected = (chat_dir / 'ReconnectedAssistantTurn.kt').read_text()
-        ordinary_row = reconnected.split('if (parts.parts.isEmpty()) {', 1)[1].split('return', 1)[0]
+        ordinary_row = reconnected.split('if (current.parts.isEmpty()) {', 1)[1].split('return', 1)[0]
         self.assertIn('AssistantTurn(turn, actions', ordinary_row)
         self.assertNotIn('showActions =', ordinary_row)
         self.assertIn('showActions = index == parts.parts.lastIndex && actionsReady', reconnected)

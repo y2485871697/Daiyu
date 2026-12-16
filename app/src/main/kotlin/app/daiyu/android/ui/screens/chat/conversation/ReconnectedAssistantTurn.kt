@@ -40,7 +40,7 @@ internal fun ReconnectedAssistantTurn(
     preparing: Boolean = false,
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) = ReconnectedAssistantTurnContent(
-    ReplySnapshotKey(turn), parts, actions, imageLoader, dedicatedTool,
+    ReplySnapshotKey(turn), NavigationInput(parts), actions, imageLoader, dedicatedTool,
     toolContent, speaking, revealResetEpoch, onVisibleAdvance, onRevealSettled,
     onContentDisplayed, onContentReady, onResumeSectionsLaidOut, preparing, onTerminalDrawn,
 )
@@ -48,7 +48,7 @@ internal fun ReconnectedAssistantTurn(
 @Composable
 private fun ReconnectedAssistantTurnContent(
     snapshot: ReplySnapshotKey,
-    parts: ReconnectParts,
+    publication: NavigationInput<ReconnectParts>,
     actions: ChatScreenActions,
     imageLoader: MessageImageLoader?,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean,
@@ -66,7 +66,8 @@ private fun ReconnectedAssistantTurnContent(
     val turn = snapshot.reply
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing != null) System.nanoTime() else 0L
-    if (parts.parts.isEmpty()) {
+    val current = publication.value
+    if (current.parts.isEmpty()) {
         AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
             onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
             onResumeSectionsLaidOut = onResumeSectionsLaidOut,
@@ -79,6 +80,8 @@ private fun ReconnectedAssistantTurnContent(
     val settled = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val terminalDrawn = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val resumeSections = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
+    // Share the exact comparison across the five gates. Render only the live publication.
+    val parts = rememberReconnectReceiptSources(publication)
     // Read the snapshot receipts in composition, not in the post-apply callback.
     val allReady = parts.parts.all { ready[it.turn.listKey] == it }
     val allDisplayed = parts.parts.all { displayed[it.turn.listKey] == it }
@@ -96,7 +99,7 @@ private fun ReconnectedAssistantTurnContent(
         turn.status == RunStatus.STOPPED ||
             turn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true ||
             allReady && allSettled)
-    val identityIndex = parts.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
+    val identityIndex = current.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
     val liveScope = LocalWorkflowVisualScope.current
     val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(turn.listKey) { arrayOfNulls<LayoutCoordinates>(1) }
@@ -113,7 +116,8 @@ private fun ReconnectedAssistantTurnContent(
                 } }, "top_px" to coordinates[0]?.takeIf { it.isAttached }?.positionInWindow()?.y,
                 "height_px" to size.height)
     }) {
-        parts.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
+        current.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
+            val receipt = parts.parts[index]
             // A reconnect changes the display key, not the presentation age of accepted content.
             val partScope = if (part.after.isNotEmpty()) remember { WorkflowVisualScope(baseline = true) } else liveScope
             CompositionLocalProvider(LocalWorkflowVisualScope provides partScope, LocalReasoningSourceWindows provides
@@ -122,19 +126,42 @@ private fun ReconnectedAssistantTurnContent(
                 }.toMap()) {
                 AssistantTurn(part.turn, actions, imageLoader, dedicatedTool, toolContent, speaking,
                     revealResetEpoch, onVisibleAdvance,
-                    onRevealSettled = { if (it) settled[part.turn.listKey] = part else settled.remove(part.turn.listKey) },
-                    onContentDisplayed = { if (it) displayed[part.turn.listKey] = part else displayed.remove(part.turn.listKey) },
-                    onContentReady = { if (it) ready[part.turn.listKey] = part else ready.remove(part.turn.listKey) },
-                    onResumeSectionsLaidOut = { if (it) resumeSections[part.turn.listKey] = part else resumeSections.remove(part.turn.listKey) },
+                    onRevealSettled = { settled.recordReconnectReceipt(receipt, it) },
+                    onContentDisplayed = { displayed.recordReconnectReceipt(receipt, it) },
+                    onContentReady = { ready.recordReconnectReceipt(receipt, it) },
+                    onResumeSectionsLaidOut = { resumeSections.recordReconnectReceipt(receipt, it) },
                     showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
                     actionSlotOwner = index == parts.parts.lastIndex,
                     workflowContent = part.workflow, preparing = preparing,
-                    onTerminalDrawn = { if (it) terminalDrawn[part.turn.listKey] = part else terminalDrawn.remove(part.turn.listKey) })
+                    onTerminalDrawn = { terminalDrawn.recordReconnectReceipt(receipt, it) })
             }
             part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
         } }
     }
     timing?.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, start, System.nanoTime())
+}
+
+/** Reconnected prefixes can be republished as equal but distinct objects. State maps keep
+ * the old value on an equal put, so even an unchanged visit used to recompare the entire
+ * tool history for each map on every frame. Only receipt keys may reuse a prior value;
+ * a new part is checked in full, including the cut and nested workflow. */
+@Composable
+internal fun rememberReconnectReceiptSources(publication: NavigationInput<ReconnectParts>): ReconnectParts {
+    val current = publication.value
+    var matched: MutableList<ReconnectPart>? = null
+    current.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
+        val source = rememberEqualNavigationInput(NavigationInput(part))
+        if (source !== part) {
+            val result = matched ?: current.parts.toMutableList().also { matched = it }
+            result[index] = source
+        }
+    } }
+    return matched?.let { current.copy(parts = it) } ?: current
+}
+
+internal fun MutableMap<String, ReconnectPart>.recordReconnectReceipt(part: ReconnectPart, granted: Boolean) {
+    val key = part.turn.listKey
+    if (!granted) remove(key) else if (this[key] !== part) this[key] = part
 }
 
 /** Keep invisible parts composed for reply receipts without reserving a gap for them. */

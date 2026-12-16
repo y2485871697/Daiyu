@@ -78,6 +78,47 @@ class AssistantWorkflowContentTest {
         }
     }
 
+    @Test fun remountKeepsRunningThirdWorkflowFreeOfBlankAnswerSeparators() {
+        val blocks = buildList<MessageBlock> {
+            add(tool("first")); add(MessageBlock.Text("first-body", "first update"))
+            add(tool("second")); add(MessageBlock.Text("second-body", "second update"))
+            repeat(11) { index ->
+                if (index in 1..7) add(MessageBlock.Text("blank-$index", " "))
+                add(tool("active-$index"))
+            }
+        }
+        for (dedicated in listOf(false, true)) {
+            val turn = map(source(blocks), dedicated)
+            val sections = turn.workflowContent().presentationSections()
+            assertEquals(3, sections.size)
+            assertEquals(listOf("text:first-body", "text:second-body"), keys(sections.take(2).flatMap { it.body }))
+            val tail = sections.last()
+            assertTrue(tail.work!!.running)
+            assertEquals(11, tail.steps.size)
+            assertTrue(tail.body.isEmpty())
+            assertTrue(tail.pending.isEmpty())
+            assertEquals(7, turn.content.filterIsInstance<MessageContentUi.Text>().count { it.text.isBlank() })
+            val scope = WorkflowVisualScope(baseline = false)
+            scope.restoreWorkflowSnapshot(turn.listKey, turn.workflowContent())
+            sections.forEachIndexed { index, section ->
+                assertEquals(index < 2, scope.backgroundClosed(workflowSectionKey(turn.listKey, index), section.steps))
+            }
+        }
+    }
+
+    @Test fun onlyInterStepBlanksAreDiscardedNotRealProseOrUnconfirmedTail() {
+        val turn = map(source(listOf(tool("a"), MessageBlock.Text("gap", " \n\t"), tool("b"),
+            MessageBlock.Text("prefix", " "), MessageBlock.Text("update", "ready"), tool("c"),
+            MessageBlock.Text("tail", "\n"))))
+        val (first, last) = turn.workflowContent().presentationSections()
+        assertEquals(listOf("text:prefix", "text:update"), keys(first.body))
+        assertFalse(first.work!!.running)
+        assertTrue(last.work!!.running)
+        assertTrue(last.body.isEmpty())
+        assertEquals(listOf("text:tail"), keys(last.pending))
+        assertEquals(listOf("text:tail"), keys(last.admitAnswerTail(true).body))
+    }
+
     @Test fun ambiguousTailRequiresRequestBoundaryAndKeepsItsIdentity() {
         val prose = MessageContentUi.Text("answer", "结论仍在逐字输出")
         val thinking = MessageContentUi.Reasoning(thought)

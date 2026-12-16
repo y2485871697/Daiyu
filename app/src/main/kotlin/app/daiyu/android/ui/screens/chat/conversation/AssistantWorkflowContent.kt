@@ -94,7 +94,13 @@ internal fun orderedWorkflowContent(content: List<MessageContentUi>, roles: List
         when (roles[index]) {
             AssistantContentRole.LEADING -> leading += item
             AssistantContentRole.WORKFLOW -> {
-                if (body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }) flush(last = false)
+                if (body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }) {
+                    flush(last = false)
+                } else if (body.isNotEmpty()) {
+                    // Only blank separators precede this step. Leaving them in the section's
+                    // answer would close a running card on remount. Keep source offsets intact.
+                    body.clear()
+                }
                 steps += item
             }
             AssistantContentRole.BODY -> body += item

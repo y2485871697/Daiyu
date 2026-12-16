@@ -174,6 +174,62 @@ class ResponsesWebSearchTest {
             part.put("text", answer.toString())
         }
 
+    private fun withoutAction(id: String = "partial") = search().put("id", id).apply { remove("action") }
+
+    @Test fun lookupMixedCallsDropMissingActionWithoutLosingTheOtherSearches() {
+        val rows = (0 until 38).map { search().put("id", "search-$it") } + listOf(
+            withoutAction(), JSONObject().put("type", "reasoning").put("id", "r"), grokMessage())
+        val frames = rows.mapIndexed { slot, item -> doneFrame(item, slot) }.joinToString("")
+        val body = frames + wire(*rows.toTypedArray())
+        assertEquals(guide, JSONObject(lookupStream(body, grok)).getString("source"))
+        assertEquals(guide, JSONObject(lookupStream(frames + wire(), grok)).getString("source"))
+        val events = mutableListOf<ModelEvent>()
+        val output = ResponsesStream.readBuffered(body.reader().buffered(), { false }, events::add, lookupSources = true)
+        assertEquals(40, output.size)
+        assertFalse(output.any { JSONObject(it).optString("id") == "partial" })
+        assertFalse(events.filterIsInstance<ModelEvent.NativeSearch>().any { it.itemId == "partial" })
+        reject { ResponsesSearchProtocol.validateItem(withoutAction()) }
+        assertTrue(runCatching { ResponsesStream.readBuffered(body.reader().buffered(), { false }, {}) }.isFailure)
+    }
+
+    @Test fun lookupMissingActionNeverProvidesCompletionPageOrConflictingIdentity() {
+        val incomplete = withoutAction().put("kind", "read_link").put("page", JSONObject().put("url", guide))
+        assertTrue(runCatching { lookupResult(incomplete, grokMessage(), model = grok) }.isFailure)
+        val wrong = grokMessage().apply {
+            getJSONArray("content").getJSONObject(0).getJSONArray("annotations").getJSONObject(0).put("url", lookupSource)
+        }
+        val error = runCatching { lookupResult(search(), incomplete, wrong, model = grok) }.exceptionOrNull()
+        assertTrue(error is MediaLookupFailure && error.message.orEmpty().contains("不一致"))
+        val bad = listOf(withoutAction("ws"), withoutAction().put("status", "failed"),
+            withoutAction().put("error", JSONObject()), withoutAction().apply { remove("id") },
+            withoutAction().apply { remove("status") }, search().put("id", "malformed").put("action", JSONObject.NULL))
+        for (item in bad) assertTrue(runCatching { lookupResult(search(), item, lookupMessage()) }.isFailure)
+        assertTrue(runCatching { lookupStream(doneFrame(withoutAction(), 0) +
+            wire(search(), withoutAction(), lookupMessage())) }.isFailure)
+    }
+
+    @Test fun lookupProjectsExtraCallFieldsAtDoneAndTerminalWithoutUsingTheirUrls() {
+        val extended = search().put("extension_a", "discard").put("extension_b", JSONObject().put("url", guide))
+        reject { ResponsesSearchProtocol.validateItem(extended) }
+        val frames = doneFrame(extended, 0) + wire(extended, lookupMessage())
+        assertEquals(lookupSource, JSONObject(lookupStream(frames)).getString("source"))
+        val raw = ResponsesStream.readBuffered(frames.reader().buffered(), { false }, {}, lookupSources = true)
+        assertEquals(setOf("type", "id", "status", "action"), JSONObject(raw.first()).keys().asSequence().toSet())
+        val trace = LookupSearchTrace()
+        ResponsesSearchProtocol.projectLookupCall(JSONObject(extended.toString()), trace)
+        assertEquals(2, trace.json().getInt("ignored_call_fields"))
+        assertFalse(trace.json().toString().contains("extension"))
+        assertTrue(runCatching { lookupResult(extended, lookupMessage(lookupSource, guide), model = grok) }.isFailure)
+        for (field in listOf("arguments", "call_id", "name", "error")) {
+            val disguised = JSONObject(extended.toString()).put(field, "bad")
+            assertTrue(runCatching { lookupResult(disguised, lookupMessage()) }.isFailure)
+        }
+        val malformed = JSONObject(extended.toString()).apply {
+            getJSONObject("action").put("sources", JSONArray().put(JSONObject().put("type", "url").put("url", "file:///bad")))
+        }
+        assertTrue(runCatching { lookupResult(malformed, lookupMessage()) }.isFailure)
+    }
+
     @Test fun lookupGrokRelayUsesOnlyCitedUpstreamRowsAndRetainsReferenceOnRestore() {
         val target = MediaTarget(grok, "api.example.org", "responses", true, false, "key")
         val text = lookupResult(search(), grokMessage(), model = grok)

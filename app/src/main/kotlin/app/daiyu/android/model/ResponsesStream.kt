@@ -478,13 +478,15 @@ internal object ResponsesStream {
                             sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))
                     }
                     checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
-                    if (item.optString("type") == "web_search_call" &&
-                        lookupDone?.deferPartial(item, outputIndex(event)) != true) {
-                        try { ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace) } catch (_: IllegalArgumentException) {
-                            throw ModelRequestException(ModelFailure.PROTOCOL)
-                        }
-                        bindSearch(outputIndex(event), item.getString("id"))
-                        searchItem(item)
+                    if (item.optString("type") == "web_search_call") {
+                        try {
+                            if (lookupDone != null) ResponsesSearchProtocol.projectLookupCall(item, trace?.lookupTrace)
+                            if (lookupDone?.deferPartial(item, outputIndex(event)) != true) {
+                                ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)
+                                bindSearch(outputIndex(event), item.getString("id"))
+                                searchItem(item)
+                            }
+                        } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
                     }
                     // Unindexed, renamed summaries need the complete output to prove identity.
                     if (item.optString("type") != "reasoning" || outputIndex(event) != null ||
@@ -529,7 +531,9 @@ internal object ResponsesStream {
                         else -> null
                     }
                     val out = rebuilt?.let { items -> org.json.JSONArray(items.map(::JSONObject)) } ?: reported
+                    val excluded: Set<Int>
                     try {
+                        excluded = lookupDone?.excludeUnusableCalls(out, searchIds).orEmpty()
                         val messageIds = mutableSetOf<String>()
                         for (i in 0 until out.length()) {
                             val item = out.getJSONObject(i)
@@ -539,13 +543,14 @@ internal object ResponsesStream {
                                 checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
                             }
                             checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
+                            if (i in excluded) continue
                             if (lookupSources && item.opt("type") == "message") {
                                 ResponsesSearchProtocol.projectLookupMessage(item, trace?.lookupTrace)
                             } else ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
-                    // A partial item is never evidence. Only the independently validated terminal can confirm it.
-                    lookupDone?.confirm(reported, searchIds, ::sameJson)
+                    // Verify even excluded records against their original identities, before filtering.
+                    lookupDone?.confirm(out, searchIds, ::sameJson)
                     val confirmed=linkedMapOf<String,ToolInvocation>()
                     for(i in 0 until out.length()) {
                         val item=out.getJSONObject(i)
@@ -623,7 +628,7 @@ internal object ResponsesStream {
                         if (item.optString("type") == "reasoning" && finalSummary(item) == null)
                             pendingReasoning[item.getString("id")]?.let { summaryItem(JSONObject(it), i) }
                         summaryItem(item, i)
-                        searchItem(item)
+                        if (i !in excluded) searchItem(item)
                         finalText[i]?.let { (id, full) ->
                             pendingText.remove(id)
                             val displayed = if (lookupSources) full else ResponsesSearchProtocol.displayText(item, full)
@@ -641,6 +646,7 @@ internal object ResponsesStream {
                     pendingReasoning.filterKeys { it !in terminalIds }.values.forEach { summaryItem(JSONObject(it)) }
                     pendingReasoning.clear()
                     output=(0 until out.length()).mapNotNull {
+                        if (it in excluded) return@mapNotNull null
                         val item = out.getJSONObject(it)
                         if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) return@mapNotNull null
                         app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)

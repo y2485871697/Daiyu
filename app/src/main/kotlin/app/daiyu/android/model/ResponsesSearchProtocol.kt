@@ -16,14 +16,41 @@ internal object ResponsesSearchProtocol {
     fun missingCallField(item: JSONObject): LookupSearchTrace.CallField? =
         LookupSearchTrace.CallField.entries.singleOrNull { !item.has(it.name.lowercase()) }
 
+    private val callFields = setOf("type", "id", "status", "action")
+    private val deepSeekFields = setOf("kind", "page", "signature", "error")
+
+    /** Isolated lookups never replay a search call. Unknown top-level fields cannot supply a URL,
+     * status or tool; the original action and its sources still go through validateItem. */
+    fun projectLookupCall(item: JSONObject, lookup: LookupSearchTrace?) {
+        lookup?.check = Check.CALL_FIELDS
+        require(item.opt("type") == "web_search_call")
+        require(item.isNull("error") || item.opt("status") in setOf("failed", "incomplete"))
+        require(!item.has("call_id") && !item.has("arguments") && !item.has("name"))
+        app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
+        val deepSeek = item.has("kind")
+        val extras = item.keys().asSequence().filterNot { it in callFields || (deepSeek && it in deepSeekFields) }.toList()
+        extras.forEach { item.remove(it) }
+        lookup?.let { it.ignoredCallFields += extras.size }
+        lookup?.check = null
+    }
+
+    /** Validate identity only for a record that will be excluded from both completions and evidence. */
+    fun checkExcludedCall(item: JSONObject, lookup: LookupSearchTrace?) {
+        lookup?.check = Check.CALL_FIELDS
+        lookup?.missingCallField = LookupSearchTrace.CallField.ACTION
+        require(item.opt("type") == "web_search_call" && !item.has("action"))
+        require(text(item, "id", 200).isNotBlank())
+        require(item.opt("status") == "completed" && item.isNull("error"))
+        lookup?.check = null
+    }
+
     fun validateItem(item: JSONObject, lookup: LookupSearchTrace? = null) {
         when (item.opt("type")) {
             "web_search_call" -> {
                 val deepseek = item.has("kind")
                 lookup?.check = Check.CALL_FIELDS
                 if (lookup != null) missingCallField(item)?.let { lookup.missingCallField = it }
-                fields(item, setOf("type", "id", "status", "action"),
-                    if (deepseek) setOf("kind", "page", "signature", "error") else emptySet(), lookup)
+                fields(item, callFields, if (deepseek) deepSeekFields else emptySet(), lookup)
                 if (deepseek) {
                     lookup?.check = Check.KIND
                     require(item.opt("kind") in setOf("search", "deep_search", "image_search", "deep_image_search", "read_link"))

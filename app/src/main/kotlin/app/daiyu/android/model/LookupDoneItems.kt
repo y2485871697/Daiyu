@@ -40,6 +40,31 @@ internal class LookupDoneItems(private val trace: LookupSearchTrace?) {
         throw ModelRequestException(ModelFailure.PROTOCOL)
     }
 
+    /** Keep original slots through all identity checks. A missing action is never synthesized;
+     * even a completed record with a page cannot count as proof or contribute its page. */
+    fun excludeUnusableCalls(items: JSONArray, searchIds: Map<Int, String>): Set<Int> {
+        val excluded = mutableSetOf<Int>()
+        var complete = false
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            if (item.opt("type") != "web_search_call") continue
+            ResponsesSearchProtocol.projectLookupCall(item, trace)
+            if (item.has("action")) {
+                if (item.opt("status") == "completed") complete = true
+                continue
+            }
+            ResponsesSearchProtocol.checkExcludedCall(item, trace)
+            val id = item.getString("id")
+            if (items.length() > 128 || searchIds[i]?.let { it != id } == true ||
+                searchIds.any { (slot, known) -> known == id && slot != i } ||
+                (0 until items.length()).any { it != i && items.optJSONObject(it)?.opt("id") == id }) unconfirmed()
+            excluded.add(i)
+        }
+        trace?.excludedCalls = excluded.size
+        if (excluded.isNotEmpty() && !complete) unconfirmed()
+        return excluded
+    }
+
     fun confirm(reported: JSONArray, searchIds: Map<Int, String>, same: (Any?, Any?) -> Boolean) {
         if (partial.isEmpty()) return
         if (ambiguous || reported.length() !in 1..128) unconfirmed()
@@ -61,7 +86,8 @@ internal class LookupDoneItems(private val trace: LookupSearchTrace?) {
     fun recover(reported: JSONArray, entries: Collection<Pair<Int?, String>>, noTools: Boolean): List<String>? {
         fun skip(reason: Terminal): List<String>? { trace?.terminal = reason; return null }
         if (reported.length() != 0) return skip(Terminal.REPORTED)
-        if (partial.isNotEmpty()) unconfirmed()
+        // A record without action can only be discarded, never used to reconstruct a search.
+        if (partial.any { it.second.has("action") }) unconfirmed()
         if (entries.isEmpty()) return skip(Terminal.NO_ITEMS)
         if (!noTools || ambiguous) return skip(Terminal.AMBIGUOUS)
         val ordered = if (entries.all { it.first == null }) entries.toList() else {

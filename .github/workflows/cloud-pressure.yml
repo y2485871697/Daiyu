@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/diagnostics/cloud_pressure.py "$RUNNER_TEMP/pressure" cloud-pressure
-      - name: 512 MiB 独立测试进程，四会话长协议三轮读取
+      - name: 512 MiB 独立测试进程，四会话三轮对照及十二轮连续读取
         shell: bash
         run: |
           set -euo pipefail
@@ -96,6 +96,7 @@ jobs:
           gradle.projectsEvaluated {
               gradle.rootProject.findProject(':app').tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
                   maxHeapSize = '512m'
+                  systemProperty 'daiyu.context.soak', 'true'
               }
           }
           GRADLE
@@ -118,6 +119,15 @@ jobs:
               text.append(f'|{i}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{chars}|')
           [after] = re.findall(r'CONTEXT_RELEASE used=(\d+)', out)
           text.append(f'\n末轮释放结果并请求 GC 后：{int(after)/2**20:.1f} MiB。')
+          natural = re.findall(r'CONTEXT_NATURAL round=(\d+) cap=(\d+) before=(\d+) sampled=(\d+) held=(\d+) ms=(\d+) shared_chars=(\d+)', out)
+          assert len(natural) == 12
+          text += ['\n### 连续读取（轮间不请求 GC）', '同一进程继续读取，前轮结果在返回后不再保留。采样包含尚未回收的垃圾，不能当作存活集。', '', '|轮|开始 MiB|采样最高 MiB|持有时 MiB|耗时 ms|', '|---|---|---|---|---|']
+          for n, row in enumerate(natural, 1):
+              i, cap, before, peak, held, ms, chars = map(int, row)
+              assert i == n and cap == 512*2**20 and 0 < max(before, held) <= peak <= cap and chars == int(rows[0][-1])
+              text.append(f'|{n}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|')
+          [end] = re.findall(r'CONTEXT_NATURAL_END used=(\d+)', out)
+          text.append(f'\n末轮返回后立即采样：{int(end)/2**20:.1f} MiB（未请求回收）。')
           with Path('cloud-pressure/report.md').open('a') as f: print('\n'.join(text), file=f)
           PY
           cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"

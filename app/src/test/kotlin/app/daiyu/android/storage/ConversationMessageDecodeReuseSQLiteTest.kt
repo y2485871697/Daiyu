@@ -538,7 +538,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
         val unit = java.util.concurrent.TimeUnit.MILLISECONDS
-        fun measure(round: Int) {
+        fun measure(round: Int, natural: Boolean = false) {
             val before = used()
             val peak = java.util.concurrent.atomic.AtomicLong(before)
             val task = sampler.scheduleAtFixedRate({ peak.accumulateAndGet(used()) { a, b -> maxOf(a, b) } }, 0, 5, unit)
@@ -564,7 +564,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
                     chars += row.protocolItems.last().length + result.length
                 }
             }
-            println("CONTEXT_HEAP round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")
+            val label = if (natural) "CONTEXT_NATURAL" else "CONTEXT_HEAP"
+            println("$label round=$round cap=${heap.maxMemory()} before=$before sampled=${maxOf(peak.get(), held)} held=$held ms=$ms shared_chars=$chars")
         }
         try {
             repeat(3) { round ->
@@ -574,6 +575,11 @@ class ConversationMessageDecodeReuseSQLiteTest {
             }
             System.gc()
             println("CONTEXT_RELEASE used=${used()}")
+            // Separate phase after the original comparison. No explicit GC, no sleeps.
+            if (System.getProperty("daiyu.context.soak") == "true") {
+                repeat(12) { measure(it + 1, natural = true) }
+                println("CONTEXT_NATURAL_END used=${used()}")
+            }
         } finally {
             sampler.shutdownNow()
             pool.shutdownNow()
@@ -640,7 +646,14 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 assertTrue(bytes.size > 1_000_000)
                 db.beginTransaction()
                 try {
-                    database.runtimeMessage(db, next, reuse)
+                    val stored = database.runtimeMessage(db, next, reuse)
+                    val segment = stored.historySegments.single()
+                    assertNotSame(stored.protocolItems, segment.protocolItems)
+                    assertSame(stored.protocolItems.last(), segment.protocolItems.last())
+                    if (n == 0) {
+                        assertNotSame(stored.blocks, segment.blocks)
+                        assertSame(stored.blocks.single(), segment.blocks.single())
+                    } else check(stored.blocks.last() == MessageBlock.Text("body", "append-${n - 1}"))
                     database.writeRuntimeMessage(db, next, reuse, writer)
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }

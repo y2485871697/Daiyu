@@ -16,6 +16,44 @@ class CommitMessageDecodeReuseTest {
         assertNotNull("expected rejection", runCatching(work).exceptionOrNull())
     }
 
+    @Test fun largeEqualSqlLeavesShareOnlyAfterComparisonWithIndependentFrozenLists() {
+        val prefix = "中🙂".repeat(24000)
+        fun fresh(tail: String) = String((prefix + tail).toCharArray())
+        fun blocks(tail: String) = arrayListOf<MessageBlock>(MessageBlock.Text("t", fresh(tail)),
+            MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "fixture", "{}"), fresh(tail)))
+        val original = message()
+        val source = blocks("Aa")
+        val items = arrayListOf(fresh("Aa"))
+        val segment = original.historySegments.single().copy(blocks = source, protocolItems = items)
+        val decoded = original.copy(blocks = blocks("Aa"), protocolItems = listOf(fresh("Aa")),
+            historySegments = listOf(segment))
+        assertNotSame(decoded.protocolItems.single(), items.single())
+        assertNotSame(decoded.blocks[0], source[0])
+        val row = raw.copy(blocks = fresh("Aa"), protocol = fresh("Aa"), history = fresh("Aa"))
+        var checked = 0
+        CommitMessageDecodeReuse().use { reuse ->
+            val first = reuse.read(row, { decoded }) { checked++ }
+            val history = first.historySegments.single()
+            assertNotSame(first.blocks, history.blocks)
+            assertNotSame(first.protocolItems, history.protocolItems)
+            assertSame(first.blocks[0], history.blocks[0])
+            assertSame(first.blocks[1], history.blocks[1])
+            assertSame(first.protocolItems.single(), history.protocolItems.single())
+            assertEquals(row.characterCount, reuse.retainedCharacters)
+            assertSame(first, reuse.read(row, { error("miss") }) { checked++ })
+            val changed = decoded.copy(blocks = blocks("BB"), protocolItems = listOf(fresh("BB")))
+            assertEquals(changed.protocolItems.single().hashCode(), items.single().hashCode())
+            val second = reuse.read(row.copy(protocol = fresh("BB"), blocks = fresh("BB")), { changed }) { checked++ }
+            assertEquals(changed, second)
+            assertNotEquals(second.protocolItems, second.historySegments.single().protocolItems)
+            assertNotEquals(second.blocks, second.historySegments.single().blocks)
+            source.clear(); items.clear()
+            assertEquals(2, history.blocks.size)
+            assertEquals(1, history.protocolItems.size)
+            assertEquals(3, checked)
+        }
+    }
+
     @Test fun smallUserScanStillValidatesAndCannotPinHistoryIndefinitely() {
         val histories = List(8) { i -> raw.copy(messageId = "assistant-$i", history = "",
             historyWitness = ByteArray(1024 * 1024)) }

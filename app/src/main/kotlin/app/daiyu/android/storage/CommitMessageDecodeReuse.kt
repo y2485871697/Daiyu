@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageHistorySegment
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.io.Closeable
@@ -246,14 +247,31 @@ internal class CommitMessageDecodeReuse(
 
     // The domain leaves list implementations up to callers. Copy EVERY list level
     // before retaining/exposing a graph; leaf blocks, references and reasoning are values.
-    private fun snapshot(message: Message): Message = message.copy(
-        blocks = frozen(message.blocks),
-        protocolItems = frozen(message.protocolItems),
-        reportedReasoning = frozen(message.reportedReasoning),
-        historySegments = frozen(message.historySegments.map { segment -> segment.copy(
-            blocks = frozen(segment.blocks),
-            protocolItems = frozen(segment.protocolItems),
-            reportedReasoning = frozen(segment.reportedReasoning),
-        ) }),
-    )
+    private fun snapshot(message: Message): Message {
+        // Compare only the independently decoded SQL values, never the input to a write.
+        // Preserve the raw columns and their full charge. No aliasing of mutable lists.
+        val owner = message.historySegments.singleOrNull()?.takeIf {
+            it.role == Message.ASSISTANT_ROLE && it.role == message.role && it.messageId == message.id
+        }
+        val blocks = if (owner != null && owner.blocks.size == message.blocks.size &&
+            owner.blocks.any { when (it) {
+                is MessageBlock.Text -> it.text.length >= 64 * 1024
+                is MessageBlock.Tool -> (it.result?.length ?: 0) >= 64 * 1024
+                else -> false
+            } } && owner.blocks.all { it is MessageBlock.Text || it is MessageBlock.Tool } &&
+            owner.blocks == message.blocks) owner.blocks else message.blocks
+        val protocol = if (owner != null && owner.protocolItems.size == message.protocolItems.size &&
+            owner.protocolItems.any { it.length >= 64 * 1024 } && owner.protocolItems == message.protocolItems)
+            owner.protocolItems else message.protocolItems
+        return message.copy(
+            blocks = frozen(blocks),
+            protocolItems = frozen(protocol),
+            reportedReasoning = frozen(message.reportedReasoning),
+            historySegments = frozen(message.historySegments.map { segment -> segment.copy(
+                blocks = frozen(segment.blocks),
+                protocolItems = frozen(segment.protocolItems),
+                reportedReasoning = frozen(segment.reportedReasoning),
+            ) }),
+        )
+    }
 }

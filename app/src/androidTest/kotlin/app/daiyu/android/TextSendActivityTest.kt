@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -13,6 +14,7 @@ import app.daiyu.android.domain.MessageId
 import app.daiyu.android.domain.RunId
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +33,7 @@ class TextSendActivityTest private constructor(
 ) : WiredActivityTestCase(motionScale) {
     constructor() : this(TextSendMotionScale())
 
+    override val requiresWindowDraw get() = name == "testDelayedSendReceiptKeepsScrolledHistoryAndOriginalNavigation"
     private val preparing = CountDownLatch(1)
     private val releasePreparation = CountDownLatch(1)
     private val preparationCalls = AtomicInteger()
@@ -134,12 +137,31 @@ class TextSendActivityTest private constructor(
             val send = checkNotNull(currentSendState().scrollRequest)
             assertTrue(send.followBottom && send.serial != prior?.serial)
             val list = ui.onNodeWithTag("chat-messages")
-            list.performTouchInput { swipeDown() }
+            dismissIme()
+            awaitImeFrame(list, visible = false)
+            awaitNodeTouchReady(list)
+            val bounds = list.fetchSemanticsNode().boundsInRoot
+            val composer = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+            val touchHeight = minOf(bounds.bottom, composer.top) - bounds.top
+            assertTrue(touchHeight > 0f)
+            list.performTouchInput { swipeDown(startY = touchHeight * .35f, endY = touchHeight * .8f) }
+            fun awayFromBottom() = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+                .let { it.maxValue() - it.value() > .01f }
+            ui.waitUntil(5_000) { awayFromBottom() }
             ui.waitForIdle()
-            list.performScrollToIndex(0)
-            val anchor = ui.onNodeWithTag("chat-turn:read-user-0")
-            anchor.assertIsDisplayed()
-            val top = anchor.fetchSemanticsNode().boundsInRoot.top
+            // A display window can start with an indexed prefix. Anchor by a real row key,
+            // not the assumption that lazy slot zero is the first stored user message.
+            val history = currentSendState().turns.filterIsInstance<ChatTurnUi.User>()
+                .filter { it.id.startsWith("read-user-") }
+            assertTrue(history.size > 4)
+            val row = history[4]
+            list.performScrollToKey(row.listKey)
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            val anchor = node("chat-turn:${row.id}")
+            awaitNodeTouchReady(anchor)
+            assertTrue(awayFromBottom())
+            val top = anchor.fetchSemanticsNode().positionInRoot.y
             releasePreparation.countDown()
             awaitTextSendResult(activity)
             assertTrue(session.entered.await(5, TimeUnit.SECONDS))
@@ -148,7 +170,8 @@ class TextSendActivityTest private constructor(
             ui.waitForIdle()
             assertSame(send, currentSendState().scrollRequest)
             anchor.assertIsDisplayed()
-            assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+            assertTrue(awayFromBottom())
+            assertEquals(top, anchor.fetchSemanticsNode().positionInRoot.y, 1f)
             mainThread { retainedControls(activity).onMenuAction(app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction.BOTTOM) }
             awaitUniqueTag("chat-turn:${owner.id.value}")
             assertTrue(checkNotNull(currentSendState().scrollRequest).serial > send.serial)

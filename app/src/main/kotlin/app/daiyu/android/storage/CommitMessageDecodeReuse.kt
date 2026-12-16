@@ -49,13 +49,15 @@ internal class CommitMessageDecodeReuse(
     // Budget in the same units as StoredMessageColumns, charging the single
     // shared text too. Ten MiB move from the payload cache for rotating rows.
     internal class PackedRow(val fields: StoredMessageColumns, val message: Message,
-        val history: PackedSqlBytes, val body: PackedSqlBytes, val charge: Long)
+        val history: PackedSqlBytes, val body: PackedSqlBytes, val charge: Long,
+        val spelling: CheckpointJsonWriter.Spelling?)
     // Only the writer mutates the index. Standalone WAL readers can take a single
     // immutable value, never a working entry, mutable list, or reusable byte array.
     private val packedRows = Collections.synchronizedMap(LinkedHashMap<String, PackedRow>())
     internal fun publishedRow(id: String): PackedRow? = packedRows[id]
     private var packer: PackedSqlBytes.Encoder? = null
     private var packing = false
+    private var ownedSpelling: CheckpointJsonWriter.Spelling? = null
     private var ownedHistory: ByteArray? = null
     private var ownedBody: ByteArray? = null
     private var recycleHistory: ByteArray? = null
@@ -81,6 +83,8 @@ internal class CommitMessageDecodeReuse(
     internal fun committed(id: String) {
         if (!packing) return
         removePacked(id)
+        val spelling = ownedSpelling
+        ownedSpelling = null
         val h = ownedHistory; val b = ownedBody
         ownedHistory = null; ownedBody = null
         if (h == null || b == null || h.size > 4 * 1024 * 1024 || b.size > 4 * 1024 * 1024) return
@@ -104,12 +108,13 @@ internal class CommitMessageDecodeReuse(
         makeSpace(charge)
         if (characters + extra + charge > budget) return
         if (packedRows.size >= 32) removePacked(packedRows.keys.first())
-        packedRows[id] = PackedRow(fields, message, history, body, charge)
+        packedRows[id] = PackedRow(fields, message, history, body, charge,
+            spelling?.takeIf { it.source === text.text })
         packedCost += charge
     }
     // Unpack a single candidate before the first read. Both reads must still
     // pass verifiedHistory's complete SQL equality and the scalar checks.
-    internal fun prepare(id: String) {
+    internal fun prepare(id: String, writer: CheckpointJsonWriter? = null, next: Message? = null) {
         val row = removePacked(id) ?: return
         val h = recycleHistory?.takeIf { it.size == row.history.size } ?: ByteArray(row.history.size)
         val b = recycleBody?.takeIf { it.size == row.body.size } ?: ByteArray(row.body.size)
@@ -120,6 +125,11 @@ internal class CommitMessageDecodeReuse(
             entries.add(Entry(fields, row.message, decodeCount))
             characters += fields.characterCount
             ownedHistory = h; ownedBody = b
+            ownedSpelling = row.spelling
+            if (writer != null && next != null && next.id.value == id && row.spelling != null) {
+                val text = next.blocks.singleOrNull() as? MessageBlock.Text ?: return
+                writer.beginAppend(text.text, row.spelling, h)
+            }
         }
     }
     // Retire BOTH pieces of evidence after the second cursor has closed.
@@ -132,6 +142,7 @@ internal class CommitMessageDecodeReuse(
             it.columns.historyWitness === h && it.columns.blocksWitness === b } ?: return
         entries.remove(entry); characters -= entry.columns.characterCount
         ownedHistory = null; ownedBody = null
+        ownedSpelling = null
         writer.lendColumns(h, b)
     }
 
@@ -253,7 +264,8 @@ internal class CommitMessageDecodeReuse(
         return null
     }
 
-    internal class BoundPair(val history: SQLiteText.Streamed<List<MessageHistorySegment>>, val blocks: ByteArray)
+    internal class BoundPair(val history: SQLiteText.Streamed<List<MessageHistorySegment>>, val blocks: ByteArray,
+        val spelling: CheckpointJsonWriter.Spelling? = null)
     internal var coldPairHits = 0L
         private set
     internal fun hasRow(id: String) = entries.any { it.columns.messageId == id }
@@ -293,7 +305,9 @@ internal class CommitMessageDecodeReuse(
             MessageHistoryCodec.encode(listOf(single), historyReceipts)
         } else null
         val pair = provePair(db, id, history, witness, textHint, cold = false, writer = writer, canonical = candidate) ?: return null
-        if (owned && packing) { ownedHistory = history; ownedBody = witness }
+        if (owned && packing) {
+            ownedHistory = history; ownedBody = witness; ownedSpelling = pair.spelling
+        }
         if (owned) RuntimeDiagnostics.checkpointPressure?.transferredBlock(witness.size)
         return pair
     }
@@ -336,7 +350,9 @@ internal class CommitMessageDecodeReuse(
         if (!same) return null
         // Both origins require the complete SQL proof AND a non-replacing
         // canonical byte match. Decode fresh with the same segment validator.
-        val decoded = if (canonical != null && writer != null && writer.matchesColumn(canonical, history)) {
+        var spelling: CheckpointJsonWriter.Spelling? = null
+        val decoded = if (canonical != null && writer != null && writer.matchesColumn(canonical, history,
+                if (packing && !cold) textHint else null, { spelling = it })) {
             if (!cold) {
                 boundHistoryHits++
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
@@ -352,7 +368,7 @@ internal class CommitMessageDecodeReuse(
             pairHits++
             RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
         }
-        return BoundPair(decoded, copy)
+        return BoundPair(decoded, copy, spelling)
     }
 
     // Only the post-UPDATE validation can supply the writer-owned, non-recycled array.
@@ -500,6 +516,7 @@ internal class CommitMessageDecodeReuse(
     }
 
     fun clear() {
+        ownedSpelling = null
         packedRows.clear(); packedCost = 0L; packer = null; credit = 0L
         recycleHistory = null; recycleBody = null; ownedHistory = null; ownedBody = null
         textReads.clear()

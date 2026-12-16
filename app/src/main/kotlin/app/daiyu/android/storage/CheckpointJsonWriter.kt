@@ -46,6 +46,21 @@ internal class CheckpointJsonWriter(
     internal var measuredLargeStrings = 0L
         private set
 
+    // Span within the private, fully matched history witness. This is an encoding
+    // hint only: it never grants an SQL hit or permission to overwrite that witness.
+    internal class Spelling(val source: String, val start: Int, val bytes: Int)
+    private class Append(val next: String, val old: Spelling, val raw: ByteArray)
+    private var append: Append? = null
+    internal var appendedPrefixBytes = 0L
+        private set
+    internal fun beginAppend(next: String, old: Spelling, raw: ByteArray) {
+        check(append == null)
+        if (old.start < 0 || old.bytes <= 0 || old.start > raw.size - old.bytes ||
+            next.length <= old.source.length || !next.startsWith(old.source)) return
+        append = Append(next, old, raw)
+    }
+    internal fun endAppend() { append = null }
+
     private var firstColumn: ByteArray? = null
     private var secondColumn: ByteArray? = null
     internal fun lendColumns(history: ByteArray, body: ByteArray) {
@@ -59,6 +74,7 @@ internal class CheckpointJsonWriter(
         return null
     }
     fun clear() {
+        endAppend(); appendedPrefixBytes = 0L
         releaseColumns()
         reusedPayload = false
         paddingBytes = 0
@@ -183,17 +199,30 @@ internal class CheckpointJsonWriter(
     // Only the serialized lease writer may lend its existing immutable fragments.
     // No digest, no prefix assumption. Compare ALL bytes, including the final
     // partial slab and the exact logical end before bounded SQL space padding.
-    internal fun matchesColumn(array: JSONArray, raw: ByteArray): Boolean {
+    internal fun matchesColumn(array: JSONArray, raw: ByteArray, text: String? = null,
+        capture: ((Spelling) -> Unit)? = null): Boolean {
         fun cancelled() {
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
         }
         cancelled()
         var offset = 0
         val compare = ByteArray(UTF8_CHUNK_CHARS)
+        val pieces = if (text != null && text.length >= 65536 && capture != null)
+            utf8Strings[text]?.takeIf { it.lossless && it.chunks.isNotEmpty() } else null
+        var spanStart = -1
+        var matched = 0
         return try {
             appendUtf8(array, exact = true) { bytes, start, count ->
                 cancelled()
                 if (count > raw.size - offset) throw UnequalUtf8()
+                // Fragment identity is local to this synchronous traversal. Require
+                // every slab, including the last partial one, in consecutive order.
+                if (pieces != null && matched < pieces.chunks.size) {
+                    if (pieces.chunks[matched] === bytes && start == 0 && count == bytes.size) {
+                        if (matched == 0) spanStart = offset
+                        matched++
+                    } else if (matched != 0) { matched = 0; spanStart = -1 }
+                }
                 if (count == compare.size && start == 0 && bytes.size == count) {
                     raw.copyInto(compare, 0, offset, offset + count)
                     if (!compare.contentEquals(bytes)) throw UnequalUtf8()
@@ -203,7 +232,11 @@ internal class CheckpointJsonWriter(
                 offset += count
             }
             cancelled()
-            raw.size - offset < COLUMN_BUCKET && (offset until raw.size).all { raw[it] == 32.toByte() }
+            val equal = raw.size - offset < COLUMN_BUCKET && (offset until raw.size).all { raw[it] == 32.toByte() }
+            if (equal && pieces != null && matched == pieces.chunks.size && spanStart >= 0) {
+                capture?.invoke(Spelling(checkNotNull(text), spanStart, pieces.bytes))
+            }
+            equal
         } catch (_: UnequalUtf8) { false }
     }
 
@@ -459,6 +492,27 @@ internal class CheckpointJsonWriter(
             }
         }
         var offset = 0
+        // Exact prefix comparison was on immutable UTF-16. A lossless spelling
+        // cannot end inside a surrogate pair. Continue at the original index to
+        // preserve contextual </ escaping, and fill the partial slab normally.
+        val previous = append
+        if (!exact && previous != null && previous.next === source) {
+            val old = previous.old
+            offset = old.source.length
+            count = old.bytes.toLong()
+            if (emit != null) {
+                var at = old.start
+                val end = at + old.bytes
+                while (end - at >= utf8Scratch.size) {
+                    previous.raw.copyInto(utf8Scratch, 0, at, at + utf8Scratch.size)
+                    emit(utf8Scratch, 0, utf8Scratch.size)
+                    at += utf8Scratch.size
+                }
+                used = end - at
+                if (used > 0) previous.raw.copyInto(utf8Scratch, 0, at, end)
+                appendedPrefixBytes += old.bytes
+            }
+        }
         while (offset < source.length) {
             // Measure or copy ordinary ASCII runs directly in the existing slab. Stop
             // before even a potentially contextual slash; the common scalar path below

@@ -173,6 +173,7 @@ internal class SQLiteRuntimeStore private constructor(
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
+            messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message)
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
                 if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,
@@ -180,6 +181,7 @@ internal class SQLiteRuntimeStore private constructor(
                 else CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                     historyReceipts = messageDecodeReuse.historyReceipts))
             }
+            checkpointJsonWriter.endAppend()
             lateinit var encoded: ByteArray
             lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)
@@ -194,7 +196,6 @@ internal class SQLiteRuntimeStore private constructor(
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
                     RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = output.size.toLong())
             }
-            messageDecodeReuse.prepare(checkpoint.message.id.value)
             database.checkpointWrites.writing {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->

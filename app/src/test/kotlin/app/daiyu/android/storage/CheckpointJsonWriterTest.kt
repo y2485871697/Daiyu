@@ -11,6 +11,39 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun extremeVerifiedAppendMatchesColdEncodingAndRejectsChangedOrLossyPrefixes() {
+        val limit = 2 * 1024 * 1024
+        for (n in listOf(65536, 65537, 69631)) {
+            val writer = CheckpointJsonWriter()
+            val old = "x".repeat(n) + "中\n🙂\\\"Aa<"
+            val array = JSONArray().put("before").put(old).put("after")
+            val raw = writer.writeRunningColumnUtf8(array, limit)
+            var span: CheckpointJsonWriter.Spelling? = null
+            assertTrue(writer.matchesColumn(array, raw, old) { span = it })
+            val saved = requireNotNull(span)
+            val damaged = raw.copyOf().also { it[saved.start + 32768] = 33 }
+            assertFalse(writer.matchesColumn(array, damaged, old) { fail("changed column") })
+            val changed = old.replace("Aa", "BB") + "/tail"
+            writer.beginAppend(changed, saved, raw)
+            fun encoded(text: String) = writer.writeRunningColumnUtf8(JSONArray().put(text), limit)
+            fun cold(text: String) = CheckpointJsonWriter().writeRunningColumnUtf8(JSONArray().put(text), limit)
+            assertArrayEquals(cold(changed), encoded(changed))
+            assertEquals(0L, writer.appendedPrefixBytes)
+            writer.endAppend()
+            val next = old + "/\u0000🙂\"" + "a".repeat(4097)
+            writer.beginAppend(next, saved, raw)
+            assertArrayEquals(cold(next), encoded(next))
+            assertEquals(saved.bytes.toLong(), writer.appendedPrefixBytes)
+            writer.endAppend()
+            raw.fill(0)
+            assertArrayEquals(cold(next), encoded(next))
+            val invalid = old + "\ud800"
+            val bad = JSONArray().put(invalid)
+            val bytes = writer.writeRunningColumnUtf8(bad, limit)
+            assertFalse(writer.matchesColumn(bad, bytes, invalid) { fail("lossy spelling") })
+        }
+    }
+
     @Test fun highHeapInsertionBudgetOnlyTightensExistingLimits() {
         val w = CheckpointJsonWriter(checkpointBuffers=RuntimeCheckpointReuse())
         assertEquals(CheckpointJsonWriter.MAX_UTF8_CACHE_BYTES,w.insertionBudget(74,100))

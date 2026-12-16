@@ -926,6 +926,38 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremePackedSpellingSurvivesCommitAndRetirementWithoutAliasing() {
+        val db = database.writableDatabase
+        val writer = CheckpointJsonWriter()
+        val first = "x".repeat(1_120_000) + "尾🙂<"
+        fun message(text: String): Message {
+            val blocks = listOf(MessageBlock.Text("body", text))
+            return assistant.copy(blocks = blocks, historySegments = listOf(
+                MessageHistorySegment(assistant.id, assistant.role, blocks, createdAt = assistant.createdAt)))
+        }
+        CommitMessageDecodeReuse().use { reuse ->
+            reuse.enablePacking()
+            for (text in listOf(first, first + "/尾", first + "/尾🙂")) {
+                val row = message(text)
+                reuse.prepare(row.id.value, writer, row)
+                val before = writer.appendedPrefixBytes
+                val root = org.json.JSONObject().put("text", text)
+                val bytes = writer.writeRunningUtf8(root, RunCheckpointCodec.MAX_BYTES)
+                writer.endAppend()
+                assertArrayEquals(CheckpointJsonWriter().writeRunningUtf8(root, RunCheckpointCodec.MAX_BYTES), bytes)
+                if (text != first) assertTrue(writer.appendedPrefixBytes > before)
+                db.beginTransaction()
+                try {
+                    database.writeRuntimeMessage(db, row, reuse, writer)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                writer.releaseColumns()
+                reuse.committed(row.id.value)
+                assertEquals(row, rows().last())
+            }
+        }
+    }
+
     @Test fun extremeIndependentHistoryUsesOnlyPublishedImmutableRowsAndChecksBothColumns() {
         val db = database.writableDatabase
         val blocks = listOf(MessageBlock.Text("body", "xy".repeat(560000) + "尾🙂Aa"))

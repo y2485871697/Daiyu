@@ -135,42 +135,99 @@ class ProviderDetailedFailureTest {
         val type = "service_unavailable_error"
         for (error in listOf(JSONObject().put("type", type).put("code", code),
             JSONObject().put("code", code), JSONObject().put("type", type))) {
-            val envelope = JSONObject().put("error", error)
-            val frames = listOf(
-                ProviderProtocol.RESPONSES to JSONObject().put("type", "response.failed").put("response", envelope),
-                ProviderProtocol.RESPONSES to JSONObject().put("type", "error").put("error", error),
-                ProviderProtocol.MESSAGES to JSONObject().put("type", "error").put("error", error),
-                ProviderProtocol.CHAT_COMPLETIONS to envelope,
-                ProviderProtocol.GEMINI to envelope)
-            for ((protocol, frame) in frames) {
-                val label = "$protocol $frame"
-                val reader = ("data: $frame\n\n").reader().buffered()
-                val retry = ModelRequestRetry()
-                var restored = false
-                retry.capture(emptyList()) { restored = true }
-                try {
-                    when (protocol) {
-                        ProviderProtocol.RESPONSES -> ResponsesStream.read(reader, { false }) {}
-                        ProviderProtocol.MESSAGES -> MessagesStream.read(reader, { false }) {}
-                        else -> NativeCompletionStream.read(protocol, reader, { false }) {}
-                    }
-                    fail(label)
-                } catch (failure: ModelRequestException) {
-                    assertEquals(label, ModelFailure.SERVER, failure.failure)
-                    assertNull(label, failure.diagnostic!!.httpStatus)
-                    assertEquals(label, error.opt("code"), failure.diagnostic!!.providerDetail!!.code)
-                    assertEquals(label, error.opt("type"), failure.diagnostic!!.providerDetail!!.type)
-                    retry.failed(failure)
-                    assertTrue(label, retry.available)
-                    val enabled = FrozenReconnectAdapter.freeze(ReconnectSettings(), protocol).runnerPolicy()
-                    val disabled = FrozenReconnectAdapter.freeze(ReconnectSettings(ReconnectDurationPreset.NONE), protocol).runnerPolicy()
-                    assertTrue(label, failure.failure in enabled.failures)
-                    assertFalse(label, failure.failure in disabled.failures)
-                    var sends = 0
-                    retry.replay { assertTrue(label, restored); sends++ }
-                    assertEquals(label, 1, sends)
-                    assertFalse(label, retry.available)
+            checkRetryAcrossStreams(error, ModelFailure.SERVER)
+        }
+    }
+
+    @Test fun accountConcurrencyLimitRetainsRetryAcrossAllStreams() {
+        val message = "Concurrency limit exceeded for account, please retry later"
+        for (error in listOf(JSONObject().put("message", message),
+            JSONObject().put("type", "error").put("message", message),
+            JSONObject().put("code", "concurrency_limit_exceeded"))) {
+            checkRetryAcrossStreams(error, ModelFailure.RATE_LIMIT)
+        }
+        val flat = JSONObject().put("type", "error").put("message", message)
+        try {
+            ResponsesStream.read(("data: $flat\n\n").reader().buffered(), { false }) {}
+            fail("expected a rate limit")
+        } catch (failure: ModelRequestException) {
+            assertEquals(ModelFailure.RATE_LIMIT, failure.failure)
+            assertTrue(failure.detailedMessage.contains("同时处理的请求已达上限"))
+            assertTrue(failure.detailedMessage.contains(message))
+        }
+    }
+
+    @Test fun concurrencyDoesNotPromoteAmbiguousOrConflictingErrors() {
+        val message = "Concurrency limit exceeded for account, please retry later"
+        fun event() = JSONObject().put("message", message)
+        for (error in listOf(event().put("type", "invalid_request_error"), event().put("code", "unknown"),
+            event().put("param", "input"), event().put("status_code", 403), event().put("status", "FAILED_PRECONDITION"),
+            event().put("message", "Echo: $message"), event().put("message", "please retry later"))) {
+            assertEquals(error.toString(), ModelFailure.REQUEST, ProviderHttpFailure.event(error).failure)
+        }
+        assertEquals(ModelFailure.PERMISSION, ProviderHttpFailure.event(event().put("type", "permission_error")).failure)
+        assertEquals(ModelFailure.CONTEXT_LIMIT, ProviderHttpFailure.event(event().put("code", "context_length_exceeded")).failure)
+        val rejected = ProviderHttpFailure.from(Connection(400, event().toString()), 400, { false })
+        assertEquals(ModelFailure.REQUEST, rejected.failure)
+    }
+
+    @Test fun forbiddenKeepsDiagnosticsWithoutAuthorizingReplay() {
+        for (hint in listOf(null, "12", "not-a-delay")) {
+            val connection = object : ModelHttpConnection by Connection(403,
+                """{"error":{"message":"api.openai.com returned HTTP 403"}}""") {
+                override fun responseHeader(name: String) = if (name == "Retry-After") hint else null
+            }
+            val failure = ProviderHttpFailure.from(connection, 403, { false })
+            assertEquals(ModelFailure.PERMISSION, failure.failure)
+            assertEquals(if (hint == "12") 12000L else null, failure.diagnostic!!.retryAfterMillis)
+            assertTrue(failure.detailedMessage.contains("不自动重试"))
+            assertTrue(failure.detailedMessage.contains("未说明具体原因"))
+            assertEquals(hint == "12", failure.detailedMessage.contains("建议等待：12 秒"))
+            assertFalse(failure.detailedMessage.contains("not-a-delay"))
+            val retry = ModelRequestRetry()
+            retry.capture(emptyList()) { fail("must not replay forbidden request") }
+            retry.failed(failure)
+            assertFalse(retry.available)
+            assertFalse(failure.failure in FrozenReconnectAdapter.freeze(ReconnectSettings(), ProviderProtocol.RESPONSES).runnerPolicy().failures)
+        }
+    }
+
+    private fun checkRetryAcrossStreams(error: JSONObject, expected: ModelFailure) {
+        val envelope = JSONObject().put("error", error)
+        val frames = listOf(
+            ProviderProtocol.RESPONSES to JSONObject().put("type", "response.failed").put("response", envelope),
+            ProviderProtocol.RESPONSES to JSONObject().put("type", "error").put("error", error),
+            ProviderProtocol.MESSAGES to JSONObject().put("type", "error").put("error", error),
+            ProviderProtocol.CHAT_COMPLETIONS to envelope,
+            ProviderProtocol.GEMINI to envelope)
+        for ((protocol, frame) in frames) {
+            val label = "$protocol $frame"
+            val reader = ("data: $frame\n\n").reader().buffered()
+            val retry = ModelRequestRetry()
+            var restored = false
+            retry.capture(emptyList()) { restored = true }
+            try {
+                when (protocol) {
+                    ProviderProtocol.RESPONSES -> ResponsesStream.read(reader, { false }) {}
+                    ProviderProtocol.MESSAGES -> MessagesStream.read(reader, { false }) {}
+                    else -> NativeCompletionStream.read(protocol, reader, { false }) {}
                 }
+                fail(label)
+            } catch (failure: ModelRequestException) {
+                assertEquals(label, expected, failure.failure)
+                assertNull(label, failure.diagnostic!!.httpStatus)
+                assertEquals(label, error.opt("code"), failure.diagnostic!!.providerDetail!!.code)
+                assertEquals(label, error.opt("type"), failure.diagnostic!!.providerDetail!!.type)
+                retry.failed(failure)
+                assertTrue(label, retry.available)
+                val enabled = FrozenReconnectAdapter.freeze(ReconnectSettings(), protocol).runnerPolicy()
+                val disabled = FrozenReconnectAdapter.freeze(ReconnectSettings(ReconnectDurationPreset.NONE), protocol).runnerPolicy()
+                assertTrue(label, failure.failure in enabled.failures)
+                assertFalse(label, failure.failure in disabled.failures)
+                var sends = 0
+                retry.replay { assertTrue(label, restored); sends++ }
+                assertEquals(label, 1, sends)
+                assertFalse(label, retry.available)
             }
         }
     }

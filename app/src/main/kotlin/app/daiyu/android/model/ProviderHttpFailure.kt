@@ -47,7 +47,8 @@ internal object ProviderHttpFailure {
         }
         var detail = ModelRequestDiagnostic(status, if (status == 413)
             RequestRejection.PAYLOAD_TOO_LARGE else RequestRejection.UNSPECIFIED)
-        if (status == 429) detail = detail.copy(retryAfterMillis = runCatching {
+        // On 403 keep only a bounded wait hint for diagnostics, never grant a replay.
+        if (status == 429 || status == 403) detail = detail.copy(retryAfterMillis = runCatching {
             val value = responseHeader("Retry-After")?.trim()?.takeIf { it.length <= 64 } ?: return@runCatching null
             value.toLongOrNull()?.coerceIn(0L, 604_800L)?.times(1_000L) ?: run {
                 val at = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
@@ -118,6 +119,7 @@ internal object ProviderHttpFailure {
             status == 403 || kinds.any { it in setOf("permission_error", "permission_denied", "PERMISSION_DENIED") } -> ModelFailure.PERMISSION
             status == 429 || kinds.any { it in setOf("rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED") } -> ModelFailure.RATE_LIMIT
             status != null && status in 500..599 || kinds.any { it in setOf("api_error", "server_error", "overloaded_error", "UNAVAILABLE", "INTERNAL") } -> ModelFailure.SERVER
+            isAccountConcurrencyLimit(error) -> ModelFailure.RATE_LIMIT
             isStreamGatewayError(error) || isStreamOverload(error) -> ModelFailure.SERVER
             else -> ModelFailure.REQUEST
         }
@@ -125,6 +127,21 @@ internal object ProviderHttpFailure {
             else ModelRequestDiagnostic(providerCode = providerCode(error))
         return ModelRequestException(if (detail.rejection == RequestRejection.CONTEXT_LIMIT) ModelFailure.CONTEXT_LIMIT else failure, detail.copy(providerDetail = providerDetail(error,
             requestId ?: scalar(error, "request_id"), secrets)))
+    }
+
+    // Some gateways report an account concurrency rejection without a status or code.
+    // Accept only the complete stream signature, never a substring or an HTTP rejection.
+    fun isAccountConcurrencyLimit(error: JSONObject?): Boolean {
+        if (error == null || !error.isNull("param") || !error.isNull("status") ||
+            !error.isNull("status_code") || !error.isNull("http_status")) return false
+        val type = error.opt("type")
+        val code = error.opt("code")
+        if (!error.isNull("type") && type != "error" && type != "concurrency_limit_exceeded") return false
+        if (!error.isNull("code") && code != "concurrency_limit_exceeded") return false
+        if (type == "concurrency_limit_exceeded" || code == "concurrency_limit_exceeded") return true
+        val message = error.opt("message") as? String ?: return false
+        return message.length <= 128 && message.trim().removeSuffix(".").equals(
+            "Concurrency limit exceeded for account, please retry later", ignoreCase = true)
     }
 
     // A structured gateway failure may arrive inside an HTTP-success stream. Do not infer

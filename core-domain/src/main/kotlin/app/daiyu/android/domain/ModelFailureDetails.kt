@@ -84,6 +84,10 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
         provider?.type?.takeUnless { it == provider?.code || it == diagnostic?.providerCode?.wireName }
             ?.let { append("\n服务商类型：").append(it) }
         provider?.requestId?.let { append("\n请求 ID：").append(it) }
+        if (reason == ModelFailure.PERMISSION && diagnostic?.httpStatus == 403) {
+            append("\n\n此请求按访问被拒绝处理，不自动重试。")
+            diagnostic.retryAfterMillis?.let { append("\n服务商建议等待：").append((it + 999) / 1000).append(" 秒") }
+        }
     }
 }
 
@@ -135,6 +139,10 @@ private fun providerErrorExplanation(message: String, reason: ModelFailure): Str
     if (message.any { it in '\u4e00'..'\u9fff' }) return message
     val value = message.lowercase(java.util.Locale.ROOT)
     return when {
+        reason == ModelFailure.RATE_LIMIT && value.startsWith("concurrency limit exceeded for account") ->
+            "当前账户同时处理的请求已达上限，请等其他请求结束后再试。"
+        reason == ModelFailure.PERMISSION && value.endsWith(" returned http 403") ->
+            "服务商拒绝了访问，未说明具体原因。请检查账户和模型的访问权限。"
         listOf("insufficient", "balance", "credit", "quota", "billing").any(value::contains) -> "账户余额或可用额度不足，请检查服务商账户和计费状态。"
         listOf("rate limit", "too many requests").any(value::contains) -> "请求过于频繁，已触发服务商限流。"
         listOf("api key", "unauthorized", "authentication").any(value::contains) -> "服务商未接受当前身份凭据，请检查密钥和认证配置。"

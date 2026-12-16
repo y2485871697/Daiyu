@@ -74,8 +74,9 @@ internal object MessagesStream {
                         val shared = ProviderHttpFailure.event(error,
                             (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(),
                             event.optString("request_id").takeIf(String::isNotBlank))
-                        // A code-only overload has no nested Messages type.
-                        if (ProviderHttpFailure.isStreamOverload(error)) throw shared
+                        // These signatures can arrive without a nested Messages type.
+                        if (ProviderHttpFailure.isStreamOverload(error) ||
+                            ProviderHttpFailure.isAccountConcurrencyLimit(error)) throw shared
                         throw ModelRequestException(when (error.getString("type")) {
                             "authentication_error" -> ModelFailure.AUTHENTICATION
                             "permission_error" -> ModelFailure.PERMISSION

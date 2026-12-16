@@ -38,10 +38,16 @@ class FirstChatModeTest : ComposeActivityTestCase() {
             awaitVisualIdle()
             node("first-mode").assertDoesNotExist()
             assertEquals(RunningMode.NORMAL, store.mode.value)
+            awaitUniqueTag("first-guide")
+            node("guide-title").assertTextEquals("长按思考按钮，切换速度")
+            node("guide-skip").performClick()
+            awaitVisualIdle()
+            node("first-guide").assertDoesNotExist()
             finishExistingMainActivities()
             startMain()
         }
         node("first-mode").assertDoesNotExist()
+        node("first-guide").assertDoesNotExist()
         ui.onNodeWithContentDescription("打开侧边栏").assertExists()
     }
 

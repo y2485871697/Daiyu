@@ -603,6 +603,9 @@ internal fun DaiyuChatScreen(
                 }
             }, messages = { topInset, bottomInset, messageBackdrop ->
             androidx.compose.runtime.key(state.conversationKey) {
+                // The message slot has a single measured root. Never insert a welcome row into
+                // the indexed list or let the animation intercept taps, scrolling or send.
+                Box(Modifier.fillMaxSize()) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .traceChatTextSelection(ChatSelectionSurface.LIST)
                     .onGloballyPositioned { headerGeometry.messages = it }
@@ -616,6 +619,9 @@ internal fun DaiyuChatScreen(
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
                     reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
                     onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset, messageBackdrop = messageBackdrop)
+                EmptyChatWelcome(visible = state.showChatWelcome() && displayedTurns.isEmpty(),
+                    topInset = topInset, bottomInset = bottomInset)
+                }
             }
         }, floatingContent = floatingContent, composer = { backdrop ->
             ChatComposer(composer, composerActions, mediaParameters = floatingPanel, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

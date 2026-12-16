@@ -154,6 +154,7 @@ import app.daiyu.android.ui.screens.assistants.AssistantPickerDialog
 import app.daiyu.android.assistants.create
 import app.daiyu.android.ui.screens.chat.ManageChatsScreen
 import app.daiyu.android.ui.screens.chat.FirstChatModeDialog
+import app.daiyu.android.ui.screens.chat.FirstGestureGuide
 import app.daiyu.android.ui.screens.chat.conversation.*
 import app.daiyu.android.ui.screens.settings.*
 import app.daiyu.android.ui.screens.search.ConversationSearchScreen
@@ -2718,7 +2719,10 @@ class MainActivity : ComponentActivity() {
                 val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
                 val transparentChatStatus = retainedPage == "chat"
                 val modeChosen by runningModes.hasSelection.collectAsState()
-                if (modeChosen) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
+                // Only the activity which entered first-time setup owes the tutorial. Existing installs
+                // already have a choice; changing modes in settings must not start a new tour.
+                var guidePending by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!modeChosen) }
+                if (modeChosen && !guidePending) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }
@@ -3789,6 +3793,7 @@ class MainActivity : ComponentActivity() {
                 ChatThinkingPickerSurface()
                 // Keep one window above the live chat, outside replaceable conversation hosts.
                 if (!modeChosen) FirstChatModeDialog(runningModes)
+                else if (guidePending) FirstGestureGuide { guidePending = false }
                 else if (waitingForMode) LaunchedEffect(Unit) {
                     waitingForMode = false
                     val open = pendingModeIntent

@@ -31,6 +31,46 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val row = entry.row
         if (row.id != id || row.conversationId != owner || row.runId != run || row.role != role ||
             row.status != status || row.createdAt != time) return null
+        if (!proveColumns(entry, id, owner)) return null
+        cancelled()
+        // Receipt reuse is a local mutable memo. Do not share counters across readers.
+        val receipts = entry.proofs.compactCopy(row.historySegments.single()) ?: return null
+        MessageHistoryCodec.validate(row, receipts)
+        cancelled()
+        return row
+    }
+
+    // One seek through the overflow chain. Never wait for extra buffers: a
+    // cancellable read, a large triple or contention takes the one-column path.
+    private fun proveColumns(entry: Entry, id: MessageId, owner: ConversationId): Boolean {
+        cancelled()
+        val columns = entry.columns
+        val total = columns.sumOf { it.size }
+        if (signal == null && total <= 6 * 1024 * 1024 &&
+            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= total &&
+            combined.tryAcquire(total)) {
+            try {
+                return buffer(columns[0].size) { blocks ->
+                    columns[0].restore(blocks)
+                    cancelled()
+                    buffer(columns[1].size) { protocol ->
+                        columns[1].restore(protocol)
+                        cancelled()
+                        buffer(columns[2].size) { history ->
+                            columns[2].restore(history)
+                            cancelled()
+                            db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
+                                "AND error IS NULL AND CAST(blocks AS BLOB)=? AND CAST(protocol AS BLOB)=? " +
+                                "AND CAST(history_segments AS BLOB)=?)").use { statement ->
+                                statement.bindString(1, id.value); statement.bindString(2, owner.value)
+                                statement.bindBlob(3, blocks); statement.bindBlob(4, protocol); statement.bindBlob(5, history)
+                                statement.simpleQueryForLong() == 1L
+                            }
+                        }
+                    }
+                }
+            } finally { combined.release(total) }
+        }
         for ((i, bytes) in entry.columns.withIndex()) {
             cancelled()
             val same = buffer(bytes.size) { raw ->
@@ -41,14 +81,9 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                     SQLiteCursor(driver, table, q)
                 }, sql, null, "messages", signal).use { it.moveToFirst() && it.getInt(0) == 1 }
             }
-            if (!same) return null
+            if (!same) return false
         }
-        cancelled()
-        // Receipt reuse is a local mutable memo. Do not share counters across readers.
-        val receipts = entry.proofs.compactCopy(row.historySegments.single()) ?: return null
-        MessageHistoryCodec.validate(row, receipts)
-        cancelled()
-        return row
+        return true
     }
 
     // Only opt-in standalone reads. Use the key cursor's transaction and verify
@@ -151,6 +186,8 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         private val names = listOf("blocks", "protocol", "history_segments")
         private val lock = Any()
         private val stores = java.util.WeakHashMap<SQLiteDatabase, Store>()
+        private const val BUFFER_LIMIT = 12 * 1024 * 1024
+        private val combined = java.util.concurrent.Semaphore(BUFFER_LIMIT)
         private val scratch = ArrayList<ByteArray>()
         fun attach(db: SQLiteDatabase, writer: CommitMessageDecodeReuse) {
             synchronized(lock) {
@@ -167,7 +204,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             try { return work(raw) } finally {
                 raw.fill(0)
                 synchronized(lock) {
-                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + size > 12 * 1024 * 1024) scratch.removeAt(0)
+                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + size > BUFFER_LIMIT) scratch.removeAt(0)
                     if (scratch.size < 24) scratch.add(raw)
                 }
             }

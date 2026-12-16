@@ -129,17 +129,27 @@ internal object SQLiteText {
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val input = java.nio.ByteBuffer.wrap(bytes)
-        val output = java.nio.CharBuffer.allocate(bytes.size)
+        // This array belongs exclusively to the just-completed statement and is never
+        // recycled. Check the entire input with REPORT before constructing a String.
+        // Large columns must not need a temporary UTF-16 buffer per input byte.
+        val bounded = bytes.size >= 64 * 1024
+        val output = java.nio.CharBuffer.allocate(if (bounded) 8192 else bytes.size)
         var end = 0
         do {
             checkCancelled()
             end += minOf(8192, bytes.size - end)
             input.limit(end)
-            val result = decoder.decode(input, output, end == bytes.size)
-            if (!result.isUnderflow) result.throwException()
+            while (true) {
+                if (bounded) output.clear()
+                val result = decoder.decode(input, output, end == bytes.size)
+                if (result.isUnderflow) break
+                if (!bounded || !result.isOverflow) result.throwException()
+                checkCancelled()
+            }
         } while (end < bytes.size)
         check(!input.hasRemaining() && decoder.flush(output).isUnderflow)
         checkCancelled()
+        if (bounded) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
         output.flip()
         return output.toString().also { checkCancelled() }
     }

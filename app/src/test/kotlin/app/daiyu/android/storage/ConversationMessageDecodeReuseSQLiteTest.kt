@@ -207,6 +207,96 @@ class ConversationMessageDecodeReuseSQLiteTest {
         } finally { Thread.interrupted() }
     }
 
+    // Test-only comparison against the previous full-size scratch, with identical input,
+    // strict error policy, limit increments, and interruption checks.
+    private fun fullSizeDecode(bytes: ByteArray): String {
+        fun checkCancelled() {
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        }
+        checkCancelled()
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val input = java.nio.ByteBuffer.wrap(bytes)
+        val output = java.nio.CharBuffer.allocate(bytes.size)
+        var end = 0
+        do {
+            checkCancelled()
+            end += minOf(8192, bytes.size - end)
+            input.limit(end)
+            val result = decoder.decode(input, output, end == bytes.size)
+            if (!result.isUnderflow) result.throwException()
+        } while (end < bytes.size)
+        check(!input.hasRemaining() && decoder.flush(output).isUnderflow)
+        checkCancelled()
+        output.flip()
+        return output.toString().also { checkCancelled() }
+    }
+
+    @Test fun boundBodyLargeStrictDecoderRejectsErrorsAndPreservesEveryBoundary() {
+        for (size in listOf(0, 65535, 65536, 65537, 1_120_000)) {
+            val ascii = ByteArray(size) { 0x41 }
+            check(SQLiteText.decodeBoundUtf8(ascii) == fullSizeDecode(ascii))
+        }
+        for (cut in 0..4) {
+            val text = "x".repeat(8 * 8192 - cut) + "🙂中\u0000" + "数🙂".repeat(20100) + "z"
+            val bytes = text.toByteArray()
+            check(SQLiteText.decodeBoundUtf8(bytes) == text)
+            for (index in listOf(0, 65535, 65536, bytes.lastIndex)) {
+                val malformed = bytes.copyOf().apply { this[index] = 0xff.toByte() }
+                assertThrows(java.nio.charset.CharacterCodingException::class.java) { SQLiteText.decodeBoundUtf8(malformed) }
+            }
+        }
+        val prefix = ByteArray(9 * 8192 - 1) { 65 }
+        for (bad in listOf(0xf0, 0x80, 0xc0, 0xed)) {
+            assertThrows(java.nio.charset.CharacterCodingException::class.java) {
+                SQLiteText.decodeBoundUtf8(prefix + bad.toByte())
+            }
+        }
+        val large = ByteArray(65536)
+        Thread.currentThread().interrupt()
+        try {
+            assertThrows(java.util.concurrent.CancellationException::class.java) { SQLiteText.decodeBoundUtf8(large) }
+        } finally { Thread.interrupted() }
+    }
+
+    @Test fun boundBodyPairedAllocationAndTimeOnSameRawColumns() {
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val api = Class.forName("com.sun.management.ThreadMXBean")
+        check(api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true)
+        val readBytes = api.getMethod("getCurrentThreadAllocatedBytes")
+        fun used() = (readBytes.invoke(bean) as Long).also { check(it >= 0) }
+        val writer = CheckpointJsonWriter()
+        for ((kind, value) in listOf("mixed" to ("x".repeat(1_120_000) + "增🙂"),
+            "unicode" to "数🙂".repeat(160000), "ascii" to "a".repeat(1_120_000))) {
+            val raw = writer.writeRunningColumnUtf8(database.encodeStoredBlocks(listOf(MessageBlock.Text("body", value))),
+                RunCheckpointCodec.MAX_BYTES)
+            val expected = fullSizeDecode(raw)
+            check(SQLiteText.decodeBoundUtf8(raw) == expected)
+            val bytes = Array(2) { LongArray(7) }
+            val ns = Array(2) { LongArray(7) }
+            fun sample(i: Int, variant: Int) {
+                val start = used()
+                val t = System.nanoTime()
+                val text = if (variant == 0) fullSizeDecode(raw) else SQLiteText.decodeBoundUtf8(raw)
+                val elapsed = System.nanoTime() - t
+                val allocated = used() - start
+                check(text == expected)
+                if (i >= 0) {
+                    ns[variant][i] = elapsed
+                    bytes[variant][i] = allocated
+                }
+            }
+            for (i in -3..6) {
+                val first = i and 1
+                sample(i, first); sample(i, 1 - first)
+            }
+            val old = bytes[0].sorted()[3]
+            val now = bytes[1].sorted()[3]
+            println("BODY_PAIR kind=$kind input=${raw.size} full=$old bounded=$now full_ns=${ns[0].sorted()[3]} bounded_ns=${ns[1].sorted()[3]}")
+            check(now in 1L until old)
+        }
+    }
+
     @Test fun largeBlocksReuseRequiresExactFreshBytesEvenForEqualLengthChanges() {
         val prefix = "x".repeat(SQLiteText.CHUNK_BYTES) + "🙂中文"
         fun row(tail: String) = assistant.copy(blocks = listOf(MessageBlock.Text("body", prefix + tail)))

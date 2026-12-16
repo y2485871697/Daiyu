@@ -105,6 +105,10 @@ class SourceTests(unittest.TestCase):
         self.assertIn('export ADB_COMMAND_TIMEOUT=$((instrumentation_budget + 60))', script)
         self.assertIn('adb_stage instrumentation "$instrumentation_budget" shell am instrument', script)
         stages = [(phase, int(seconds)) for phase, seconds in re.findall(r'adb_stage ([a-z-]+) (\d+) ', script)]
+        # A clean installation must exercise the real chat gate before other tests run.
+        self.assertEqual([s for phase, s in stages if phase == 'first-chat-mode'], [120])
+        self.assertLess(script.index('adb_stage install-tests '), script.index('adb_stage first-chat-mode '))
+        self.assertLess(script.index('adb_stage first-chat-mode '), script.index('adb_stage instrumentation '))
         failure_only = [seconds for phase, seconds in stages if phase == 'preinstall-system-tombstone']
         self.assertEqual(failure_only, [15])
         # Preinstall crash exits before instrumentation; those two budgets cannot overlap.
@@ -119,7 +123,7 @@ class SourceTests(unittest.TestCase):
             return tuple(int(minutes) * 60 for minutes in match.groups())
         candidate_step, step = limits(8)
         candidate_job, job = limits(4)
-        self.assertEqual((step, job), (255 * 60, 265 * 60))
+        self.assertEqual((step, job), (260 * 60, 270 * 60))
         self.assertEqual((candidate_step, candidate_job), (60 * 60, 75 * 60))
         self.assertLess(budgets[1], budgets[0])
         self.assertLess(candidate_step, step)

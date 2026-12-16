@@ -56,6 +56,13 @@ class LinuxProductionCompositionTest : TestCase() {
             recoveryFailure?.let { throw it }
             return recovered
         }
+        val emptyChecks = mutableListOf<Boolean>()
+        var emptyResult = EmptyRecovery.BLOCKED
+        override fun checkEmptyRecovery(prepared: PreparedLinuxInstall, retire: Boolean): EmptyRecovery {
+            check(prepared === recovered?.prepared)
+            emptyChecks.add(retire)
+            return emptyResult
+        }
         var chrootRecoveries = 0
         override fun recoverChroot(abi: String): RecoveredLinuxInstall? {
             check(abi == "arm64-v8a")
@@ -604,6 +611,48 @@ class LinuxProductionCompositionTest : TestCase() {
         assertFalse(install.discard())
         assertNull(install.state.value.prepared)
         assertEquals(0, transactions.installs)
+    }
+
+    fun testEndingEmptyChrootRequestRequiresSeparateCurrentClickAndNeverReplaysInstall() = runTest {
+        val transactions = Transactions()
+        val config = LinuxInstallation("debian", "debian", "pending", File("/private/linux/debian/pending/rootfs"),
+            executionMode = LinuxExecutionMode.CHROOT)
+        val prepared = transactions.prepare(LinuxRootfsCatalog.find("debian", "arm64-v8a")!!, "primary", config)
+        val residue = InstallResidue(InstallResidue.Directory.PRESENT, InstallResidue.Directory.PRESENT,
+            InstallResidue.Archive.ABSENT, false)
+        transactions.recovered = RecoveredLinuxInstall(prepared, false, true, null, residue)
+        val catalog = Catalog()
+        val coordinator = LinuxInstallCoordinator(transactions, ::helpers, File("/private/linux"), catalog,
+            this, executionMode = LinuxExecutionMode.CHROOT, chrootAbi = { "arm64-v8a" })
+        runCurrent()
+        assertTrue(coordinator.state.value.unknown)
+        assertTrue(transactions.emptyChecks.isEmpty())
+        assertFalse(coordinator.endEmptyRequest(prepared))
+        transactions.emptyResult = EmptyRecovery.REBOOT_REQUIRED
+        assertTrue(coordinator.recover()); runCurrent()
+        assertTrue(coordinator.state.value.notice!!.contains("重启手机"))
+        assertFalse(coordinator.endEmptyRequest(prepared))
+        transactions.emptyResult = EmptyRecovery.READY
+        assertTrue(coordinator.recover()); runCurrent()
+        assertTrue(coordinator.state.value.canEndEmptyRequest)
+        assertTrue(coordinator.blocksManual)
+        assertFalse(coordinator.downloadAndInstall(prepared))
+        assertFalse(coordinator.endEmptyRequest(transactions.prepare(prepared.artifact, "primary", config)))
+        assertTrue(coordinator.endEmptyRequest(prepared)); coordinator.cancel(); runCurrent()
+        assertEquals(listOf(false, false), transactions.emptyChecks)
+        assertTrue(coordinator.state.value.unknown)
+        assertTrue(coordinator.recover()); runCurrent()
+        transactions.emptyResult = EmptyRecovery.RETIRED
+        assertTrue(coordinator.endEmptyRequest(prepared)); runCurrent()
+        assertEquals(listOf(false, false, false, true), transactions.emptyChecks)
+        assertFalse(coordinator.blocksManual)
+        assertTrue(coordinator.state.value.endedEmptyRequest)
+        assertFalse(coordinator.endEmptyRequest(prepared))
+        assertFalse(coordinator.downloadAndInstall(prepared))
+        assertEquals(0, transactions.installs)
+        assertEquals(0, transactions.completions)
+        assertEquals(0, catalog.freezes)
+        coordinator.close()
     }
 
     fun testUnknownExplicitReinspectionNeverClearsRetainedOwnerOrReplaysWork() = runTest {

@@ -32,12 +32,15 @@ data class LinuxInstallState(
     val cleanupPending: Boolean = false,
     val operationFailed: Boolean = false,
     val discarding: Boolean = false,
+    val canEndEmptyRequest: Boolean = false,
+    val endedEmptyRequest: Boolean = false,
 ) {
     val canDiscard: Boolean get() = prepared != null && !busy && !unknown && !recoveryBlocked &&
         !cleanupPending && !registrationPending && !registered && receipt == null && registration == null
 }
 
 internal interface LinuxInstallTransactions {
+    fun checkEmptyRecovery(prepared: PreparedLinuxInstall, retire: Boolean): EmptyRecovery = EmptyRecovery.BLOCKED
     fun prepare(artifact: LinuxRootfsArtifact, mirrorId: String, installation: LinuxInstallation): PreparedLinuxInstall
     fun install(prepared: PreparedLinuxInstall, cancellation: LinuxInstallCancellation): LinuxInstallReceipt
     fun confirmPublishedDurability(prepared: PreparedLinuxInstall): LinuxInstallReceipt
@@ -67,6 +70,7 @@ private class RootlessInstallTransactions(private val installer: RootlessLinuxIn
         installer.completeRegistration(prepared, approval)
     override fun discard(prepared: PreparedLinuxInstall) = installer.discardRequest(prepared)
     override fun recover(helpers: PackagedProotHelpers) = installer.recoverRequest(helpers)
+    override fun checkEmptyRecovery(prepared: PreparedLinuxInstall, retire: Boolean) = installer.checkEmptyRecovery(prepared, retire)
     override fun recoverChroot(abi: String) = installer.recoverChrootRequest(abi)
 }
 
@@ -90,10 +94,18 @@ class LinuxInstallCoordinator internal constructor(
     private var activeOperation: Any? = null
     private var operationEpoch = 0L
 
-    init { recover() }
+    init { recoverInternal(explicit = false, end = null) }
 
     /** Rebuild descriptions and retire recorded requests. Probes require fresh approval. */
-    internal fun recover(): Boolean = submit(Step.RECOVER, recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) { trace ->
+    internal fun recover(): Boolean = recoverInternal(explicit = true, end = null)
+
+    internal fun endEmptyRequest(prepared: PreparedLinuxInstall): Boolean = recoverInternal(explicit = true, end = prepared)
+
+    private fun recoverInternal(explicit: Boolean, end: PreparedLinuxInstall?): Boolean = submit(
+        Step.RECOVER, recovering = true, fenceQueued = explicit, eligible = {
+            if (end == null) !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown)
+            else it.canEndEmptyRequest && it.unknown && it.prepared === end && executionMode == LinuxExecutionMode.CHROOT
+        }, before = { it.copy(canEndEmptyRequest = false) }) { trace ->
         val original = synchronized(lock) { mutable.value }
         val recovered = if (executionMode == LinuxExecutionMode.CHROOT) installer.recoverChroot(chrootAbi())
             else installer.recover(helpers())
@@ -102,8 +114,28 @@ class LinuxInstallCoordinator internal constructor(
             val previous = checkNotNull(original.prepared)
             check(recovered != null && previous.installation == recovered.prepared.installation &&
                 previous.artifact.id == recovered.prepared.artifact.id && previous.mirror == recovered.prepared.mirror) { "linux_install_unknown_request_changed" }
-            // A clean disk scan is not termination evidence for the retained probe.
-            original.copy(notice = recoveryNotice(recovered, trace != null))
+            // Repeat all checks on the separate, identity-bound confirmation click. A clean scan alone
+            // cannot retire any request, nor can this path release a retained probe or delete its lock.
+            val residue = recovered.residue
+            if (explicit && executionMode == LinuxExecutionMode.CHROOT && recovered.unknown && !recovered.published &&
+                recovered.registration == null && original.registration == null && original.receipt == null &&
+                !original.registrationPending && residue?.lock == InstallResidue.Directory.PRESENT &&
+                residue.staging == InstallResidue.Directory.PRESENT && residue.archive == InstallResidue.Archive.ABSENT &&
+                !residue.other) {
+                val result = installer.checkEmptyRecovery(recovered.prepared, retire = end != null)
+                trace?.emptyRecovery(result)
+                when (result) {
+                    EmptyRecovery.REBOOT_REQUIRED -> original.copy(notice = "已记录空的安装目录。请重启手机（仅重启应用无效），再点「恢复安装」核对。")
+                    EmptyRecovery.NO_BOOT_COUNT -> original.copy(notice = "无法确认手机重启记录，已保留原请求和写入锁。请导出诊断日志。")
+                    EmptyRecovery.BLOCKED -> original.copy(notice = "目录不为空或无法核对原任务，已保留原请求和写入锁。请导出诊断日志。")
+                    EmptyRecovery.READY -> original.copy(canEndEmptyRequest = true,
+                        notice = "已确认手机重启，原请求和两个空目录均匹配。结束旧请求会保留原目录和锁，不会自动重装。")
+                    EmptyRecovery.RETIRED -> {
+                        check(end === previous)
+                        LinuxInstallState(endedEmptyRequest = true, notice = "已结束旧请求，原目录和锁已保留。请点「安装环境」重新安装。")
+                    }
+                }
+            } else original.copy(notice = recoveryNotice(recovered, trace != null))
         } else if (recovered == null) LinuxInstallState(notice = "未发现待恢复请求；未下载、执行或注册。")
         else if (!recovered.unknown && recovered.registration != null &&
             catalog.registrationRecorded(recovered.registration) &&
@@ -298,7 +330,7 @@ class LinuxInstallCoordinator internal constructor(
                 if (!admitted && activeOperation === identity) {
                     activeOperation = null
                     mutable.value = mutable.value.copy(busy = false,
-                        notice = "已取消排队注册，请在本页重新提交原配置。")
+                        notice = if (recovering) "已取消检查，请重新点击恢复安装。" else "已取消排队注册，请在本页重新提交原配置。")
                 }
                 admitted
             }) {
@@ -318,7 +350,7 @@ class LinuxInstallCoordinator internal constructor(
                         recoveryBlocked = mutable.value.recoveryBlocked || recovering,
                         notice = when {
                             failure is LinuxInstallCleanupPending -> "原任务清理未完成，暂时无法安装或注册。请重新清理原任务，保留状态为 UNKNOWN 的探针。"
-                            recovering -> "恢复验证失败：保留原 journal/目标/锁，禁止新代次绕过。${failure.message?.take(160)}"
+                            recovering -> "未能确认恢复结果，已暂停安装。请保留原文件并导出诊断日志。"
                             failure is LinuxInstallProbeUnknown -> "探测终止结果 UNKNOWN：保留 staging、进程清理句柄及 writer 租约。禁止重试安装或清理锁。"
                             mutable.value.registrationPending -> "注册状态未知，请用同一配置重新确认。"
                             else -> "操作未确认成功：${failure.message?.take(160) ?: "linux_install_failed"}"

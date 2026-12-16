@@ -335,6 +335,8 @@ class LinuxSettingsPageOwner internal constructor(
     fun prepareInstall(distribution: String, mirrorId: String, mode: LinuxExecutionMode = LinuxExecutionMode.PROOT) = controller.installAction(this, mode, newRequest = true) { it.prepare(distribution, mirrorId) }
     fun discardInstall(mode: LinuxExecutionMode = LinuxExecutionMode.PROOT) = controller.installAction(this, mode) { it.discard() }
     fun discardInstall(prepared: app.daiyu.android.terminal.install.PreparedLinuxInstall) = controller.discardInstall(this, prepared)
+    fun endEmptyInstall(prepared: app.daiyu.android.terminal.install.PreparedLinuxInstall) =
+        controller.installAction(this, LinuxExecutionMode.CHROOT) { it.endEmptyRequest(prepared) }
     fun recoverInstall(mode: LinuxExecutionMode = LinuxExecutionMode.PROOT) = controller.installAction(this, mode) { it.recover() }
     fun retryInstallCleanup(prepared: app.daiyu.android.terminal.install.PreparedLinuxInstall) =
         controller.installAction(this, prepared.installation.executionMode) { it.retryCleanup(prepared) }

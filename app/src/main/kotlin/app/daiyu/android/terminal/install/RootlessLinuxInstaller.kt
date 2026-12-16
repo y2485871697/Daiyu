@@ -44,6 +44,7 @@ class RootlessLinuxInstaller internal constructor(
     private val fileForce: (FileChannel) -> Unit = { it.force(true) },
     private val fileOps: FileOps = PosixFileOps,
     private val executionMode: LinuxExecutionMode = LinuxExecutionMode.PROOT,
+    private val bootCount: () -> Int? = { null },
     private val requireChrootTransport: () -> Unit = { RootScopeLaunch.requireTrustedTransport(); Unit },
 ) {
     private val owner = Any()
@@ -335,6 +336,86 @@ class RootlessLinuxInstaller internal constructor(
     private fun checkGeneration(generation: String) {
         check(Regex("[A-Za-z0-9_-]{1,128}").matches(generation)) { "linux_install_registration_generation" }
     }
+
+    private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+    // No archive, guest, registration, extra entry or nonempty directory is eligible. Never walk a tree.
+    private fun emptyIdentity(prepared: PreparedLinuxInstall): String? {
+        if (unknownProbes.isNotEmpty() || pendingCleanups.isNotEmpty()) return null
+        val parent = prepared.targetRootfs.parentFile!!
+        val request = File(privateRoot, REQUEST)
+        securePath(parent)
+        if (!Files.notExists(File(privateRoot, "$REQUEST.tmp").toPath(), NOFOLLOW_LINKS) ||
+            !readBounded(request).contentEquals(requestBytes(prepared))) return null
+        val entries = parent.list() ?: return null
+        val stage = entries.singleOrNull { it.matches(Regex("[.]staging-[0-9]{1,20}")) } ?: return null
+        if (entries.size != 2 || ".install-lock" !in entries) return null
+        val identity = StringBuilder(digest(requestBytes(prepared)))
+        for (file in listOf(request, parent, File(parent, ".install-lock"), File(parent, stage))) {
+            securePath(file)
+            val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            val key = attrs.fileKey() ?: return null
+            if (file == request) {
+                if (!attrs.isRegularFile) return null
+            } else {
+                if (!attrs.isDirectory) return null
+                if (file != parent && Files.newDirectoryStream(file.toPath()).use { it.iterator().hasNext() }) return null
+            }
+            identity.append('\n').append(file.name).append('\n').append(key)
+        }
+        return digest(identity.toString().toByteArray())
+    }
+
+    /** Only an explicit check may establish a baseline. A second, separately confirmed action
+     * retires the request after a witnessed reboot. The old generation remains locked and untouched. */
+    internal fun checkEmptyRecovery(prepared: PreparedLinuxInstall, retire: Boolean): EmptyRecovery =
+        synchronized(observationGuard) {
+            if (executionMode != LinuxExecutionMode.CHROOT || prepared.owner !== owner ||
+                prepared.installation.executionMode != executionMode) return EmptyRecovery.BLOCKED
+            val identity = emptyIdentity(prepared) ?: return EmptyRecovery.BLOCKED
+            val boot = bootCount()?.takeIf { it >= 0 } ?: return EmptyRecovery.NO_BOOT_COUNT
+            val witness = File(privateRoot, ".empty-observation-${digest(requestBytes(prepared))}")
+            securePath(witness)
+            fun record(count: Int): ByteArray {
+                val claim = "empty-v1\n$count\n$identity\n"
+                return (claim + digest(claim.toByteArray()) + "\n").toByteArray()
+            }
+            if (Files.notExists(witness.toPath(), NOFOLLOW_LINKS)) {
+                if (retire) return EmptyRecovery.BLOCKED
+                directorySync(prepared.targetRootfs.parentFile!!)
+                writeForced(witness, record(boot))
+                directorySync(privateRoot)
+                return EmptyRecovery.REBOOT_REQUIRED
+            }
+            fun witnessKey() = Files.readAttributes(witness.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                .takeIf { it.isRegularFile }?.fileKey()
+            val key = witnessKey() ?: return EmptyRecovery.BLOCKED
+            // This per-request fence serializes independent inspectors. It does not take over the writer lock.
+            FileChannel.open(witness.toPath(), READ, WRITE, NOFOLLOW_LINKS).use { channel ->
+                val lease = channel.tryLock() ?: return EmptyRecovery.BLOCKED
+                try {
+                    fun readRecord(): ByteArray? {
+                        val size = channel.size()
+                        if (size !in 1L..256L || witnessKey() != key) return null
+                        val bytes = ByteBuffer.allocate(size.toInt())
+                        channel.position(0L)
+                        while (bytes.hasRemaining()) if (channel.read(bytes) <= 0) return null
+                        return bytes.array().takeIf { channel.size() == size && witnessKey() == key }
+                    }
+                    val bytes = readRecord() ?: return EmptyRecovery.BLOCKED
+                    val old = bytes.toString(Charsets.UTF_8).lines().getOrNull(1)?.toIntOrNull()
+                        ?: return EmptyRecovery.BLOCKED
+                    if (old < 0 || old > boot || !bytes.contentEquals(record(old))) return EmptyRecovery.BLOCKED
+                    if (old == boot) return EmptyRecovery.REBOOT_REQUIRED
+                    if (!retire) return EmptyRecovery.READY
+                    if (bootCount() != boot || emptyIdentity(prepared) != identity ||
+                        readRecord()?.contentEquals(bytes) != true) return EmptyRecovery.BLOCKED
+                    publishRequest(EMPTY_REQUEST)
+                    EmptyRecovery.RETIRED
+                } finally { lease.release() }
+            }
+        }
 
     private fun requestBytes(prepared: PreparedLinuxInstall) =
         "daiyu-install-request-v1\n".toByteArray(Charsets.UTF_8) + markerBytes(prepared)
@@ -711,6 +792,7 @@ class RootlessLinuxInstaller internal constructor(
     }
 
     companion object {
+        private val observationGuard = Any()
         private const val MARKER = ".daiyu-rootfs-install"
         private const val REQUEST = ".install-request"
         private const val REGISTRATION = ".registration-request"
@@ -728,6 +810,8 @@ class RootlessLinuxInstaller internal constructor(
 
         internal fun forChroot(context: Context, runner: LinuxInstallProbeRunner) = RootlessLinuxInstaller(
             File(context.filesDir.canonicalFile, "linux-chroot-installations"), TarLinuxRootfsExtraction(), runner,
-            executionMode = LinuxExecutionMode.CHROOT)
+            executionMode = LinuxExecutionMode.CHROOT, bootCount = {
+                app.daiyu.android.terminal.androidLinuxBootIdentity(context)?.substringAfter("android:", "")?.toIntOrNull()
+            })
     }
 }

@@ -132,6 +132,8 @@ internal data class RecoveredLinuxInstall(
 )
 
 /** Display/diagnostics only. Neither a writer lease nor evidence of process termination. */
+internal enum class EmptyRecovery { BLOCKED, NO_BOOT_COUNT, REBOOT_REQUIRED, READY, RETIRED }
+
 internal data class InstallResidue(
     val lock: Directory,
     val staging: Directory,

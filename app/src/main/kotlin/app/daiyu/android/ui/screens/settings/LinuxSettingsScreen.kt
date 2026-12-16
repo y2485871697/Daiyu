@@ -342,6 +342,8 @@ private fun LinuxInstallAction(state: LinuxInstallState?, page: LinuxSettingsPag
     when {
         state == null || state.unavailableReason != null -> Text("当前设备暂不可用", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         state.busy -> Unit
+        state.canEndEmptyRequest && mode == LinuxExecutionMode.CHROOT && prepared != null ->
+            TextButton("结束旧请求", enabled = ready, onClick = { if (ownerCurrent()) page.endEmptyInstall(prepared) })
         state.unknown || state.recoveryBlocked -> TextButton("恢复安装", enabled = ready, onClick = { if (ownerCurrent()) page.recoverInstall(mode) })
         state.cleanupPending && prepared != null -> TextButton("重试完成安装", enabled = ready, onClick = { if (ownerCurrent()) page.retryInstallCleanup(prepared) })
         state.registered -> Unit
@@ -350,6 +352,9 @@ private fun LinuxInstallAction(state: LinuxInstallState?, page: LinuxSettingsPag
         state.receipt?.directorySyncConfirmed == true -> TextButton("继续设置", enabled = ready, onClick = { if (ownerCurrent()) page.prepareInstalledRegistration(mode) })
         state.receipt != null && prepared != null -> TextButton("完成安装", enabled = ready, onClick = { if (ownerCurrent()) page.confirmPublishedDurability(prepared) })
         else -> Unit
+    }
+    if (state?.endedEmptyRequest == true && !state.busy) {
+        state.notice?.let { Text(it, color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
     }
     state?.notice?.takeIf {
         !state.busy && (it.startsWith("操作未确认成功：") || state.unknown ||

@@ -40,6 +40,8 @@ internal class LinuxInstallTrace private constructor(
     private var diskUnknown: Boolean? = null
     private var published: Boolean? = null
     private var residue: InstallResidue? = null
+    private var emptyResult: EmptyRecovery? = null
+    fun emptyRecovery(result: EmptyRecovery) { emptyResult = result }
 
     fun recoverySnapshot(value: RecoveredLinuxInstall?, retained: Boolean) {
         retainedUnknown = retained
@@ -93,6 +95,7 @@ internal class LinuxInstallTrace private constructor(
                 .put("elapsed_ms", (System.nanoTime() - start) / 1_000_000L)
                 .put("mode", mode.name).put("distribution", distro).put("action", action.name)
                 .put("step", step.name).put("outcome", outcome)
+            emptyResult?.let { row.put("empty_recovery", it.name) }
             retainedUnknown?.let { row.put("retained_unknown", it) }
             diskUnknown?.let { row.put("disk_unknown", it) }
             published?.let { row.put("published_seen", it) }

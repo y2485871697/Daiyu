@@ -450,13 +450,97 @@ class LinuxInstallRecoveryBoundaryTest : TestCase() {
         assertTrue(File(f.target.parentFile, ".install-lock").isDirectory)
     }
 
+    private fun Fixture.chrootInstaller(boot: Int?) = RootlessLinuxInstaller(managed,
+        LinuxRootfsExtraction { _, _, _, _ -> error("unexpected extraction") },
+        LinuxInstallProbeRunner { _, _, _ -> error("unexpected probe") },
+        LinuxArtifactDownload { _, _, _, _ -> error("unexpected download") },
+        directorySync = {}, fileOps = HostInstallFileOps,
+        executionMode = app.daiyu.android.terminal.LinuxExecutionMode.CHROOT,
+        bootCount = { boot }, requireChrootTransport = {})
+
+    private fun Fixture.emptyAttempt() {
+        val first = chrootInstaller(10)
+        first.rememberRequest(first.prepare(artifact, "primary", LinuxInstallation("alpine", "environment",
+            "generation", target, executionMode = app.daiyu.android.terminal.LinuxExecutionMode.CHROOT)))
+        check(File(target.parentFile, ".install-lock").mkdir())
+        check(File(target.parentFile, ".staging-1234").mkdir())
+    }
+
+    private fun Fixture.scan(installer: RootlessLinuxInstaller) =
+        checkNotNull(installer.recoverChrootRequest(artifact.abi, listOf(artifact))).also {
+            assertTrue(it.unknown); assertFalse(it.published)
+        }.prepared
+
+    fun testOnlyExplicitConfirmationAfterLaterBootRetiresTheExactEmptyRequest() = fixture { f ->
+        if (File.separatorChar != '/') return@fixture
+        f.emptyAttempt()
+        val before = f.tree()
+        val first = f.chrootInstaller(10)
+        val prepared = f.scan(first)
+        assertEquals(EmptyRecovery.BLOCKED, first.checkEmptyRecovery(prepared, true))
+        assertEquals(before, f.tree())
+        assertEquals(EmptyRecovery.REBOOT_REQUIRED, first.checkEmptyRecovery(prepared, false))
+        val recorded = f.tree()
+        for ((boot, expected) in listOf(null to EmptyRecovery.NO_BOOT_COUNT, 9 to EmptyRecovery.BLOCKED,
+            10 to EmptyRecovery.REBOOT_REQUIRED, 11 to EmptyRecovery.READY)) {
+            val restart = f.chrootInstaller(boot)
+            val restored = f.scan(restart)
+            assertEquals(expected, restart.checkEmptyRecovery(restored, false))
+            if (boot != 11) assertEquals(expected, restart.checkEmptyRecovery(restored, true))
+            assertEquals(recorded, f.tree())
+        }
+        val next = f.chrootInstaller(11)
+        val restored = f.scan(next)
+        assertEquals(EmptyRecovery.RETIRED, next.checkEmptyRecovery(restored, true))
+        assertNull(next.recoverChrootRequest(f.artifact.abi, listOf(f.artifact)))
+        assertEquals(EmptyRecovery.BLOCKED, next.checkEmptyRecovery(restored, true))
+        assertTrue(File(f.target.parentFile, ".install-lock").isDirectory)
+        assertTrue(File(f.target.parentFile, ".staging-1234").isDirectory)
+        assertFalse(f.target.exists())
+    }
+
+    fun testRecheckBlocksEveryChangedOrNonemptyGenerationWithoutDeletingAnything() {
+        if (File.separatorChar != '/') return
+        for (change in listOf("lock", "stage", "archive", "extra", "rootfs", "registration", "journal", "witness",
+            "swapped", "symlink", "tmp")) fixture { f ->
+            f.emptyAttempt()
+            val first = f.chrootInstaller(18)
+            assertEquals(EmptyRecovery.REBOOT_REQUIRED, first.checkEmptyRecovery(f.scan(first), false))
+            val next = f.chrootInstaller(19)
+            val restored = f.scan(next)
+            assertEquals(EmptyRecovery.READY, next.checkEmptyRecovery(restored, false))
+            val parent = f.target.parentFile!!
+            val stage = File(parent, ".staging-1234")
+            val lock = File(parent, ".install-lock")
+            when (change) {
+                "lock" -> File(lock, "owner").writeText("retain")
+                "stage" -> File(stage, "bin").mkdir()
+                "archive" -> File(parent, ".staging-1234.archive").createNewFile()
+                "extra" -> File(parent, "other").writeText("retain")
+                "rootfs" -> f.target.mkdir()
+                "registration" -> File(parent, ".registration-request").writeText("retain")
+                "journal" -> File(f.managed, ".install-request").appendText("changed")
+                "witness" -> f.managed.listFiles()!!.single { it.name.startsWith(".empty-observation-") }.appendText("x")
+                "swapped" -> { check(lock.renameTo(File(f.root, "old"))); check(lock.mkdir()) }
+                "symlink" -> {
+                    val old = File(f.root, "old")
+                    check(stage.renameTo(old))
+                    Files.createSymbolicLink(stage.toPath(), old.toPath())
+                }
+                "tmp" -> File(f.managed, ".install-request.tmp").writeText("retain")
+            }
+            val tree = f.tree()
+            val result = runCatching { next.checkEmptyRecovery(restored, true) }
+            if (change == "symlink") assertEquals("linux_install_symlink_path", result.exceptionOrNull()?.message)
+            else assertEquals(change, EmptyRecovery.BLOCKED, result.getOrThrow())
+            assertEquals(tree, f.tree())
+            assertTrue(lock.isDirectory && stage.isDirectory)
+        }
+    }
+
     fun testChrootRecoveryObservesOnlyMetadataAndNeverReplaysAnIncompleteDownload() = fixture { f ->
         val mode = app.daiyu.android.terminal.LinuxExecutionMode.CHROOT
-        fun instance() = RootlessLinuxInstaller(f.managed,
-            LinuxRootfsExtraction { _, _, _, _ -> error("unexpected extraction") },
-            LinuxInstallProbeRunner { _, _, _ -> error("unexpected probe") },
-            LinuxArtifactDownload { _, _, _, _ -> error("unexpected download") },
-            directorySync = {}, fileOps = HostInstallFileOps, executionMode = mode, requireChrootTransport = {})
+        fun instance() = f.chrootInstaller(null)
         val first = instance()
         first.rememberRequest(first.prepare(f.artifact, "primary", LinuxInstallation("alpine", "environment",
             "generation", f.target, executionMode = mode)))

@@ -863,12 +863,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
             }
             val scratch = app.daiyu.android.storage.HistoryStringReader.Scratch()
             val proof = ContextMessageColumns.Proof()
+            var adjacent = emptyList<MessageHistorySegment>()
             return rows.map { row ->
                 signal?.throwIfCanceled()
                 // Only this row can share its own expensive native receipt proof. The owner,
                 // segment limits, tools, protocol items and SQL columns are still checked.
                 val receipt = app.daiyu.android.storage.ScreenHistoryReceiptReuse(maxEntries = 1)
-                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
+                val proposed = if (row[2] == Message.ASSISTANT_ROLE && adjacent.size == 1)
+                    ContextMessageColumns(db, row[0], signal, adjacent, proof).adjacentHistory(receipt) else null
+                val segments = proposed ?: requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
                     cancellationSignal = signal) { MessageHistoryCodec.read(it, receipt, scratch) })
                 val columns = ContextMessageColumns(db, row[0], signal, segments, proof)
                 val protocol = columns.protocol()
@@ -881,6 +884,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                     signal?.throwIfCanceled()
                     MessageHistoryCodec.validate(it, receipt)
                     scratch.previous(it)
+                    adjacent = it.historySegments
                 }
             }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
         }

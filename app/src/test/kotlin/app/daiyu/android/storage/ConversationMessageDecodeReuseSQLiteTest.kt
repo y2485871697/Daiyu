@@ -1032,6 +1032,33 @@ class ConversationMessageDecodeReuseSQLiteTest {
         check(changed.historySegments == original.historySegments)
     }
 
+    @Test fun adjacentHistoryRequiresCompleteCanonicalBytesAndIndependentValidation() {
+        val previous = nativeHistoryMessage()
+        val old = previous.historySegments.single().copy(messageId = MessageId("prior"))
+        val expected = old.copy(messageId = assistant.id)
+        val wire = MessageHistoryCodec.encode(listOf(expected)).toString()
+        val proof = app.daiyu.android.context.ContextMessageColumns.Proof()
+        transaction { db, _ ->
+            fun save(raw: String) = db.execSQL("UPDATE messages SET history_segments=? WHERE id='assistant'", arrayOf(raw))
+            fun propose(receipt: ScreenHistoryReceiptReuse) = app.daiyu.android.context.ContextMessageColumns(
+                db, "assistant", null, listOf(old), proof).adjacentHistory(receipt)
+            save(wire)
+            val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
+            val result = checkNotNull(propose(receipt)).single()
+            check(receipt.validationCalls == 1L && result == expected && result.blocks !== old.blocks &&
+                result.protocolItems !== old.protocolItems && result.messageId != old.messageId)
+            for (changed in listOf(wire.replace("native-fixture", "native-fixturX"),
+                wire.replace("\"assistant\"", "\"assistanX\""), wire.dropLast(1), wire + " ", wire + "[]",
+                wire.replaceRange(SQLiteText.CHUNK_BYTES, SQLiteText.CHUNK_BYTES + 1, "!"))) {
+                check(changed != wire)
+                save(changed)
+                check(propose(ScreenHistoryReceiptReuse()) == null)
+            }
+            save(wire)
+            db.execSQL("UPDATE messages SET history_segments='[]' WHERE id='assistant'")
+        }
+    }
+
     @Test fun contextChunkProofRequiresExactBytesLengthAndCancellation() {
         val proof = app.daiyu.android.context.ContextMessageColumns.Proof()
         val size = SQLiteText.CHUNK_BYTES

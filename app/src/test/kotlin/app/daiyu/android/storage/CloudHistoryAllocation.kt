@@ -41,6 +41,9 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
             DatabaseTransactions { db }.run {
                 val scratch = HistoryStringReader.Scratch()
                 val proof = ContextMessageColumns.Proof()
+                var previous = emptyList<MessageHistorySegment>()
+                val adjacentProof = ContextMessageColumns.Proof()
+                val adjacentScratch = HistoryStringReader.Scratch()
                 val rebuilt = reference.map { row ->
                     val key = row.id.value
                     val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
@@ -49,6 +52,14 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                             MessageHistoryCodec.read(it, receipt, scratch)
                         })
                     }
+                    val copyReceipt = ScreenHistoryReceiptReuse(maxEntries = 1)
+                    val actual = sample("adjacent_history") {
+                        if (previous.isEmpty()) checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) {
+                            MessageHistoryCodec.read(it, copyReceipt, adjacentScratch)
+                        }) else checkNotNull(ContextMessageColumns(db, key, null, previous, adjacentProof).adjacentHistory(copyReceipt))
+                    }
+                    check(actual == segments && actual !== previous && copyReceipt.validationCalls == 1L)
+                    previous = actual
                     val columns = ContextMessageColumns(db, key, null, segments)
                     val protocol = sample("protocol") { columns.protocol() }
                     val blocks = sample("blocks") { columns.blocks() }
@@ -79,6 +90,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                 // to the full read. No partially validated result escapes the test.
                 reference.forEach { row -> controls(db, row) }
             }
+            if (round > 0) check(bytes.getValue("adjacent_history") < bytes.getValue("history"))
             if (round > 0) check(bytes.getValue("history") < bytes.getValue("reference_history"))
             if (round > 0) check(bytes.getValue("metadata") < bytes.getValue("materialized_metadata"))
             if (round > 0) check(bytes.getValue("proven_envelope") < bytes.getValue("envelope"))

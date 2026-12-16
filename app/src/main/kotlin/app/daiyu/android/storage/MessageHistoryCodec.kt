@@ -23,6 +23,25 @@ object MessageHistoryCodec {
 
     internal fun encode(segments: List<MessageHistorySegment>, reuse: ScreenHistoryReceiptReuse?): JSONArray {
         segments.forEach { validateSegment(it, reuse) }
+        return encodedRows(segments)
+    }
+
+    // Only a proposed wire representation, never a validation result. The
+    // caller has to prove the entire SQL column and decode the row afresh.
+    internal fun adjacentCandidate(previous: MessageHistorySegment, id: String): JSONArray? {
+        if (previous.role != Message.ASSISTANT_ROLE || previous.reportedReasoning.isNotEmpty() ||
+            id.isBlank() || id.length > 200 || previous.protocolItems.size > 32) return null
+        val block = previous.blocks.singleOrNull() ?: return null
+        val size = when (block) {
+            is MessageBlock.Text -> block.text.length
+            is MessageBlock.Tool -> block.result?.length ?: 0
+            else -> 0
+        }
+        if (size < SQLiteText.CHUNK_BYTES) return null
+        return encodedRows(listOf(previous.copy(messageId = MessageId(id))))
+    }
+
+    private fun encodedRows(segments: List<MessageHistorySegment>): JSONArray {
         return JSONArray().apply {
             segments.forEach { segment ->
                 put(JSONObject()

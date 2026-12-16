@@ -159,6 +159,25 @@ open class CheckpointJsonWriterTest {
         assertLegacy(root, CheckpointJsonWriter())
     }
 
+    @Test fun groupedPlainRunsNeverMaskEscapesSurrogatesOrNeighboringLanes() {
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        for (base in listOf('0','O',']','x','|')) for (lane in 0..7) {
+            val text = buildString {
+                repeat(4096) { append(base) }
+                for (c in 0..255) {
+                    repeat(8) { append(if (it == lane) c.toChar() else base) }
+                    append("</中🙂")
+                }
+                append("\uD800")
+            }
+            val array = JSONArray().put(text)
+            val expected = array.toString().toByteArray(Charsets.UTF_8)
+            assertEquals(expected.size, writer.measureUtf8(array, expected.size))
+            assertArrayEquals(expected, writer.writeJsonUtf8(array, expected.size))
+            assertFalse(writer.matchesUtf8(array, expected.inputStream()) {})
+        }
+    }
+
     @Test fun plainAsciiRunsKeepExactSlabSizesCountsAndFullSqlComparison() {
         val edge = CheckpointJsonWriter.UTF8_CHUNK_CHARS
         val alphabet = (32..126).map { it.toChar() }.joinToString("")

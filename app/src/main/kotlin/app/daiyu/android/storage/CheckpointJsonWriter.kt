@@ -348,6 +348,18 @@ internal class CheckpointJsonWriter(
     private fun plainAscii(c: Char): Boolean =
         c in ' '..'~' && c != '"' && c != '\\' && c != '/'
 
+    // Every lane must belong to one safe band: 0x30..0x4f or 0x5d..0x7c.
+    // A negative difference or any high bit rejects the group; scalar escape
+    // logic still handles all mixed windows and contextual slashes.
+    private fun plainGroup(source: String, at: Int): Boolean {
+        val base = if (source[at] < ']') 48 else 93
+        if (base == 48 && source[at] > 'O') return false
+        return ((source[at].code - base) or (source[at + 1].code - base) or
+            (source[at + 2].code - base) or (source[at + 3].code - base) or
+            (source[at + 4].code - base) or (source[at + 5].code - base) or
+            (source[at + 6].code - base) or (source[at + 7].code - base)) in 0..31
+    }
+
     /** Count and write share exactly the same escaping and malformed-surrogate policy. */
     private fun scanStringUtf8(source: String, exact: Boolean = false, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
         var count = 0L
@@ -369,12 +381,17 @@ internal class CheckpointJsonWriter(
             if (source.length >= UTF8_CHUNK_CHARS && plainAscii(source[offset])) {
                 val start = offset
                 if (emit == null) {
-                    do { offset++ } while (offset < source.length && plainAscii(source[offset]))
+                    while (offset <= source.length - 8 && plainGroup(source, offset)) offset += 8
+                    while (offset < source.length && plainAscii(source[offset])) offset++
                 } else {
                     val end = offset + minOf(source.length - offset, utf8Scratch.size - used)
                     var dest = used
-                    do { utf8Scratch[dest++] = source[offset++].code.toByte() }
-                    while (offset < end && plainAscii(source[offset]))
+                    while (offset <= end - 8 && plainGroup(source, offset)) {
+                        for (lane in 0..7) utf8Scratch[dest + lane] = source[offset + lane].code.toByte()
+                        offset += 8
+                        dest += 8
+                    }
+                    while (offset < end && plainAscii(source[offset])) utf8Scratch[dest++] = source[offset++].code.toByte()
                     if (dest == utf8Scratch.size) {
                         emit(utf8Scratch, 0, dest)
                         dest = 0

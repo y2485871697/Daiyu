@@ -32,10 +32,23 @@ internal class ContextMessageColumns(
         val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }
     }
 
+    // No candidate fields are trusted, including the ID, time and role.
+    // Only canonical bytes are eligible. Alternate encodings and changed
+    // payloads go through the same strict SQL reader as a cold read.
+    fun adjacentHistory(receipt: app.daiyu.android.storage.ScreenHistoryReceiptReuse): List<MessageHistorySegment>? {
+        val previous = segments.singleOrNull() ?: return null
+        if (proof == null) return null
+        cancelled()
+        val candidate = app.daiyu.android.storage.MessageHistoryCodec.adjacentCandidate(previous, id) ?: return null
+        if (!matches("history_segments", candidate, true)) return null
+        cancelled()
+        return app.daiyu.android.storage.MessageHistoryCodec.decode(candidate, receipt)
+    }
+
     private fun matches(column: String, array: JSONArray, large: Boolean): Boolean {
         val local = proof
         if (local != null && large) {
-            check(db.inTransaction() && (column == "blocks" || column == "protocol"))
+            check(db.inTransaction() && (column == "blocks" || column == "protocol" || column == "history_segments"))
             cancelled()
             val slab = local.slab
             return app.daiyu.android.diagnostics.RuntimeDiagnostics.measure(

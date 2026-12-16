@@ -337,6 +337,33 @@ class ScreenToolImageInputTest {
         }.toByteArray()
         return image.copyOfRange(0, image.size - 12) + chunk + image.copyOfRange(image.size - 12, image.size)
     }
+    @Test fun largeInlineAndAssetReceiptsKeepExactlyTheSameMetadataAndReadAuthority() {
+        val bytes = largePng()
+        val inline = receipt(bytes)
+        val clean = JSONObject(inline).apply { remove("data_base64") }.toString()
+        var reads = 0
+        val direct = checkNotNull(NativeScreenImage.parse("screen", args, inline) { reads++; bytes })
+        assertEquals(0, reads)
+        assertArrayEquals(bytes, direct.bytes)
+        assertEquals(clean, direct.metadata)
+        assertEquals(clean, NativeScreenImage.metadata("screen", args, inline))
+        val both = JSONObject(inline).put("image_asset", JSONObject())
+        assertNull(NativeScreenImage.parse("screen", args, both.toString()) { reads++; bytes })
+        assertEquals(0, reads)
+        both.remove("data_base64")
+        val asset = both.toString()
+        val loaded = checkNotNull(NativeScreenImage.parse("screen", args, asset) { raw ->
+            reads++
+            if (raw == asset) bytes else null
+        })
+        assertEquals(1, reads)
+        assertEquals(clean, loaded.metadata)
+        assertArrayEquals(bytes, loaded.bytes)
+        assertNull(NativeScreenImage.parse("screen", args, both.put("width", 5).toString()) { bytes })
+        assertNull(NativeScreenImage.parse("screen", args, both.put("width", 0).toString()) { reads++; bytes })
+        assertEquals(1, reads)
+    }
+
     @Test fun nativeHistoryProofIsSharedByCodecArchiveAndCheckpointAcrossTextDeltas() {
         val output = receipt(largePng())
         protocols.forEach { protocol ->

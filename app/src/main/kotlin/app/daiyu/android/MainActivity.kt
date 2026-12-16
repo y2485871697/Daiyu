@@ -505,6 +505,7 @@ class MainActivity : ComponentActivity() {
             if (receipt !is ChatController.TextSendResult.Unknown) universalTickets.remove(ticket)
             result(mapped)
             refreshUniversalAdmission()
+            finishPaneSendWait(ticket, composerMediaOwner())
         }
         if (!queued) { universalTickets.remove(ticket); result(VoiceControlReceipt.Rejected(turn.requestId)) }
     }
@@ -7711,6 +7712,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // A click during preparation owns the same single slot as an in-flight pane read.
+    // Keep only the destination, never a stale editor/snapshot or a send to replay.
+    private class PaneAfterSend(val ticket: ChatController.TextSendTicket, val source: ChatController.TextSendOwner,
+        val id: String?, val target: ChatScrollRequest?, val historyPage: SearchPage?) // null id = explicit new chat
+
+    private fun deferPaneForSend(id: String?, target: ChatScrollRequest? = null, historyPage: SearchPage? = null): Boolean {
+        val ticket = pendingTextSend?.ticket ?: controller.textSendState()?.ticket ?: return false
+        cancelPaneConversationSelection()
+        paneSelectionRequest = PaneAfterSend(ticket, composerMediaOwner(), id, target, historyPage)
+        pendingPaneConversationId = id
+        if (id != null) paneState = paneState.copy(selectedConversationId = id)
+        return true
+    }
+
+    private fun finishPaneSendWait(ticket: ChatController.TextSendTicket, source: ChatController.TextSendOwner?) {
+        val next = paneSelectionRequest as? PaneAfterSend ?: return
+        if (next.ticket !== ticket) return
+        cancelPaneConversationSelection()
+        if (source != next.source || !activityUsable() || !voiceForeground || !selectionReady ||
+            !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true ||
+            pendingTextSend != null || controller.textSendState() != null) return
+        val page = next.historyPage
+        if (page == null && retainedPage != "chat" || page != null && (searchPage !== page || retainedPage != page.route)) return
+        // Acceptance can turn a provisional draft into a conversation and replace the editor.
+        // Start a fresh read only after the source receipt and successor draft have settled.
+        if (next.id == null) guard { createNewConversation() }
+        else selectPaneConversation(next.id, next.target, page)
+    }
+
     private fun cancelPaneConversationSelection() {
         sidebarSwitchTrace?.finish("cancelled")
         sidebarSwitchTrace = null
@@ -7749,7 +7779,7 @@ class MainActivity : ComponentActivity() {
                 return@guard
             }
         }
-        check(!selectionReady || (pendingTextSend == null && controller.textSendState() == null))
+        if (!initial && deferPaneForSend(id, target, historyPage)) return@guard
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         cancelPaneConversationSelection()
         val request = Any()
@@ -7842,6 +7872,7 @@ class MainActivity : ComponentActivity() {
                         lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                     if (paneSelectionRequest !== request || !activityUsable() ||
                         !routeCurrent || selected?.id != owner || editorGeneration != editor ||
+                        (!initial && (pendingTextSend != null || controller.textSendState() != null)) ||
                         !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) {
                         trace(HC.HISTORY_HIT_OWNER_LOST)
                         return@launch
@@ -8379,6 +8410,7 @@ class MainActivity : ComponentActivity() {
     }
     internal fun createNewConversation() {
         requireActivityUsable()
+        if (sidebarVisible && deferPaneForSend(null)) return
         check(pendingTextSend == null && controller.textSendState() == null) { "请等待本次发送结果" }
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         val source = selected?.id
@@ -8616,7 +8648,10 @@ class MainActivity : ComponentActivity() {
         val matches = result.owner == pending.owner && selected?.id == pending.editorOwner.conversationId &&
             editorGeneration == pending.editorOwner.editorGeneration && draftRevision == pending.editorOwner.draftRevision &&
             (draft == pending.text || successor?.text == draft)
-        if (!matches) { cascadeVoice.rejected(pending.ticket); refresh(); return }
+        if (!matches) {
+            finishPaneSendWait(pending.ticket, null)
+            cascadeVoice.rejected(pending.ticket); refresh(); return
+        }
         when (result) {
             is ChatController.TextSendResult.Accepted -> {
                 val saved = result.conversation
@@ -8652,6 +8687,8 @@ class MainActivity : ComponentActivity() {
                 publishChat()
             }
         }
+        // Unknown is not a rejection: do not let selection write back an unconfirmed draft.
+        finishPaneSendWait(pending.ticket, pending.editorOwner.takeUnless { result is ChatController.TextSendResult.Unknown })
     }
     private fun currentChatControlAvailable() = voiceForeground && retainedPage == "chat" && !sidebarVisible
     private fun supplementEditor() = SupplementEditor(selected?.id?.value, editorGeneration, draftRevision, draft)
@@ -9057,6 +9094,7 @@ class MainActivity : ComponentActivity() {
                 } else if (sending.result != null) {
                     // Another editor may observe completion, but may not consume its text or selection.
                     controller.acknowledgeTextSend(sending.ticket)
+                    finishPaneSendWait(sending.ticket, composerMediaOwner())
                 }
             }
             controller.consumeDataNotice()?.let { toast(it) }

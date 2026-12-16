@@ -876,15 +876,16 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
             .assertTextContains("更换").performClick()
         checkPair()
         reveal("voice-account-form", "声音复刻账户").performClick()
-        fun replaceKey(value: String) {
-            val key = reveal("settings-field:声音复刻 API Key", "声音复刻账户")
-            key.performTextReplacement(value)
-            awaitImeFrame(key, visible = true); dismissIme(); awaitImeFrame(key, visible = false)
-        }
-        replaceKey("another-test-account")
+        // Keep one editing session: replacing text in a focused field does not reopen a dismissed IME.
+        val key = reveal("settings-field:声音复刻 API Key", "声音复刻账户")
+        awaitNodeWindowFocus(key)
+        key.performTouchInput { click() }
+        awaitImeFrame(key, visible = true)
+        key.performTextReplacement("another-test-account")
         save.assertIsEnabled()
         for (label in listOf("AK", "SK")) node("settings-field:$label").assertTextContains("")
-        replaceKey(account.key)
+        key.performTextReplacement(account.key)
+        dismissIme(); awaitImeFrame(key, visible = false)
         checkPair()
         val stored = requireNotNull(runBlocking { prefs.load(owner) })
         assertEquals("saved-test-ak", stored.keyId)

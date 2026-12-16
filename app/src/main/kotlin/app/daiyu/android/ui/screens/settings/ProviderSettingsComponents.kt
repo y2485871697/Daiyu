@@ -187,14 +187,14 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
 }
 
 @Composable
-internal fun ProviderFormError(text: String) {
+internal fun ProviderFormError(text: String, tag: String = "model-save-error") {
     Text(
         text = text,
         style = MiuixTheme.textStyles.body2,
         color = MiuixTheme.colorScheme.error,
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)
-            .testTag("model-save-error"),
+            .testTag(tag),
     )
 }
 

@@ -58,8 +58,20 @@ class ProviderBalanceReceiptContractTest(unittest.TestCase):
 
     def test_failure_feedback_and_existing_request_gates_remain(self):
         self.assertIn("else -> BalanceState(configured = true, result = result).project().statusText", self.page)
-        self.assertIn("test.status?.let { SettingsNote(it) }", self.page)
-        self.assertIn("enabled = enabled && testBalance != null && valid && !test.running", self.page)
+        self.assertIn('test.status?.let { ProviderFormError(it, tag = "provider-balance-test-status") }', self.page)
+        self.assertIn("val canTest = enabled && testBalance != null && !test.running", self.page)
+        self.assertEqual(2, self.page.count("enabled = canTest"))
+        start = self.page.split('money, start = {', 1)[1]
+        self.assertLess(start.index('if (!owner.draft.canQueryProviderBalance())'), start.index('invoke(owner.draft,'))
+        self.assertIn('status = "请检查余额查询设置和连接地址"', start)
+        form = (SRC / 'ui/screens/settings/ModelSettingsScreen.kt').read_text()
+        self.assertNotIn('请检查余额查询设置和连接地址', form)
+        self.assertIn('headers || !temporary.balanceOption.enabled || temporary.canQueryProviderBalance()', form)
+        self.assertIn('IconButton(enabled = canApply', form)
+        self.assertIn('headerIssue?.let { SettingsNote(it, error = true) }', form)
+        validation = (SRC / 'ui/screens/settings/ProviderBalanceConfiguration.kt').read_text().split('fun ModelSettingsDraftUi.canQueryProviderBalance()', 1)[1]
+        self.assertIn('configuration.validateProviderBinding()', validation)
+        self.assertIn('configuration.queryEnabled', validation)
         self.assertNotIn("saveConfiguration", self.page)
 
 if __name__ == "__main__":

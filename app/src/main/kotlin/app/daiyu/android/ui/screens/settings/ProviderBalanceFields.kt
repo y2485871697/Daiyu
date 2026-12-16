@@ -43,7 +43,6 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
     val latestDraft by rememberUpdatedSettingsDraft(draft)
     val latestEnabled by rememberUpdatedState(enabled)
     val latestChange by rememberUpdatedState(onChange)
-    val configuration = runCatching { draft.providerBalanceConfiguration() }.getOrNull()
     val options = draft.balanceOption
     val test = testUi ?: rememberProviderBalanceTest(draft, enabled, testBalance)
     val presets = listOf(BalanceOption.PRESET_NEW_API, BalanceOption.PRESET_SUB2API,
@@ -75,13 +74,13 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
                 SettingsTextField("结果 JSON 键", options.resultPath, { change(options.copy(resultPath = it)) },
                     hint = "balance", enabled = enabled, embedded = true, inlineLabel = true, compact = true, tag = "provider-balance-result")
             }
-            val valid = runCatching { requireNotNull(configuration).validateProviderBinding() }.isSuccess
+            val canTest = enabled && testBalance != null && !test.running
             if (test.money == null) ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
-                enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start,
+                enabled = canTest, onClick = test.start,
                 modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
             test.money?.let { money ->
                 Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
-                    .heightIn(min = 48.dp).clickable(enabled = enabled && testBalance != null && valid && !test.running,
+                    .heightIn(min = 48.dp).clickable(enabled = canTest,
                         role = Role.Button, onClickLabel = "重新测试余额查询", onClick = test.start)
                     .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                     ProviderBalanceAmount(formatBalanceDisplay(money.amount.toPlainString()),
@@ -89,7 +88,7 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
                         textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
                 }
             }
-            test.status?.let { SettingsNote(it) }
+            test.status?.let { ProviderFormError(it, tag = "provider-balance-test-status") }
         }
     }
 }
@@ -118,9 +117,8 @@ internal fun rememberProviderBalanceTest(draft: ModelSettingsDraftUi, enabled: B
         val invoke = currentTester
         if (visit.get() && invoke != null && currentEnabled && currentOwner == owner && request == null &&
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            val cfg = runCatching { owner.draft.providerBalanceConfiguration() }.getOrNull()
-            if (cfg == null || !cfg.queryEnabled || runCatching { cfg.validateProviderBinding() }.isFailure) {
-                status = "请先完善提供商连接与余额查询设置"
+            if (!owner.draft.canQueryProviderBalance()) {
+                status = "请检查余额查询设置和连接地址"
             } else {
                 val flag = AtomicBoolean(false)
                 request = flag; status = null; money = null

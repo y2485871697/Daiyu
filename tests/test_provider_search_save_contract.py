@@ -74,12 +74,13 @@ class ProviderSearchSaveContractTest(unittest.TestCase):
         self.assertEqual(2, mutation.count('reportFailure('))
         self.assertIn('if (current(p))', mutation)
 
-    def test_only_the_configuration_error_is_full_width_and_centered(self):
+    def test_provider_errors_are_centered_without_changing_shared_notes(self):
         source = (UI / 'ProviderSettingsComponents.kt').read_text()
         helper = source.split('internal fun ProviderFormError(', 1)[1].split('@Composable', 1)[0]
         self.assertIn('fillMaxWidth()', helper)
         self.assertIn('textAlign = TextAlign.Center', helper)
-        self.assertIn('testTag("model-save-error")', helper)
+        self.assertIn('tag: String = "model-save-error"', helper)
+        self.assertIn('testTag(tag)', helper)
         self.assertIn('ProviderFormError(message)', (UI / 'ModelSettingsScreen.kt').read_text())
         catalog = (UI / 'ProviderCatalogSettingsScreen.kt').read_text()
         self.assertNotIn('errorText?.let { SettingsNote', catalog)

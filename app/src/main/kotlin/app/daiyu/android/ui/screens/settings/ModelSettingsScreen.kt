@@ -406,33 +406,32 @@ internal fun ModelSettingsScreen(
     advanced?.let { title ->
         var temporary by remember(title, draft) { mutableStateOf(draft) }
         val headers = title == "自定义请求头"
-        val issue = when {
-            headers && !temporary.headerFieldsValid -> temporary.headerFieldsError ?: "请检查请求头"
-            !headers && temporary.balanceOption.enabled && runCatching {
-                checkNotNull(temporary.providerBalanceConfiguration()).validateProviderBinding()
-            }.isFailure -> "请检查余额查询设置和连接地址"
-            else -> null
-        }
+        val headerIssue = if (headers && !temporary.headerFieldsValid) {
+            temporary.headerFieldsError ?: "请检查请求头"
+        } else null
+        // Keep invalid drafts out of the provider without showing a balance error before a test.
+        val canApply = enabled && headerIssue == null &&
+            (headers || !temporary.balanceOption.enabled || temporary.canQueryProviderBalance())
         ChatSelectionSheet(title, { advanced = null }, showCloseButton = false, plainSurface = true,
             titleStart = {
                 IconButton(onClick = { advanced = null }) {
                     DaiyuIcon(DaiyuIcons.Close, "取消", size = 22.dp, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }, titleEnd = {
-                IconButton(enabled = enabled && issue == null, onClick = {
-                    if (latestEnabled && latestDraft === draft && advanced == title) {
+                IconButton(enabled = canApply, onClick = {
+                    if (canApply && latestEnabled && latestDraft === draft && advanced == title) {
                         advanced = null
                         changeDraft(temporary)
                     }
                 }, modifier = Modifier.testTag("provider-advanced-apply")) {
                     DaiyuIcon(DaiyuIcons.Check, "应用", size = 23.dp,
-                        tint = if (enabled && issue == null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f))
+                        tint = if (canApply) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f))
                 }
         }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (headers) ProviderInlineFields(temporary, enabled, headers = true, inSheet = true) { temporary = it }
                 else ProviderBalanceFields(temporary, enabled, { temporary = it }, testBalance)
-                issue?.let { SettingsNote(it, error = true) }
+                headerIssue?.let { SettingsNote(it, error = true) }
             }
         }
     }

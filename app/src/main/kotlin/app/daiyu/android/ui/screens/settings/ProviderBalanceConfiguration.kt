@@ -35,3 +35,9 @@ internal fun BalanceConfiguration.validateProviderBinding() {
     require(base.scheme.equals(resolved.scheme, true) && base.host.equals(resolved.host, true) &&
         port(base) == port(resolved)) { "余额路径必须属于当前提供商" }
 }
+
+internal fun ModelSettingsDraftUi.canQueryProviderBalance(): Boolean = runCatching {
+    val configuration = checkNotNull(providerBalanceConfiguration())
+    configuration.validateProviderBinding()
+    configuration.queryEnabled
+}.getOrDefault(false)

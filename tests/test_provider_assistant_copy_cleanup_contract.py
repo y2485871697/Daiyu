@@ -85,4 +85,4 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
         self.assertIn('listOf("NewAPI", "Sub2API", "DeepSeek", "自定义")', page)
         self.assertNotIn('从 NewAPI 的个人安全设置获取；留空使用提供商 API Key。', page)
         self.assertIn('SettingsSwitchRow("启用余额查询"', page)
-        self.assertIn('enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start', page)
+        self.assertIn('val canTest = enabled && testBalance != null && !test.running', page)

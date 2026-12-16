@@ -5,6 +5,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -132,6 +134,63 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
         assertNull(latestUi.money)
     }
 
+    private fun assertCenteredStatus(message: String) {
+        awaitReceipt(message)
+        val status = field("provider-balance-test-status").assertTextEquals(message)
+        val layouts = mutableListOf<TextLayoutResult>()
+        status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val layout = layouts.single()
+        assertEquals(TextAlign.Center, layout.layoutInput.style.textAlign)
+        val button = node("provider-balance-test").fetchSemanticsNode().boundsInRoot
+        val bounds = status.fetchSemanticsNode().boundsInRoot
+        assertEquals(button.center.x, bounds.center.x, 1f)
+        for (line in 0 until layout.lineCount) {
+            val center = bounds.left + (layout.getLineLeft(line) + layout.getLineRight(line)) / 2f
+            assertEquals("center of line $line", button.center.x, center, 2f)
+        }
+    }
+
+    fun testFirstEnableIsQuietAndOnlyExplicitTestShowsCenteredLocalError() {
+        val message = "请检查余额查询设置和连接地址"
+        val fake = Fake()
+        val original = validDraft().copy(balanceOption = BalanceOption())
+        show(fake, initial = original)
+        fun quiet() {
+            awaitVisualIdle()
+            ui.onNodeWithText(message).assertDoesNotExist()
+            node("provider-balance-test-status").assertDoesNotExist()
+            assertTrue(fake.requests.isEmpty())
+        }
+        openProviderAdvanced("provider-balance-open", title)
+        field("settings-switch:余额").assertIsOff().performClick()
+        quiet()
+        providerApply().assertIsNotEnabled()
+        start(); assertCenteredStatus(message)
+        assertTrue(fake.requests.isEmpty())
+        providerApply().assertIsNotEnabled()
+        edit("provider-balance-path", "/user/balance")
+        quiet()
+        start(); assertCenteredStatus(message)
+        field("settings-switch:余额").performClick()
+        field("settings-switch:余额").performClick()
+        quiet()
+        start(); assertCenteredStatus(message)
+        preset("deepseek"); quiet()
+        providerApply().assertIsEnabled()
+        closeProviderAdvanced(apply = false)
+        assertSame(original, draft)
+        openProviderAdvanced("provider-balance-open", title)
+        field("settings-switch:余额").assertIsOff().performClick()
+        quiet()
+        edit("provider-balance-path", "/user/balance")
+        edit("provider-balance-result", "balance")
+        quiet()
+        providerApply().assertIsEnabled()
+        start(); assertEquals(1, fake.requests.size)
+        deliver(fake.last); awaitAmount("12.34")
+        assertSame(original, draft)
+    }
+
     fun testFourTemplatesUseProviderCredentialsAndOnlyDisplayTestReceiptsInBothThemes() {
         val saved = fixture.settings.load()
         val registry = fixture.controller.providers.snapshot()
@@ -142,7 +201,8 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
             val original = draft
             openProviderAdvanced("provider-balance-open", title)
             field("settings-switch:余额").assertIsOff().performClick()
-            field("provider-balance-test").assertIsNotEnabled()
+            field("provider-balance-test").assertIsEnabled()
+            node("provider-balance-test-status").assertDoesNotExist()
             node("provider-balance-token").assertDoesNotExist()
             node("provider-balance-token-clear").assertDoesNotExist()
             preset("sub2api")
@@ -158,7 +218,9 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
             node("provider-balance-token").assertDoesNotExist()
             node("provider-balance-token-clear").assertDoesNotExist()
             preset("new_api"); edit("provider-balance-token", "discard-token")
-            field("provider-balance-test").assertIsNotEnabled()
+            node("provider-balance-test-status").assertDoesNotExist()
+            start(); assertCenteredStatus("请检查余额查询设置和连接地址")
+            assertTrue(fake.requests.isEmpty())
             providerApply().assertIsNotEnabled()
             closeProviderAdvanced(apply = false)
             assertSame(original, draft)
@@ -186,7 +248,7 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
             deliver(fake.last)
             awaitAmount("12.34")
             retry(fake); deliver(fake.last, BalanceResult.Failed(BalanceFailure.AUTHORIZATION))
-            awaitReceipt("余额查询未授权；请检查独立密钥（仅本次测试，未保存）")
+            assertCenteredStatus("余额查询未授权；请检查独立密钥（仅本次测试，未保存）")
             node("provider-balance-test-result").assertDoesNotExist()
             assertSame(before, draft)
             field("settings-switch:余额").performClick()

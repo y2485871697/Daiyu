@@ -103,11 +103,11 @@ class ProviderVisualContractTest(unittest.TestCase):
     def test_balance_query_gate_callback_and_receipt_remain_intact(self):
         source = (SRC / 'ProviderBalanceFields.kt').read_text()
         self.assertIn('ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询"', source)
-        self.assertIn('enabled = enabled && testBalance != null && valid && !test.running, onClick = test.start', source)
+        self.assertIn('enabled = canTest, onClick = test.start', source)
         self.assertIn('testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp)', source)
         self.assertIn('test.money?.let { money ->', source)
         self.assertNotIn('余额测试成功', source)
-        self.assertIn('test.status?.let { SettingsNote(it) }', source)
+        self.assertIn('test.status?.let { ProviderFormError(it, tag = "provider-balance-test-status") }', source)
         self.assertIn('request === flag && currentEnabled && currentOwner == owner', source)
 
     def test_provider_detail_has_no_overflow_on_either_tab(self):

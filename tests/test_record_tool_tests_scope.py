@@ -19,16 +19,18 @@ SPEC.loader.exec_module(recorder)
 class SettingsPagesScopeTest(unittest.TestCase):
     def test_exact_page_selection_includes_all_screen_contracts(self):
         classes = recorder.SETTINGS_PAGES_CLASSES
-        self.assertEqual(27, len(set(classes)))
+        self.assertEqual(30, len(set(classes)))
         for name in ("UsagePresentationActivityTest", "UsageTabColorActivityTest", "ProviderBalanceFrontendTest", "ProviderSavePositionActivityTest",
-                     "LocalCatalogModelsActivityTest", "VoiceSaveButtonTest", "SidebarShortcutNavigationTest"):
+                     "LocalCatalogModelsActivityTest", "VoiceSaveButtonTest", "SidebarShortcutNavigationTest",
+                     "ConversationPaneVisualTest", "ui.icons.ModelBrandIconTest", "ui.screens.settings.ProviderModelSelectionDialogTest"):
             self.assertIn("app.daiyu.android." + name, classes)
         def command(mode, names):
             return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))
         args, scope = command("smoke", reversed(classes))
         self.assertEqual("settings-pages-targeted", scope)
         for module in ("test_usage_tab_retention_contract", "test_appearance_roles_contract", "test_provider_visual_contract",
-                       "test_voice_settings_palette_contract", "test_resume_layout_contract", "test_page_performance_contract"):
+                       "test_voice_settings_palette_contract", "test_resume_layout_contract", "test_page_performance_contract",
+                       "test_model_name_alignment_contract", "test_r76_release_repairs_contract", "test_sidebar_menu_anchor_contract"):
             self.assertIn(module, args)
         for mode, names in (("release", classes), ("compile", classes), ("smoke", classes[:-1]),
                             ("smoke", classes + classes[:1]), ("smoke", classes + ("app.daiyu.android.OtherTest",))):

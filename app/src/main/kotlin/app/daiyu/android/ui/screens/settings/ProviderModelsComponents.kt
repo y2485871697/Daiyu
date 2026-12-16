@@ -62,13 +62,15 @@ internal fun ModelManagementAction(title: String, icon: ImageVector, tag: String
         .testTag(tag).then(action).alpha(if (onClick == null) .45f else 1f).padding(horizontal = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
-        CatalogModelSymbol(icon, teal = !primary, round = true)
+        CatalogModelSymbol(teal = !primary, round = true) { tint ->
+            DaiyuIcon(icon, null, size = 20.dp, tint = tint)
+        }
         Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-internal fun CatalogModelSymbol(icon: ImageVector, teal: Boolean, round: Boolean = false) {
+internal fun CatalogModelSymbol(teal: Boolean, round: Boolean = false, content: @Composable (Color) -> Unit) {
     val dark = LocalAppearanceDark.current
     val tint = when {
         dark -> if (teal) Color(0xFF95C6DA) else Color(0xFFC4AFDF)
@@ -82,8 +84,7 @@ internal fun CatalogModelSymbol(icon: ImageVector, teal: Boolean, round: Boolean
     }
     Box(Modifier.size(33.dp).background(fill, if (round) CircleShape else RoundedCornerShape(11.dp)),
         contentAlignment = Alignment.Center) {
-        if (round) DaiyuIcon(icon, null, size = 20.dp, tint = tint)
-        else DaiyuIcon(icon, null, size = 18.dp, tint = tint)
+        content(tint)
     }
 }
 

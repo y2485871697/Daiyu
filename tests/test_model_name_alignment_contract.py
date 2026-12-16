@@ -65,6 +65,8 @@ class ModelNameAlignmentContract(unittest.TestCase):
             'ui/components/SubAgentProfileRow.kt',
             'ui/screens/settings/ModelSettingsScreen.kt',
             'ui/screens/settings/ProviderBrandCards.kt',
+            'ui/screens/settings/LocalCatalogModelsScreen.kt',
+            'ui/screens/settings/ProviderModelSelectionDialog.kt',
         }, paths)
         for path in paths:
             self.assertIn('modelNameOpticalAlignment()', source(path), path)

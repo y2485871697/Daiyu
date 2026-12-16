@@ -369,8 +369,8 @@ internal fun ModelSettingsScreen(
                                 summary = entry.id.takeIf { it != entry.displayName },
                                 onClick = { changeDraft(draft.copy(model = entry.id)) },
                                 leading = {
-                                    ModelBrandIcon(entry.id, Modifier.size(24.dp), displayName = entry.displayName,
-                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    ModelBrandIcon(entry.apiModelId, Modifier.size(24.dp), displayName = entry.displayName,
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, providerName = providerName.orEmpty())
                                 },
                             )
                         }

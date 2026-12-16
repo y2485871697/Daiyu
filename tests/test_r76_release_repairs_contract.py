@@ -76,7 +76,7 @@ class R76ReleaseRepairsContractTest(unittest.TestCase):
 
     def test_fill_samples_same_row_without_relaxing_color_or_scrolling_assertions(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneVisualTest.kt').read_text()
-        method = source.split('fun testSearchUsesTheSameGrayPurpleFillAsActionsBeforeAndAfterEditing()', 1)[1].split('\n    fun ', 1)[0]
+        method = source.split('fun testSearchMatchesActionFillBeforeAndAfterEditing()', 1)[1].split('\n    fun ', 1)[0]
         for token in ('pixels[leftX, y]', 'pixels[rightX, y]', 'pixels[x, y]',
                       'fill.compositeOver(background)', 'expected.red, actual.red, .015f',
                       'expected.green, actual.green, .015f', 'expected.blue, actual.blue, .015f'):

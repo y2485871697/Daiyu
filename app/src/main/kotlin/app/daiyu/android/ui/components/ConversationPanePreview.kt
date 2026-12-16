@@ -21,7 +21,7 @@ internal data class ConversationPanePreviewPalette(val dark: Boolean) {
     val actionBorder = if (dark) Color(0x1FAC93C2) else Color.Transparent
     val actionIcon = if (dark) toolbar else accent
     val actionText = if (dark) accent else text
-    val search = if (dark) action else Color(0xFFEAEAF0)
+    val searchBorder = if (dark) actionBorder else Color(0xFFE0DCE9)
 
     val folderIdle = if (dark) Color(0x24C0ACD7) else Color.White
     val folderIdleText = if (dark) toolbar else Color(0xFF535361)
@@ -35,7 +35,7 @@ internal data class ConversationPanePreviewPalette(val dark: Boolean) {
     val footerBorder = if (dark) Color(0x1AC8B5EB) else Color(0xFFE3E3EB)
     val fallbackSurface = if (dark) Color(0xFF24202F) else Color(0xFFF6F6F9)
     val danger = Color(0xFFBC6575)
-    val glassBorder = Color(0x26D7C5FF)
+    val paneBorder = if (dark) Color(0x26D7C5FF) else Color(0xFFD6D0E0)
     val glassGradient = listOf(Color(0xF22C2738), Color(0xEC211E2B), Color(0xF2242130))
 }
 

@@ -352,6 +352,36 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testLightDrawerSeparatesWhiteChatWithoutLeavingShadowWhenClosed() {
+        for (open in listOf(true, false)) {
+            show(compact = true, initiallyVisible = open) {
+                Canvas(Modifier.fillMaxSize()) { drawRect(Color.White) }
+            }
+            val host = bounds("drawer-host")
+            val pixels = node("drawer-host").captureToImage().toPixelMap()
+            val d = density.get().density
+            val y = pixels.height / 2
+            if (open) {
+                val edge = (bounds("conversation-drawer").right - host.left).toInt()
+                val line = pixels[edge - 1, y]
+                val expected = Color(0xFFD6D0E0)
+                assertEquals(expected.red, line.red, .015f)
+                assertEquals(expected.green, line.green, .015f)
+                assertEquals(expected.blue, line.blue, .015f)
+                val near = pixels[edge + (2 * d).toInt(), y]
+                val far = pixels[edge + (40 * d).toInt(), y]
+                assertTrue("Expected a short soft shadow: $near to $far", near.red in 0.78f..0.96f && far.red > .985f)
+                val search = bounds("drawer-search")
+                val outline = pixels[(search.center.x - host.left).toInt(), (search.top - host.top).toInt()]
+                assertEquals(Color(0xFFE0DCE9).red, outline.red, .015f)
+                assertEquals(Color(0xFFE0DCE9).green, outline.green, .015f)
+                assertEquals(Color(0xFFE0DCE9).blue, outline.blue, .015f)
+            } else {
+                for (x in 0 until (24 * d).toInt()) assertEquals("Closed shadow at $x", Color.White, pixels[x, y])
+            }
+        }
+    }
+
     fun testFolderNameUsesInsetRoundedFieldAndPlaceholderWithoutChangingSaveOrCancel() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(scale, dark)
@@ -520,8 +550,8 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
             assertType("First chat", 14.sp, 20.sp)
             assertType("Drawer assistant", 14.sp, 20.sp)
             assertEquals(FontWeight.SemiBold, layout("First chat").layoutInput.style.fontWeight)
-            assertEquals(if (dark) Color(0xFFE0DCE8) else Color(0xFF36333F), layout("First chat").layoutInput.style.color)
-            assertEquals(if (dark) Color(0xFFC6B7D5) else Color(0xFF655A72),
+            assertEquals(if (dark) Color(0xFFE0DCE8) else Color(0xFF573C73), layout("First chat").layoutInput.style.color)
+            assertEquals(if (dark) Color(0xFFC6B7D5) else Color(0xFF292932),
                 layout(text(R.string.drawer_new_conversation)).layoutInput.style.color)
         }
     }
@@ -541,10 +571,10 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
         assertEquals(expected.blue, actual.blue, .015f)
     }
 
-    fun testSearchUsesTheSameGrayPurpleFillAsActionsBeforeAndAfterEditing() {
+    fun testSearchMatchesActionFillBeforeAndAfterEditing() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(scale = scale, dark = dark)
-            val fill = if (dark) Color(0x17AC93C2) else Color(0x1A81738E)
+            val fill = if (dark) Color(0x17AC93C2) else Color.White
             fun assertFill(tag: String) {
                 node(tag).assertIsDisplayed()
                 val drawer = bounds("conversation-drawer")
@@ -597,16 +627,16 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
     fun testFolderAndCreateChipsKeepIdleBackgroundWhenSelectionChanges() {
         for (dark in listOf(false, true)) {
             show(dark = dark)
-            val idle = if (dark) Color(0x24C0ACD7) else Color(0x2281738E)
-            val selected = if (dark) Color(0xFF786A89) else Color(0xFF786C83)
+            val idle = if (dark) Color(0x24C0ACD7) else Color.White
+            val selected = if (dark) Color(0xFF786A89) else Color(0xFFE8DFF5)
             assertFolderFill("drawer-folder-unfiled", selected)
             assertFolderFill("drawer-folder:design", idle)
-            assertFolderFill("drawer-folder-new", idle)
+            assertFolderFill("drawer-folder-new", if (dark) idle else Color.Transparent)
             node("drawer-folder:design").scrollToVisible().performTouchInput { click() }
             assertEquals("folder:design", action)
             assertFolderFill("drawer-folder:design", selected)
             assertFolderFill("drawer-folder-unfiled", idle)
-            assertFolderFill("drawer-folder-new", idle)
+            assertFolderFill("drawer-folder-new", if (dark) idle else Color.Transparent)
         }
     }
 

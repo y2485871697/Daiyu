@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -357,7 +358,11 @@ internal fun ConversationSidePaneScaffold(
                     onOpenUsageStats = { launchAfterDrawerClosed(onOpenUsageStats) },
                     onOpenSkills = { launchAfterDrawerClosed(onOpenSkills) },
                     onOpenPermissions = { launchAfterDrawerClosed(onOpenPermissions) },
-                    modifier = Modifier.fillMaxHeight(),
+                    // Keep the light shadow off the chat surface once the panel has slid out.
+                    modifier = if (conversationPanePreviewPalette().dark) Modifier.fillMaxHeight() else
+                        Modifier.fillMaxHeight().drawWithContent {
+                            if (drawerState.currentOffset > -size.width) drawContent()
+                        },
                 )
             },
         ) {
@@ -468,26 +473,30 @@ private fun ConversationPanePanel(
                     start = center - delta, end = center + delta)
                 onDrawBehind { drawRect(brush) }
             }
-            .drawWithCache {
-                val border = drawerShape.createOutline(size, layoutDirection, this)
-                // The outer clip leaves a 1dp border; CSS omits its left edge.
-                val stroke = 2.dp.toPx()
-                onDrawWithContent {
-                    drawContent()
-                    clipRect(left = 1.dp.toPx()) {
-                        drawOutline(border, colors.glassBorder, style = Stroke(stroke))
-                    }
-                }
-            }
+    }
+    val cornerRadius = DrawerMetrics.DrawerCornerRadius
+    val paneShadow = if (colors.dark) {
+        Shadow(radius = 32.dp, offset = DpOffset(8.dp, 0.dp), color = Color(0x55000000))
+    } else {
+        Shadow(radius = 16.dp, offset = DpOffset(5.dp, 0.dp), color = Color(0x302C203F))
     }
     Surface(
         modifier = modifier
             .width(width).testTag("conversation-drawer")
             .fillMaxHeight()
-            .dropShadow(drawerShape, Shadow(radius = 32.dp, offset = DpOffset(8.dp, 0.dp),
-                color = if (colors.dark) Color(0x55000000) else Color(0x0C252039)))
+            .dropShadow(drawerShape, paneShadow)
             .graphicsLayer { clip = true; shape = drawerShape }
-            .then(paneBackground),
+            .then(paneBackground)
+            .drawWithCache {
+                val border = drawerShape.createOutline(size, layoutDirection, this)
+                // The outer clip keeps 1dp inside the outline. Light mode only traces the chat-facing edge.
+                val left = if (colors.dark) 1.dp.toPx() else size.width - cornerRadius.toPx()
+                val stroke = 2.dp.toPx()
+                onDrawWithContent {
+                    drawContent()
+                    clipRect(left = left) { drawOutline(border, colors.paneBorder, style = Stroke(stroke)) }
+                }
+            },
         shape = drawerShape,
         color = Color.Transparent,
         contentColor = colors.text,
@@ -676,8 +685,8 @@ private fun PaneSearchRow(
             .heightIn(min = 44.dp * s)
             .testTag("drawer-search")
             .clip(RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
-            .background(if (highlightSearch) colors.surface else colors.search)
-            .border(1.dp, if (highlightSearch) colors.accent else colors.actionBorder, RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
+            .background(colors.action)
+            .border(1.dp, if (highlightSearch) colors.accent else colors.searchBorder, RoundedCornerShape(DrawerMetrics.SearchCornerRadius))
             .clickable(
                 enabled = searchFocusEnabled && !searchActive,
                 interactionSource = remember { MutableInteractionSource() },

@@ -10,6 +10,7 @@ import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.model.catalog.ModelSelectionState
 import app.daiyu.android.model.catalog.RemoteModel
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.icons.ModelBrandIdentity
 
 /** Standalone presentation contract tests; no fetch/current-model controller API is changed. */
 class ProviderModelSelectionDialogTest : WiredActivityTestCase() {
@@ -49,6 +50,20 @@ class ProviderModelSelectionDialogTest : WiredActivityTestCase() {
         }
         awaitDialogEnter(node("dialog-confirm"))
         awaitVisualIdle()
+    }
+
+    fun testFetchedRowsUseIdBeforeAliasAndKeepWholeRowSelectable() {
+        show(listOf(RemoteModel("gpt-image-2", "绘图"), RemoteModel("deepseek-chat", "GPT"), RemoteModel("opaque-73")))
+        for ((id, expected) in listOf("gpt-image-2" to "OPENAI", "deepseek-chat" to "DEEPSEEK", "opaque-73" to "GENERIC")) {
+            val tag = "provider-model-option:$id"
+            node("provider-model-list").scrollToDescendant(hasTestTag(tag))
+            ui.onNodeWithTag("provider-model-brand:$id", useUnmergedTree = true)
+                .assertIsDisplayed().assert(SemanticsMatcher.expectValue(ModelBrandIdentity, expected))
+            node(tag).assertIsOff().performClick().assertIsOn()
+        }
+        node("provider-model-count").assertTextEquals("3/3")
+        node("dialog-cancel").performClick()
+        ui.runOnIdle { assertTrue(confirmations.isEmpty()); assertEquals(1, dismissals) }
     }
 
     fun testEmptyConfirmationAndVisibleBulkSelectionCounts() {

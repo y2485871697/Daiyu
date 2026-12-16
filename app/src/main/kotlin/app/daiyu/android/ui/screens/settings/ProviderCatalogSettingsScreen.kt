@@ -175,12 +175,14 @@ internal fun <T> ProviderCatalogSettingsScreen(
     PageBackStack(if (managingLocal && localModelActions != null) "local-models" else null) {
         if (managingLocal && localModelActions != null) {
             LocalCatalogModelsScreen(providerIdentity, persistence, localModelActions, modelDeletionEnabled, editingEnabled = enabled, onBack = { selectedModelIds.value = null; managingLocal = false },
-                catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior)
+                providerName = providerName.orEmpty(), catalog = localCatalog, listState = modelListState,
+                queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior)
             return@PageBackStack
         }
         if (twoTabs && modelTab && localModelActions != null) {
             LocalCatalogModelsScreen(providerIdentity, persistence, localModelActions, modelDeletionEnabled && !state.saving, editingEnabled = enabled,
                 onBack = onBack, pageTitle = pageTitle, managementEndpoint = draft.endpoint,
+                providerName = providerName.orEmpty(),
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     tabs()
@@ -220,7 +222,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
         ))
         state.selection?.let { selection ->
             ProviderModelSelectionDialog(
-                selection = selection,
+                selection = selection, providerName = providerName.orEmpty(),
                 onSelectionChange = session::select,
                 onConfirm = { checked ->
                     if (enabled) session.prepareCommit(checked)?.let { commit ->

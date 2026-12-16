@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import app.daiyu.android.ui.app.DaiyuPalette
+import app.daiyu.android.ui.icons.ModelBrandIdentity
 import app.daiyu.android.ui.screens.settings.ModelSettingsDraftUi
 import app.daiyu.android.ui.screens.settings.ProviderBalanceFields
 import app.daiyu.android.data.model.AppearanceSettings
@@ -58,6 +59,27 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         openModels()
         openLocalModelTab()
     }
+    fun testModelManagementShowsBrandForTextAndImageIdsEvenWithAliases() {
+        val snapshot = fixture.settings.modelCatalogSnapshot()
+        val ids = listOf("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.3-astra",
+            "gpt-image-2", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst")
+        val models = (ids + "deepseek-chat").map { id ->
+            SavedCatalogModel(id, if (id == "gpt-image-2") "绘图" else id, CatalogModelParameters())
+        }
+        assertEquals(CatalogCommitResult.COMMITTED, fixture.settings.modelCatalog.compareAndAppend(
+            snapshot.providerIdentity, snapshot.revision, models) { false })
+        openModels()
+        selectProviderTab("模型")
+        awaitUniqueTag("local-model-add")
+        for (model in models) {
+            reveal("local-model:${model.id}", lazyKey = "local-model:${model.id}").assert(hasText(model.displayName))
+            val expected = if (model.id in ids) "OPENAI" else "DEEPSEEK"
+            ui.onNodeWithTag("local-model-brand:${model.id}", useUnmergedTree = true)
+                .assertIsDisplayed().assert(SemanticsMatcher.expectValue(ModelBrandIdentity, expected))
+        }
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testCustomHeroArtworkAndEnabledSwitchPixelsAcrossThemes() {
         val row = RegisteredProvider("primary", "开车", true)
         val summary = ProviderCardSummary("https://fixture.invalid", ProviderProtocol.RESPONSES, 1,

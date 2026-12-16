@@ -48,6 +48,8 @@ import app.daiyu.android.ui.components.MiuixDialogActions
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.components.GroupedPickerEmptyState
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.ModelBrandIcon
+import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -71,6 +73,7 @@ internal fun ProviderModelSelectionDialog(
     enabled: Boolean = true,
     isSaving: Boolean = false,
     errorText: String? = null,
+    providerName: String = "",
 ) {
     val editable = enabled && !isSaving
     val dismiss = { if (!isSaving) onDismiss() }
@@ -150,7 +153,12 @@ internal fun ProviderModelSelectionDialog(
                             tag = "provider-model-option:${model.id}",
                             modifier = Modifier.toggleable(value = checked, enabled = editable, role = Role.Checkbox,
                                 onValueChange = { if (editable) onSelectionChange(selection.toggle(model.id)) }),
+                            textModifier = Modifier.modelNameOpticalAlignment(),
                             leading = {
+                                ModelBrandIcon(model.id, Modifier.size(22.dp).testTag("provider-model-brand:${model.id}"),
+                                    displayName = model.displayName, tint = sheetColors.accent, providerName = providerName)
+                            },
+                            trailing = {
                                 Checkbox(checked = checked, onCheckedChange = null, enabled = editable,
                                     colors = CheckboxDefaults.colors(checkedColor = DaiyuPalette.selectionAccent,
                                         checkmarkColor = colors.onPrimary, uncheckedColor = colors.onSurfaceVariantSummary))

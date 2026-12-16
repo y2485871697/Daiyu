@@ -50,6 +50,8 @@ import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.haptics.miuix.TextButton
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.ModelBrandIcon
+import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import app.daiyu.android.ui.layout.FloatingPageActionsLayout
 import app.daiyu.android.ui.layout.WidePageContent
 import app.daiyu.android.ui.layout.horizontalCutoutPadding
@@ -84,6 +86,7 @@ internal fun <T> LocalCatalogModelsScreen(
     enabled: Boolean,
     onBack: () -> Unit,
     pageTitle: String = "本地模型",
+    providerName: String = "",
     headerContent: LazyListScope.() -> Unit = {},
     managementEndpoint: String? = null,
     fetchingModels: Boolean = false,
@@ -440,9 +443,16 @@ internal fun <T> LocalCatalogModelsScreen(
                         val selected = model.id == actions.currentModelId
                         val palette = conversationAgentColors()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(15.dp))
+                            // The tile color is decorative; resolve the mark from the actual model just like chat.
+                            CatalogModelSymbol(teal = model.id.contains("image", ignoreCase = true)) { tint ->
+                                ModelBrandIcon(model.id, Modifier.size(22.dp).testTag("local-model-brand:${model.id}"),
+                                    displayName = model.displayName, tint = tint, providerName = providerName)
+                            }
                             if (!actions.providerLayout) {
                                 Column(Modifier.weight(1f)) {
-                                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp)
+                                    Column(Modifier.padding(start = 11.dp, end = 8.dp, top = 12.dp)
+                                        .modelNameOpticalAlignment()
                                         .testTag("local-model-text:${model.id}")) {
                                         Text(model.displayName, fontWeight = FontWeight.Medium, fontSize = 16.sp,
                                             maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -450,7 +460,7 @@ internal fun <T> LocalCatalogModelsScreen(
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                     }
-                                    FlowRow(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp),
+                                    FlowRow(Modifier.padding(start = 11.dp, end = 8.dp, top = 4.dp, bottom = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         val context = form?.contextWindow?.toIntOrNull()
                                         val labels = listOfNotNull(
@@ -466,11 +476,8 @@ internal fun <T> LocalCatalogModelsScreen(
                                     }
                                 }
                             } else {
-                                // The artwork is only a visual hint, never a capability override.
-                                val image = model.id.contains("image", ignoreCase = true)
-                                Spacer(Modifier.width(15.dp))
-                                CatalogModelSymbol(if (image) DaiyuIcons.Image else DaiyuIcons.Model, teal = image)
                                 Column(Modifier.weight(1f).padding(start = 11.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+                                    .modelNameOpticalAlignment()
                                     .testTag("local-model-text:${model.id}")) {
                                     val caption = model.displayName.trim().ifBlank { model.id }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

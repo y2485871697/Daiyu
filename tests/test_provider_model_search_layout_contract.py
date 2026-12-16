@@ -21,7 +21,11 @@ class ProviderModelSearchLayoutContractTest(unittest.TestCase):
         self.assertIn('filtering = true) { query = "" }', layout)
         self.assertIn('if (caption != model.id) Text(model.id', layout)
         self.assertIn('if (context != null) Text(modelContextWindowLabel(context)', layout)
-        self.assertIn('CatalogModelSymbol(if (image) DaiyuIcons.Image else DaiyuIcons.Model', layout)
+        self.assertIn('ModelBrandIcon(model.id, Modifier.size(22.dp).testTag("local-model-brand:${model.id}")', layout)
+        self.assertIn('displayName = model.displayName, tint = tint, providerName = providerName', layout)
+        row = layout.split('item("local-model:${model.id}")', 1)[1]
+        self.assertLess(row.index('ModelBrandIcon(model.id,'), row.index('if (!actions.providerLayout)'))
+        self.assertNotIn('if (image) DaiyuIcons.Image else DaiyuIcons.Model', layout)
 
     def test_provider_add_and_fetch_share_one_card_and_management_moves_to_toolbar(self):
         source = (UI / 'LocalCatalogModelsScreen.kt').read_text()

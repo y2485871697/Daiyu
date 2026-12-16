@@ -353,7 +353,8 @@ class ResponsesWebSearchTest {
         listOf("http://vendor.org/video", "$url?token=value", "https://127.0.0.1/video", "https://vendor.local/video",
             "$url/synthetic-key", "https://vendor.org/news", "https://a@vendor.org/video").forEach { denied(lookupMessage(it, it)) }
         denied(lookupMessage(url, "$url-mismatch"))
-        denied(grokMessage(url, "跟随原图"))
+        val missingInput = runCatching { lookupResult(search(), grokMessage(url, "跟随原图"), model = "unlisted-9") }.exceptionOrNull()
+        assertTrue(missingInput is MediaLookupFailure && missingInput.message.orEmpty().contains("未附图片"))
         denied(grokMessage(url, duration = 121))
         denied(grokMessage(url, ratio = "1000:1"))
         denied(grokMessage(url, resolution = "123x999"))

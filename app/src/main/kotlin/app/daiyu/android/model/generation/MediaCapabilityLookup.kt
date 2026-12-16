@@ -348,8 +348,11 @@ internal object MediaCapabilityLookup {
                 val ratio = row.get("ratio") as String
                 val resolution = row.get("resolution") as String
                 val follow = ratio == MediaOption.FOLLOW_IMAGE
-                require(if (follow) hasImage && !row.has("size") && resolution.matches(TIER)
-                    else ratio.matches(RATIO) && (resolution.matches(TIER) || resolution.matches(PIXELS)))
+                if (follow) {
+                    if (!hasImage) throw MediaLookupFailure("未附图片，不能使用“跟随原图”作为画面比例", Code.LOOKUP_OPTIONS)
+                    if (row.has("size") || !resolution.matches(TIER))
+                        throw MediaLookupFailure("跟随原图时不能指定固定像素尺寸", Code.LOOKUP_OPTIONS)
+                } else require(ratio.matches(RATIO) && (resolution.matches(TIER) || resolution.matches(PIXELS)))
                 val duration = if (video) (row.get("duration") as Int).also { require(it in 1..120) } else null
                 val size = if (row.has("size")) row.get("size") as String else null
                 if (upstream && !GrokVideoReference.validRow(hasImage, ratio, resolution, duration, size))

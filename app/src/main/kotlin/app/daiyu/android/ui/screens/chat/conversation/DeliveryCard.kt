@@ -403,8 +403,13 @@ internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -
             verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (sample == null) Text("正在核验文件…")
             (document?.source ?: sample?.text)?.let { text ->
-                if (markdown && !raw) MessageMarkdown(text, Modifier.fillMaxWidth())
-                else SelectionContainer {
+                if (markdown && !raw) {
+                    // The preview dialog has a different layout root from the chat viewport.
+                    // Never reuse the chat list's segment sizes or coordinates in this window.
+                    CompositionLocalProvider(LocalReplySegments provides null) {
+                        MessageMarkdown(text, Modifier.fillMaxWidth())
+                    }
+                } else SelectionContainer {
                     Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
                 }
             }

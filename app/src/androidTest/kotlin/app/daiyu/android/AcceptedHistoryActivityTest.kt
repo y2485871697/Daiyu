@@ -88,7 +88,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         var acceptedScroll = 0L
         mainThread {
             acceptedScroll = field("scrollSerial") as Long
-            call("loadAcceptedHistory", fixture.database.conversations().single { it.id == owner.conversationId }, false, null)
+            call("loadAcceptedHistory", fixture.database.conversations().single { it.id == owner.conversationId }, false, null, false)
         }
         ui.waitUntil(5_000) {
             var applied = false
@@ -291,7 +291,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             rows
         }
         try {
-            mainThread { setField("loadedWindowReader", reader); call("loadAcceptedHistory", conversation, true, null) }
+            mainThread { setField("loadedWindowReader", reader); call("loadAcceptedHistory", conversation, true, null, false) }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             mainThread { repeat(8) { call("publishChat", false, (field("chatState\$delegate") as State<*>).value.let { (it as ChatScreenState).scrollRequest }) } }
             release.countDown()
@@ -335,7 +335,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             blocks = listOf(MessageBlock.Text("body", "new final answer"))))
         mainThread {
             call("refresh")
-            call("applyAcceptedHistory", conversation, generation, request, content, snapshot, null)
+            call("applyAcceptedHistory", conversation, generation, request, content, snapshot, null, false)
         }
         awaitShown { rows -> rows.map { it.second.id } == expanded && rows.last().second.status == RunStatus.COMPLETED &&
             rows.last().second.blocks.filterIsInstance<MessageBlock.Text>().single().text == "new final answer" }
@@ -395,7 +395,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         mainThread {
             activity.select(current)
             retainedControls(activity).onTextChange("current text")
-            call("applyAcceptedHistory", old, generation, request, content, emptyList<Pair<Long, Message>>(), null)
+            call("applyAcceptedHistory", old, generation, request, content, emptyList<Pair<Long, Message>>(), null, false)
         }
         assertDraft("current text")
         assertEquals(current.id.value, fixture.controller.preferences.getString("selected", null))

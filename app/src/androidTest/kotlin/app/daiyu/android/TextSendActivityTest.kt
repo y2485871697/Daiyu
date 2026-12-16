@@ -8,6 +8,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.RunId
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
 import java.util.concurrent.CountDownLatch
@@ -108,6 +111,51 @@ class TextSendActivityTest private constructor(
         awaitControl("accepted run completed") { fixture.controller.active == null }
         assertEquals(1, fixture.opens.get())
         assertEquals(1, preparationCalls.get())
+    }
+
+    fun testDelayedSendReceiptKeepsScrolledHistoryAndOriginalNavigation() {
+        val conversation = fixture.database.create("default")
+        repeat(20) { index ->
+            val user = Message(MessageId("read-user-$index"), conversation.id, RunId("read-run-$index"),
+                Message.USER_ROLE, listOf(MessageBlock.Text("body", "question $index")), RunStatus.COMPLETED)
+            val answer = user.copy(id = MessageId("read-answer-$index"), role = Message.ASSISTANT_ROLE,
+                blocks = listOf(MessageBlock.Text("body", "answer $index")), status = RunStatus.RUNNING)
+            fixture.database.send(user, answer)
+            fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
+        }
+        val session = fixture.session(holdSeconds = 120)
+        try {
+            mainThread { activity.select(conversation) }
+            awaitUniqueTag("chat-turn:read-answer-19")
+            setDraft("read history during send")
+            val prior = currentSendState().scrollRequest
+            node("chat-send").performClick()
+            awaitPreparing()
+            val send = checkNotNull(currentSendState().scrollRequest)
+            assertTrue(send.followBottom && send.serial != prior?.serial)
+            val list = ui.onNodeWithTag("chat-messages")
+            list.performTouchInput { swipeDown() }
+            ui.waitForIdle()
+            list.performScrollToIndex(0)
+            val anchor = ui.onNodeWithTag("chat-turn:read-user-0")
+            anchor.assertIsDisplayed()
+            val top = anchor.fetchSemanticsNode().boundsInRoot.top
+            releasePreparation.countDown()
+            awaitTextSendResult(activity)
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+            val owner = checkNotNull(fixture.controller.active)
+            ui.waitUntil(5_000) { currentSendState().turns.any { it.id == owner.id.value } }
+            ui.waitForIdle()
+            assertSame(send, currentSendState().scrollRequest)
+            anchor.assertIsDisplayed()
+            assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+            mainThread { retainedControls(activity).onMenuAction(app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction.BOTTOM) }
+            awaitUniqueTag("chat-turn:${owner.id.value}")
+            assertTrue(checkNotNull(currentSendState().scrollRequest).serial > send.serial)
+        } finally {
+            releasePreparation.countDown()
+            session.release.countDown()
+        }
     }
 
     fun testAcceptedReceiptClearsOnlyExactDraftAndRevokesOldEditor() {

@@ -1143,7 +1143,8 @@ class MainActivity : ComponentActivity() {
             finishComposerSuccessor(sending.pauseControl?.draft, conversation, source)
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
             controlOwner = controller.activeFor(conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
-            publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission, mediaRevision = request.revision)
+            publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission,
+                mediaRevision = request.revision, positionedAtSend = liveSubmission)
         } else {
             if (liveSubmission && userMessageEntrance?.key == "video:${request.owner}:${request.revision}") userMessageEntrance = null
             pendingComposerMedia?.takeIf { it.videoRequest === request }?.let(::discardComposerMedia)
@@ -1848,7 +1849,8 @@ class MainActivity : ComponentActivity() {
         }
     private data class PendingTextSend(val owner: ChatController.TextSendOwner, val text: String,
         val ticket: ChatController.TextSendTicket = ChatController.TextSendTicket(),
-        val editorOwner: ChatController.TextSendOwner = owner)
+        val editorOwner: ChatController.TextSendOwner = owner,
+        val positionsOnQueue: Boolean = false)
     private var pendingTextSend by mutableStateOf<PendingTextSend?>(null)
     private class PendingComposerMedia(val editor: ChatController.TextSendOwner, val text: String,
         val imageSession: ImageChatHost.Session, val slots: ComposerMediaSlots, val appendTo: Message?,
@@ -6299,7 +6301,8 @@ class MainActivity : ComponentActivity() {
                 size = if (controlOwner?.id == receipt.assistantId) 1L else 0L)
         }
         // ImageChatHost publishes this state after releasing the exact submission fence.
-        return { loadAcceptedHistory(receipt.conversation, animateUserMessage = true, mediaRevision = receipt.revision) }
+        return { loadAcceptedHistory(receipt.conversation, animateUserMessage = true,
+            mediaRevision = receipt.revision, positionedAtSend = media != null) }
     }
 
     private val streamingHistoryRefresh = app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefresh()
@@ -6672,7 +6675,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadAcceptedHistory(conversation: Conversation, animateUserMessage: Boolean = false,
-        mediaRevision: Long? = null) {
+        mediaRevision: Long? = null, positionedAtSend: Boolean = false) {
         val generation = editorGeneration
         val request = ++historyRequestSerial
         val content = chatState.contentRevision
@@ -6718,7 +6721,7 @@ class MainActivity : ComponentActivity() {
             if (data != controller.dataRevision || owner != loadedHistoryOwner(conversation.id)) {
                 if (mediaRevision != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
                     RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 1L)
-                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
+                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision, positionedAtSend)
                 return@launch
             }
             val active = controller.activeFor(conversation.id)
@@ -6727,7 +6730,7 @@ class MainActivity : ComponentActivity() {
             if (capturedDisplay !== displayWindow || chatState.contentRevision != content && !sameWindow) {
                 if (mediaRevision != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
                     RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 2L)
-                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
+                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision, positionedAtSend)
                 return@launch
             }
             if (acceptedTitleRevision == controller.titleRevision) {
@@ -6744,10 +6747,10 @@ class MainActivity : ComponentActivity() {
             }
             val currentRevision = chatState.contentRevision
             val presentations = prepared?.second
-            if (mediaRevision == null) applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations)
+            if (mediaRevision == null) applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations, positionedAtSend)
             else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
                 revision = mediaRevision, size = rows?.size?.toLong() ?: -1L) {
-                applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations)
+                applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations, positionedAtSend)
             }
         }
     }
@@ -6759,12 +6762,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyAcceptedHistory(conversation: Conversation, generation: Long, request: Long,
-        content: Long, rows: List<Pair<Long, Message>>?, presentations: ToolPresentationCache?) {
+        content: Long, rows: List<Pair<Long, Message>>?, presentations: ToolPresentationCache?, positionedAtSend: Boolean) {
         if (!activityUsable() || selected?.id != conversation.id || editorGeneration != generation ||
             request != historyRequestSerial) return
         // Any intervening stream/final refresh, earlier-window expansion or scroll publication
         // invalidates this snapshot. Never replace a newer loaded range with an older IO result.
-        if (chatState.contentRevision != content) { loadAcceptedHistory(conversation); return }
+        if (chatState.contentRevision != content) {
+            loadAcceptedHistory(conversation, positionedAtSend = positionedAtSend)
+            return
+        }
         if (rows == null) { toast("消息已保存，但历史加载失败"); return }
         val active = controller.activeFor(conversation.id)
         val owner = loadedHistoryOwner(conversation.id)
@@ -6777,7 +6783,10 @@ class MainActivity : ComponentActivity() {
             toolPresentations.scope(conversation.id.value)
             toolPresentations.adoptPrepared(presentations)
         }
-        prepareMessageActionSnapshot(); publishChat(); jumpToBottom()
+        prepareMessageActionSnapshot(); publishChat()
+        // A preview already asked for the bottom. Keep its serial, even after the user's
+        // fling settles. Sends without a preview still need their first positioning here.
+        if (!positionedAtSend) jumpToBottom()
     }
 
     @Composable private fun PromptSurface() {
@@ -8439,7 +8448,7 @@ class MainActivity : ComponentActivity() {
         val owner = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
         // Changes have already persisted this exact draft; the send transaction will compare it again.
         val pending = PendingTextSend(owner, text, ChatController.TextSendTicket(
-            if (universal == null) ChatController.ComposerSendPause(output) else null))
+            if (universal == null) ChatController.ComposerSendPause(output) else null), positionsOnQueue = true)
         if (universal != null) {
             check(universal.expected == owner)
             universalTickets[pending.ticket] = universal
@@ -8545,7 +8554,7 @@ class MainActivity : ComponentActivity() {
                     controller.preferences.edit().putString("selected", saved.id.value).commit()
                 }.getOrDefault(false)
                 publishChat()
-                loadAcceptedHistory(saved)
+                loadAcceptedHistory(saved, positionedAtSend = pending.positionsOnQueue)
                 if (!savedSelection) toast("消息已保存，但会话选择未保存")
             }
             is ChatController.TextSendResult.Rejected -> {

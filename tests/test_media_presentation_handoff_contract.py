@@ -29,7 +29,11 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         history = main.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
         self.assertIn('Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision', history)
         self.assertIn('Stage.MEDIA_SEND_HISTORY_APPLY', history)
-        self.assertEqual(history.count('loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)'), 2)
+        self.assertIn('mediaRevision = request.revision, positionedAtSend = liveSubmission', main)
+        self.assertIn('mediaRevision = receipt.revision, positionedAtSend = media != null', main)
+        self.assertIn('loadAcceptedHistory(saved, positionedAtSend = pending.positionsOnQueue)', main)
+        self.assertIn('if (!positionedAtSend) jumpToBottom()', main)
+        self.assertEqual(history.count('loadAcceptedHistory(conversation, animateUserMessage, mediaRevision, positionedAtSend)'), 2)
 
     def test_accepted_history_prepares_tool_cards_off_main_and_only_adopts_current_rows(self):
         main = (SRC / 'MainActivity.kt').read_text()

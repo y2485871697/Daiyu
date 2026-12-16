@@ -11,6 +11,38 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun columnProofRejectsLossyCachedSurrogatesMismatchesAndBadPadding() {
+        val writer = CheckpointJsonWriter()
+        val body = "a".repeat(1_120_000) + "中🙂\"\r\n\\/Aa"
+        fun array(text: String) = JSONArray().put(JSONObject().put("v",text))
+        val root = array(body)
+        val raw = writer.writeRunningColumnUtf8(root,2_000_000)
+        val size = raw.size - writer.paddingBytes
+        val retained = writer.retainedUtf8Bytes
+        assertTrue(retained > 1_000_000)
+        assertTrue(writer.matchesColumn(array(body.toCharArray().concatToString()),raw))
+        for (pos in listOf(0,4095,4096,1048576,size-1,raw.lastIndex)) {
+            val broken = raw.copyOf(); broken[pos] = (broken[pos].toInt() xor 1).toByte()
+            assertFalse(writer.matchesColumn(root,broken))
+        }
+        assertFalse(writer.matchesColumn(root,raw.copyOf(size-1)))
+        assertFalse(writer.matchesColumn(root,raw.copyOf(size)+ByteArray(4096) { 32 }))
+        assertFalse(writer.matchesColumn(array(body.dropLast(2)+"BB"),raw))
+        assertEquals(retained,writer.retainedUtf8Bytes)
+        for (bad in listOf("\ud800", "\udcff")) {
+            val lossy = array(body + bad)
+            val replaced = writer.writeRunningColumnUtf8(lossy,2_000_000)
+            assertFalse(writer.matchesColumn(lossy,replaced))
+            assertTrue(writer.matchesColumn(array(body+"?"),replaced))
+            writer.clear()
+            assertFalse(writer.matchesColumn(lossy,replaced))
+        }
+        Thread.currentThread().interrupt()
+        try { assertThrows(java.util.concurrent.CancellationException::class.java) { writer.matchesColumn(root,raw) } }
+        finally { Thread.interrupted() }
+        assertTrue(writer.matchesColumn(root,raw))
+    }
+
     @Test fun largeRunningBucketsAbsorbAppendsButNeverConsumeRecoveryHeadroom() {
         val writer = CheckpointJsonWriter()
         for ((base, bucket) in listOf(1024 * 1024 to 8192, 2 * 1024 * 1024 to 65536, 4 * 1024 * 1024 to 131072)) {

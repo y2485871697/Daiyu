@@ -93,7 +93,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
                      "MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts)"]:
             self.assertIn(call, database)
-        self.assertIn('verified?.segments ?: history?.value, decodeReuse?.historyReceipts)', database)
+        self.assertIn('verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)', database)
         for call in ["buildArray(messages, historyReceipts)", "MessageHistoryCodec.validate(message, historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, historyReceipts)"]:
             self.assertIn(call, archive)

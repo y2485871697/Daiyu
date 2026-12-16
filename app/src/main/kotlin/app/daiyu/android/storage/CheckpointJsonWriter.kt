@@ -33,7 +33,7 @@ internal class CheckpointJsonWriter(
     internal var largeStringQuoteCalls: Long = 0
         private set
 
-    private data class Utf8String(val chunks: List<ByteArray>, val bytes: Int)
+    private data class Utf8String(val chunks: List<ByteArray>, val bytes: Int, val lossless: Boolean)
     private val utf8Strings = LinkedHashMap<String, Utf8String>(16, 0.75f, true)
     internal var recycledFragmentBytes = 0L
         private set
@@ -166,6 +166,33 @@ internal class CheckpointJsonWriter(
         return result
     }
 
+    // Only the serialized lease writer may lend its existing immutable fragments.
+    // No digest, no prefix assumption. Compare ALL bytes, including the final
+    // partial slab and the exact logical end before bounded SQL space padding.
+    internal fun matchesColumn(array: JSONArray, raw: ByteArray): Boolean {
+        fun cancelled() {
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        }
+        cancelled()
+        var offset = 0
+        val compare = ByteArray(UTF8_CHUNK_CHARS)
+        return try {
+            appendUtf8(array, exact = true) { bytes, start, count ->
+                cancelled()
+                if (count > raw.size - offset) throw UnequalUtf8()
+                if (count == compare.size && start == 0 && bytes.size == count) {
+                    raw.copyInto(compare, 0, offset, offset + count)
+                    if (!compare.contentEquals(bytes)) throw UnequalUtf8()
+                } else {
+                    for (i in 0 until count) if (raw[offset + i] != bytes[start + i]) throw UnequalUtf8()
+                }
+                offset += count
+            }
+            cancelled()
+            raw.size - offset < COLUMN_BUCKET && (offset until raw.size).all { raw[it] == 32.toByte() }
+        } catch (_: UnequalUtf8) { false }
+    }
+
     /** Check the writer's canonical bytes without retaining another full JSON payload. */
     fun matchesUtf8(root: Any, source: InputStream, checkCancelled: () -> Unit): Boolean {
         // Only comparison instances disable the fragment cache. Lossy surrogate replacement
@@ -260,11 +287,12 @@ internal class CheckpointJsonWriter(
             token("\"")
             val cached = utf8Strings[source]
             if (cached != null) {
+                if (exact && !cached.lossless) throw UnequalUtf8()
                 cached.chunks.forEach { emit(it, 0, it.size) }
                 token("\"")
                 return
             }
-            val cacheBytes = if (retainUtf8Fragments && source.length >= minCacheChars && maxEntries > 0 &&
+            val cacheBytes = if (!exact && retainUtf8Fragments && source.length >= minCacheChars && maxEntries > 0 &&
                 source.length <= maxRetainedChars) stringByteCount(source) - 2 else -1
             // Only borrow full slabs released by this insertion. Never keep a free list
             // across strings, or expose cached bytes as a payload or a SQL witness.
@@ -289,7 +317,8 @@ internal class CheckpointJsonWriter(
             } else null
             if (source.length >= minCacheChars) utf8StringQuoteCalls++
             var bytesTotal = 0
-            scanStringUtf8(source, exact) { bytes, start, length ->
+            var lossless = true
+            scanStringUtf8(source, exact, onReplacement = { lossless = false }) { bytes, start, length ->
                 emit(bytes, start, length)
                 if (chunks != null) {
                     val pool = spare
@@ -304,7 +333,7 @@ internal class CheckpointJsonWriter(
             }
             if (chunks != null) {
                 check(bytesTotal == cacheBytes)
-                utf8Strings[source] = Utf8String(chunks, bytesTotal)
+                utf8Strings[source] = Utf8String(chunks, bytesTotal, lossless)
                 retainedUtf8Bytes += bytesTotal
             }
             token("\"")
@@ -387,7 +416,8 @@ internal class CheckpointJsonWriter(
     }
 
     /** Count and write share exactly the same escaping and malformed-surrogate policy. */
-    private fun scanStringUtf8(source: String, exact: Boolean = false, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
+    private fun scanStringUtf8(source: String, exact: Boolean = false,
+        onReplacement: (() -> Unit)? = null, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
         var count = 0L
         var used = 0
         fun byte(value: Int) {
@@ -459,7 +489,7 @@ internal class CheckpointJsonWriter(
                     byte(0x80 or ((point ushr 6) and 0x3f))
                     byte(0x80 or (point and 0x3f))
                 }
-                Character.isSurrogate(char) -> if (exact) throw UnequalUtf8() else byte('?'.code)
+                Character.isSurrogate(char) -> if (exact) throw UnequalUtf8() else { onReplacement?.invoke(); byte('?'.code) }
                 else -> {
                     byte(0xe0 or (char.code ushr 12))
                     byte(0x80 or ((char.code ushr 6) and 0x3f))

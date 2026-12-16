@@ -168,16 +168,17 @@ internal class CommitMessageDecodeReuse(
             segment.protocolItems.isNotEmpty() || segment.reportedReasoning.isNotEmpty() ||
             text.itemId.length !in 1..200 || text.text.length !in SQLiteText.CHUNK_BYTES..limit.toInt()) return null
         if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-        val history = writer.writeRunningColumnUtf8(MessageHistoryCodec.encode(prior.historySegments, historyReceipts),
-            RunCheckpointCodec.MAX_BYTES)
+        val candidate = MessageHistoryCodec.encode(prior.historySegments, historyReceipts)
+        val history = writer.writeRunningColumnUtf8(candidate, RunCheckpointCodec.MAX_BYTES)
         if (history.size.toLong() != historySize) return null
         val body = writer.writeRunningColumnUtf8(encodeBlocks(prior.blocks), RunCheckpointCodec.MAX_BYTES)
         if (body.size < SQLiteText.CHUNK_BYTES || body.size.toLong() > limit || historySize + body.size > maxCharacters) return null
-        return provePair(db, id, history, body, text.text, cold = true)
+        return provePair(db, id, history, body, text.text, cold = true, writer = writer, canonical = candidate)
     }
 
     private fun provePair(db: SQLiteDatabase, id: String, history: ByteArray, copy: ByteArray,
-        textHint: String?, cold: Boolean): BoundPair? {
+        textHint: String?, cold: Boolean, writer: CheckpointJsonWriter? = null,
+        canonical: org.json.JSONArray? = null): BoundPair? {
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(history_segments AS BLOB)=? AND CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, history)
@@ -187,7 +188,13 @@ internal class CommitMessageDecodeReuse(
             }
         }
         if (!same) return null
-        val decoded = decodeProvenHistory(history, textHint)
+        // The only canonical candidate is newly built from a strictly decoded
+        // single-text segment, with no protocol or reasoning. The SQL proof above
+        // and exact (non-replacing) encoding below must BOTH match. Decode fresh
+        // values with the same segment validator as the strict streaming reader.
+        val decoded = if (cold && canonical != null && writer != null && writer.matchesColumn(canonical, history)) {
+            SQLiteText.Streamed(MessageHistoryCodec.decode(canonical, historyReceipts), history)
+        } else decodeProvenHistory(history, textHint)
         if (cold) {
             coldPairHits++
             RuntimeDiagnostics.checkpointPressure?.coldPair()

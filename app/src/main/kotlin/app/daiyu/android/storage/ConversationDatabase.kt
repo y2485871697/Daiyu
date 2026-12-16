@@ -605,7 +605,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
             verified?.witness ?: history?.witness, blockBytes)
         fun decodeColumns() = decodeStoredMessage(columns, strictBlocks,
-            verified?.segments ?: history?.value, decodeReuse?.historyReceipts)
+            verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)
         fun validateRead(message: Message) {
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)
@@ -638,8 +638,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     // Only a byte-for-byte writer match proves the SQL owner. Exact mode
     // rejects unpaired surrogates. No raw UTF-16 copy of the column on a hit.
-    internal fun provenTextBytes(raw: ByteArray, candidate: MessageBlock.Text): JSONArray? {
+    internal fun provenTextBytes(raw: ByteArray, candidate: MessageBlock.Text, proofWriter: CheckpointJsonWriter? = null): JSONArray? {
         if (candidate.text.length < 65536 || candidate.text.length > raw.size) return null
+        if (proofWriter != null) return encodeStoredBlocks(listOf(candidate)).takeIf { proofWriter.matchesColumn(it, raw) }
         var end = raw.size
         while (end > 0 && raw[end - 1] == 32.toByte()) {
             end--
@@ -656,12 +657,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
 
     private fun storedBlockArray(columns: StoredMessageColumns, strict: Boolean,
-        segments: List<MessageHistorySegment>?): JSONArray {
+        segments: List<MessageHistorySegment>?, proofWriter: CheckpointJsonWriter?): JSONArray {
         val bytes = columns.blocksWitness
         if (bytes != null && !strict && columns.role == Message.ASSISTANT_ROLE && columns.status == RunStatus.RUNNING.name) {
             val owner = segments?.singleOrNull()?.takeIf { it.role == columns.role && it.messageId.value == columns.messageId }
             val text = owner?.blocks?.singleOrNull() as? MessageBlock.Text
-            if (text != null) provenTextBytes(bytes, text)?.let { return it }
+            if (text != null) provenTextBytes(bytes, text, proofWriter)?.let { return it }
         }
         val raw = bytes?.let { SQLiteText.decodeBoundUtf8(it) } ?: columns.blocks
         // Only the strict streamed history read (or its byte-proven witness) can
@@ -679,9 +680,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
 
     private fun decodeStoredMessage(columns: StoredMessageColumns, strictBlocks: Boolean,
-        segments: List<MessageHistorySegment>? = null, receipts: ScreenHistoryReceiptReuse? = null): Message =
+        segments: List<MessageHistorySegment>? = null, receipts: ScreenHistoryReceiptReuse? = null,
+        proofWriter: CheckpointJsonWriter? = null): Message =
         Message(MessageId(columns.messageId), ConversationId(columns.conversationId), RunId(columns.runId), columns.role,
-            storedBlockArray(columns, strictBlocks, segments).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
+            storedBlockArray(columns, strictBlocks, segments, proofWriter).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
             RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
             segments ?: MessageHistoryCodec.decode(JSONArray(columns.history), receipts), createdAt = columns.createdAt)
 
@@ -715,13 +717,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private fun validateRunHistory(db: SQLiteDatabase, id: ConversationId, run: RunId,
         decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null,
-        boundBlocks: ByteArray? = null, textHint: String? = null) {
+        boundBlocks: ByteArray? = null, textHint: String? = null, proofWriter: CheckpointJsonWriter? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
         MessageHistory.validate(ids.map {
             if ((boundHistory != null || boundBlocks != null) && it == writtenId)
                 readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false,
-                    boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint)
+                    boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint, priorWriter = proofWriter)
             else storedMessage(db, id, it, decodeReuse = decodeReuse)
         })
     }
@@ -925,7 +927,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val textHint = if (writtenBlocks != null && writtenHistory != null)
                 (message.blocks.singleOrNull() as? MessageBlock.Text)?.text else null
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value,
-                writtenHistory, writtenBlocks, textHint)
+                writtenHistory, writtenBlocks, textHint, writer)
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },

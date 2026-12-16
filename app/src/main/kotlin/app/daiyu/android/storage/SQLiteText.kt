@@ -130,6 +130,7 @@ internal object SQLiteText {
         // 2-byte lead saves one UTF-16 unit, 3- and 4-byte leads save two. Only
         // all-ASCII input is unconditionally valid; every other input still goes
         // through the strict decoder, including truncated and overlong sequences.
+        val input = java.nio.ByteBuffer.wrap(bytes)
         var units = bytes.size
         if (bytes.size >= 64 * 1024) {
             var ascii = true
@@ -137,6 +138,18 @@ internal object SQLiteText {
             while (at < bytes.size) {
                 checkCancelled()
                 val end = at + minOf(8192, bytes.size - at)
+                // Absolute reads leave the strict decoder's position at zero. The
+                // high-bit mask is lane-local and independent of byte order. 11xxxxxx
+                // saves one unit; 111xxxxx saves one more. Neither proves validity.
+                val high = 0x0101010101010101L shl 7
+                while (at <= end - 8) {
+                    val word = input.getLong(at)
+                    at += 8
+                    if ((word and high) == 0L) continue
+                    ascii = false
+                    val leads = word and (word shl 1) and high
+                    units -= java.lang.Long.bitCount(leads) + java.lang.Long.bitCount(leads and (word shl 2))
+                }
                 while (at < end) {
                     val c = bytes[at++].toInt()
                     if (c < 0) {
@@ -152,7 +165,6 @@ internal object SQLiteText {
         }
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-        val input = java.nio.ByteBuffer.wrap(bytes)
         val output = java.nio.CharBuffer.allocate(units)
         var end = 0
         do {

@@ -265,6 +265,27 @@ class ConversationMessageDecodeReuseSQLiteTest {
         } finally { Thread.interrupted() }
     }
 
+    @Test fun boundBodyWordScanKeepsAllLanesAndTruncatedSuffixesStrict() {
+        val suffix = "a\u0000é中🙂\u007f\u07ff\u0800\uffff"
+        for (lane in 0..7) {
+            val prefix = "x".repeat(9 * 8192 - 8 + lane)
+            for (tail in 0..7) {
+                val text = prefix + suffix + "q".repeat(tail)
+                val encoded = text.toByteArray()
+                check(SQLiteText.decodeBoundUtf8(encoded) == text)
+            }
+            val invalid = ByteArray(10 * 8192) { 65 }
+            invalid[prefix.length] = 0x80.toByte()
+            assertThrows(java.nio.charset.CharacterCodingException::class.java) { SQLiteText.decodeBoundUtf8(invalid) }
+            val truncated = (prefix + "🙂").toByteArray()
+            for (lost in 1..3) {
+                assertThrows(java.nio.charset.CharacterCodingException::class.java) {
+                    SQLiteText.decodeBoundUtf8(truncated.copyOf(truncated.size - lost))
+                }
+            }
+        }
+    }
+
     @Test fun boundBodyPairedAllocationAndTimeOnSameRawColumns() {
         val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
         val api = Class.forName("com.sun.management.ThreadMXBean")

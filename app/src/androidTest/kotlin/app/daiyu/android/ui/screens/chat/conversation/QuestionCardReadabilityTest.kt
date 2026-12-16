@@ -230,9 +230,17 @@ class QuestionCardReadabilityTest : WiredActivityTestCase() {
 
     fun testEveryPendingChoiceStaysExpandedWithoutSubmittingAndKeepsDraft() {
         show(dark = false, fontScale = 1f)
-        scrollTo("question-note").performTextReplacement(note)
+        node("question-note").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         for (index in 0..3) {
             selectOption(index)
+            ui.onAllNodes(hasSetTextAction()).assertCountEquals(1)
+            val input = if (index == 2) "question-other" else "question-note"
+            val next = if (index == 3) "question-submit" else "question-option:${index + 1}"
+            val bounds = node(input).getUnclippedBoundsInRoot()
+            assertTrue(node("question-option:$index").getUnclippedBoundsInRoot().bottom <= bounds.top)
+            assertTrue(bounds.bottom <= node(next).getUnclippedBoundsInRoot().top)
+            if (index == 0) scrollTo("question-note").performTextReplacement(note)
             if (index == 2) {
                 scrollTo("question-other").performTextReplacement(custom)
                 node("question-note").assertDoesNotExist()
@@ -262,6 +270,7 @@ class QuestionCardReadabilityTest : WiredActivityTestCase() {
 
     fun testBlankArchivedInputsAreHiddenWhilePendingInputsRemainAvailable() {
         show(dark = false, fontScale = 1f)
+        selectOption(0)
         scrollTo("question-note").assertExists()
         ui.onAllNodes(hasSetTextAction()).assertCountEquals(1)
         selectOption(2)

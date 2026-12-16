@@ -48,7 +48,7 @@ class QuestionCardReadabilityContractTest(unittest.TestCase):
         effect = text.split('LaunchedEffect(owner, archived)', 1)[1].split('val headingInteraction', 1)[0]
         self.assertIn('disclosure.toggle(opening = false)', effect)
         self.assertIn('expanded = false', effect)
-        choices = text.split('value.question.options.forEachIndexed', 1)[1].split('if (value.question.allowNote', 1)[0]
+        choices = text.split('value.question.options.forEachIndexed', 1)[1].split('if (!archived)', 1)[0]
         self.assertNotIn('expanded =', choices)
         self.assertNotIn('disclosure.toggle', choices)
         self.assertNotIn('selectAnswer(', text)
@@ -96,12 +96,10 @@ class QuestionCardReadabilityContractTest(unittest.TestCase):
         text = CARD.read_text()
         normalized = ' '.join(text.split())
         self.assertIn('if (selection is QuestionAnswer.Other && (!archived || otherText.isNotBlank())) {', normalized)
-        note_guard = 'if (value.question.allowNote && selection !is QuestionAnswer.Other && (!archived || noteText.isNotBlank())) {'
-        self.assertIn(note_guard, normalized)
-        note_block = normalized.split(note_guard, 1)[1].split('if (!archived)', 1)[0]
-        self.assertIn('Spacer(Modifier.height(9.dp))', note_block)
-        self.assertIn('QuestionInput(noteText,', note_block)
-        self.assertEqual(1, text.count('Spacer(Modifier.height(9.dp))'))
+        note_guard = 'if (value.question.allowNote && (!archived || noteText.isNotBlank())) {'
+        self.assertIn(note_guard + ' QuestionInput(noteText,', normalized)
+        self.assertIn('inputModifier.testTag("question-note")', text)
+        self.assertIn('inputModifier.testTag("question-other")', text)
         for token in ('testBlankArchivedInputsAreHiddenWhilePendingInputsRemainAvailable',
                       'testBlankNoteDisappearsAfterLiveSubmissionAndStaysHiddenOnRemount',
                       'for (blank in listOf<String?>(null, "",',
@@ -111,7 +109,10 @@ class QuestionCardReadabilityContractTest(unittest.TestCase):
 
     def test_other_hides_note_without_clearing_its_draft_or_submitting_it(self):
         text = CARD.read_text()
-        self.assertIn('value.question.allowNote && selection !is QuestionAnswer.Other', text)
+        self.assertEqual(2, text.count('noteInput()'))
+        self.assertIn('val selected = selection is QuestionAnswer.Selected && selection.optionId == option.id', text)
+        self.assertIn('if (selected) noteInput()', text)
+        self.assertIn('if (selection is QuestionAnswer.Delegate) noteInput()', text)
         self.assertIn('value.question.allowNote && draft.selection !is QuestionAnswer.Other && it.isNotEmpty()', text)
         select = text.split('fun select(answer: QuestionAnswer)', 1)[1].split('fun editOther', 1)[0]
         self.assertNotIn('draft.note =', select)

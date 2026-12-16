@@ -225,16 +225,25 @@ private fun QuestionCardContent(
                 } else {
                     Column(Modifier.fillMaxWidth().selectableGroup().alpha(if (editable || archived) 1f else .5f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val inputModifier = Modifier.padding(top = 4.dp, bottom = 5.dp)
+                        val noteInput: @Composable () -> Unit = {
+                            if (value.question.allowNote && (!archived || noteText.isNotBlank())) {
+                                QuestionInput(noteText, "补充说明（可选）", editable, { session.editNote(it) },
+                                    inputModifier.testTag("question-note"), archived = archived)
+                            }
+                        }
                         value.question.options.forEachIndexed { index, option ->
+                            val selected = selection is QuestionAnswer.Selected && selection.optionId == option.id
                             QuestionOptionRow(
                                 label = option.label,
                                 description = option.description,
                                 recommended = option.id == value.question.recommendedOptionId,
-                                selected = selection is QuestionAnswer.Selected && selection.optionId == option.id,
+                                selected = selected,
                                 enabled = editable,
                                 onClick = { session.select(QuestionAnswer.Selected(option.id)) },
                                 modifier = Modifier.testTag("question-option:$index"),
                             )
+                            if (selected) noteInput()
                         }
                         var index = value.question.options.size
                         if (value.question.allowOther) {
@@ -242,8 +251,7 @@ private fun QuestionCardContent(
                                 { session.select(QuestionAnswer.Other("")) }, Modifier.testTag("question-option:$index"))
                             if (selection is QuestionAnswer.Other && (!archived || otherText.isNotBlank())) {
                                 QuestionInput(otherText, "填写你的选择", editable, { session.editOther(it) },
-                                    Modifier.padding(top = 4.dp, bottom = 5.dp)
-                                        .testTag("question-other"), fadeDisabled = false, archived = archived)
+                                    inputModifier.testTag("question-other"), archived = archived)
                             }
                             index++
                         }
@@ -251,13 +259,8 @@ private fun QuestionCardContent(
                             QuestionOptionRow("你看着办", "仅把当前问题交给代鱼决定，不扩大操作权限", false,
                                 selection is QuestionAnswer.Delegate, editable,
                                 { session.select(QuestionAnswer.Delegate()) }, Modifier.testTag("question-option:$index"))
+                            if (selection is QuestionAnswer.Delegate) noteInput()
                         }
-                    }
-                    if (value.question.allowNote && selection !is QuestionAnswer.Other &&
-                        (!archived || noteText.isNotBlank())) {
-                        Spacer(Modifier.height(9.dp))
-                        QuestionInput(noteText, "补充说明（可选）", editable, { session.editNote(it) },
-                            Modifier.testTag("question-note"), archived = archived)
                     }
                     if (!archived) {
                         Spacer(Modifier.height(10.dp))
@@ -344,7 +347,6 @@ private fun QuestionInput(
     enabled: Boolean,
     onValueChange: (String) -> Unit,
     modifier: Modifier,
-    fadeDisabled: Boolean = true,
     archived: Boolean = false,
 ) {
     val colors = questionCardColors()
@@ -367,7 +369,7 @@ private fun QuestionInput(
         minLines = 1,
         maxLines = 6,
         modifier = modifier.managedInput().fillMaxWidth()
-            .alpha(if (fadeDisabled && !enabled) .5f else 1f).clip(shape).background(container)
+            .clip(shape).background(container)
             .border(1.dp, if (focused) colors.accent.copy(alpha = .45f) else colors.line, shape),
         textStyle = questionTextStyle(15, 1.6f).copy(color = colors.text),
         cursorBrush = imeCursorBrush(colors.text),

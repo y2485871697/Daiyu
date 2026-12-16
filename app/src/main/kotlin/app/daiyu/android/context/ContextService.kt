@@ -863,19 +863,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
             }
             return rows.map { row ->
                 signal?.throwIfCanceled()
-                fun text(column:String)=SQLiteText.read(db,"messages",column,"id",row[0], cancellationSignal = signal)
-                val p=JSONArray(requireNotNull(text("protocol")))
+                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
+                    cancellationSignal = signal) { MessageHistoryCodec.read(it, null) })
+                val columns = ContextMessageColumns(db, row[0], signal, segments)
+                val protocol = columns.protocol()
                 val createdAt = db.rawQuery("SELECT created_at FROM messages WHERE id=?", arrayOf(row[0]), signal).use {
                     check(it.moveToFirst()); if (it.isNull(0)) null else it.getLong(0)
                 }
-                Message(MessageId(row[0]),id,RunId(row[1]),row[2],ArchiveCodec.decodeBlocks(JSONArray(requireNotNull(text("blocks")))),
-                    RunStatus.valueOf(row[3]),text("error"),(0 until p.length()).map {
-                        signal?.throwIfCanceled(); p.getString(it)
-                    }, requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
-                        cancellationSignal = signal) { MessageHistoryCodec.read(it, null) }), createdAt = createdAt).also {
-                        signal?.throwIfCanceled()
-                        MessageHistoryCodec.validate(it)
-                    }
+                Message(MessageId(row[0]), id, RunId(row[1]), row[2], columns.blocks(), RunStatus.valueOf(row[3]),
+                    SQLiteText.read(db, "messages", "error", "id", row[0], cancellationSignal = signal),
+                    protocol, segments, createdAt = createdAt).also {
+                    signal?.throwIfCanceled()
+                    MessageHistoryCodec.validate(it)
+                }
             }.also { signal?.throwIfCanceled(); MessageHistory.expand(it); signal?.throwIfCanceled() }
         }
         internal fun messageValues(m: Message): ContentValues {

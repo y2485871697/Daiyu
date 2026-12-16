@@ -42,14 +42,15 @@ internal object SQLiteText {
 
     /** Same transactional snapshot, UTF-8 size budget and chunk boundary as withReader. */
     fun <T> withUtf8Bytes(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        checkCancelled: () -> Unit, read: (java.io.InputStream) -> T): T? {
+        checkCancelled: () -> Unit, cancellationSignal: CancellationSignal? = null,
+        read: (java.io.InputStream) -> T): T? {
         check(db.inTransaction())
         checkCancelled()
-        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
+        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, cancellationSignal) ?: return null
         fun work() = chunkInput(length, first, {
             checkCancelled()
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-        }) { offset -> nextChunk(db, table, column, key, id, null, offset) }.use(read)
+        }) { offset -> nextChunk(db, table, column, key, id, cancellationSignal, offset) }.use(read)
         return if (length < CHUNK_BYTES) work() else RuntimeDiagnostics.measure(
             RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::work)
     }

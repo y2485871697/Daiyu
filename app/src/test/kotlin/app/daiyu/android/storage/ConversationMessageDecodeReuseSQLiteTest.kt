@@ -517,6 +517,52 @@ class ConversationMessageDecodeReuseSQLiteTest {
             MessageHistorySegment(assistant.id, "assistant", listOf(block), protocol, createdAt = assistant.createdAt)))
     }
 
+    @Test fun contextLargeProtocolAndBodyShareOnlyByteProvenHistoryValues() {
+        val original = nativeHistoryMessage()
+        database.save(original)
+        val db = database.writableDatabase
+        repeat(3) {
+            val row = app.daiyu.android.context.ContextService.read(db, assistant.conversationId).last()
+            check(row == original)
+            val history = row.historySegments.single()
+            assertNotSame(row.protocolItems, history.protocolItems)
+            assertSame(row.protocolItems.last(), history.protocolItems.last())
+            val result = (row.blocks.single() as MessageBlock.Tool).result
+            assertSame(result, (history.blocks.single() as MessageBlock.Tool).result)
+            println("CONTEXT_SHARED protocol_chars=${row.protocolItems.last().length} result_chars=${result!!.length}")
+        }
+        // Same length changes must be read from the independent owner, not inferred from the segment.
+        db.execSQL("UPDATE messages SET protocol=replace(protocol,'native-fixture','native-fixturX')," +
+            "blocks=replace(blocks,'native-fixture','native-fixturX') WHERE id='assistant'")
+        val changed = app.daiyu.android.context.ContextService.read(db, assistant.conversationId).last()
+        check(changed.protocolItems.last() == original.protocolItems.last().replace("native-fixture", "native-fixturX"))
+        check((changed.blocks.single() as MessageBlock.Tool).result ==
+            (original.blocks.single() as MessageBlock.Tool).result!!.replace("native-fixture", "native-fixturX"))
+        check(changed.historySegments == original.historySegments)
+    }
+
+    @Test fun contextLegacyProtocolStreamsAcrossWindowsAndRejectsTruncation() {
+        val db = database.writableDatabase
+        val long = "a".repeat(SQLiteText.CHUNK_BYTES - 3) + "🙂中\n\"\\".repeat(110_000)
+        val items = listOf(long, "", "Aa", "BB")
+        db.execSQL("UPDATE messages SET protocol=? WHERE id='assistant'", arrayOf("  " + org.json.JSONArray(items) + "  "))
+        fun read() = app.daiyu.android.context.ContextService.read(db, assistant.conversationId).last()
+        check(read().protocolItems == items)
+        for (invalid in listOf("[\"x\"", "[\"x\"] false", "[42]", "[null]")) {
+            db.execSQL("UPDATE messages SET protocol=? WHERE id='assistant'", arrayOf(invalid))
+            rejected { read() }
+            assertFalse(db.inTransaction())
+        }
+        db.execSQL("UPDATE messages SET protocol=CAST(x'5b22ff225d' AS TEXT) WHERE id='assistant'")
+        rejected { read() }
+        val signal = android.os.CancellationSignal().apply { cancel() }
+        transaction { d, _ ->
+            assertThrows(android.os.OperationCanceledException::class.java) {
+                app.daiyu.android.context.ContextMessageColumns(d, "assistant", signal, emptyList()).protocol()
+            }
+        }
+    }
+
     @Test fun largeNativeReceiptProofIsSharedButEverySqlReadStillRuns() {
         val original = nativeHistoryMessage()
         database.save(original)

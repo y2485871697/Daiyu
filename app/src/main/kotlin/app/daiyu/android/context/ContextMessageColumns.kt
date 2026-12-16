@@ -1,0 +1,88 @@
+package app.daiyu.android.context
+
+import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.MessageHistorySegment
+import app.daiyu.android.storage.CheckpointJsonWriter
+import app.daiyu.android.storage.SQLiteText
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import org.json.JSONArray
+
+/** One row only. History and owner columns are independent evidence, not interchangeable. */
+internal class ContextMessageColumns(
+    private val db: SQLiteDatabase,
+    private val id: String,
+    private val signal: CancellationSignal?,
+    private val segments: List<MessageHistorySegment>,
+) {
+    private fun cancelled() {
+        signal?.throwIfCanceled()
+        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+    }
+
+    private fun matches(column: String, array: JSONArray): Boolean =
+        SQLiteText.withUtf8Bytes(db, "messages", column, "id", id, ::cancelled, signal) { source ->
+            CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+                .matchesUtf8(array, source, ::cancelled)
+        } == true
+
+    private fun <T : Any> read(column: String, decode: (JsonReader) -> T): T = requireNotNull(
+        SQLiteText.withReader(db, "messages", column, "id", id, signal) { source ->
+            val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
+            val value = decode(reader)
+            require(reader.peek() == JsonToken.END_DOCUMENT)
+            cancelled()
+            value
+        })
+
+    fun protocol(): List<String> {
+        // A new list of immutable strings, never the mutable segment list. Even one
+        // different byte (including alternate escapes) falls back to the actual SQL row.
+        val candidate = segments.asSequence().filter { it.role == Message.ASSISTANT_ROLE }
+            .flatMap { it.protocolItems.asSequence() }.toList()
+        if (candidate.any { it.length >= 64 * 1024 } && matches("protocol", JSONArray(candidate))) return candidate
+        return read("protocol") { reader ->
+            reader.beginArray()
+            val items = buildList<String> {
+                while (reader.hasNext()) {
+                    cancelled()
+                    require(reader.peek() == JsonToken.STRING)
+                    val item = reader.nextString()
+                    add(candidate.getOrNull(size)?.takeIf { it == item } ?: item)
+                }
+            }
+            reader.endArray()
+            items
+        }
+    }
+
+    fun blocks(): List<MessageBlock> {
+        val segment = segments.singleOrNull()?.takeIf { it.role == Message.ASSISTANT_ROLE }
+        if (segment != null && segment.blocks.size <= ArchiveCodec.MAX_BLOCKS &&
+            segment.blocks.all { it is MessageBlock.Text || it is MessageBlock.Tool } &&
+            segment.blocks.any { when (it) {
+                is MessageBlock.Text -> it.text.length >= 64 * 1024
+                is MessageBlock.Tool -> (it.result?.length ?: 0) >= 64 * 1024
+                else -> false
+            } }) {
+            val candidate = ArchiveCodec.blocks(segment.blocks)
+            // Still run owner-side field limits and duplicate tool ID checks.
+            if (matches("blocks", candidate)) return ArchiveCodec.decodeBlocks(candidate)
+        }
+        return read("blocks") { reader ->
+            reader.beginArray()
+            val array = JSONArray()
+            while (reader.hasNext()) {
+                cancelled()
+                require(array.length() < ArchiveCodec.MAX_BLOCKS)
+                array.put(readJsonValue(reader, 0, Int.MAX_VALUE))
+            }
+            reader.endArray()
+            ArchiveCodec.decodeBlocks(array)
+        }
+    }
+}

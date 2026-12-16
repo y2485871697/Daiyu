@@ -25,10 +25,11 @@ def validated(rows):
             return False
         if i > 1 and any(record[j] < rows[i-1][j] for j in (5,6,8,9,10,11)):
             return False
-    if not (draws and overlap and len(rows[-2]) == 8 and len(rows[-1]) == 5):
+    if not (draws and overlap and len(rows[-2]) == 12 and len(rows[-1]) == 5):
         return False
-    kind,p95,p99,maximum,read,wait,held,hits = rows[-2]
-    return (kind == 3 and 0 < p95 <= p99 <= maximum and min(read,wait,held) > 0 and hits <= 5100
+    kind,p95,p99,maximum,read,wait,held,hits,cold,prior,initial,write = rows[-2]
+    return (kind == 3 and 0 < p95 <= p99 <= maximum and min(read,wait,held) > 0 and hits+cold <= 5100
+            and min(prior,initial,write)>0 and prior+initial+write <= held
             and rows[-1][:2] == [4,20] and 0 < rows[-1][2] <= cap and rows[-1][3] > 0)
 
 

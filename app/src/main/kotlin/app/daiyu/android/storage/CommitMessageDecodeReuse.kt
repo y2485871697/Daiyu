@@ -133,6 +133,9 @@ internal class CommitMessageDecodeReuse(
     }
 
     internal class BoundPair(val history: SQLiteText.Streamed<List<MessageHistorySegment>>, val blocks: ByteArray)
+    internal var coldPairHits = 0L
+        private set
+    internal fun hasRow(id: String) = entries.any { it.columns.messageId == id }
     internal var pairHits = 0L
         private set
 
@@ -146,7 +149,35 @@ internal class CommitMessageDecodeReuse(
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
             history.size.toLong() > limit || blocks.size.toLong() > limit ||
             history.size.toLong() + blocks.size > maxCharacters) return null
-        val copy = blocks.copyOf()
+        return provePair(db, id, history, blocks.copyOf(), textHint, cold = false)
+    }
+
+    // The candidate arrays here are freshly allocated by the column writer, not
+    // a checkpoint payload, retired buffer or caller-owned array. Never trust
+    // checkpoint contents as a substitute for the independently stored message.
+    internal fun coldPair(db: SQLiteDatabase, id: String, historySize: Long, prior: Message,
+        writer: CheckpointJsonWriter, encodeBlocks: (List<MessageBlock>) -> org.json.JSONArray): BoundPair? {
+        check(!closed && db.inTransaction())
+        val limit = historyWitnessLimit
+        if (historySize !in SQLiteText.CHUNK_BYTES.toLong()..limit || hasRow(id) ||
+            prior.id.value != id || prior.status != app.daiyu.android.domain.RunStatus.RUNNING ||
+            prior.role != Message.ASSISTANT_ROLE) return null
+        val segment = prior.historySegments.singleOrNull() ?: return null
+        val text = prior.blocks.singleOrNull() as? MessageBlock.Text ?: return null
+        if (segment.messageId != prior.id || segment.role != prior.role || segment.blocks != prior.blocks ||
+            segment.protocolItems.isNotEmpty() || segment.reportedReasoning.isNotEmpty() ||
+            text.itemId.length !in 1..200 || text.text.length !in SQLiteText.CHUNK_BYTES..limit.toInt()) return null
+        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        val history = writer.writeRunningColumnUtf8(MessageHistoryCodec.encode(prior.historySegments, historyReceipts),
+            RunCheckpointCodec.MAX_BYTES)
+        if (history.size.toLong() != historySize) return null
+        val body = writer.writeRunningColumnUtf8(encodeBlocks(prior.blocks), RunCheckpointCodec.MAX_BYTES)
+        if (body.size < SQLiteText.CHUNK_BYTES || body.size.toLong() > limit || historySize + body.size > maxCharacters) return null
+        return provePair(db, id, history, body, text.text, cold = true)
+    }
+
+    private fun provePair(db: SQLiteDatabase, id: String, history: ByteArray, copy: ByteArray,
+        textHint: String?, cold: Boolean): BoundPair? {
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(history_segments AS BLOB)=? AND CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, history)
@@ -157,9 +188,14 @@ internal class CommitMessageDecodeReuse(
         }
         if (!same) return null
         val decoded = decodeProvenHistory(history, textHint)
-        boundBlocksHits++
-        pairHits++
-        RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
+        if (cold) {
+            coldPairHits++
+            RuntimeDiagnostics.checkpointPressure?.coldPair()
+        } else {
+            boundBlocksHits++
+            pairHits++
+            RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
+        }
         return BoundPair(decoded, copy)
     }
 
@@ -221,7 +257,28 @@ internal class CommitMessageDecodeReuse(
     // A validation scan visits the small user row immediately before the assistant.
     // At the slot limit avoid throwing away a recent streamed history just to retain
     // that user row. Never protect on byte pressure or beyond 32 further decodes.
+    // When live data already takes most of the heap, keep the current SQL pair
+    // for the second read, not a rotation of old megabyte pairs plus their texts.
+    // This only evicts; never changes witness budgets or grants a hit.
+    internal fun trimPairs(used: Long, capacity: Long) {
+        if (used < capacity - capacity / 4) return
+        val iterator = entries.iterator()
+        while (iterator.hasNext()) {
+            val row = iterator.next().columns
+            if (row.historyWitness != null && row.blocksWitness != null &&
+                row.blocksWitness.size >= SQLiteText.CHUNK_BYTES) {
+                iterator.remove()
+                characters -= row.characterCount
+            }
+        }
+    }
+
     private fun reserve(columns: StoredMessageColumns, size: Long): Boolean {
+        if (columns.historyWitness != null && columns.blocksWitness != null &&
+            columns.blocksWitness.size >= SQLiteText.CHUNK_BYTES && entries.isNotEmpty()) {
+            val runtime = Runtime.getRuntime()
+            trimPairs(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+        }
         if (maxEntries == 0 || size > maxCharacters) return false
         while (entries.isNotEmpty() && characters > maxCharacters - size) {
             characters -= entries.removeAt(0).columns.characterCount

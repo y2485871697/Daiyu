@@ -16,7 +16,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertEqual(2, diag.count('CheckpointPressure() else null'))
         self.assertIn('code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)', diag)
         self.assertLess(STORE.index('val preserved = prior.second'), STORE.index('pressure?.prior('))
-        self.assertLess(STORE.index('pressure?.prior('), STORE.index('else preparations.preserve(requireNotNull(read('))
+        self.assertLess(STORE.index('pressure?.prior('), STORE.index('val previous = requireNotNull(read(db, m.id.value)).value'))
         metrics = (APP / 'diagnostics/CheckpointPressure.kt').read_text()
         for forbidden in ('RuntimeDiagnostics.event', 'Thread.currentThread', 'RunCheckpoint', 'File(', 'getStackTrace'):
             self.assertNotIn(forbidden, metrics)
@@ -29,7 +29,12 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("query.bindString(2, m.id.value)", commit)
         self.assertIn("SQLiteCursor(driver, table, query)", commit)
         self.assertIn("checkpointReuse.preservation(stamp, c.getInt(6) == 1)", commit)
-        self.assertIn("else preparations.preserve(requireNotNull(read(db, m.id.value)).value, checkpoint)", commit)
+        checks = ['val preserved = prior.second', 'if (preserved != null) preparations.preserve(preserved, checkpoint)',
+                  'else {', 'val previous = requireNotNull(read(db, m.id.value)).value', 'preparations.preserve(previous, checkpoint)',
+                  'decodedPrior = previous.message','database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)']
+        offset = 0
+        for token in checks:
+            offset = commit.index(token, offset) + len(token)
         self.assertIn("c.getType(1) == android.database.Cursor.FIELD_TYPE_INTEGER", commit)
         for field in ["c.getString(0) == checkpoint.owner", "c.getLong(1) == checkpoint.revision - 1",
                       "c.getString(2) != ExecutionPhase.TERMINAL.name", "c.getString(3) == processOwner",

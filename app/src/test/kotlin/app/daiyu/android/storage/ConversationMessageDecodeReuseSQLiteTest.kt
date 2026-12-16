@@ -849,6 +849,42 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun coldPairUsesOnlyCurrentSqlBytesAndEvictsWithoutWeakeningValidation() {
+        val body = "x".repeat(1_120_000) + "增🙂Aa"
+        val blocks = listOf(MessageBlock.Text("body", body))
+        val segment = MessageHistorySegment(assistant.id,"assistant",blocks,createdAt=assistant.createdAt)
+        val row = assistant.copy(blocks=blocks,historySegments=listOf(segment))
+        val writer = CheckpointJsonWriter()
+        transaction { db, reuse ->
+            database.writeRuntimeMessage(db,row,reuse)
+            reuse.clear()
+            fun read(candidate: Message) = database.runtimeMessage(db,assistant,reuse,candidate,writer)
+            val result = read(row)
+            check(result == row && result !== row && reuse.coldPairHits == 1L)
+            val charge = reuse.retainedCharacters
+            check(charge > 2L*SQLiteText.CHUNK_BYTES)
+            reuse.trimPairs(74,100)
+            check(reuse.retainedCharacters == charge && read(row) == row && reuse.coldPairHits == 1L)
+            reuse.trimPairs(75,100)
+            check(reuse.retainedCharacters == 0L && !reuse.hasRow(row.id.value))
+            check(read(row.copy(createdAt=13L)) == row && reuse.coldPairHits == 1L)
+            reuse.clear()
+            check(read(row.copy(runId=RunId("other"))) == row && reuse.coldPairHits == 1L)
+            reuse.clear()
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'Aa','BB') WHERE id='assistant'")
+            val changed = read(row)
+            check((changed.blocks.single() as MessageBlock.Text).text.endsWith("BB"))
+            check(changed.historySegments==row.historySegments && reuse.coldPairHits==1L)
+            reuse.clear()
+            db.execSQL("UPDATE messages SET blocks=replace(blocks,'BB','Aa'),history_segments=replace(history_segments,'Aa','BB') WHERE id='assistant'")
+            check(read(row).historySegments != row.historySegments && reuse.coldPairHits==1L)
+            reuse.clear()
+            db.execSQL("UPDATE messages SET history_segments=CAST(x'ff' AS TEXT) WHERE id='assistant'")
+            rejected { read(row) }
+            check(reuse.coldPairHits==1L)
+        }
+    }
+
     @Test fun pairedRawWitnessRechecksBothColumnsChargesBytesAndRejectsCorruption() {
         val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "🙂中Aa"))
         val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)

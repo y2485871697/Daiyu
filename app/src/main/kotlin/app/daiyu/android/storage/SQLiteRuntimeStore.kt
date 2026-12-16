@@ -213,6 +213,7 @@ internal class SQLiteRuntimeStore private constructor(
                         c.getString(3), c.getLong(1), c.getString(2))
                     stamp to checkpointReuse.preservation(stamp, c.getInt(6) == 1)
                 } }
+                var decodedPrior: Message? = null
                 if (prior == null) {
                     check(checkpoint.revision == 1L) { "首个检查点版本必须为1" }
                     preparations.transfer(db, checkpoint)
@@ -223,11 +224,16 @@ internal class SQLiteRuntimeStore private constructor(
                         verifiedBytes = checkpointReuse.expectedPayload(m.id.value).size
                     }
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
-                    else preparations.preserve(requireNotNull(read(db, m.id.value)).value, checkpoint)
+                    else {
+                        val previous = requireNotNull(read(db, m.id.value)).value
+                        preparations.preserve(previous, checkpoint)
+                        if (supplement == null && m.status == RunStatus.RUNNING) decodedPrior = previous.message
+                    }
                 }
                 pressure?.priorChecked(priorStart)
                 val rowStart = pressure?.mark() ?: 0L
-                val persisted = database.runtimeMessage(db, m, decodeReuse)
+                val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse)
+                    else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
                 pressure?.rowChecked(rowStart)
                 val writeStart = pressure?.mark() ?: 0L

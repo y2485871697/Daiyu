@@ -545,7 +545,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
-        boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null): Message {
+        boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
+        decodedPrior: Message? = null, priorWriter: CheckpointJsonWriter? = null): Message {
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
@@ -573,7 +574,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
-            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks, textHint) else null
+            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks, textHint)
+        else if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
+            decodedPrior != null && priorWriter != null && decodedPrior.conversationId == conversation &&
+            decodedPrior.runId.value == metadata.runId && decodedPrior.role == metadata.role &&
+            decodedPrior.createdAt == metadata.createdAt && boundHistory == null && boundBlocks == null)
+            decodeReuse?.coldPair(db, messageId, metadata.historyBytes, decodedPrior, priorWriter, ::encodeStoredBlocks)
+        else null
         val bound = pair?.history ?: if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
             decodeReuse?.readBoundHistory(db, messageId, boundHistory) else null
         val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
@@ -846,11 +853,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } } catch(e:Exception) {throw PersistenceException(e)}
     }
     internal fun runtimeMessage(db: SQLiteDatabase, expected: Message,
-        decodeReuse: CommitMessageDecodeReuse? = null): Message {
+        decodeReuse: CommitMessageDecodeReuse? = null, decodedPrior: Message? = null,
+        priorWriter: CheckpointJsonWriter? = null): Message {
         check(db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(expected.conversationId.value)).use { it.moveToFirst() }) {
             "所属会话已不存在"
         }
-        return storedMessage(db, expected.conversationId, expected.id.value, decodeReuse = decodeReuse).also {
+        return readMessageRow(db, expected.conversationId, expected.id.value, decodeReuse, strictBlocks = false,
+            compactRead = false, boundHistory = null, decodedPrior = decodedPrior, priorWriter = priorWriter).also {
             require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)
         }
     }

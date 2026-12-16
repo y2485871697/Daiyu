@@ -213,7 +213,8 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                     stats.getLong("cp_mismatch_total")==0L)
                 times.sort(); readTimes.sort()
                 emit(3,times[4863],times[5068],times.last(),readTimes[683],stats.getLong("cp_wait_us_total"),
-                    stats.getLong("cp_held_us_total"),stats.getLong("cp_proven_total"))
+                    stats.getLong("cp_held_us_total"),stats.getLong("cp_proven_total"),pressure.coldPairCount(),
+                    stats.getLong("cp_prior_us_total"),stats.getLong("cp_row_us_total"),stats.getLong("cp_write_us_total"))
                 retained.fill(null)
                 inputs.indices.forEach { i ->
                     val cp = value(i,256)

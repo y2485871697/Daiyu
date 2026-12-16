@@ -3777,8 +3777,12 @@ private fun AssistantTurnSection(
     }
     // A settled history row can be measured while it is still above the viewport.
     // Admit the final footer extent now; its presentation still waits for the existing receipts.
+    // A restored interruption can end on a tool-only section. Its action bar still belongs
+    // to the whole reply, even before the last section reports that it has settled.
     val reserveHistoryActionSlot = actionSlotOwner && showSettledHistory && generationComplete &&
-        actionTurn.status == RunStatus.COMPLETED && !actionTurn.stopRequested && !stoppedFooter && actionResponseVisible
+        (actionTurn.status == RunStatus.COMPLETED ||
+            actionTurn.status == RunStatus.INTERRUPTED && !actionTurn.isStreaming) &&
+        !actionTurn.stopRequested && !stoppedFooter && actionResponseVisible
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_action_state",

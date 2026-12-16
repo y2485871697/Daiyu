@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
@@ -148,6 +149,33 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
         pointer.arm(4L)
         pointer.end(4L)
         assertEquals(0f, pointer.takeReplay(4L, 900f), .001f)
+    }
+
+    fun testRestoredInterruptedToolTailKeepsHeightWhenActionsAppear() {
+        val turn = ChatTurnUi.Assistant("interrupted-history", status = RunStatus.INTERRUPTED,
+            isStreaming = false, content = listOf(
+                MessageContentUi.Tool(WorkStepUi("last", "Finished tool", "", WorkStepState.OK))))
+        val heights = CopyOnWriteArrayList<Int>()
+        var release by mutableStateOf(false)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalWorkflowVisualScope provides WorkflowVisualScope(baseline = true)) {
+                        Box(Modifier.fillMaxWidth().onSizeChanged { heights += it.height }) {
+                            AssistantTurn(turn, ChatScreenActions(), showActions = release, actionSlotOwner = true)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { heights.isNotEmpty() }
+        val button = ui.onNodeWithTag("message-regenerate:${turn.actionKey}", useUnmergedTree = true)
+        button.assertIsNotDisplayed()
+        mainThread { release = true }
+        ui.waitForIdle()
+        button.assertIsDisplayed()
+        assertTrue("Interrupted history changed height after footer release: $heights",
+            heights.first() > 0 && heights.all { it == heights.first() })
     }
 
     fun testFinishedWorkflowMeasuresItsProseAndFooterOnTheFirstMount() {

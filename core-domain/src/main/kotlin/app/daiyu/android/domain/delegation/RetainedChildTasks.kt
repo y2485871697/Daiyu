@@ -116,6 +116,11 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
     // its resources are released; dead owners need not be retained for the controller lifetime.
     private val seenOwners = WeakHashMap<RunExecutionOwner, Unit>()
     private val tasks = linkedMapOf<String, Task>()
+    // The host drops a sealed binding after the last transport drains. Retain only
+    // identity and final journal evidence, never the binding, prompt or response.
+    private data class StopReceipt(val parentMessageId: String, val parentOwnerId: String,
+        val revision: Long, val status: ChildTaskStatus, val journalUnconfirmed: Boolean)
+    private val drainedStops = linkedMapOf<ChildRunOwner, StopReceipt>()
     private val unconfirmedSources = hashSetOf<ChildRunOwner>()
     // In-flight only, across bindings: a reentrant store must see pending, never join its own I/O.
     private val pendingCommands = mutableMapOf<String, ChildTaskCommandRequest>()
@@ -665,6 +670,15 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
         tasks.values.flatMap { it.assignment.providerIds() }.toSet()
     }
 
+    /** Read-only evidence for a matching stored row; never authorizes a control or replay. */
+    fun settledStop(row: ChildTaskRecord): RetainedChildTask? = synchronized(gate) {
+        val receipt = drainedStops[row.owner] ?: return@synchronized null
+        if (receipt.parentMessageId != row.parentMessageId || receipt.parentOwnerId != row.parentOwnerId ||
+            receipt.revision != row.revision || receipt.status != row.status) return@synchronized null
+        RetainedChildTask(row, stopRequested = true, settled = true, journalUnconfirmed = receipt.journalUnconfirmed,
+            pauseState = ChildTaskPauseState.FINISHED, queueState = ChildTaskQueueState.FINISHED)
+    }
+
     fun snapshots(binding: ChildTaskBinding): List<RetainedChildTask> {
         requireBinding(binding)
         return synchronized(gate) {
@@ -817,6 +831,12 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
         val callback = synchronized(gate) {
             check(!task.settled)
             task.settled = true
+            if (task.stopRequested) {
+                val row = task.record
+                drainedStops[row.owner] = StopReceipt(row.parentMessageId, row.parentOwnerId, row.revision,
+                    row.status, task.journalUnconfirmed)
+                while (drainedStops.size > maxRetainedTasks) drainedStops.remove(drainedStops.keys.first())
+            }
             task.pause.terminate()
             task.batch = null
             if (task.journalUnconfirmed) unconfirmedSources.add(task.initial.owner)

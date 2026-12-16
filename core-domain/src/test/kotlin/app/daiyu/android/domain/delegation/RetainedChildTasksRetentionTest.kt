@@ -168,6 +168,7 @@ class RetainedChildTasksRetentionTest {
             supervisor.stop(a, accepted.tasks.single().owner); supervisor.finishParent(a)
             assertTrue(held.cancelled.await(3, TimeUnit.SECONDS))
             assertNotNull(a.resources)
+            assertNull(supervisor.settledStop(store.list("conversation").single()))
             assertThrows(IllegalArgumentException::class.java) { second.bind(supervisor, fast, limit = 2) }
             val b = second.bind(supervisor, fast)
             assertEquals(ChildTaskAdmission.Rejected("child_retention_limit"), submit(supervisor, b, second, "second"))
@@ -176,6 +177,13 @@ class RetainedChildTasksRetentionTest {
             await { settled(supervisor, a, accepted.tasks.single().owner.childRunId) }
             assertNull(a.resources)
             assertEquals(ChildTaskStatus.UNKNOWN, supervisor.snapshots(a).single().record.status)
+            val row = store.list("conversation").single()
+            val receipt = checkNotNull(supervisor.settledStop(row))
+            assertTrue(receipt.settled && receipt.stopRequested && !receipt.journalUnconfirmed)
+            assertEquals(ChildTaskStatus.UNKNOWN, receipt.record.status)
+            assertNull(supervisor.settledStop(row.copy(parentOwnerId = "other")))
+            assertNull(supervisor.settledStop(row.copy(revision = row.revision + 1)))
+            assertNull(supervisor.settledStop(row.copy(owner = row.owner.copy(conversationId = "foreign"))))
             val next = submit(supervisor, b, second, "second") as ChildTaskAdmission.Accepted
             await { settled(supervisor, b, next.tasks.single().owner.childRunId) }
             assertEquals(1, held.opens.get()); assertEquals(1, fast.opens.get())
@@ -438,6 +446,7 @@ class RetainedChildTasksRetentionTest {
             repeat(3) { supervisor.close() }
             assertFalse(supervisor.isReleased(a))
             assertFalse(supervisor.snapshots(a).single().settled)
+            assertNull(supervisor.settledStop(store.list("conversation").single()))
             assertEquals(1, model.cancels.get())
         } finally {
             model.returnNext.countDown(); model.returnCancel.countDown(); supervisor.close()

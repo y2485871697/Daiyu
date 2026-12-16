@@ -24,6 +24,7 @@ internal class RunChildTaskAccess(
     },
     private val recentRequests: (ChildRunOwner) -> List<ChildRequestObservation> = { emptyList() },
     private val requestedModels: (ChildRunOwner) -> List<String> = { emptyList() },
+    private val settledStop: (ChildTaskRecord) -> RetainedChildTask? = { null },
     private val configuredRoute: (ChildTaskRecord) -> ChildRequestModel? = { null },
 ) {
     fun tools(): List<RegisteredTool> = listOf(object : RegisteredTool {
@@ -48,7 +49,7 @@ internal class RunChildTaskAccess(
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition("inspect_child_tasks", 1,
-            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；主代理继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。",
+            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。local_stop_confirmed=true 只确认本地子任务已退出，不证明远端已取消。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；主代理继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(emptyList()))
         override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
             if (context.owner.conversationId.value != conversationId || context.cancelled())
@@ -77,7 +78,7 @@ internal class RunChildTaskAccess(
                 .distinctBy { it.owner }.take(20)
             val result = JSONArray()
             rows.forEach { row ->
-                val state = active[row.owner]
+                val state = active[row.owner] ?: settledStop(row)
                 result.put(JSONObject().put("conversation_id", conversationId).put("parent_run_id", row.owner.parentRunId)
                     .put("task_group_id", row.owner.taskGroupId).put("generation", row.owner.generation)
                     .put("child_run_id", row.owner.childRunId).put("assistant_message_id", row.owner.assistantMessageId)
@@ -100,7 +101,7 @@ internal class RunChildTaskAccess(
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition("control_child_task", 1,
-            "定向继续、暂停或停止本会话的现存子任务，允许控制旧主回复和旧配置的任务。继续不新建任务，不更换任务ID；已停止或排空任务不能重启。必须先inspect取得完整身份与修订，恢复主代理本身不会自动调用。配置暂停后可在continue中指定当前配置内同原职责的target_profile_id接手；无同职责候选则保持暂停。图片和视频生成不支持继续或接手，切组后即使模型相同也只能明确重新委派。若放弃暂停任务而重新委派，先stop对应旧任务；无运行句柄时返回child_owner_handle_unavailable，表示记录仍在但本次未发送停止，不能确认历史请求已停止，不得自动重派。REQUESTED不是停止完成，须inspect确认settled且journal_unconfirmed=false后，才可用最新修订新派。不得留下暂停旧任务；同职责接手则保留原任务，不停止。",
+            "定向继续、暂停或停止本会话的现存子任务，允许控制旧主回复和旧配置的任务。继续不新建任务，不更换任务ID；已停止或排空任务不能重启。必须先inspect取得完整身份与修订，恢复主代理本身不会自动调用。配置暂停后可在continue中指定当前配置内同原职责的target_profile_id接手；无同职责候选则保持暂停。图片和视频生成不支持继续或接手，切组后即使模型相同也只能明确重新委派。若放弃暂停任务而重新委派，先stop对应旧任务；无运行句柄时返回child_owner_handle_unavailable，表示记录仍在但本次未发送停止，不能确认历史请求已停止，不得自动重派。REQUESTED不是停止完成，须inspect确认settled且journal_unconfirmed=false后，才可用最新修订新派。若execution_unconfirmed=true，不得自动重派。不得留下暂停旧任务；同职责接手则保留原任务，不停止。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("parent_run_id", ArgumentType.Text(200, minimumLength = 1)),
                 ArgumentField("task_group_id", ArgumentType.Text(200, minimumLength = 1)),
@@ -169,7 +170,7 @@ internal class RunChildTaskAccess(
                 if (context.owner.conversationId.value != conversationId || context.cancelled())
                     return@contextual ExecutionReceipt.NotExecuted("child_conversation_mismatch")
                 val row = source(owner) ?: return@contextual ExecutionReceipt.NotExecuted("child_source_stale")
-                val state = live().firstOrNull { it.record.owner == owner }
+                val state = live().firstOrNull { it.record.owner == owner } ?: settledStop(row)
                 val partial = progress(owner)
                 ExecutionReceipt.Confirmed(JSONObject().put("child_run_id", owner.childRunId)
                     .put("parent_message_id", row.parentMessageId).put("parent_owner_id", row.parentOwnerId)
@@ -224,6 +225,8 @@ internal class RunChildTaskAccess(
         val unconfirmed = row.status == ChildTaskStatus.UNKNOWN || state?.journalUnconfirmed == true ||
             (state == null && row.status in setOf(ChildTaskStatus.QUEUED, ChildTaskStatus.RUNNING))
         put("execution_unconfirmed", unconfirmed)
+        if (state?.stopRequested == true && state.settled && !state.journalUnconfirmed)
+            put("local_stop_confirmed", true)
         if (unconfirmed && (state == null || state.settled))
             put("parent_next_step", "continue_independent_work_no_replay")
         return this

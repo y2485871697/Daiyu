@@ -189,6 +189,23 @@ class RunChildTaskAccessTest {
         assertTrue(latest.getBoolean("response_observed"))
     }
 
+    @Test fun prunedParentStillReportsLocalDrainWithoutConfirmingRemoteExecution() {
+        val stopped = old.copy(status = ChildTaskStatus.UNKNOWN, detail = "child_result_unconfirmed")
+        val access = RunChildTaskAccess("conversation", { listOf(stopped) }, { stopped }, { emptyList() },
+            { "" }, { error("resume") }, { error("pause") }, { error("stop") }, { emptySet() },
+            settledStop = { RetainedChildTask(it, true, true, false) })
+        val owner = caller("conversation")
+        val overview = invoke(access, owner, "inspect_child_tasks", "{}") as DispatchOutcome.Confirmed
+        val details = invoke(access, owner, "get_child_task", queryArguments().toString()) as DispatchOutcome.Confirmed
+        for (task in listOf(JSONObject(overview.payload).getJSONArray("tasks").getJSONObject(0), JSONObject(details.payload))) {
+            assertTrue(task.getBoolean("settled")); assertTrue(task.getBoolean("stop_requested"))
+            assertFalse(task.getBoolean("journal_unconfirmed")); assertTrue(task.getBoolean("local_stop_confirmed"))
+            assertFalse(task.getBoolean("live_state_available")); assertTrue(task.getBoolean("execution_unconfirmed"))
+            assertEquals("UNKNOWN", task.getString("status")); assertEquals(0, task.getJSONArray("available_actions").length())
+            assertEquals("continue_independent_work_no_replay", task.getString("parent_next_step"))
+        }
+    }
+
     @Test fun stoppedTaskKeepsQueryableContentButCannotContinue() {
         val stopped = old.copy(status = ChildTaskStatus.UNKNOWN, detail = "child_result_unconfirmed")
         val access = RunChildTaskAccess("conversation", { listOf(stopped) }, { stopped.takeIf { row -> row.owner == it } },

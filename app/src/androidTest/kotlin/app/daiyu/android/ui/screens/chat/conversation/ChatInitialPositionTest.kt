@@ -263,6 +263,41 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         frames.forEach { assertTrue(it, "rows=u0:0:" in it) }
     }
 
+    fun testShortConversationPullMovesFirstRowThenSpringsBack() {
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 360.dp)) {
+                        ChatMessageList(listOf(ChatTurnUi.User("short-pull", "Hi")), ChatScreenActions())
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        val list = ui.onNodeWithTag("chat-messages")
+        val row = ui.onNodeWithTag("chat-turn:short-pull", useUnmergedTree = true)
+        fun top() = row.fetchSemanticsNode().boundsInRoot.top
+        val origin = top()
+        val bounds = list.fetchSemanticsNode().boundsInRoot
+        assertTrue(row.fetchSemanticsNode().boundsInRoot.bottom < bounds.center.y)
+        // Keep the finger down while observing: a released swipe alone may already have settled.
+        repeat(2) {
+            list.performTouchInput {
+                down(center)
+                repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * 0.055f), delayMillis = 16L) }
+            }
+            try {
+                ui.waitUntil(3_000) { top() > origin + bounds.height * 0.025f }
+                assertEquals(bounds.top, list.fetchSemanticsNode().boundsInRoot.top, 1f)
+            } finally {
+                list.performTouchInput { up() }
+            }
+            ui.waitUntil(5_000) { abs(top() - origin) <= 1f }
+            ui.waitForIdle()
+            assertEquals(origin, top(), 1f)
+        }
+    }
+
     fun testSidebarUnderfilledWindowKeepsBothRowsStillWhenArchiveArrives() {
         val id = app.daiyu.android.domain.ConversationId("short-window")
         val archive = archiveFor(id, 4)

@@ -134,6 +134,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 // Upper bound for an incomplete sidebar preview, not a minimum page transition time.
 private const val SidebarPreviewBudgetMs = 420L
@@ -3271,7 +3272,10 @@ private fun ChatMessageListContent(
                 traceSendScroll("release")
                 runningProbe("after_release")
             }
-        },
+        }.overScrollVertical(),
+            // Foundation skips its default effect when neither direction can scroll. Keep a
+            // single spring on the nested remainder, even as a streaming reply fills the page.
+            overscrollEffect = null,
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             // A partial recent window is the end of a longer list, not a complete short chat.
             // Put spare space above it on the first measure, before the archive can fill that space.

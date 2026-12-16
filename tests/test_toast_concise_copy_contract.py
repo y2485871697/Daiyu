@@ -20,7 +20,7 @@ class ToastConciseCopyContractTest(unittest.TestCase):
         main = self.text('MainActivity.kt')
         send = main.split("private fun sendDraft(", 1)[1].split("private fun cancelPendingTextSend(", 1)[0]
         self.assertIn('controller.recordLocalSendFailure(owner.conversationId, pending.ticket.previewKey,', send)
-        self.assertIn('if (unknown) "发送结果未确认" else "本次发送未受理"', send)
+        self.assertIn('if (unknown) "发送结果未确认" else pending.ticket.recoveryNotice ?: "本次发送未受理"', send)
         self.assertNotIn('toast(if (unknown)', send)
         controller = self.text('ChatController.kt')
         publication = controller.split('private fun publishLocalSendFailure(', 1)[1].split('private fun finishPreparation(', 1)[0]

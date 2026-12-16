@@ -8490,7 +8490,7 @@ class MainActivity : ComponentActivity() {
             cascadeVoice.rejected(pending.ticket)
             pendingTextSend = null
             if (universal == null) controller.recordLocalSendFailure(owner.conversationId, pending.ticket.previewKey,
-                if (unknown) "发送结果未确认" else "本次发送未受理")
+                if (unknown) "发送结果未确认" else pending.ticket.recoveryNotice ?: "本次发送未受理")
         }
         if (queued) userMessageEntrance = UserMessageEntrance(pending.ticket.previewKey, waitForIme = true)
         publishChat(rowsChanged = false, scrollRequest =

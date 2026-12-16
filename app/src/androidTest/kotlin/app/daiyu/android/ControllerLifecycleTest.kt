@@ -413,6 +413,86 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
             assertEquals(RunStatus.COMPLETED,f.db.messages(active.conversationId).last().second.status)
         } finally {session.release.countDown();blocked.close()}
     }
+    private fun memorySession(f: Fixture): Session = Session { _, sink ->
+        sink(ModelEvent.TextDelta("body", "saved before memory stop"))
+        throw OutOfMemoryError("fixture: after checkpoint")
+    }.also { synchronized(f.sessions) { f.sessions.add(it) } }
+
+    private fun sendDraftAfterStop(f: Fixture): ChatController.TextSendResult {
+        val owner = f.db.conversations().single()
+        val ticket = ChatController.TextSendTicket()
+        val result = AtomicReference<ChatController.TextSendResult>()
+        val done = CountDownLatch(1)
+        main {
+            assertTrue(f.controller.sendText(owner, 1, 1, owner.draft, ticket) {
+                result.set(it); f.controller.acknowledgeTextSend(ticket); done.countDown()
+            })
+            assertFalse(f.controller.sendText(owner, 1, 1, owner.draft) { fail("double admission") })
+        }
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+        return result.get()
+    }
+
+    fun testMemoryStopReleasesOnlyAfterCheckpointAndAllowsAnExplicitNewTurn() {
+        val f = fresh(); val failed = memorySession(f)
+        val saved = checkNotNull(f.controller.send(null, "first"))
+        assertTrue(failed.entered.await(5, TimeUnit.SECONDS))
+        f.db.draft(saved.id, "continue")
+        val screen = Any()
+        f.controller.replyAdmission.surface(screen, saved.id)
+        f.controller.replyAdmission.publish(checkNotNull(f.controller.activeFor(saved.id)).copy(
+            blocks = listOf(MessageBlock.Text("body", "unconfirmed progress"))))
+        assertTrue(f.controller.replyAdmission.pending(saved.id))
+        failed.release.countDown()
+        awaitState(f) { f.controller.activeFor(saved.id) == null }
+        assertFalse(f.controller.replyAdmission.pending(saved.id))
+        f.controller.replyAdmission.detach(screen)
+        val interrupted = f.db.messages(saved.id).last().second
+        assertEquals(RunStatus.INTERRUPTED, interrupted.status)
+        assertTrue(interrupted.error.orEmpty().contains("内存不足"))
+        assertEquals("saved before memory stop", (interrupted.blocks.single() as MessageBlock.Text).text)
+        assertEquals(interrupted, SQLiteRuntimeStore.readCheckpointSnapshot(f.db.readableDatabase, interrupted.id.value)!!.message)
+        assertEquals("continue", f.db.conversations().single().draft)
+        assertEquals(1, f.calls.get()); assertTrue(f.controller.parallelTextAvailable(saved.id))
+        val next = session(f)
+        try {
+            assertTrue(sendDraftAfterStop(f) is ChatController.TextSendResult.Accepted)
+            assertTrue(next.entered.await(5, TimeUnit.SECONDS))
+        } finally { next.release.countDown() }
+        awaitState(f) { f.controller.activeFor(saved.id) == null }
+        val rows = f.db.messages(saved.id).map { it.second }
+        assertEquals(4, rows.size); assertEquals(interrupted, rows[1])
+        assertEquals(RunStatus.COMPLETED, rows.last().status); assertEquals(2, f.calls.get())
+    }
+
+    fun testFailedMemorySealRollsBackKeepsDraftAndRetriesOnlyOnNewSend() {
+        val f = fresh(); val failed = memorySession(f)
+        val saved = checkNotNull(f.controller.send(null, "first"))
+        assertTrue(failed.entered.await(5, TimeUnit.SECONDS))
+        f.db.draft(saved.id, "continue")
+        f.db.writableDatabase.execSQL("CREATE TRIGGER block_seal BEFORE UPDATE ON runtime_checkpoints WHEN NEW.phase='TERMINAL' BEGIN SELECT RAISE(ABORT,'injected'); END")
+        failed.release.countDown()
+        awaitState(f) { f.controller.activeFor(saved.id)?.error.orEmpty().contains("暂时无法核对历史") }
+        assertFalse(f.controller.parallelTextAvailable(saved.id))
+        assertTrue(sendDraftAfterStop(f) is ChatController.TextSendResult.Rejected)
+        val running = f.db.messages(saved.id).last().second
+        assertEquals(RunStatus.RUNNING, running.status)
+        assertEquals(running, SQLiteRuntimeStore.readCheckpointSnapshot(f.db.readableDatabase, running.id.value)!!.message)
+        assertEquals(2, f.db.messages(saved.id).size); assertEquals(1, f.calls.get())
+        assertEquals("continue", f.db.conversations().single().draft)
+        assertTrue(f.controller.localSendFailure(saved.id)!!.details.contains("暂时无法核对历史"))
+        f.db.writableDatabase.execSQL("DROP TRIGGER block_seal")
+        val next = session(f)
+        try {
+            assertTrue(sendDraftAfterStop(f) is ChatController.TextSendResult.Accepted)
+            assertTrue(next.entered.await(5, TimeUnit.SECONDS))
+        } finally { next.release.countDown() }
+        awaitState(f) { f.controller.activeFor(saved.id) == null }
+        assertEquals(RunStatus.INTERRUPTED, f.db.messages(saved.id)[1].second.status)
+        assertEquals(4, f.db.messages(saved.id).size); assertEquals(2, f.calls.get())
+        assertNull(f.controller.localSendFailure(saved.id))
+    }
+
     fun testUncertainTerminalInterruptsUiButRetainsCheckpointAndBlocksNewWork() {
         val f=fresh();val session=session(f)
         assertNotNull(f.controller.send(null,"accepted"))

@@ -399,6 +399,7 @@ class ChatController internal constructor(private val application:Application,
 
     internal class TextSendTicket(val pauseControl: ComposerSendPause? = null) {
         val previewKey = "pending-send:${UUID.randomUUID()}"
+        internal var recoveryNotice: String? = null
     }
 
     /** One pending composer submission, including the time before a preparation token exists.
@@ -1973,6 +1974,7 @@ class ChatController internal constructor(private val application:Application,
         var result:Message?=null
         var terminalCommitted=false
         var recoveryRequired=false
+        var outOfMemory=false
     }
     // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
     private val mainRuns = linkedMapOf<ConversationId, RunResources>()
@@ -1991,6 +1993,11 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun installed(lifetime: RunResources): Boolean = mainRuns[lifetime.initial.conversationId] === lifetime
     private val failedPresentation = linkedMapOf<ConversationId, Message>()
+    private class MemoryRecovery(val stop: ChatRunner.MemoryStop, var shown: Message, var noticeRevision: Long) {
+        var pending = true
+    }
+    // Only populated AFTER the original run and its resources have drained. No runner references.
+    private val memoryRecoveries = mutableMapOf<ConversationId, MemoryRecovery>()
     @Synchronized internal fun activeFor(conversation: ConversationId?): Message? =
         mainRuns[conversation]?.presented ?: failedPresentation[conversation]
     internal fun activeForKey(conversation: String?): Message? = conversation?.let { activeFor(ConversationId(it)) }
@@ -2563,9 +2570,13 @@ class ChatController internal constructor(private val application:Application,
         !recoveryFailed && problem?.startsWith("会话恢复失败")!=true
     // Preparation and draft acknowledgements remain serial; installed runs can overlap.
     @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
+        parallelTextAvailable(conversation, null)
+    private fun parallelTextAvailable(conversation: ConversationId?, retry: MemoryRecovery?): Boolean =
         !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && preparation == null && !dataBusy &&
             (conversation == null || conversation !in idleCompressions) &&
-            catalogDeletionReaders == 0 && activeFor(conversation) == null &&
+            catalogDeletionReaders == 0 && (activeFor(conversation) == null ||
+                retry != null && !retry.pending && mainRuns[conversation] == null &&
+                    failedPresentation[conversation] === retry.shown && !hasLiveChildTasks(conversation)) &&
             pendingVideoState?.let { it.editor.conversation == conversation?.value ||
                 (it.conversation != null && it.conversation.id == conversation) } != true &&
             mainRuns.values.all { it.allowsParallelConversations } &&
@@ -3112,6 +3123,7 @@ class ChatController internal constructor(private val application:Application,
                 if (pendingTextState != null) add(Signal.TEXT_PENDING)
                 if (owner != null && replyAdmission.pending(owner)) add(Signal.WAIT_DISPLAY)
                 if (activeFor(owner) != null) add(Signal.ACTIVE)
+                if (owner in failedPresentation) add(Signal.RECOVERY_REQUIRED)
                 if (mainRuns.values.any { !it.allowsParallelConversations }) add(Signal.EXCLUSIVE_RUN)
                 if (closed || !ready || recoveryFailed || problem?.startsWith("会话恢复失败") == true) add(Signal.NOT_READY)
                 if (dataBusy || catalogDeletionReaders != 0) add(Signal.DATA_BUSY)
@@ -3134,13 +3146,17 @@ class ChatController internal constructor(private val application:Application,
     internal fun sendText(conversation: Conversation?, editorGeneration: Long, draftRevision: Long,
         text: String, ticket: TextSendTicket = TextSendTicket(), voiceConversation: Boolean = false, complete: (TextSendResult) -> Unit): Boolean {
         val owner = TextSendOwner(conversation?.id, editorGeneration, draftRevision)
+        val retry: MemoryRecovery?
         val token = synchronized(this) {
             val temporaryVoice = conversation?.id?.value?.let { ConversationDatabase.isTemporaryVoice(it) } == true
             if (voiceConversation != temporaryVoice || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
+            retry = if (voiceConversation) null else memoryRecoveries[owner.conversationId]
             val available = if (voiceConversation) voiceCallSubmissionAvailable(checkNotNull(conversation).id)
-                else parallelTextAvailable(conversation?.id) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
-            if (!voiceConversation) traceComposer(owner.conversationId,
-                if (available) ComposerStep.SEND_RESERVED else ComposerStep.SEND_BUSY)
+                else parallelTextAvailable(conversation?.id, retry) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
+            if (!voiceConversation) {
+                traceComposer(owner.conversationId, if (available) ComposerStep.SEND_RESERVED else ComposerStep.SEND_BUSY)
+                ticket.recoveryNotice = if (available) null else recoveryNotice(owner.conversationId)
+            }
             if (!available) return false
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
@@ -3159,8 +3175,13 @@ class ChatController internal constructor(private val application:Application,
                     check(!preparationCancelled(token))
                     database.draft(target.id, text)
                 }
-                val withChildren = !voiceConversation && conversationChildrenEnabled(conversation)
-                sendPrepared(token,conversation,text,withChildren=withChildren,expectedDraftText=text,voiceConversation=voiceConversation)
+                if (retry != null && (preparationCancelled(token) || !finishMemoryRecovery(retry))) {
+                    token.localSendError = retry.shown.error
+                    null
+                } else {
+                    val withChildren = !voiceConversation && conversationChildrenEnabled(conversation)
+                    sendPrepared(token,conversation,text,withChildren=withChildren,expectedDraftText=text,voiceConversation=voiceConversation)
+                }
             }
                 catch (_: Exception) { null }
             val result = when {
@@ -5729,12 +5750,13 @@ class ChatController internal constructor(private val application:Application,
                         // End the presentation without rewriting the durable send/checkpoint.
                         val error = when {
                             startRejected -> "消息已保存，但回复启动失败"
-                            it is OutOfMemoryError -> "代鱼可用内存不足，运行已停止。请等其他任务结束后重启代鱼，只恢复上次保存的历史，不会自动续跑。"
+                            it is OutOfMemoryError -> "内存不足，回复已停止。正在核对已保存的内容，不会自动重发。"
                             else -> "保存失败，运行已停止；原检查点保留，重启代鱼后仅恢复历史"
                         }
                         val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = error)
                         lifetime.result = interrupted
                         lifetime.recoveryRequired = true
+                        lifetime.outOfMemory = it is OutOfMemoryError
                         if (!closed) lifetime.presented = interrupted
                         problem = interrupted.error
                         if (!startRejected) refreshBalancesAfterStreaming(lifetime)
@@ -5954,12 +5976,72 @@ class ChatController internal constructor(private val application:Application,
         val result=checkNotNull(lifetime.result)
         if(!closed) {
             if(lifetime.recoveryRequired) {
-                failedPresentation[result.conversationId] = result;problem=result.error
+                val id = result.conversationId
+                failedPresentation[id] = result; problem = result.error
+                if (lifetime.outOfMemory && !ConversationDatabase.isTemporaryVoice(id.value)) {
+                    val stop = lifetime.runner.stoppedMemoryFailure()
+                    if (stop != null && stop.initial === lifetime.initial) {
+                        val recovery = MemoryRecovery(stop, result, problemRevision)
+                        memoryRecoveries[id] = recovery
+                        // The storage queue also serializes shutdown. Never decode a checkpoint on main.
+                        executor.execute { finishMemoryRecovery(recovery) }
+                    } else {
+                        problem = "内存不足，无法核对上次回复。请等其他任务结束后重启代鱼恢复历史。"
+                        failedPresentation[id] = result.copy(error = problem)
+                    }
+                }
             }
             else if (mainRuns.isEmpty() && problem?.startsWith("提问")==true) problem=null
             notifyChanged()
         }
         if(closed) closeStorageWhenIdle()
+    }
+    // Called under the same lock as send admission, not inferred from a global problem string.
+    private fun recoveryNotice(id: ConversationId?): String? = when {
+        mainRuns[id]?.recoveryRequired == true -> "上次回复中断，正在清理任务。请稍后再发送。"
+        memoryRecoveries[id]?.pending == true -> "正在核对上次回复，本次未发送。请稍后重试。"
+        id in memoryRecoveries -> "上次回复中断，请等相关任务结束后再发送。"
+        id in failedPresentation -> "上次回复未完整保存，请等其他任务结束后重启代鱼恢复历史。"
+        else -> null
+    }
+
+    // One local-only attempt after drain. A failed attempt stays fenced until an explicit new
+    // text submission retries the same proof. No old request, continuation or tool is replayed.
+    private fun finishMemoryRecovery(recovery: MemoryRecovery): Boolean {
+        val id = recovery.stop.initial.conversationId
+        fun current() = !closed && memoryRecoveries[id] === recovery &&
+            failedPresentation[id] === recovery.shown && id !in mainRuns
+        val canSeal = synchronized(this) {
+            if (!current()) return false
+            recovery.pending = true
+            !hasLiveChildTasks(id)
+        }
+        val success = canSeal && try {
+            checkNotNull(runtimeStore).finishMemoryStop(recovery.stop)
+            true
+        } catch (_: OutOfMemoryError) { false }
+          catch (_: Exception) { false }
+        synchronized(this) {
+            if (!current()) return false
+            if (success) {
+                // A draw acknowledgement for uncommitted text may never arrive after rollback.
+                replyAdmission.supersede(id)
+                memoryRecoveries.remove(id)
+                failedPresentation.remove(id)
+                if (problemRevision == recovery.noticeRevision) problem = null
+            } else {
+                recovery.pending = false
+                val detail = "上次回复中断，暂时无法核对历史。请等其他任务结束后再发送；若仍失败，请重启代鱼。"
+                recovery.shown = recovery.shown.copy(error = detail)
+                failedPresentation[id] = recovery.shown
+                if (problemRevision == recovery.noticeRevision) {
+                    problem = detail
+                    recovery.noticeRevision = problemRevision
+                }
+            }
+            notifyChanged()
+            return success
+        }
     }
     @Synchronized internal fun canRetryQuestionCleanup(message:Message):Boolean = runFor(message)?.let {
         it.initial.id==message.id && it.initial.runId==message.runId &&
@@ -7516,7 +7598,7 @@ class ChatController internal constructor(private val application:Application,
         val lifetimes=synchronized(this) {
             if(!closed) {
                 handler.removeCallbacks(conversationTrim)
-                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear();localSendFailures.clear()
+                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear();memoryRecoveries.clear();localSendFailures.clear()
                 toolScreenshotPreviews.clear()
                 preparation?.revoke(PreparationRevocation.CONTROLLER_CLOSE)
                 imageProvider=null; imageProviderConfiguration=null

@@ -134,6 +134,21 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
     )
     private var waitingSlice: WaitingSlice? = null
     private var sliceCompletion: Result<Message>? = null
+    private var revision = 0L // Single-use runner. Also bounds the last uncertain commit after exit.
+
+    /** Proof of an exited slice, not a continuation. Never retain the failed coroutine, transport,
+     * exception or live execution owner while waiting for memory to become available. The host
+     * must separately confirm physical tool/question cleanup before using this proof. */
+    class MemoryStop internal constructor(val initial: Message, val ownerId: String?,
+        val revision: Long, val runtime: AtomicRuntimeStore)
+
+    fun stoppedMemoryFailure(): MemoryStop? = synchronized(terminalLock) {
+        if (sliceCompletion?.exceptionOrNull() !is OutOfMemoryError || waitingSlice != null ||
+            session != null || !(stopped.get() || terminalReserved || terminal)) return null
+        val initial = identity ?: return null
+        val runtime = options.runtimeStore as? AtomicRuntimeStore ?: return null
+        MemoryStop(initial, targetOwner?.ownerId, revision, runtime)
+    }
 
     /** These entry points belong to the parent's serialized worker slot, never a UI callback. */
     fun startSlice(initial: Message, history: List<Message>): RunSlice =
@@ -413,7 +428,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         targetOwner = executionOwner
         val owner = executionOwner.ownerId
         var ownerBound = false
-        var revision = 0L
         var pendingCheckpoint: PendingToolCheckpoint? = null
         val records = linkedMapOf<ToolCallId, ToolRecord>()
         fun snapshot(message: Message = current, usageSnapshot: List<RequestUsageCheckpoint> = usage): RunCheckpoint {

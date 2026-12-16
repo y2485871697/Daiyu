@@ -338,8 +338,61 @@ internal class SQLiteRuntimeStore private constructor(
             check(actual == saved.message) { "终态消息与检查点不一致" }; return saved
         }
         check(prior.processOwner != processOwner) { "活跃所有者不能执行死亡恢复" }
+        return sealInterrupted(db, prior, actual)
+    }
+
+    /** A stopped runner may seal only its own last *durable* row, never a UI projection.
+     * This is not process-death recovery: the lease stays live, including for parallel runs. */
+    @Synchronized internal fun finishMemoryStop(stop: ChatRunner.MemoryStop) {
+        available(); check(recovered && stop.runtime === this)
+        val initial = stop.initial
+        val reason = "内存不足，回复已中断。已保留上次保存的内容，可以重新发送。"
+        // OOM need not originate inside commit(). Drop disposable buffers before decoding.
+        checkpointReuse.clear(); checkpointJsonWriter.clear(); messageDecodeReuse.clear()
+        try {
+            transactions.run { db ->
+                val prior = read(db, initial.id.value)
+                val actual = database.runtimeMessage(db, initial)
+                val expected = if (prior == null) {
+                    // First checkpoint never committed. Do not infer that from a missing later row.
+                    check(stop.revision == 0L)
+                    val interrupted = initial.copy(status = RunStatus.INTERRUPTED, error = reason)
+                    if (actual == initial) database.writeRuntimeMessage(db, interrupted)
+                    else check(actual == interrupted)
+                    interrupted
+                } else {
+                    val saved = prior.value
+                    sameIdentity(initial, saved.message)
+                    check(prior.processOwner == processOwner && actual == saved.message)
+                    val owner = checkNotNull(stop.ownerId)
+                    val sealed = prior.recoverySourceOwner != null
+                    check((prior.recoverySourceOwner ?: saved.owner) == owner)
+                    // A commit can succeed just before its receipt is lost. A previous seal can
+                    // likewise have succeeded: verify that terminal row instead of writing twice.
+                    val revision = if (sealed) saved.revision - 1 else saved.revision
+                    check(revision in stop.revision..(stop.revision + 1))
+                    if (saved.phase == ExecutionPhase.TERMINAL) return@run // Never downgrade success.
+                    check(!sealed && saved.tools.none {
+                        it.invocation.name == ASK_USER_TOOL_NAME && it.disposition == ToolDisposition.IN_FLIGHT
+                    }) // Unresolved question scopes still require cold recovery.
+                    sealInterrupted(db, prior, actual, reason).message
+                }
+                check(database.runtimeMessage(db, initial) == expected) { "中断消息写入回执不一致" }
+            }
+        } finally {
+            checkpointJsonWriter.clear()
+        }
+    }
+
+    private fun sealInterrupted(db: SQLiteDatabase, prior: Stored, actual: Message, reason: String? = null): RunCheckpoint {
+        val saved = prior.value
         val interrupted = ProcessRecovery.interrupt(saved)
-        val result = interrupted.copy(message = if (actual.status == RunStatus.RUNNING) interrupted.message else actual,
+        val message = when {
+            actual.status != RunStatus.RUNNING -> actual
+            reason != null -> interrupted.message.copy(error = reason)
+            else -> interrupted.message
+        }
+        val result = interrupted.copy(message = message,
             phase = ExecutionPhase.TERMINAL, messageReconciled = true, owner = "recovery-${UUID.randomUUID()}",
             revision = saved.revision + 1, pending = null,
             tools = saved.tools.map {

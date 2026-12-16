@@ -320,6 +320,40 @@ class SQLiteRuntimeStoreDatabaseTest:InstrumentationTestCase() {
         assertEquals(RunStatus.INTERRUPTED,other.messages(first.message.conversationId).last().second.status)
         rejects {runtime.commitCheckpoint(first.copy(revision=2))};replacement.close()
     }
+    fun testDrainedMemoryStopPreservesUncertainToolAndLeavesParallelCheckpointAlone() {
+        val db = fresh(); val runtime = lease(db); val first = seed(db); val other = seed(db)
+        runtime.commitCheckpoint(other)
+        var executions = 0
+        val runner = ChatRunner(ModelPort { object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("read-call"), "read", "{}")))
+            }
+            override fun cancel() {}
+        } }, db, BatteryTool {
+            executions++; throw OutOfMemoryError("fixture: tool in flight")
+        }, RunnerOptions(runtimeStore = runtime)) {}
+        assertNull(runner.stoppedMemoryFailure())
+        try { runner.startSlice(first.message, first.history); fail("must fail") } catch (_: OutOfMemoryError) { }
+        runner.stop()
+        val stop = checkNotNull(runner.stoppedMemoryFailure())
+        val otherDb = fresh(); val foreign = lease(otherDb)
+        rejects { foreign.finishMemoryStop(stop) }
+        val id = first.message.id.value
+        val before = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db.readableDatabase, id))
+        assertEquals(ToolDisposition.IN_FLIGHT, before.tools.single().disposition)
+        rejects { runtime.reconcileCheckpoint(before) }
+        runtime.finishMemoryStop(stop)
+        val result = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db.readableDatabase, id))
+        assertEquals(ExecutionPhase.TERMINAL, result.phase); assertEquals(RunStatus.INTERRUPTED, result.message.status)
+        assertEquals(ToolDisposition.UNKNOWN, result.tools.single().disposition)
+        assertEquals(before.usageRequests, result.usageRequests); assertEquals(before.history, result.history)
+        assertEquals(before.revision + 1, result.revision)
+        runtime.finishMemoryStop(stop)
+        assertEquals(result, SQLiteRuntimeStore.readCheckpointSnapshot(db.readableDatabase, id))
+        assertEquals(other, runtime.readCommittedCheckpoint(other))
+        assertEquals(1, executions)
+    }
+
     fun testRunnerOnlyAtomicWriterAndCheckpointBeforeEveryTool() {
         val db=fresh();val runtime=lease(db);val first=seed(db);var round=0;var executions=0
         val call=ToolInvocation(ToolCallId("read-call"),"read","{}")

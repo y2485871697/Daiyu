@@ -1589,6 +1589,58 @@ class MarkdownAdmissionCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun completedTableCrossesTheComposerAndFinishesWithoutMoreInputOrScrolling() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val text = "**结果**\n\n|项目|进度|\n|---|---|\n|正文|完成|\n\n" + "继续显示".repeat(90)
+        val end = projectMarkdown(listOf(text)).displayTextAt(0).length
+        val turn = ChatTurnUi.Assistant("still-table", finalText = text, status = RunStatus.COMPLETED)
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val playback = ReplyPlayback(control, false)
+        val lane = control.lane("body:${turn.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val ink = MarkdownInk(0, MarkdownTypingSource("final", text))
+        lane.inks["final"] = ink
+        ink.targetLength(end)
+        ink.restorePrefix(64)
+        val overflow = mutableStateOf(-26)
+        val away = androidx.compose.runtime.derivedStateOf { overflow.value > 1 }
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            if (clock.hasAwaiters) { time += 16_000_000L; clock.sendFrame(time) }
+            delay(2)
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody(turn.listKey, playback, control.workflowScope, 0L, { away.value },
+                        { if (away.value) turn else null }, { _, _ -> }, requestComplete = true,
+                        viewportDetached = { away.value })
+                }
+            }
+            repeat(5) { frame() }
+            assertFalse(ink.detached)
+            assertEquals(64.0, ink.position, 0.0)
+            // Layout growth alone hides the end. No new turn, touch or foreground draw.
+            overflow.value = 145
+            withTimeout(5_000) { while (!ink.detached || ink.position <= 64.0) frame() }
+            assertTrue(ink.position < end)
+            control.pause(true)
+            withTimeout(5_000) { while (ink.detached) frame() }
+            val paused = ink.position
+            repeat(5) { frame() }
+            assertEquals(paused, ink.position, 0.0)
+            control.pause(false)
+            withTimeout(5_000) { while (ink.position < end || ink.detached) frame() }
+            assertSame(ink, lane.inks["final"])
+            assertEquals(end.toDouble(), ink.layoutPosition, 0.0)
+            assertFalse(control.needsComposerControls(turn))
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

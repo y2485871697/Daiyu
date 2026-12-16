@@ -34,7 +34,11 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     val currentViewportDetached by rememberUpdatedState(viewportDetached)
     val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
-    LaunchedEffect(key, playback.control, visualScope, parser, epoch, traceHost) {
+    // The mounted row suspends its ink on this same derived layout edge. Commit the
+    // handoff with composition even if no further stream publication or drag arrives.
+    // Only the ownership bit restarts the collector, never individual scroll offsets.
+    val viewportOwner = viewportDetached()
+    LaunchedEffect(key, playback.control, visualScope, parser, epoch, traceHost, viewportOwner) {
         fun uptime() = System.nanoTime() / 1_000_000L
         var reasoningTick = false
         var scheduled: kotlinx.coroutines.Job? = null
@@ -56,10 +60,15 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.REPLY_WAIT_DRAW, code, size = remaining.toLong())
         }
         try {
-            snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
-                !playback.control.stopped) currentRead(key)?.let {
-                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, currentViewportDetached())
-                } else null }.collectLatest { input ->
+            snapshotFlow {
+                val away = currentViewportDetached()
+                // Don't let the outgoing effect acquire the same viewport cursor first.
+                // Activity background playback must still start without a composition frame.
+                if ((!away || viewportOwner) && currentBackground() && !currentPlayback.paused &&
+                    !playback.control.finished && !playback.control.stopped) currentRead(key)?.let {
+                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away)
+                } else null
+            }.collectLatest { input ->
                 // Count ownership changes instead of logging every stream chunk or frame. A new
                 // publication may cancel projection before acquisition or before the first tick.
                 progress = if (ChatGeometryTrace.active && (input?.viewportDetached ?: currentViewportDetached()))

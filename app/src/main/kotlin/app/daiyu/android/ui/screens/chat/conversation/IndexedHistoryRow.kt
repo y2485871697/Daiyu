@@ -37,7 +37,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
-    replySegments: ReplySegments?, onTargetPlaced: (Long) -> Unit) {
+    replySegments: ReplySegments?, modifier: Modifier = Modifier, onTargetPlaced: (Long) -> Unit) {
     val content = checkNotNull(history.content(index))
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(imageLoader, history.media) {
@@ -72,7 +72,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             onTargetPlaced(request.serial)
         }
     }
-    Column(Modifier.fillMaxWidth(),
+    Column(modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         content.turns.forEachIndexed { ordinal, turn -> key(turn.listKey) {
             val anchored = Modifier.testTag("chat-turn:${turn.id}").then(

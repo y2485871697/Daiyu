@@ -1278,6 +1278,9 @@ private fun ChatMessageListContent(
             clearanceLayout.remeasurement = null
         }
     }
+    val topEdge = remember(listState) {
+        ChatTopEdgeTrace(listState, handoffPointer, { clearanceLayout.coordinates }, { currentNestedTail })
+    }
     val chatView = LocalView.current
     val currentRevisionExit by rememberUpdatedState(revisionExit)
     DisposableEffect(chatView, listState, replacementSpace) {
@@ -1448,6 +1451,7 @@ private fun ChatMessageListContent(
         val observer = chatView.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             disclosureViewport.correctBeforeDraw()
+            if (pageActive && presentationActive) topEdge.beforeDraw()
             if (compressionBounds.isNotEmpty() && ChatGeometryTrace.active && pageActive && presentationActive) {
                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                 if (list != null) compressionBounds.forEach { boundary ->
@@ -2147,16 +2151,19 @@ private fun ChatMessageListContent(
                     navigationAnchor = null
                     noteNavigationScroll()
                 }
+                topEdge.preScroll(replayY)
                 return Offset(0f, replayY)
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                topEdge.postScroll(consumed.y, available.y, source == NestedScrollSource.UserInput)
                 traceHandoffScroll("post", available, source, consumedY = consumed.y)
                 traceBottomEdge("post", available, source, consumedY = consumed.y)
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
+                topEdge.phase("pre_fling", available.y)
                 traceSendScroll("pre_fling", available.y)
                 if (ChatGeometryTrace.active && available.y != 0f)
                     tailScrollTransferTrace("pre_fling", currentNestedTail, assistantOwnerKey, available.y, null)
@@ -2164,6 +2171,7 @@ private fun ChatMessageListContent(
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                topEdge.phase("post_fling", available.y, consumed.y)
                 traceSendScroll("post_fling", available.y, consumed.y)
                 if (ChatGeometryTrace.active && (consumed.y != 0f || available.y != 0f))
                     tailScrollTransferTrace("post_fling", currentNestedTail, assistantOwnerKey, available.y, consumed.y)
@@ -3222,6 +3230,7 @@ private fun ChatMessageListContent(
                 historyGestureObserved = false
                 val pointerEpoch = touchEpoch
                 handoffPointer.begin(pointerEpoch, down.uptimeMillis)
+                topEdge.begin()
                 traceSendScroll("press")
                 try {
                     do {
@@ -3250,6 +3259,7 @@ private fun ChatMessageListContent(
                     } while (event.changes.any { it.pressed })
                 } finally {
                     handoffPointer.end(pointerEpoch)
+                    topEdge.phase("pointer_end")
                 }
                 val unclaimed = disclosureViewport.pointerUp()
                 if (idleTap && released && unclaimed && !historyGestureObserved && touchEpoch == pointerEpoch &&
@@ -3282,7 +3292,8 @@ private fun ChatMessageListContent(
                         }
                     }
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
-                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments) {
+                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
+                        if (index == 0) topEdge.firstRow(indexedHistory.index.rows[index].key) else Modifier) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)
@@ -3458,6 +3469,8 @@ private fun ChatMessageListContent(
                     }
                 }
                 val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
+                    .then(if (indexedPrefixSize == 0 && turn.listKey == turns.firstOrNull()?.listKey)
+                        topEdge.firstRow(turn.listKey) else Modifier)
                     .then(if (revisionExit != null && turn.listKey in revisionExit.suffix) Modifier.graphicsLayer {
                         alpha = revisionExit.alpha.value
                     } else Modifier).onSizeChanged { turnHeights[turn.listKey] = it.height }.then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->

@@ -129,3 +129,30 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('writeRow(bytes, "chat-send-scroll", sendScrollFileBytes)', recorder)
         self.assertIn('.put("chat_send_scroll", exportRows("chat-send-scroll", sendScrollFileBytes))', recorder)
         self.assertIn('"chat-send-scroll"', recorder.split('fun clear() =', 1)[1].split('fun export()', 1)[0])
+
+    def test_top_edge_separates_nested_remainder_from_first_row_translation(self):
+        folder = SRC / 'ui/screens/chat/conversation'
+        chat = (folder / 'ChatMessageList.kt').read_text()
+        trace = (folder / 'ChatTopEdgeTrace.kt').read_text()
+        for token in ('topEdge.begin()', 'topEdge.phase("pointer_end")', 'topEdge.preScroll(replayY)',
+                      'topEdge.postScroll(consumed.y, available.y, source == NestedScrollSource.UserInput)',
+                      'topEdge.phase("pre_fling", available.y)', 'topEdge.phase("post_fling", available.y, consumed.y)',
+                      'topEdge.beforeDraw()', 'topEdge.firstRow(indexedHistory.index.rows[index].key)',
+                      'topEdge.firstRow(turn.listKey)'):
+            self.assertIn(token, chat)
+        self.assertIn('Column(modifier.fillMaxWidth()', (folder / 'IndexedHistoryRow.kt').read_text())
+        for token in ('if (!ChatGeometryTrace.active) return', 'budget = 20', 'budget--', 'frames >= 12',
+                      'gesture != pointer.epoch', 'started > 8000L', 'item.key != placedKey',
+                      'host.localPositionOf(row, Offset.Zero)', '- list.layoutInfo.beforeContentPadding - item.offset',
+                      'Snapshot.withoutReadObservation', 'sample("chat_top_edge"', '"drag_remainder_px"',
+                      '"fling_remainder_px"', '"row_shift_px"', '"pointer_y_px"', '"relay"'):
+            self.assertIn(token, trace)
+        for token in ('scrollToItem(', 'scrollBy(', 'dispatchRawDelta(', 'stopScroll(', '.consume()',
+                      'mutableStateOf(', 'withFrame', 'snapshotFlow', 'messageId', '"key" to', '.text'):
+            self.assertNotIn(token, trace)
+        log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('topEdgeFileBytes = minOf(maxFileBytes, 128L * 1024)', log)
+        self.assertIn('row.optString("event") == "chat_top_edge"', log)
+        self.assertIn('writeRow(bytes, "chat-top-edge", topEdgeFileBytes)', log)
+        self.assertIn('.put("chat_top_edge", exportRows("chat-top-edge", topEdgeFileBytes))', log)
+        self.assertIn('"chat-top-edge"', log.split('fun clear() =', 1)[1].split('fun export()', 1)[0])

@@ -35,7 +35,7 @@ internal class CommitMessageDecodeReuse(
     private val maxEntries: Int = 8,
 ) : Closeable {
     init { require(maxCharacters >= 0 && maxEntries >= 0) }
-    private data class Entry(val columns: StoredMessageColumns, val message: Message)
+    private data class Entry(val columns: StoredMessageColumns, val message: Message, val generation: Int)
     private val entries = ArrayList<Entry>()
     internal val historyReceipts = ScreenHistoryReceiptReuse()
     internal val textReads = SQLiteVerifiedTextReuse()
@@ -160,6 +160,30 @@ internal class CommitMessageDecodeReuse(
         }
     }
 
+    private fun StoredMessageColumns.smallUser() = role == "user" && historyWitness == null &&
+        characterCount < 64 * 1024
+
+    // A validation scan visits the small user row immediately before the assistant.
+    // At the slot limit avoid throwing away a recent streamed history just to retain
+    // that user row. Never protect on byte pressure or beyond 32 further decodes.
+    private fun reserve(columns: StoredMessageColumns, size: Long): Boolean {
+        if (maxEntries == 0 || size > maxCharacters) return false
+        while (entries.isNotEmpty() && characters > maxCharacters - size) {
+            characters -= entries.removeAt(0).columns.characterCount
+        }
+        if (entries.size < maxEntries) return true
+        val first = entries.first()
+        var victim = 0
+        if (first.columns.historyWitness != null && decodeCount - first.generation in 0 until 32 &&
+            (columns.historyWitness != null || columns.smallUser())) {
+            val small = entries.indexOfFirst { it.columns.smallUser() }
+            if (small >= 0) victim = small
+            else if (columns.smallUser()) return false
+        }
+        characters -= entries.removeAt(victim).columns.characterCount
+        return true
+    }
+
     fun read(columns: StoredMessageColumns, decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed) { "Message decode context already closed" }
         val hit = entries.firstOrNull { it.columns == columns }
@@ -185,14 +209,9 @@ internal class CommitMessageDecodeReuse(
             }
         }
         val size = columns.characterCount
-        // Release entries that cannot coexist with the next graph before constructing it.
-        if (maxEntries > 0 && size <= maxCharacters) {
-            while (entries.isNotEmpty() && (entries.size >= maxEntries || characters > maxCharacters - size)) {
-                characters -= entries.removeAt(0).columns.characterCount
-            }
-        }
+        val retain = reserve(columns, size)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE,
-            if (size <= maxCharacters) RuntimeDiagnostics.Code.CACHE_MISS else RuntimeDiagnostics.Code.CACHE_BYPASS, size = size)
+            if (retain) RuntimeDiagnostics.Code.CACHE_MISS else RuntimeDiagnostics.Code.CACHE_BYPASS, size = size)
         decodeCount++
         val message = try {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_DECODE, size = size) {
@@ -204,8 +223,8 @@ internal class CommitMessageDecodeReuse(
             throw failure
         } // Never retain a partially decoded or unverified database read.
         textReads.remember(columns)
-        if (maxEntries > 0 && size <= maxCharacters) {
-            entries.add(Entry(columns, message))
+        if (retain) {
+            entries.add(Entry(columns, message, decodeCount))
             characters += size
         }
         return message

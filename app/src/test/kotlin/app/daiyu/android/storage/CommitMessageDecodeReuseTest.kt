@@ -16,6 +16,44 @@ class CommitMessageDecodeReuseTest {
         assertNotNull("expected rejection", runCatching(work).exceptionOrNull())
     }
 
+    @Test fun smallUserScanStillValidatesAndCannotPinHistoryIndefinitely() {
+        val histories = List(8) { i -> raw.copy(messageId = "assistant-$i", history = "",
+            historyWitness = ByteArray(1024 * 1024)) }
+        val users = List(8) { i -> raw.copy(role = "user", messageId = "user-$i", status = "COMPLETED") }
+        var validations = 0
+        CommitMessageDecodeReuse().use { cache ->
+            fun visit(row: StoredMessageColumns) = cache.read(row, ::message) { validations++ }
+            users.indices.forEach { visit(users[it]); visit(histories[it]) }
+            val total = histories.sumOf { it.characterCount }
+            assertEquals(total, cache.retainedCharacters)
+            repeat(2) {
+                users.indices.forEach { i ->
+                    visit(users[i])
+                    cache.read(histories[i], { error("history evicted") }) { validations++ }
+                    assertEquals(8, cache.retainedEntries)
+                    assertEquals(total, cache.retainedCharacters)
+                }
+            }
+            assertEquals(48, validations)
+            repeat(48) { visit(users[0].copy(messageId = "new-$it")) }
+            assertTrue(cache.retainedCharacters < 64 * 1024)
+            assertEquals(96, validations)
+        }
+    }
+
+    @Test fun largeWitnessNeverOverridesBytePressureOrSupersededIds() {
+        val row = raw.copy(history = "", historyWitness = ByteArray(1024 * 1024))
+        val small = raw.copy(role = "user", messageId = "other")
+        CommitMessageDecodeReuse(maxCharacters = row.characterCount, maxEntries = 1).use { cache ->
+            cache.read(row, ::message) {}
+            cache.read(small, { assertEquals(0, cache.retainedEntries); message() }) {}
+            assertEquals(small.characterCount, cache.retainedCharacters)
+            cache.read(row, ::message) {}
+            rejected { cache.read(small.copy(messageId = row.messageId), ::message) { error("invalid") } }
+            assertEquals(0L, cache.retainedCharacters)
+        }
+    }
+
     @Test fun exactKeyIncludesEveryColumnAndDistinguishesNullUnicodeAndEncodedSpelling() {
         CommitMessageDecodeReuse().use { reuse ->
             var validations = 0

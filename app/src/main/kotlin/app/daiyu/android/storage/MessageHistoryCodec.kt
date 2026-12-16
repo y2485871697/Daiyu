@@ -48,18 +48,21 @@ object MessageHistoryCodec {
     }
 
     internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
-        val reader = com.google.gson.stream.JsonReader(source).apply { strictness = com.google.gson.Strictness.STRICT }
+        val input = HistoryStringReader(source)
+        val restore = input::restore
+        val reader = com.google.gson.stream.JsonReader(input).apply { strictness = com.google.gson.Strictness.STRICT }
         reader.beginArray()
         val segments = buildList {
             while (reader.hasNext()) {
                 if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-                val row = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject
+                val row = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE, restore) as? JSONObject
                     ?: error("历史片段须为对象")
                 add(decodeSegment(row, reuse))
             }
         }
         reader.endArray()
         require(reader.peek() == com.google.gson.stream.JsonToken.END_DOCUMENT) { "历史片段须为完整JSON" }
+        input.finish()
         return segments
     }
 

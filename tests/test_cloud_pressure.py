@@ -147,6 +147,7 @@ class CloudPressureTest(unittest.TestCase):
                 for key in cp.PROBES for n in (3, 1, 2)]
         lines = cp.history_profile('ignored private text\n' + '\n'.join(rows))
         self.assertNotIn('private', '\n'.join(lines))
+        self.assertTrue(any('配对：原始历史列解码及首次校验' in line for line in lines))
         self.assertTrue(any('配对：分组计量同一结果与协议' in line for line in lines))
         self.assertTrue(any('配对：完整解析图片字段再分块验证' in line for line in lines))
         self.assertTrue(any('配对：协议项核对后共享结果' in line for line in lines))
@@ -162,6 +163,12 @@ class CloudPressureTest(unittest.TestCase):
         samples = '\n'.join(f'CP_BODY round={i} old=1048576 proof=1024 old_ns=9000000 proof_ns=3000000' for i in range(1, 7))
         row = 'CP_SOAK count=512 pending=0 mismatch=0 recovered=8 p95=75000 later=69000 max=90000 wait=512000 held=512000 write=256000'
         out = 'private\n' + samples + '\n' + row
+        extended = out.replace('count=512', 'count=2048') + '\n' + '\n'.join(f'CP_WINDOW index={i} used=104857600 p95=88000' for i in range(1,17))
+        self.assertIn('|16|100.0|88.00|', cp.checkpoint_soak(extended, extended=True))
+        for bad in [out, extended + ' extra', extended.replace('index=16','index=15'), extended.replace('p95=88000','p95=98000'),
+                    extended.replace('used=104857600','used=0'), extended.replace('count=2048','count=512')]:
+            with self.assertRaises(ValueError):
+                cp.checkpoint_soak(bad, extended=True)
         self.assertNotIn('private', cp.checkpoint_soak(out))
         self.assertIn('1.000 / 0.001 MiB', cp.checkpoint_soak(out))
         for bad in [samples, row, out+' extra', out+'\n'+row, out+'\n'+samples,

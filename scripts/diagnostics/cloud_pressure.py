@@ -54,6 +54,7 @@ PROBES = {
     'service': '原始完整读取', 'history': '历史列读取、解码及首次校验',
     'protocol': '协议列核对与读取', 'blocks': '消息块核对与读取',
     'owner': '所有者及回执复核', 'sequence': '历史序列校验',
+    'reference_history': '配对：原始历史列解码及首次校验',
     'history_stream': '对照：历史列只读字符流', 'history_json': '对照：历史列读至 JSON 对象',
     'receipt': '对照：独立完整回执校验', 'envelope': '对照：协议项 JSON 解析',
     'scalar_count': '配对：原逐字符计量', 'run_count': '配对：分组计量同一结果与协议',
@@ -62,8 +63,9 @@ PROBES = {
 }
 
 
-def checkpoint_soak(output):
-    body, summary = [], []
+def checkpoint_soak(output, extended=False):
+    expected = 2048 if extended else 512
+    body, summary, windows = [], [], []
     for line in output.splitlines():
         if line.startswith('CP_BODY'):
             m = re.fullmatch(r'CP_BODY round=(\d+) old=(\d+) proof=(\d+) old_ns=(\d+) proof_ns=(\d+)', line)
@@ -71,20 +73,31 @@ def checkpoint_soak(output):
             n, *values = map(int, m.groups())
             require(n == len(body)+1 and all(natural(v) and v > 0 for v in values), 'invalid body counters')
             body.append(values)
+        if line.startswith('CP_WINDOW'):
+            m = re.fullmatch(r'CP_WINDOW index=(\d+) used=(\d+) p95=(\d+)', line)
+            require(m, 'invalid checkpoint window')
+            n, used, tail = map(int, m.groups())
+            require(n == len(windows)+1 and 0 < used <= 512*2**20 and natural(tail) and tail > 0, 'window counters')
+            windows.append((used, tail))
         if line.startswith('CP_SOAK'):
-            m = re.fullmatch(r'CP_SOAK count=512 pending=0 mismatch=0 recovered=8 p95=(\d+) later=(\d+) max=(\d+) wait=(\d+) held=(\d+) write=(\d+)', line)
+            m = re.fullmatch(rf'CP_SOAK count={expected} pending=0 mismatch=0 recovered=8 p95=(\d+) later=(\d+) max=(\d+) wait=(\d+) held=(\d+) write=(\d+)', line)
             require(m, 'incomplete checkpoint soak')
             summary.append(list(map(int, m.groups())))
     require(len(body) == 6 and len(summary) == 1, 'missing checkpoint soak')
     p95, later, peak, wait, held, write = summary[0]
     require(all(natural(v) and v > 0 for v in summary[0]) and max(p95, later) <= peak and write <= held, 'invalid soak counters')
     old, proof, old_ns, proof_ns = map(median, zip(*body))
-    return ('\n## 八写者连续 64 波（独立 512 MiB JVM，无主动 GC）\n'
-            '512 次提交，排队剩余 0，证据不匹配 0；注入失败后 8 路重新恢复。\n'
+    require(len(windows) == (16 if extended else 0) and all(t <= peak for _, t in windows), 'window coverage')
+    table = ''
+    if extended:
+        table = '\n\n每 16 波记录一次返回后的已用堆（非采样峰值，非存活集）。\n\n|窗口|已用堆 MiB|128 次保存 P95 ms|\n|---|---|---|\n'
+        table += '\n'.join(f'|{n}|{b/2**20:.1f}|{p/1000:.2f}|' for n, (b,p) in enumerate(windows,1))
+    return (f'\n## 八写者连续 {expected//8} 波（独立 512 MiB JVM，无主动 GC）\n'
+            f'{expected} 次提交，排队剩余 0，证据不匹配 0；注入失败后 8 路重新恢复。\n'
             f'保存 P95 {p95/1000:.2f} ms，去首波 P95 {later/1000:.2f} ms，最大 {peak/1000:.2f} ms。\n'
-            f'平均等待 {wait/512000:.2f} ms，持锁 {held/512000:.2f} ms，其中写入复核 {write/512000:.2f} ms。\n'
+            f'平均等待 {wait/(1000*expected):.2f} ms，持锁 {held/(1000*expected):.2f} ms，其中写入复核 {write/(1000*expected):.2f} ms。\n'
             f'单文本列解码独立配对（六轮中位数，非整个保存）：完整解析 / 逐字符核对 {old/2**20:.3f} / {proof/2**20:.3f} MiB，'
-            f'{old_ns/1e6:.3f} / {proof_ns/1e6:.3f} ms。')
+            f'{old_ns/1e6:.3f} / {proof_ns/1e6:.3f} ms。' + table)
 
 
 def history_profile(output):

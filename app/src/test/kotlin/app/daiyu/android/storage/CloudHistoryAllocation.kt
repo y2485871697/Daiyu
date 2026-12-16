@@ -64,6 +64,7 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
                 // to the full read. No partially validated result escapes the test.
                 reference.forEach { row -> controls(db, row) }
             }
+            if (round > 0) check(bytes.getValue("history") < bytes.getValue("reference_history"))
             if (round > 0) check(bytes.getValue("metadata") < bytes.getValue("materialized_metadata"))
             if (round > 0) check(bytes.getValue("proven_envelope") < bytes.getValue("envelope"))
             if (round > 0) bytes.forEach { (key, value) ->
@@ -105,6 +106,17 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
         }
         val oldFirst = row.id.value.last().digitToInt() % 2 == 0
         if (oldFirst) check(baseline() == current()) else check(current() == baseline())
+        val original = sample("reference_history") {
+            checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) { input ->
+                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+                reader.beginArray()
+                val obj = readJsonValue(reader, 0, Int.MAX_VALUE) as JSONObject
+                reader.endArray()
+                check(reader.peek() == JsonToken.END_DOCUMENT)
+                MessageHistoryCodec.decode(org.json.JSONArray().put(obj), ScreenHistoryReceiptReuse(maxEntries = 1))
+            })
+        }
+        check(original == row.historySegments)
         val parsed = sample("history_json") {
             checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) { input ->
                 val reader = JsonReader(input).apply { strictness = Strictness.STRICT }

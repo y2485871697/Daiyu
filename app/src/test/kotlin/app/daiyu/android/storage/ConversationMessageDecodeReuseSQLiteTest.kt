@@ -89,7 +89,10 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
         val first = org.json.JSONObject()
         var wave = 0
+        val heap = Runtime.getRuntime()
+        val windows = ArrayList<Long>()
         val barrier = java.util.concurrent.CyclicBarrier(width) {
+            if (steps == 256 && wave > 0 && wave % 16 == 0) windows.add(heap.totalMemory() - heap.freeMemory())
             // At the original second gate, all first commits have returned and none of
             // the next wave have started. No new lock or timer in the measured path.
             if (++wave == 2) {
@@ -112,7 +115,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
                     times[i][round] = (System.nanoTime() - start) / 1000L
                 }
             } }
-            work.forEach { it.get(180, unit) }
+            work.forEach { it.get(if (steps > 64) 720L else 180L, unit) }
+            if (steps == 256) windows.add(heap.totalMemory() - heap.freeMemory())
             checkNotNull(diagnostics.checkpointPressure).appendTo(stats)
         } finally {
             pool.shutdownNow()
@@ -164,7 +168,14 @@ class ConversationMessageDecodeReuseSQLiteTest {
             stats.put("wave_${wave + 1}_tail_count", times.count { it[wave] >= stats.getLong("p95_us") })
         }
         if (steps == 6) println("CP_BURST $stats") else {
-            check(width == 8 && steps == 64 && Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+            check(width == 8 && (steps == 64 || steps == 256) && Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+            if (steps == 256) {
+                check(windows.size == 16)
+                for (n in windows.indices) {
+                    val group = times.flatMap { it.slice(n * 16 until (n + 1) * 16) }.sorted()
+                    println("CP_WINDOW index=${n+1} used=${windows[n]} p95=${group[(95 * group.size - 1) / 100]}")
+                }
+            }
             println("CP_SOAK count=${stats.getLong("cp_admitted_total")} pending=${stats.getInt("cp_pending")} " +
                 "mismatch=${stats.getLong("cp_mismatch_total")} recovered=$width p95=${stats.getLong("p95_us")} " +
                 "later=${stats.getLong("later_p95_us")} max=${samples.last()} wait=${stats.getLong("cp_wait_us_total")} " +
@@ -216,6 +227,48 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun historyStringsRestoreBeforeValidationAcrossEscapesChunksAndNestedNames() {
+        fun parse(text: String, width: Int, fast: Boolean): String {
+            val source = object : java.io.StringReader(text) {
+                override fun read(buffer: CharArray, offset: Int, length: Int): Int =
+                    super.read(buffer, offset, minOf(width, length))
+            }
+            val split = if (fast) HistoryStringReader(source) else null
+            val reader = com.google.gson.stream.JsonReader(split ?: source).apply {
+                strictness = com.google.gson.Strictness.STRICT
+            }
+            val value = if (split != null) app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE, split::restore)
+                else app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE)
+            check(reader.peek() == com.google.gson.stream.JsonToken.END_DOCUMENT)
+            split?.finish()
+            return value.toString()
+        }
+        val escaped = "a\\/b\\\\c\\\"d\\r\\n\\b\\f\\t".repeat(1600)
+        val run = "🙂中" + "x".repeat(40000)
+        for (width in listOf(1, 2047, 2048, 2049, 4096, 8191, 8192)) {
+            for (offset in listOf(0, 1, 2046, 6143, 8189)) {
+                val raw = " ".repeat(offset) + "{\"$run\":[\"$escaped\",1,null,false,{\"b\":\"$run\\u0000$escaped\"},\"\",\"$run\"]}"
+                check(parse(raw, width, true) == parse(raw, width, false))
+            }
+        }
+        val long = "x".repeat(4 * 1024 * 1024 + 1)
+        val raw = "[\"$long\\n中\",\"$run\"]"
+        check(parse(raw, 8192, true) == parse(raw, 8192, false))
+        for (bad in listOf("{\"$run\":1,\"$run\":2}", "[\"$run\"{}]", "[\"$run\"", "[\"$escaped", "[\"$run\"]{}",
+            "[\"$run\\q\"]", "[\"$run\\u0x00\"]", "[\"$run\u0000\"]", "[\"$run\\")) {
+            rejected { parse(bad, 8192, false) }
+            rejected { parse(bad, 8192, true) }
+        }
+        val broken = object : java.io.StringReader(raw) {
+            var calls = 0
+            override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+                if (++calls == 3) throw java.util.concurrent.CancellationException()
+                return super.read(buffer, offset, length)
+            }
+        }
+        check(runCatching { MessageHistoryCodec.read(broken, null) }.exceptionOrNull() is java.util.concurrent.CancellationException)
+    }
+
     @Test fun sustainedCheckpointDecodeControl() {
         val block = MessageBlock.Text("body", "0:" + "x".repeat(1_120_000) + "增🙂".repeat(6))
         val bytes = CheckpointJsonWriter().writeRunningColumnUtf8(database.encodeStoredBlocks(listOf(block)), RunCheckpointCodec.MAX_BYTES)
@@ -244,7 +297,10 @@ class ConversationMessageDecodeReuseSQLiteTest {
             val next = if (i % 2 == 0) b else a
             println("CP_BODY round=${i+1} old=${old.first} proof=${next.first} old_ns=${old.second} proof_ns=${next.second}")
         }
-        if (System.getProperty("daiyu.context.soak") == "true") stressWriters(8, 64)
+        if (System.getProperty("daiyu.context.soak") == "true") {
+            val long = System.getProperty("daiyu.checkpoint.long") == "true"
+            stressWriters(8, if (long) 256 else 64)
+        }
     }
 
     @Test fun boundBodyChecksEveryByteAndRollsBackCorruption() {

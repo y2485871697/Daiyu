@@ -209,6 +209,8 @@ internal class SQLiteRuntimeStore private constructor(
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
                     RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = output.size.toLong())
             }
+            val enterStart = pressure?.mark() ?: 0L
+            var finishStart = 0L
             database.checkpointWrites.writing {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
@@ -216,6 +218,7 @@ internal class SQLiteRuntimeStore private constructor(
                 sizeWriterPages(db, output.size)
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
+                pressure?.beforeRows(enterStart)
                 val priorStart = pressure?.mark() ?: 0L
                 val prior = db.rawQueryWithFactory({ _, driver, table, query ->
                     query.bindBlob(1, checkpointReuse.expectedPayload(m.id.value))
@@ -268,6 +271,7 @@ internal class SQLiteRuntimeStore private constructor(
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 }
                 pressure?.written(writeStart)
+                finishStart = pressure?.mark() ?: 0L
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)
                 }
@@ -287,6 +291,8 @@ internal class SQLiteRuntimeStore private constructor(
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
             }
             }
+            pressure?.transactionFinished(finishStart)
+            val publishStart = pressure?.mark() ?: 0L
             checkpointReuse.committed(checkpoint, processOwner, encoded)
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
@@ -294,6 +300,7 @@ internal class SQLiteRuntimeStore private constructor(
                 messageDecodeReuse.committed(checkpoint.message.id.value)
                 app.daiyu.android.context.HistoryReceiptEvidence.attach(committedPool, messageDecodeReuse)
             }
+            pressure?.published(publishStart)
             }
             if (output.reusedWitness) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,

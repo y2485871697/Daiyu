@@ -16,6 +16,16 @@ internal class CheckpointPressure {
     private val priorUs = AtomicLong()
     private val rowUs = AtomicLong()
     private val writeUs = AtomicLong()
+    private val beforeRowsUs = AtomicLong()
+    private val finishTransactionUs = AtomicLong()
+    private val publishUs = AtomicLong()
+    fun beforeRows(start: Long) = add(beforeRowsUs, start)
+    fun transactionFinished(start: Long) = add(finishTransactionUs, start)
+    fun published(start: Long) = add(publishUs, start)
+    // Numeric totals for opt-in pressure instrumentation only. Never reset the
+    // originals or change admission, wait, held, or the runner's scoring windows.
+    fun timingSnapshot() = longArrayOf(waitUs.get(), heldUs.get(), encodeUs.get(), beforeRowsUs.get(),
+        priorUs.get(), rowUs.get(), writeUs.get(), finishTransactionUs.get(), publishUs.get())
     private val proven = AtomicLong()
     private val absent = AtomicLong()
     private val mismatch = AtomicLong()

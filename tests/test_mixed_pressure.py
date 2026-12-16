@@ -49,6 +49,17 @@ class CloudMixedTest(unittest.TestCase):
         self.assertEqual([1,1,1,1,0,1,1,1,1],goals(rows)[0])
         with self.assertRaises(ValueError): goals(rows[:-1])
 
+    def test_optional_phases_are_bounded_numeric_and_do_not_change_scores(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbphases='
+        lines = [prefix + str(w) + ',1' * 9 for w in (1,16,240,256)]
+        phases = []
+        results = []
+        self.assertTrue(parse(self.sample() + lines, lambda rows,s: results.append(rows), phases))
+        self.assertEqual(len(phases), 4)
+        self.assertEqual(len(results[-1]), 23)
+        for bad in [prefix+'private', lines[1], lines[0]+',2', lines[0][:-1]]:
+            self.assertFalse(parse(self.sample() + [bad], lambda *_: None, []))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

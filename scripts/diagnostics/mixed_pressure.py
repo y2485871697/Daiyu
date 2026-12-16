@@ -49,11 +49,21 @@ def goals(rows):
     return [score(460,410,1000,1500,500,50,600,2500,300),score(420,370,500,800,200,25,300,1000,50)]
 
 
-def parse(lines, save):
+def parse(lines, save, phases=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbphases=') and phases is not None:
+            payload = line.split('=', 1)[1]
+            if not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){9}', payload) or len(phases) >= 4:
+                failed = 1
+                continue
+            row = list(map(int, payload.split(',')))
+            if row[0] != (1,16,240,256)[len(phases)] or (phases and any(x<y for x,y in zip(row, phases[-1]))):
+                failed = 1
+                continue
+            phases.append(row)
         if line.startswith('INSTRUMENTATION_STATUS: mixed20='):
             payload = line.split('=',1)[1]
             if not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){2,11}',payload) or len(rows) >= 23:
@@ -77,15 +87,18 @@ def parse(lines, save):
 
 if __name__ == '__main__':
     dst = Path('mixed20.json')
+    phases = []
     def save(rows,state):
         record = dict(source_sha=os.environ['SOURCE_SHA'], build=int(os.environ['SOURCE_RUN_ID']),
                       run=int(os.environ['GITHUB_RUN_ID']), attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
                       state=state, counters=rows)
         if state == 'passed':
             record['goals'] = goals(rows)
+            if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
+                record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save):
+    if not parse(sys.stdin,save,phases):
         raise SystemExit(1)

@@ -156,7 +156,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             val startBlocking = blocking()
             val initialDraws = draws.get()
             val start = System.nanoTime()
+            val phases = ArrayList<LongArray>()
             fun window(w: Int) {
+                if (w == 1 || w == 16 || w == 240 || w == 256) phases.add(longArrayOf(w.toLong()) + pressure.timingSnapshot())
                 val current = used()
                 peak.accumulateAndGet(current) { a,b -> maxOf(a,b) }
                 emit(2,w.toLong(),writes.get().toLong(),reads.get().toLong(),deltas.get().toLong(),
@@ -215,6 +217,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 intervals[0] = pressure.transferredBytes()
                 intervals[1] = stats.getLong("cp_encode_us_total")
                 pressure.writeIntervals().copyInto(intervals, 2)
+                for (phase in phases) instrumentation.sendStatus(2, Bundle().apply {
+                    putString("dbphases", phase.joinToString(","))
+                })
                 times.sort(); readTimes.sort()
                 emit(3,times[4863],times[5068],times.last(),readTimes[683],stats.getLong("cp_wait_us_total"),
                     stats.getLong("cp_held_us_total"),stats.getLong("cp_proven_total"),pressure.coldPairCount(),

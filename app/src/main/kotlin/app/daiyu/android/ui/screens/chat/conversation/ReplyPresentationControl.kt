@@ -135,6 +135,58 @@ internal class ReplyPresentationControl(
         if (!terminalInkPending(turn)) terminalFeedbackArmed = false
     }
 
+    // Only currently mounted body lanes. A retained lane for a previous reconnect cut
+    // can have a full cursor even while the replacement is typing from zero.
+    fun traceSwitchBody(selection: Long, elapsed: Long, liveRow: String) {
+        if (!ChatGeometryTrace.active) return
+        val liveSlot = "body:$liveRow"
+        val sectionPrefix = "$liveSlot:workflow-section:"
+        var mounted = 0
+        var waiting = 0
+        var source = 0L
+        var cursor = 0L
+        var target = 0L
+        var pending: ReplyTypingLane? = null
+        var pendingPart: MarkdownTypingPart? = null
+        var pendingInk: MarkdownInk? = null
+        var previousCut = false
+        for ((key, lane) in lanes) {
+            val slot = key.slot as? String ?: continue
+            if (!slot.startsWith("body:") || lane.diagnosticOwner == null) continue
+            mounted++
+            source += lane.diagnosticSource
+            val parsed = lane.motion.target ?: continue
+            for (part in parsed.parts) {
+                val ink = lane.inks[part.source.id]
+                val position = ink?.position ?: 0.0
+                cursor += position.toLong()
+                target += part.length
+                if (position >= part.length) continue
+                waiting++
+                if (pending == null || pendingInk == null && ink != null) {
+                    pending = lane
+                    pendingPart = part
+                    pendingInk = ink
+                    previousCut = slot != liveSlot && !slot.startsWith(sectionPrefix)
+                }
+            }
+        }
+        val lane = pending
+        val part = pendingPart
+        val ink = pendingInk
+        ChatGeometryTrace.sample("reply_switch_body", "switch" to selection, "elapsed_ms" to elapsed,
+            "reply" to diagnosticId, "mounted_lanes" to mounted, "source_chars" to source,
+            "target_chars" to target, "cursor_chars" to cursor, "pending_parts" to waiting,
+            "lane_instance" to lane?.diagnosticId, "owner" to lane?.diagnosticOwner,
+            "earlier_cut" to lane?.let { previousCut }, "exact" to lane?.diagnosticExact,
+            "lane_source_chars" to lane?.diagnosticSource, "lane_reopened_chars" to lane?.diagnosticReopened,
+            "lane_admitted_chars" to lane?.let { it.motion.target?.let(it.motion::visible) },
+            "can_advance" to lane?.diagnosticCanAdvance, "part_chars" to part?.length,
+            "initial_chars" to ink?.baselineEnd, "part_cursor" to ink?.position,
+            "last_drawn_chars" to ink?.diagnosticDrawCursor, "first_glyph_cursor" to ink?.firstGlyphCursor,
+            "first_glyph_route" to ink?.firstGlyphRoute, "feedback_frontier" to ink?.feedbackFrontier)
+    }
+
     /** Read-only snapshot for sparse background/foreground diagnostics. */
     fun diagnosticBodyProgress(): Pair<Int, Long> {
         val inks = lanes.filterKeys { (it.slot as? String)?.startsWith("body:") == true }.values
@@ -287,6 +339,9 @@ internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {
     var diagnosticOwner: Long? = null
     var diagnosticReady: kotlinx.coroutines.flow.StateFlow<Boolean>? = null
     var diagnosticLimit: Int? = null
+    var diagnosticSource = 0L
+    var diagnosticReopened = 0
+    var diagnosticExact = false
     var diagnosticCanAdvance: Boolean? = null
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val inks = mutableStateMapOf<String, MarkdownInk>()

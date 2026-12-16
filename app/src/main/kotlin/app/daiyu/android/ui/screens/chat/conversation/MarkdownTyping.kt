@@ -347,6 +347,11 @@ internal fun rememberMarkdownReveal(
         retainedLane.diagnosticOwner = diagnosticOwner
         retainedLane.diagnosticReady = publication.readySignal
         retainedLane.diagnosticLimit = advanceLimit
+        if (presentationLane is String && presentationLane.startsWith("body:")) {
+            retainedLane.diagnosticSource = sources.sumOf { it.text.length.toLong() }
+            retainedLane.diagnosticReopened = reopenedPrefix
+            retainedLane.diagnosticExact = exactProjection
+        }
         retainedLane.diagnosticCanAdvance = canAdvance
     }
     val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached, enabled, sourcesCompatible, stoppedPlayback) {

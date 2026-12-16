@@ -6,6 +6,35 @@ SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andro
 
 
 class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
+    def test_reopen_probe_is_selection_bound_and_observes_only_mounted_ink(self):
+        chat = SRC / 'ui/screens/chat/conversation'
+        listing = (chat / 'ChatMessageList.kt').read_text()
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        gate = trace.split('fun beginReplySample()', 1)[1].split('private var drawOrdinal', 1)[0]
+        self.assertIn('if (replySampleStarted || !captureGeometry) return null', gate)
+        self.assertLess(gate.index('replySampleStarted = true'), gate.index('return token'))
+        draw = listing.split('switchListDraw?.invoke {', 1)[1].split('switchTrace.recordSwitchGeometry(', 1)[0]
+        for guard in ('switchTrace?.captureGeometry == true', 'reply?.listKey == runningReply.listKey', 'last != null'):
+            self.assertLess(draw.index(guard), draw.index('switchTrace.beginReplySample()'))
+        self.assertLess(draw.index('switchProbe(visit, selection, started)'), draw.index('kotlinx.coroutines.delay(remaining)'))
+        self.assertIn('longArrayOf(80L, 240L, 520L, 900L)', draw)
+        probe = listing.split('val switchProbe by', 1)[1].split('\n    }', 1)[0]
+        for check in ('visit !== switchVisit', 'runningReply == null', '!ChatGeometryTrace.active',
+                      'Snapshot.withoutReadObservation', 'elapsed > 1_200L', '"snapshot_chars"', '"ui_text_chars"',
+                      '"snapshot_applied"', '"cuts"', 'control?.traceSwitchBody(selection, elapsed, liveRow)'):
+            self.assertIn(check, probe)
+        body = (chat / 'ReplyPresentationControl.kt').read_text().split('fun traceSwitchBody(', 1)[1].split('\n    }', 1)[0]
+        for field in ('lane.diagnosticOwner == null', '"earlier_cut"', '"lane_reopened_chars"', '"initial_chars"',
+                      '"part_cursor"', '"last_drawn_chars"', '"lane_instance"', '"first_glyph_cursor"'):
+            self.assertIn(field, body)
+        for token in (' to liveRow', ' to slot', ' to reply.listKey', ' to part.source', 'inkFor(', '.advance(',
+                      '.restorePrefix(', 'acknowledgeDraw(', 'scrollBy(', 'getOrPut('):
+            self.assertNotIn(token, probe + body)
+        events = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text().split('val replyProgressEvents =', 1)[1].split('val chatTailFollowEvents', 1)[0]
+        for event in ('reply_switch_entry', 'reply_switch_body'):
+            self.assertIn('sample("' + event + '"', probe + body)
+            self.assertIn('"' + event + '"', events)
+
     def test_live_progress_does_not_require_a_draw_or_restart_on_each_chunk(self):
         chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         probe = chat.split('val runningReply =', 1)[1].split('// Native recovery frames', 1)[0]

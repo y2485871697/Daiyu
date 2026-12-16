@@ -41,6 +41,13 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     private var nextMotionAt = 0L
     private var motionSamples = 0
     private var lastMotion: String? = null
+    // One passive probe per authorized selection, not one per changed geometry sample.
+    private var replySampleStarted = false
+    internal fun beginReplySample(): Long? {
+        if (replySampleStarted || !captureGeometry) return null
+        replySampleStarted = true
+        return token
+    }
     private var drawOrdinal = 0
     private var geometrySamples = 0
     private var previousGeometry: List<Pair<String, Any?>>? = null

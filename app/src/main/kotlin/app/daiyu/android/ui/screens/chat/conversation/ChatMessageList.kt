@@ -2653,6 +2653,29 @@ private fun ChatMessageListContent(
         previewExpired = true
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
+    // Keep sampling briefly after drawer closure (listDraw stops there). Bind to this
+    // mounted running reply, but read the latest source and cuts on every sample.
+    val switchVisit = remember(runningReply?.listKey, reopenedControl, resumeFollowEpoch) { Any() }
+    val switchProbe by rememberUpdatedState<(Any, Long, Long) -> Boolean> { visit, selection, started ->
+        if (visit !== switchVisit || runningReply == null || !ChatGeometryTrace.active) false
+        else androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val elapsed = android.os.SystemClock.uptimeMillis() - started
+            if (elapsed > 1_200L) return@withoutReadObservation false
+            val reply = runningReply
+            val control = reopenedControl?.takeIf { it.matches(reply) }
+            val split = reconnectPartsByKey[reply.listKey]
+            val liveRow = split?.parts?.lastOrNull()?.turn?.listKey ?: reply.listKey
+            ChatGeometryTrace.sample("reply_switch_entry", "switch" to selection, "elapsed_ms" to elapsed,
+                "reply" to control?.diagnosticId, "row" to ChatGeometryTrace.replayOwnerId(reply.listKey),
+                "tail_owner" to nestedTail.diagnosticOwner, "cuts" to (split?.placedIds?.size ?: 0),
+                "snapshot_chars" to reopenedSnapshot?.diagnosticTextLength(), "ui_text_chars" to reply.diagnosticTextLength(),
+                "snapshot_applied" to reopenBaselineApplied, "restore_eligible" to restoreOnEntry,
+                "paused" to replyPlayback?.paused, "projected" to projectionReady(reply),
+                "settled" to revealSettled(reply), "typing_pending" to nestedTail.textClearance.typingPending)
+            control?.traceSwitchBody(selection, elapsed, liveRow)
+            true
+        }
+    }
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -3159,6 +3182,20 @@ private fun ChatMessageListContent(
                                     it.size > 0 && it.offset + it.size > top && it.offset < bottom
                                 }
                                 val firstReply = firstExposed?.let { currentAssistants[it.key] }
+                                if (runningReply != null && reply?.listKey == runningReply.listKey && last != null) {
+                                    switchTrace.beginReplySample()?.let { selection ->
+                                        val started = android.os.SystemClock.uptimeMillis()
+                                        val visit = switchVisit
+                                        if (switchProbe(visit, selection, started)) navigationScope.launch {
+                                            for (at in longArrayOf(80L, 240L, 520L, 900L)) {
+                                                val remaining = started + at - android.os.SystemClock.uptimeMillis()
+                                                if (remaining <= 0L) continue
+                                                kotlinx.coroutines.delay(remaining)
+                                                if (!switchProbe(visit, selection, started)) break
+                                            }
+                                        }
+                                    }
+                                }
                                 switchTrace.recordSwitchGeometry(
                                     "deferred_landing" to (scrollRequest?.bottomAlignRecentWindow == true),
                                     "live_turns" to currentTurns.size, "first_exposed_index" to firstExposed?.index,

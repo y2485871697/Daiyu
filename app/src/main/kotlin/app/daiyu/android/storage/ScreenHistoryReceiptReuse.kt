@@ -63,6 +63,18 @@ internal class ScreenHistoryReceiptReuse(
         copy.retainedCharacters = known.characters
         return copy
     }
+    // The two concrete lists are immutable, private lossless projections. Only
+    // the original receipt index already proved for this exact pair is eligible.
+    internal fun provesSecond(segment: app.daiyu.android.domain.MessageHistorySegment): Boolean {
+        val items = segment.protocolItems as? app.daiyu.android.context.SharedReceiptProtocol ?: return false
+        val tools = segment.blocks as? app.daiyu.android.context.SharedReceiptProtocol.ToolList ?: return false
+        if (items.outputLength !in 1_000_001..(4 * 1024 * 1024 / 3) || items[0].length > 4096) return false
+        val entry = entries.singleOrNull() ?: return false
+        if (entry.items !== items || entry.tools !== tools || 1 !in entry.indices) return false
+        hits++
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CACHE_HIT)
+        return true
+    }
     fun clear() {
         entries.clear()
         retainedCharacters = 0

@@ -926,6 +926,35 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeRestoredRowRequiresFreshIdentityAndIndependentBodyAndHistory() {
+        val db = database.writableDatabase
+        val blocks = listOf(MessageBlock.Text("body", "x".repeat(1_120_000) + "尾🙂Aa"))
+        val part = MessageHistorySegment(assistant.id, assistant.role, blocks, createdAt = assistant.createdAt)
+        val message = assistant.copy(blocks = blocks, historySegments = listOf(part))
+        CommitMessageDecodeReuse().use { reuse ->
+            reuse.enablePacking()
+            db.beginTransaction()
+            try {
+                database.writeRuntimeMessage(db, message, reuse)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            reuse.committed(assistant.id.value)
+            reuse.prepare(assistant.id.value)
+            fun cached() = reuse.runningRow(db, assistant.conversationId.value, assistant.id.value)
+            for (change in listOf("created_at=NULL", "error='x'", "protocol='[ ]'", "run_id='other'",
+                "status='COMPLETED'", "blocks=replace(blocks,'Aa','BB')",
+                "history_segments=replace(history_segments,'Aa','BB')")) {
+                db.beginTransaction()
+                try {
+                    assertEquals(message, cached())
+                    assertNull(reuse.runningRow(db, "other", assistant.id.value))
+                    db.execSQL("UPDATE messages SET $change WHERE id='assistant'")
+                    assertNull(change, cached())
+                } finally { db.endTransaction() }
+            }
+        }
+    }
+
     @Test fun extremeFieldUpperBoundStillChecksExactLimitAndMixedUnicode() {
         val limit = 4 * 1024 * 1024
         fun segment(text: String) = MessageHistorySegment(assistant.id, assistant.role,

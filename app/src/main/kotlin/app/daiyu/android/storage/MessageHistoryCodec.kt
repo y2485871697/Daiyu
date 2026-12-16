@@ -131,6 +131,9 @@ object MessageHistoryCodec {
             is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
             is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
         } }
+        // Both immutable item sizes already fit even at three bytes per unit;
+        // don't materialize an escaped copy just to look up the identical proof.
+        if (reuse?.provesSecond(segment) == true) return
         segment.protocolItems.forEach(::field)
         segment.protocolItems.forEachIndexed { index, item ->
             if (item.length > 1_000_000) {

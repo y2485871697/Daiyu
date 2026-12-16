@@ -196,6 +196,37 @@ internal class CommitMessageDecodeReuse(
     internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>,
         val blocks: ByteArray?)
 
+    // Only restored, private, single-text pairs. One fresh statement per read
+    // compares all scalars and both full columns; a trigger between reads cannot
+    // reuse the previous result. Anything else falls back to the general decoder.
+    internal fun runningRow(db: SQLiteDatabase, conversation: String, id: String): Message? {
+        if (!packing || ownedHistory == null || ownedBody == null) return null
+        check(!closed && db.inTransaction())
+        val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
+        val c = entry.columns
+        val body = c.blocksWitness ?: return null
+        val history = c.historyWitness ?: return null
+        if (history !== ownedHistory || body !== ownedBody || c.error != null || c.protocol != "[]" ||
+            c.role != Message.ASSISTANT_ROLE || c.status != app.daiyu.android.domain.RunStatus.RUNNING.name ||
+            c.conversationId != conversation || c.blocks.isNotEmpty() || c.history.isNotEmpty()) return null
+        val equal = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
+                "AND role='assistant' AND status='RUNNING' AND created_at IS ? AND error IS NULL " +
+                "AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)").use {
+                it.bindString(1, id); it.bindString(2, conversation); it.bindString(3, c.runId)
+                if (c.createdAt == null) it.bindNull(4) else it.bindLong(4, c.createdAt)
+                it.bindBlob(5, body); it.bindBlob(6, history)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (!equal) return null
+        MessageHistoryCodec.validate(entry.message, historyReceipts)
+        app.daiyu.android.domain.MessageImages.validate(entry.message)
+        blocksHits++
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
+        return entry.message
+    }
+
     internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {
         check(!closed && db.inTransaction())
         val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null

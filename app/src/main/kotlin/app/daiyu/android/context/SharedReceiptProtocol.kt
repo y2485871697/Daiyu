@@ -49,6 +49,7 @@ internal class SharedReceiptProtocol private constructor(
             return tool.copy(result = body.value())
         }
     }
+    internal val outputLength get() = output.length
     internal val charge get() = call.length * 2 + output.charge
     internal fun packed(row: Message, encoder: PackedSqlBytes.Encoder): Message? {
         val segment = row.historySegments.singleOrNull() ?: return null
@@ -65,6 +66,7 @@ internal class SharedReceiptProtocol private constructor(
     }
     private class Spelling(val original: String?, val head: String, val tail: String,
         val escapes: IntArray, raw: String, val body: Body? = null) {
+        val length = raw.length
         val charge get() = (body?.charge ?: 0) + (head.length + tail.length) * 2 + escapes.size * 4
         fun packed(value: Body) = Spelling(null, head, tail, escapes, text(), value)
         private var materialized = WeakReference(raw)

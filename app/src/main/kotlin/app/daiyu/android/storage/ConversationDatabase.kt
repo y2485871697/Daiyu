@@ -569,6 +569,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
         decodedPrior: Message? = null, priorWriter: CheckpointJsonWriter? = null,
         writtenText: MessageHistorySegment? = null): Message {
+        if (!strictBlocks && boundHistory == null && boundBlocks == null && db.inTransaction()) {
+            decodeReuse?.runningRow(db, conversation.value, messageId)?.let { return it }
+        }
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +

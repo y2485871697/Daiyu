@@ -175,6 +175,35 @@ class ToolPresentationCacheTest {
         1L to app.daiyu.android.storage.MessageDisplayRow(MessageId("m"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, blocks.toList(), RunStatus.COMPLETED, null, null, emptyList())))
 
+    @Test fun interruptedPreviewChangesOnlyTheMatchingRunningRowAndKeepsItsToolSources() {
+        val blocks = List(51) { tool("step-$it", 8) }
+        val original = display(*blocks.toTypedArray())
+        val row = original.rows.single().second.copy(status = RunStatus.RUNNING)
+        val stored = original.copy(rows = listOf(9L to row), deferredRows = 48)
+        val interrupted = message(MessageBlock.Text("unsaved", "not in the checkpoint"))
+            .copy(status = RunStatus.INTERRUPTED, error = "保存失败，运行已停止")
+        val preview = stored.withTerminalPresentation(interrupted)
+        assertEquals(48, preview.deferredRows)
+        assertEquals(9L, preview.rows.single().first)
+        assertSame(row.blocks, preview.rows.single().second.blocks)
+        assertEquals(RunStatus.RUNNING, stored.rows.single().second.status)
+        assertSame(preview, preview.withTerminalPresentation(interrupted))
+        val turn = ChatTurnMapper.mapDisplay(preview).single() as ChatTurnUi.Assistant
+        assertEquals(RunStatus.INTERRUPTED, turn.status)
+        assertEquals(interrupted.error, turn.error)
+        val workflow = requireNotNull(turn.workProcess)
+        assertFalse(workflow.running)
+        assertEquals(51, workflow.segments.sumOf { it.steps.size })
+        assertSame(original, original.withTerminalPresentation(interrupted))
+        for (other in listOf(null, interrupted.copy(status = RunStatus.RUNNING), interrupted.copy(error = null),
+            interrupted.copy(role = Message.USER_ROLE), interrupted.copy(id = MessageId("other")),
+            interrupted.copy(runId = RunId("other")), interrupted.copy(conversationId = ConversationId("other")))) {
+            assertSame(stored, stored.withTerminalPresentation(other))
+        }
+        val live = ChatTurnMapper.mapDisplay(stored).single() as ChatTurnUi.Assistant
+        assertTrue(requireNotNull(live.workProcess).running)
+    }
+
     @Test fun displayHistoryPreparationTransfersWorkerCacheWithoutReparsingMountedTools() {
         val caller = Thread.currentThread()
         val buildThreads = mutableListOf<Thread>()

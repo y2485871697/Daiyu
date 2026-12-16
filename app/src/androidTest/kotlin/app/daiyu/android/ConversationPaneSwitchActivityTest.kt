@@ -384,6 +384,72 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testInterruptedCheckpointNeverReopensWorkflowWhileSwitchingAndExpandingHistory() {
+        val (_, second) = prepareConversations()
+        seedToolHistory(second) // A large neighbor forces a separate expanded display read.
+        val user = Message(MessageId("interrupted-user"), second.id, RunId("interrupted-run"),
+            Message.USER_ROLE, listOf(MessageBlock.Text("q", "next question")), RunStatus.COMPLETED)
+        val answer = user.copy(id = MessageId("interrupted-answer"), role = Message.ASSISTANT_ROLE,
+            status = RunStatus.RUNNING, blocks = List(51) { index -> MessageBlock.Tool(
+                ToolInvocation(ToolCallId("done-$index"), "unknown_tool", "{}"), "{}") })
+        fixture.database.send(user, answer, preserveDraft = true)
+        val failure = answer.copy(status = RunStatus.INTERRUPTED, error = "保存失败，运行已停止")
+        val reader = activity.paneHistoryIndexReader
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val prepared = java.util.concurrent.CopyOnWriteArrayList<RunStatus>()
+        val preparer = activity.panePresentationPreparer
+        mainThread {
+            fixture.controller.fixtureGatePresentation(failure)
+            activity.paneHistoryIndexReader = { id, before, timestamps ->
+                if (id == second.id) {
+                    entered.countDown()
+                    check(release.await(60, TimeUnit.SECONDS))
+                }
+                reader(id, before, timestamps)
+            }
+            activity.panePresentationPreparer = { id, snapshot, checkActive ->
+                if (id == second.id.value) prepared.add(checkNotNull(snapshot.display).rows.last().second.status)
+                preparer(id, snapshot, checkActive)
+            }
+        }
+        fun assertInterrupted() {
+            val tail = chatState().turns.last() as ChatTurnUi.Assistant
+            assertEquals(answer.id.value, tail.ownerMessageId)
+            assertEquals(failure.status, tail.status)
+            assertEquals(failure.error, tail.error)
+            assertFalse(checkNotNull(tail.workProcess).running)
+            assertFalse(tail.isStreaming)
+        }
+        try {
+            click(second)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            assertSelected(second, "draft-1")
+            mainThread {
+                assertEquals(2, checkNotNull(displayWindow()).deferredRows)
+                assertInterrupted() // The archive and ordinary drawer settlement are still blocked.
+            }
+            release.countDown()
+            awaitControl("expanded inert display mounted") { pendingSelection() == null && displayWindow()?.rows?.size == 4 }
+            mainThread {
+                assertInterrupted()
+                MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(activity)
+            }
+            awaitControl("authoritative history loaded") { displayWindow() == null }
+            mainThread { assertInterrupted() }
+            assertEquals(listOf(RunStatus.INTERRUPTED, RunStatus.INTERRUPTED), prepared.toList())
+            assertEquals(RunStatus.RUNNING, fixture.database.messages(second.id).last().second.status)
+            assertEquals(0, fixture.opens.get())
+        } finally {
+            release.countDown()
+            mainThread {
+                activity.paneHistoryIndexReader = reader
+                activity.panePresentationPreparer = preparer
+                fixture.controller.fixtureGatePresentation(null)
+            }
+        }
+    }
+
     fun testRunningReplyShowsCenteredRequestFailureBeforeSidebarCloses() {
         val (_, second) = prepareConversations()
         val failure = ModelFailure.AUTHENTICATION

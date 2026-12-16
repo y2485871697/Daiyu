@@ -6518,12 +6518,7 @@ class MainActivity : ComponentActivity() {
                     editorGeneration != attempt.generation || controller.dataRevision != attempt.data ||
                     historyRequestSerial != attempt.history || displayWindow !== window) return@launch
                 val (next, presentations) = prepared
-                // A local save failure may be presented by the controller without changing the durable row.
-                val failure = controller.activeFor(id)?.takeIf { it.status != RunStatus.RUNNING && !it.error.isNullOrBlank() }
-                val settled = if (failure == null) next else next.copy(rows = next.rows.map { (seq, row) ->
-                    seq to if (row.status == RunStatus.RUNNING && failure.owns(row))
-                        row.copy(status = failure.status, error = failure.error) else row
-                })
+                val settled = next.withTerminalPresentation(controller.activeFor(id))
                 if (settled != window) {
                     displayWindow = settled
                     if (presentations != null) toolPresentations = presentations
@@ -7767,7 +7762,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         val snapshot = readSnapshot.copy(indexedHistory = indexed,
-                            scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch)
+                            scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch).forPanePresentation()
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data,
                             includeThumbnails = !initial,
                             onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }) {
@@ -7775,7 +7770,7 @@ class MainActivity : ComponentActivity() {
                         }
                         switchTrace?.stage("recent_prepared", attempt)
                         prepared
-                    }
+                    }?.forPanePresentation()
                     if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)
                     val routeCurrent = if (historyPage == null) initial || retainedPage == "chat"
                     else searchPage === historyPage && retainedPage == historyPage.route &&
@@ -7869,6 +7864,7 @@ class MainActivity : ComponentActivity() {
                         val expanded = try { withContext(Dispatchers.IO) {
                             val context = coroutineContext
                             val window = paneDisplayWindowReader(snapshot.conversation.id)
+                                .withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
                             context.ensureActive()
                             // The payload budget can cap both reads at the same tail. Compose keeps
                             // the old value on equality; replacing only its identity-keyed tool cache
@@ -7886,7 +7882,7 @@ class MainActivity : ComponentActivity() {
                             selected?.id == snapshot.conversation.id && editorGeneration == generation &&
                             revision == currentPaneRevision() && displayWindow === firstWindow && !refreshHistoryLoading &&
                             (expanded.timeline == null || expanded.timelineRevision == controller.timelineVersion)) {
-                            displayWindow = expanded.display
+                            displayWindow = expanded.display?.withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
                             expanded.timeline?.let { timelineEntries = it }
                             expanded.timelineRevision?.takeIf { expanded.timeline != null }?.let { timelineReadRevision = it }
                             if (expanded.timeline != null) timelineReadAnchors = currentTimelineAnchors()
@@ -7975,6 +7971,14 @@ class MainActivity : ComponentActivity() {
             catch (_: Exception) { /* Optional media must not prevent opening the chat. */ }
         }
         return ImageChatHost.QueuedThumbnails(images, videos)
+    }
+
+    // Resolve the inert preview before preparing receipt keys. Recheck at handoff in case
+    // the run failed while the worker was preparing the page or retrying the timeline.
+    private fun PaneConversationSnapshot.forPanePresentation(): PaneConversationSnapshot {
+        val window = display ?: return this
+        val presented = window.withTerminalPresentation(controller.activeFor(conversation.id))
+        return if (presented === window) this else copy(display = presented)
     }
 
     private fun readPaneTimeline(snapshot: PaneConversationSnapshot) = try {
@@ -8319,7 +8323,7 @@ class MainActivity : ComponentActivity() {
         val prepared = conversation?.let {
             val current = checkNotNull(controller.database.visibleConversation(it.id)) { "会话不存在" }
             val display = controller.database.displayMessages(current.id)
-            PaneConversationSnapshot(current, emptyList(), display)
+            PaneConversationSnapshot(current, emptyList(), display).forPanePresentation()
         }
         if (revision != currentPaneRevision() && conversation != null) { selectPaneConversation(conversation.id.value); return }
         dataRevision = revision.data

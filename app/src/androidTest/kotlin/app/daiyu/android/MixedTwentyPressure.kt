@@ -36,8 +36,30 @@ class MixedTwentyPressure : InstrumentationTestCase() {
     private val deltas = AtomicInteger()
     private val overlap = AtomicInteger()
     private val progress = mutableStateOf("ready")
-    private fun used() = heap.totalMemory() - heap.freeMemory()
-    private fun sample() { peak.accumulateAndGet(used()) { a, b -> maxOf(a,b) } }
+    private val cap = heap.maxMemory()
+    private val invalid = AtomicLong()
+    private val accepted = AtomicLong()
+    // ART can change the footprint between the two Runtime calls. Do not turn a
+    // cross-GC pair into a peak or clip it to the limit. Account for rejected reads.
+    private fun reading(): Long? {
+        val before = heap.totalMemory()
+        val free = heap.freeMemory()
+        val after = heap.totalMemory()
+        if (before != after || free !in 0 until before || before - free > cap) {
+            invalid.incrementAndGet()
+            return null
+        }
+        return before - free
+    }
+    private fun used(): Long {
+        repeat(64) { reading()?.let { return it } }
+        error("unstable footprint")
+    }
+    private fun sample() {
+        val bytes = reading() ?: return
+        peak.accumulateAndGet(bytes) { a, b -> maxOf(a,b) }
+        accepted.incrementAndGet()
+    }
     private fun emit(vararg counters: Long) {
         instrumentation.sendStatus(2, Bundle().apply { putString("mixed20", counters.joinToString(",")) })
     }
@@ -47,7 +69,14 @@ class MixedTwentyPressure : InstrumentationTestCase() {
     fun testTwentyMixed() {
         if (InstrumentationRegistry.getArguments().getString("mixed20") != "cloud-only") return
         check(Build.VERSION.SDK_INT == 35 && Build.SUPPORTED_ABIS.contains("x86_64"))
-        emit(1, 35, heap.maxMemory())
+        // The API 35 image may actually expose 576 MiB despite the AVD setting.
+        // Use only the excess as a test-only resident payload. Report both values;
+        // this is not a different runtime limit and does not simulate ART policy.
+        val excess = (cap - 512L * 1024 * 1024).coerceAtLeast(0L)
+        check(excess <= 256L * 1024 * 1024)
+        emit(1, 35, cap, excess)
+        val reserve = ByteArray(excess.toInt())
+        for (page in reserve.indices step 4096) reserve[page] = 1
         val base = instrumentation.targetContext
         val isolated = object : ContextWrapper(base) {
             override fun getDatabasePath(name: String): File = base.getDatabasePath("mixed20-$name")
@@ -62,7 +91,10 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 }
             }
             ConversationDatabase(isolated).use { database -> runPressure(database) }
-        } finally { instrumentation.runOnMainSync { activity.finish() } }
+        } finally {
+            java.lang.ref.Reference.reachabilityFence(reserve)
+            instrumentation.runOnMainSync { activity.finish() }
+        }
     }
 
     // Distinct PNG ancillary chunks and CRCs: no warm identical-row shortcut across all six receipts.
@@ -206,7 +238,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             check(saved.status==RunStatus.INTERRUPTED && saved.blocks==expected.blocks && saved.historySegments==expected.historySegments)
             check(database.messages(expected.conversationId).last().second==saved)
         }
-        emit(4,20,used())
+        emit(4,20,used(),accepted.get(),invalid.get())
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun activityUpdate(text: String) { check(main.post { progress.value = text }) }

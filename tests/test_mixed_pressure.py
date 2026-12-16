@@ -6,7 +6,7 @@ import unittest
 
 class CloudMixedTest(unittest.TestCase):
     def sample(self):
-        rows = [[1,35,536870912]]
+        rows = [[1,35,603979776,67108864]]
         n = 0
         for w in range(257):
             if w in (0,1,2,3) or w%16 == 0:
@@ -16,7 +16,7 @@ class CloudMixedTest(unittest.TestCase):
             elif w <= 245:
                 n += 2 if w%7 == 0 else 3
         self.assertEqual(n,720)
-        rows.extend([[3,100,110,120,200,350,500,25],[4,20,16000]])
+        rows.extend([[3,100,110,120,200,350,500,25],[4,20,16000,9000,5]])
         return ['INSTRUMENTATION_STATUS: test=testTwentyMixed','private'] + [
             'INSTRUMENTATION_STATUS: mixed20='+','.join(map(str,row)) for row in rows
         ] + ['INSTRUMENTATION_STATUS_CODE: 0','INSTRUMENTATION_CODE: -1']
@@ -34,9 +34,17 @@ class CloudMixedTest(unittest.TestCase):
         self.check(lines[:-1],'incomplete')
         self.check(lines+lines,'incomplete')
         self.check(lines+['INSTRUMENTATION_STATUS: mixed20=private'],'incomplete')
-        for a,b in [('4,20,','4,19,'),('5120,720','5120,719'),('20480','20479'),('1,35,','1,34,'),
+        for a,b in [('4,20,','4,19,'),('67108864','0'),('9000,5','0,5'),('40000','618663760'),('5120,720','5120,719'),('20480','20479'),('1,35,','1,34,'),
                     ('100,110,120','100,90,120'),('20000,40000','50000,40000'),('testTwentyMixed','other')]:
             self.check([l.replace(a,b) for l in lines],'incomplete')
+
+    def test_cap_and_rejected_samples_are_explicit(self):
+        self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
+        src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()
+        self.assertIn('before != after',src)
+        self.assertIn('invalid.incrementAndGet()',src)
+        self.assertIn('reachabilityFence(reserve)',src)
+        self.assertNotIn('System.gc()',src)
 
     def test_only_cloud_emulator_and_bound_compile(self):
         script = Path('scripts/diagnostics/mixed_pressure.sh')

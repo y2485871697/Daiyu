@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       mixed_compile_run:
-        description: 可选，同提交已成功增量编译 run ID，追加 Android 15 二十会话混合负载
+        description: 可选，同提交增量编译 run ID，追加 Android 15 二十会话混合负载
         type: string
         default: ''
       baseline_run_id:
@@ -209,7 +209,7 @@ jobs:
   mixed:
     if: github.ref == 'refs/heads/main' && inputs.mixed_compile_run != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       SOURCE_SHA: ${{ inputs.expected_sha }}
@@ -228,6 +228,23 @@ jobs:
           test "$GITHUB_SHA" = "$SOURCE_SHA"
           python3 -B scripts/cooperation/cloud_checks.py --verify-revision-only
           python3 -B -m unittest discover -s tests -p test_mixed_pressure.py -v
+      - name: 等候绑定的同提交构建，不派发或重跑
+        timeout-minutes: 24
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in {1..45}; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" --jq '[.head_sha, .path, .run_attempt, (.conclusion // .status)] | @tsv')
+            read -r revision path attempt state <<< "$status"
+            [[ "$revision" == "$SOURCE_SHA" && "$path" == .github/workflows/build.yml && "$attempt" == 1 ]]
+            case "$state" in
+              success) exit 0 ;;
+              queued|in_progress|pending|waiting|requested) sleep 30 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: 代鱼增量Release包

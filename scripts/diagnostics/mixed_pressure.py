@@ -7,12 +7,14 @@ import sys
 
 
 def validated(rows):
-    if not rows or len(rows[0]) != 3 or rows[0][:2] != [1,35] or not 0 < rows[0][-1] <= 2**32:
+    if not rows or len(rows[0]) != 4 or rows[0][:2] != [1,35] or not 0 < rows[0][2] <= 768*2**20:
         return False
     waves = [0,1,2,3,*range(16,257,16)]
     if len(rows) != len(waves)+3:
         return False
-    cap = rows[0][-1]
+    cap = rows[0][2]
+    if rows[0][3] != max(0,cap-512*2**20):
+        return False
     for i, w in enumerate(waves,1):
         record = rows[i]
         n = (20 if w else 0) + sum(1 for j in range(1,min(246,w)) for k in range(20) if (j-1)%7 == k%7)
@@ -23,11 +25,11 @@ def validated(rows):
             return False
         if i > 1 and any(record[j] < rows[i-1][j] for j in (5,6,8,9,10,11)):
             return False
-    if not (draws and overlap and len(rows[-2]) == 8 and len(rows[-1]) == 3):
+    if not (draws and overlap and len(rows[-2]) == 8 and len(rows[-1]) == 5):
         return False
     kind,p95,p99,maximum,read,wait,held,hits = rows[-2]
     return (kind == 3 and 0 < p95 <= p99 <= maximum and min(read,wait,held) > 0 and hits <= 5100
-            and rows[-1][:2] == [4,20] and 0 < rows[-1][2] <= cap)
+            and rows[-1][:2] == [4,20] and 0 < rows[-1][2] <= cap and rows[-1][3] > 0)
 
 
 def parse(lines, save):
@@ -50,6 +52,8 @@ def parse(lines, save):
         tests += line == 'INSTRUMENTATION_STATUS: test=testTwentyMixed' and not tests
         finished += line == 'INSTRUMENTATION_CODE: -1'
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
+    if not passed:
+        print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
     save(rows, 'passed' if passed else 'oom' if oom else 'incomplete')
     return passed
 

@@ -144,6 +144,11 @@ private suspend fun DeliveryActions.preview(context: Context, owner: String, fil
 
 private data class DeliveryCardPresentation(val available: List<DeliveryFile>, val thumbnails: Map<DeliveryFile, Sample>)
 
+// Indexed history and its expanded row mount separately. Carry only the footer's
+// last painted count across mounts, never files, thumbnails or permission to act.
+private data class DeliveryFooterKey(val owner: String, val turnKey: String, val fingerprints: List<String>)
+private val deliveryFooterCounts = LruCache<DeliveryFooterKey, Int>(64)
+
 private suspend fun DeliveryActions.cardThumbnails(context: Context, owner: String, files: List<DeliveryFile>): Map<DeliveryFile, Sample> {
     val samples = mutableMapOf<DeliveryFile, Sample>()
     for (file in files) {
@@ -204,6 +209,10 @@ private fun DeliveryCardContent(
     var menu by remember { mutableStateOf<DeliveryFile?>(null) }
     var preview by remember { mutableStateOf<DeliveryFile?>(null) }
     var presentation by remember { mutableStateOf<DeliveryCardPresentation?>(null) }
+    val footerKey = remember(owner, turnKey, files) {
+        DeliveryFooterKey(owner, turnKey, files.map { it.fingerprint })
+    }
+    val priorCount = remember(footerKey) { deliveryFooterCounts.get(footerKey) }
     val initialFiles = remember(files) { if (files.size <= 4) files else files.take(3) }
     // Prepare the first card off the UI thread, independent of the last characters being revealed.
     LaunchedEffect(loadFilePresentation, revision) {
@@ -212,6 +221,7 @@ private fun DeliveryCardContent(
             actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
         val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
+        deliveryFooterCounts.put(footerKey, checked.size)
         presentation = DeliveryCardPresentation(checked, initialThumbnails)
     }
     // A saved receipt already defines the rows and their dimensions. Never make the
@@ -225,6 +235,7 @@ private fun DeliveryCardContent(
     val colors = conversationColors()
     val canInteract = active && prepared != null
     val ready = prepared?.available.orEmpty()
+    val displayCount = prepared?.available?.size ?: priorCount ?: files.size
     val shown = if (expanded) files else initialFiles
     var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
     LaunchedEffect(loadFilePresentation, prepared, expanded) {
@@ -310,21 +321,21 @@ private fun DeliveryCardContent(
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(when {
-                prepared != null && ready.size != files.size -> "${ready.size} 个可用"
+                displayCount != files.size -> "$displayCount 个可用"
                 single -> deliveryFormat(files.first().extension).label
                 else -> "${files.size} 个文件 · ${rememberDeliverySize(context, files.sumOf { it.bytes })}"
             }, modifier = Modifier.weight(1f), color = secondary, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val enabled = canInteract && ready.isNotEmpty()
             // The drawer blocks input, not file availability. Keep the preview tint stable.
-            val saveColor = if (prepared != null && ready.isEmpty()) colors.muted.copy(alpha = .6f) else colors.accent
+            val saveColor = if (displayCount == 0) colors.muted.copy(alpha = .6f) else colors.accent
             Row(Modifier.conversationClickable(enabled = enabled) { actions.run(owner, ready, DeliveryAction.SAVE) }
                 .heightIn(min = 44.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Icon(DaiyuIcons.Import, null, Modifier.size(17.dp), tint = saveColor)
                 Text(when {
                     files.size == 1 -> "保存到手机"
-                    ready.size < files.size && ready.isNotEmpty() -> "保存可用文件"
+                    displayCount in 1 until files.size -> "保存可用文件"
                     else -> "全部保存"
                 }, color = saveColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }

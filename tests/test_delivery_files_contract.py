@@ -182,9 +182,22 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('active = prepareDelivery && presented && !sidebarVisible', (SRC / 'MainActivity.kt').read_text())
         self.assertIn('val enabled = canInteract && ready.isNotEmpty()', footer)
         self.assertIn('conversationClickable(enabled = enabled)', footer)
-        self.assertIn('val saveColor = if (prepared != null && ready.isEmpty()) colors.muted.copy(alpha = .6f) else colors.accent', footer)
+        self.assertIn('val saveColor = if (displayCount == 0) colors.muted.copy(alpha = .6f) else colors.accent', footer)
         self.assertIn('tint = saveColor', footer)
         self.assertIn('color = saveColor', footer)
+
+    def test_history_remount_reuses_only_the_footer_count_until_fresh_check(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        self.assertIn('LruCache<DeliveryFooterKey, Int>(64)', card)
+        self.assertIn('DeliveryFooterKey(owner, turnKey, files.map { it.fingerprint })', card)
+        self.assertIn('val priorCount = remember(footerKey) { deliveryFooterCounts.get(footerKey) }', card)
+        self.assertLess(card.index('source.checkSize(it)'), card.index('deliveryFooterCounts.put(footerKey, checked.size)'))
+        self.assertIn('val displayCount = prepared?.available?.size ?: priorCount ?: files.size', card)
+        self.assertIn('displayCount in 1 until files.size -> "保存可用文件"', card)
+        self.assertIn('val ready = prepared?.available.orEmpty()', card)
+        self.assertIn('val canInteract = active && prepared != null', card)
+        self.assertIn('val enabled = canInteract && ready.isNotEmpty()', card)
+        self.assertNotIn('displayCount', card.split('if (canInteract) menu?.let', 1)[1])
 
     def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
@@ -489,7 +502,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('presentation ?: return', card)
         self.assertIn('val ready = prepared?.available.orEmpty()', card)
         self.assertIn('val missing = prepared != null && file !in ready', card)
-        self.assertIn('prepared != null && ready.size != files.size', card)
+        self.assertIn('displayCount != files.size -> "$displayCount 个可用"', card)
         self.assertIn('context, files.sumOf { it.bytes }', card)
         self.assertIn('prepared?.thumbnails?.get(file)', card)
         self.assertNotIn('maxLines = 2', card.split('shown.forEachIndexed', 1)[1].split('ConversationIconButton', 1)[0])

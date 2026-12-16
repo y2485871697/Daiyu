@@ -121,7 +121,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
     fun testSidebarShortWindowWaitsForMeasuredArchiveOnFirstDraw() = checkSidebarPreview(archiveGap = true)
 
     private fun checkSidebarPreview(archiveGap: Boolean) {
-        val source = "# Sidebar preview ${java.util.UUID.randomUUID()}"
+        val source = "# Sidebar preview ${java.util.UUID.randomUUID()}" +
+            List(24) { "\n\nRestored paragraph $it." }.joinToString("")
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val parser: (String) -> List<MarkdownBlock> = { text ->
@@ -175,6 +176,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             val first = presented.first()
             assertTrue(first, "tailOverflow=0 " in first && "pendingSettled=0 " in first)
             if (archiveGap) assertTrue(first, "total=8 " in first && "x5:" in first)
+            else assertTrue(first, "rows=a1:-" in first)
         } finally {
             release.countDown()
             ui.mainClock.autoAdvance = true

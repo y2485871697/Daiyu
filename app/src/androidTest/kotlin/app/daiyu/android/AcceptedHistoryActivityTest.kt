@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.State
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
@@ -333,7 +335,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             blocks = listOf(MessageBlock.Text("body", "new final answer"))))
         mainThread {
             call("refresh")
-            call("applyAcceptedHistory", conversation, generation, request, content, snapshot)
+            call("applyAcceptedHistory", conversation, generation, request, content, snapshot, null)
         }
         awaitShown { rows -> rows.map { it.second.id } == expanded && rows.last().second.status == RunStatus.COMPLETED &&
             rows.last().second.blocks.filterIsInstance<MessageBlock.Text>().single().text == "new final answer" }
@@ -361,6 +363,10 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             for (position in 0 until state.indexedPrefixSize) assertNotNull(history.content(position))
         }
         val list = ui.onNodeWithTag("chat-messages")
+        // A semantics jump alone does not release the initial bottom-follow intent.
+        awaitUniqueTag("chat-turn:indexed-history-answer-119")
+        list.performTouchInput { swipeDown() }
+        ui.waitForIdle()
         list.performScrollToIndex(0)
         awaitUniqueTag("chat-turn:indexed-history-user-0")
         lateinit var first: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content
@@ -389,7 +395,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         mainThread {
             activity.select(current)
             retainedControls(activity).onTextChange("current text")
-            call("applyAcceptedHistory", old, generation, request, content, emptyList<Pair<Long, Message>>())
+            call("applyAcceptedHistory", old, generation, request, content, emptyList<Pair<Long, Message>>(), null)
         }
         assertDraft("current text")
         assertEquals(current.id.value, fixture.controller.preferences.getString("selected", null))

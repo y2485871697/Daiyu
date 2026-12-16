@@ -13,7 +13,6 @@ import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -914,7 +913,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
-            .horizontalScroll(rememberScrollState())) {
+            .markdownTableScroll(rememberScrollState())) {
             for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                 val segment = identity?.let { ReplySegment.TableRow(it, rowIndex, outerWidth) }

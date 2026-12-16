@@ -59,6 +59,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,6 +133,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import app.daiyu.android.diagnostics.sidebarInputSample
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+internal val LocalConversationDrawerGestures = compositionLocalOf { false }
 
 private val DrawerMenuItemModifier = Modifier.height(40.dp)
 private val DrawerMenuItemPadding = PaddingValues(horizontal = 12.dp)
@@ -306,6 +309,7 @@ internal fun ConversationSidePaneScaffold(
             bottomLeft = 0.dp,
         )
         CompositionLocalProvider(
+            LocalConversationDrawerGestures provides backHandlerEnabled,
             LocalConversationDrawerBlocksIme provides drawerBlocksIme,
             LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed),
         ) {

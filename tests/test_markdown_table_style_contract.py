@@ -24,7 +24,7 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertIn("val tableShape = RoundedCornerShape(8.dp)", self.table)
         border = self.table.index(".border(gridWidth, gridColor, tableShape)")
         clip = self.table.index(".clip(tableShape)")
-        scroll = self.table.index(".horizontalScroll(rememberScrollState())")
+        scroll = self.table.index(".markdownTableScroll(rememberScrollState())")
         self.assertLess(border, clip)
         inset = self.table.index(".padding(gridInset)")
         inner = self.table.index(".clip(innerShape)")

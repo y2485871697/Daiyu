@@ -22,3 +22,19 @@ internal fun compressionActivitiesByAnchor(
     return activities.filter { it.running && it.id !in completed }.distinctBy { it.id }
         .groupBy { it.anchor?.listKey }
 }
+
+/** UI only: the controller retires progress on commit, before the async timeline read returns. */
+internal fun compressionNoticesForDisplay(
+    active: List<CompressionActivity>, previous: List<CompressionActivity>,
+    conversationId: String?, completedId: String?, awaitingTimeline: Boolean,
+    timeline: List<ChatTimelineEntry>,
+): List<CompressionActivity> {
+    if (!awaitingTimeline || completedId == null || conversationId == null ||
+        active.any { it.taskId == null } ||
+        timeline.any { it is ChatTimelineEntry.Compression && it.id == completedId }) return active
+    val retained = previous.firstOrNull {
+        it.running && it.taskId == null && it.conversationId == conversationId && it.id == completedId
+    } ?: return active
+    // Keep the same list key and placement relative to concurrent child notices.
+    return active.toMutableList().apply { add(previous.indexOf(retained).coerceAtMost(size), retained) }
+}

@@ -9243,18 +9243,23 @@ class MainActivity : ComponentActivity() {
         if (timelineReadRevision == revision && timelineReadAnchors == anchors) return
         val generation = editorGeneration
         timelineRead = lifecycleScope.launch {
+            var readFailed = false
             try {
                 val entries = try { withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.timelineHistory(id, anchors) } } }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { return@launch }
+                    catch (_: Exception) { readFailed = true; return@launch }
                 if (!activityUsable() || selected?.id != id || editorGeneration != generation || revision != controller.timelineVersion || currentTimelineAnchors() != anchors) return@launch
                 timelineEntries = entries; timelineReadRevision = revision; timelineReadAnchors = anchors
                 publishChat(rowsChanged = false)
             } finally {
                 if (timelineRead === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
                     timelineRead = null
-                    if (activityUsable() && selected?.id == id &&
-                        (controller.timelineVersion != revision || editorGeneration != generation || currentTimelineAnchors() != anchors)) refreshTimeline()
+                    if (activityUsable() && selected?.id == id) {
+                        if (controller.timelineVersion != revision || editorGeneration != generation || currentTimelineAnchors() != anchors)
+                            refreshTimeline()
+                        else if (readFailed && chatState.compressionActivities.isNotEmpty())
+                            publishChat(rowsChanged = false, timelineReadFailed = true)
+                    }
                 }
             }
         }
@@ -9421,7 +9426,8 @@ class MainActivity : ComponentActivity() {
 
     private fun publishChat() = publishChat(rowsChanged = true)
 
-    private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
+    private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest,
+        timelineReadFailed: Boolean = false) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
         val deletion = ComposerDeleteTrace.current
         val publishStart = if (deletion == null) 0L else System.nanoTime()
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH) {
@@ -9479,7 +9485,16 @@ class MainActivity : ComponentActivity() {
             val visibleTimeline = displayWindow?.let {
                 app.daiyu.android.timeline.withStoppedDisplayRows(it, savedTimeline)
             } ?: app.daiyu.android.timeline.withStoppedRuns(shown.map { it.second }, savedTimeline)
-            val visibleCompressions = controller.compressionActivities.filter { it.conversationId == selected?.id?.value }
+            val activeCompressions = controller.compressionActivities.filter { it.conversationId == selected?.id?.value }
+            val previousNotices = chatState.compressionActivities
+            val visibleCompressions = if (previousNotices.isEmpty() || previousNotices == activeCompressions ||
+                chatState.conversationKey != selected?.id?.value || timelineReadFailed) activeCompressions else {
+                // A composer-only publish may observe the commit before the controller notification.
+                if (!rowsChanged && timelineReadRevision != controller.timelineVersion) refreshTimeline()
+                app.daiyu.android.timeline.compressionNoticesForDisplay(activeCompressions, previousNotices,
+                    selected?.id?.value, controller.completedMainCompression(selected?.id),
+                    timelineRead?.isActive == true && timelineReadRevision != controller.timelineVersion, visibleTimeline)
+            }
             // A temporary notice decorates the existing workflow. Only durable timeline entries
             // can establish a new workflow boundary.
             val workflowBoundaries = app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)

@@ -133,7 +133,11 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('compressionAfter[turn.listKey]', listing)
         self.assertIn('tailCompressions.forEachIndexed', listing)
         self.assertIn('val index = currentTailIndex', listing)
-        self.assertIn('fadeInSpec = androidx.compose.animation.core.tween(180)', listing)
+        item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('externalGapDelta =', 1)[0]
+        self.assertNotIn('animateItem(', item)
+        self.assertIn('remember(activity.id)', item)
+        self.assertIn('entrance.animateTo(1f, androidx.compose.animation.core.tween(180))', item)
+        self.assertLess(item.index('reclaimCompressionLeadGap('), item.index('.graphicsLayer { alpha = entrance.value }'))
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
         self.assertIn('!countIsPerCompression || messages > 0 || failure != null', divider)
         self.assertIn('if (!entry.showsDivider()) return', divider)

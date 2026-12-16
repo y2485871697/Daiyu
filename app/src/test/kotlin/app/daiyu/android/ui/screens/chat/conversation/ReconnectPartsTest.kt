@@ -17,6 +17,42 @@ class ReconnectPartsTest {
         ChatTurnMapper.map(rows, reconnects = lines).filterIsInstance<ChatTurnUi.Assistant>()
     private fun body(turn: ChatTurnUi.Assistant) = turn.content.filterIsInstance<MessageContentUi.Text>().joinToString("") { it.text }
 
+    @Test fun successfulCompressionKeepsItsSlotUntilTimelinePublishesTheReceipt() {
+        val progress = CompressionActivity("main", "c", 4, null)
+        val child = progress.copy(id = "child", taskId = "task", anchor = anchor)
+        val rows = mapped(listOf(message("body", RunStatus.COMPLETED)), emptyList())
+        val receipt = ChatTimelineEntry.Compression(progress.id, anchor, 1, "summary", null, 4, null, null)
+        for (placement in listOf(null, anchor)) {
+            val live = progress.copy(anchor = placement)
+            val previous = listOf(live, child)
+            val pending = compressionNoticesForDisplay(listOf(child), previous, "c", live.id, true, emptyList())
+            assertEquals(previous, pending)
+            assertEquals(compressionNoticesForTurns(rows, previous, emptyList()),
+                compressionNoticesForTurns(rows, pending, emptyList()))
+            val entries = listOf(receipt)
+            for (reading in listOf(true, false)) {
+                val next = compressionNoticesForDisplay(listOf(child), pending, "c", live.id, reading, entries)
+                assertEquals(listOf(child), next)
+                assertEquals(listOf(receipt), reconnectFallbackEntriesForTurns(rows, entries, emptySet())[anchor.listKey])
+            }
+        }
+    }
+
+    @Test fun noStaleNoticeAfterFailedReadCancellationSwitchOrNextCompression() {
+        val live = CompressionActivity("main", "c", 4, null)
+        val old = listOf(live)
+        fun project(id: String? = live.id, conversation: String = "c", pending: Boolean = true,
+            active: List<CompressionActivity> = emptyList()) =
+            compressionNoticesForDisplay(active, old, conversation, id, pending, emptyList())
+        assertTrue(project(pending = false).isEmpty())
+        assertTrue(project(id = null).isEmpty())
+        assertTrue(project(id = "different").isEmpty())
+        assertTrue(project(conversation = "different").isEmpty())
+        assertEquals(old, project(active = old))
+        val next = listOf(live.copy(id = "next"))
+        assertEquals(next, project(active = next))
+    }
+
     @Test fun reconnectCutsPreserveLeadingBodyOutsideEveryWorkflow() {
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
             val row = message("beforeafter", status).copy(blocks = listOf(

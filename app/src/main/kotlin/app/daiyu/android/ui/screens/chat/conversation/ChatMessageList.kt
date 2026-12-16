@@ -3640,10 +3640,14 @@ private fun ChatMessageListContent(
                 val precedingGap = if (hasPrecedingItem) betweenProgressGap else 0.dp
                 val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else betweenProgressGap
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
-                    CompressionProgressNotice(activity, Modifier.animateItem(
-                        fadeInSpec = androidx.compose.animation.core.tween(180), placementSpec = null, fadeOutSpec = null).onGloballyPositioned { coordinates ->
+                    // Lazy item alpha would clip the part drawn in the reclaimed gap. Fade the
+                    // full-size child instead, after the outer layout has adjusted its position.
+                    val entrance = remember(activity.id) { androidx.compose.animation.core.Animatable(0f) }
+                    LaunchedEffect(entrance) { entrance.animateTo(1f, androidx.compose.animation.core.tween(180)) }
+                    CompressionProgressNotice(activity, Modifier.onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
-                    }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier),
+                    }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier)
+                        .graphicsLayer { alpha = entrance.value },
                         externalGapDelta = followingGap - precedingGap)
                 }
             }

@@ -11,6 +11,10 @@ on:
         description: 本次标识（不含凭据）
         required: true
         type: string
+      mixed_compile_run:
+        description: 可选，同提交已成功增量编译 run ID，追加 Android 15 二十会话混合负载
+        type: string
+        default: ''
       baseline_run_id:
         description: 可选，同配置的既有云端性能巡检运行 ID
         type: string
@@ -201,4 +205,80 @@ jobs:
           path: |
             cloud-pressure/report.json
             cloud-pressure/report.md
+          if-no-files-found: error
+  mixed:
+    if: github.ref == 'refs/heads/main' && inputs.mixed_compile_run != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      SOURCE_SHA: ${{ inputs.expected_sha }}
+      SOURCE_RUN_ID: ${{ inputs.mixed_compile_run }}
+      SOURCE_VARIANT: compile
+      SMOKE_MODE: smoke
+      SMOKE_TEST_CLASSES: app.daiyu.android.MixedTwentyPressure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 限定增量来源和同提交
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          test "$GITHUB_SHA" = "$SOURCE_SHA"
+          python3 -B scripts/cooperation/cloud_checks.py --verify-revision-only
+          python3 -B -m unittest discover -s tests -p test_mixed_pressure.py -v
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 代鱼增量Release包
+          run-id: ${{ inputs.mixed_compile_run }}
+          github-token: ${{ github.token }}
+          path: delivery
+      - name: 复核来源和两个 APK 摘要
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/verify_smoke_source.py
+          cd delivery && sha256sum -c SHA256SUMS
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 核验签名并准备临时 KVM
+        run: |
+          set -euo pipefail
+          for apk in delivery/*.apk delivery/tests/platform-test.apk; do
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk" | PYTHONPATH=scripts python3 -B -c 'import sys,verify_signing; verify_signing.verify_certificate(sys.stdin.read())'
+          done
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools"
+          test -x "$tools/16111833/bin/avdmanager"
+          rm -rf "$tools/latest"
+          ln -s "$tools/16111833" "$tools/latest"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libpulse0
+          adb start-server
+      - name: API 35 同进程混合压力（仅云端模拟器）
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disk-size: 8192M
+          ram-size: 4096M
+          heap-size: 512M
+          cores: 4
+          emulator-options: -memory 4096 -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none -no-snapshot -no-metrics -feature -Uwb -qemu -chardev netsim,id=uwb -device virtserialport,chardev=uwb,name=uwb
+          emulator-boot-timeout: 240
+          script: bash scripts/diagnostics/mixed_pressure.sh
+      - name: 只归档数值与状态，未跑完不视为通过
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-mixed20
+          path: mixed20.json
           if-no-files-found: error

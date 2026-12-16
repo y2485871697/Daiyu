@@ -57,6 +57,83 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
+    // One isolated database per case. Race only the writers, not the fixture or the verifier.
+    @Test fun stressOneCheckpointWriter() = stressWriters(1)
+    @Test fun stressFourCheckpointWriters() = stressWriters(4)
+    @Test fun stressEightCheckpointWriters() = stressWriters(8)
+
+    private fun stressWriters(width: Int) {
+        val steps = 6
+        val inputs = List(width) { index ->
+            val conversation = database.create("default").id
+            val question = user.copy(id = MessageId("q-$index"), conversationId = conversation, runId = RunId("r-$index"))
+            val reply = assistant.copy(id = MessageId("a-$index"), conversationId = conversation, runId = question.runId)
+            database.send(question, reply)
+            question to reply
+        }
+        val prefix = "x".repeat(1_120_000)
+        fun value(index: Int, step: Int): RunCheckpoint {
+            val (question, reply) = inputs[index]
+            val blocks = listOf(MessageBlock.Text("body", "$index:$prefix" + "增🙂".repeat(step)))
+            val history = MessageHistorySegment(reply.id, "assistant", blocks, createdAt = reply.createdAt)
+            return RunCheckpoint(reply.copy(blocks = blocks, historySegments = listOf(history)), listOf(question),
+                ExecutionPhase.BOUNDARY, owner = "load-owner-$index", revision = step.toLong())
+        }
+        val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val prior = diagnostics.enabled
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
+        val barrier = java.util.concurrent.CyclicBarrier(width)
+        val unit = java.util.concurrent.TimeUnit.SECONDS
+        val times = Array(width) { LongArray(steps) }
+        val stats = org.json.JSONObject()
+        try {
+            diagnostics.enabled = false
+            diagnostics.enabled = true
+            val work = inputs.indices.map { i -> pool.submit {
+                repeat(steps) { round ->
+                    val cp = value(i, round + 1)
+                    barrier.await(60, unit)
+                    val start = System.nanoTime()
+                    runtime.commitCheckpoint(cp)
+                    times[i][round] = (System.nanoTime() - start) / 1000L
+                }
+            } }
+            work.forEach { it.get(180, unit) }
+            checkNotNull(diagnostics.checkpointPressure).appendTo(stats)
+        } finally {
+            pool.shutdownNow()
+            diagnostics.enabled = prior
+            check(pool.awaitTermination(60, unit))
+        }
+        val samples = times.flatMap { it.toList() }.sorted()
+        assertEquals(width * steps, stats.getInt("cp_admitted_total"))
+        assertEquals(0, stats.getInt("cp_pending"))
+        assertEquals(0, stats.getInt("cp_mismatch_total"))
+        val db = database.writableDatabase
+        for (i in inputs.indices) {
+            val expected = value(i, steps)
+            check(SQLiteRuntimeStore.readCheckpointSnapshot(db, expected.message.id.value) == expected)
+            check(database.messages(expected.message.conversationId).last().second == expected.message)
+        }
+        // Fail a write after the burst and verify all runs against durable state, without any lease caches.
+        db.execSQL("CREATE TRIGGER abort_burst AFTER UPDATE ON runtime_checkpoints BEGIN SELECT RAISE(ABORT,'rollback'); END")
+        try { rejected { runtime.commitCheckpoint(value(0, steps + 1)) } }
+        finally { db.execSQL("DROP TRIGGER abort_burst") }
+        runtime.close()
+        runtime = SQLiteRuntimeStore.acquire(database)
+        runtime.recoverPending()
+        for (i in inputs.indices) {
+            val expected = value(i, steps).message
+            val saved = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, expected.id.value)).message
+            check(saved.status == RunStatus.INTERRUPTED && saved.blocks == expected.blocks)
+            check(saved.historySegments == expected.historySegments)
+            check(database.messages(expected.conversationId).last().second == saved)
+        }
+        stats.put("writers", width).put("recovered", width).put("p50_us", samples[(samples.size - 1) / 2])
+            .put("p95_us", samples[(95 * samples.size - 1) / 100]).put("max_us", samples.last())
+        println("CP_BURST $stats")
+    }
+
     @Test fun largeBlocksReuseRequiresExactFreshBytesEvenForEqualLengthChanges() {
         val prefix = "x".repeat(SQLiteText.CHUNK_BYTES) + "🙂中文"
         fun row(tail: String) = assistant.copy(blocks = listOf(MessageBlock.Text("body", prefix + tail)))

@@ -24,6 +24,42 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    // Fixed order separates a cache policy cliff from scheduler and transaction latency.
+    @Test fun stressEqualBucketRotationAndMixedBudget() {
+        for (sizes in listOf(listOf(1152), List(4) { 1152 }, List(8) { 1152 }, listOf(7296, 3392, 720, 800))) {
+            val pressure = CheckpointPressure()
+            val cache = RuntimeCheckpointReuse { pressure }
+            val writer = CheckpointJsonWriter(checkpointBuffers = cache)
+            val runs = sizes.indices.map { runFor("fixture-$it") }
+            val prefixes = sizes.mapIndexed { i, size -> "$i:" + "x".repeat(size * 1024 - 2048) }
+            val stats = JSONObject()
+            var allocated = 0L
+            var total = 0L
+            repeat(8) { round ->
+                for ((i, run) in runs.withIndex()) {
+                    val key = run.message.id.value
+                    val root = JSONObject().put("body", prefixes[i]).put("tail", "增🙂".repeat(round + 1))
+                    val output = writer.writeRunningUtf8(root, RunCheckpointCodec.MAX_BYTES)
+                    assertEquals(sizes[i] * 1024, output.size)
+                    total += output.size
+                    if (!writer.reusedPayload) allocated += output.size
+                    check(runs.none { cache.expectedPayload(it.message.id.value) === output })
+                    if (round > 0) {
+                        val witness = cache.expectedPayload(key)
+                        val stamp = RuntimeCheckpointStamp.of(run.copy(revision = round.toLong()), "process")
+                        pressure.prior(cache.preservation(stamp, witness.isNotEmpty()) != null, witness.isNotEmpty())
+                    }
+                    cache.committed(run.copy(revision = round + 1L), "process", output)
+                }
+            }
+            pressure.appendTo(stats)
+            assertEquals(sizes.size * 7, stats.getInt("cp_proven_total") + stats.getInt("cp_absent_total"))
+            stats.put("writers", sizes.size).put("largest_kib", sizes.maxOrNull()).put("writes", sizes.size * 8)
+                .put("output_bytes", total).put("new_payload_bytes", allocated)
+            println("CP_ROTATION $stats")
+        }
+    }
+
     @Test fun dictationWaitYieldsUntilLastTransactionEvenAfterFailureAndHonorsCancellation() = runBlocking {
         val writes = CheckpointWriteWindow()
         var saved = 0

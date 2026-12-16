@@ -184,6 +184,7 @@ class NativeCompletionModel internal constructor(
                 configuringRequest = false
                 trace.phase = ModelTransportPhase.SENDING
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(settings.protocol, request)
+                trace.postBodyBytes = bytes.size
                 conn.send(bytes.size.toLong()) { bytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {

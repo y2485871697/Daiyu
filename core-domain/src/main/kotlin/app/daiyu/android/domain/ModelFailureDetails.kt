@@ -75,11 +75,14 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
             ModelFailure.TLS -> transport?.tls?.let { tlsFailureDetails(transport, it) }
                 ?: "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
         }
-    val chinese = if (diagnostic?.unsupportedReasoningEffort != null) explanation
+    val chinese = if (diagnostic?.rejection == RequestRejection.PAYLOAD_TOO_LARGE && diagnostic.field == RequestField.INPUT)
+        "服务商报告输入超过字节上限。请先压缩会话或减小单项输入，原样重发不会缩小内容。"
+        else if (diagnostic?.unsupportedReasoningEffort != null) explanation
         else provider?.message?.let { providerErrorExplanation(it, reason) } ?: explanation
     return buildString {
         append(code).append("\n\n").append(chinese)
         diagnostic?.field?.let { append("（").append(it.wireName).append("）") }
+        diagnostic?.postBodyBytes?.let { append("\n本次完整请求体：").append(it).append(" 字节（不一定是服务商限制的字段大小）") }
         provider?.message?.takeUnless { it == chinese }?.let { append("\n\n服务商原文：").append(it) }
         provider?.type?.takeUnless { it == provider?.code || it == diagnostic?.providerCode?.wireName }
             ?.let { append("\n服务商类型：").append(it) }

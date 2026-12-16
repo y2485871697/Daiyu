@@ -27,6 +27,9 @@ internal fun providerTransportFailure(failure: Exception, configuringRequest: Bo
     val diagnostic = (classified.diagnostic ?: ModelRequestDiagnostic()).copy(
         transport = trace.diagnostic(failure, classified.failure, tls = if (failure is javax.net.ssl.SSLException)
             ModelTlsDiagnostic(connection?.tlsStage ?: ModelTlsStage.UNKNOWN, tlsIssue(failure), codex) else null),
+        postBodyBytes = trace.postBodyBytes.takeIf {
+            classified.diagnostic?.rejection == app.daiyu.android.domain.RequestRejection.PAYLOAD_TOO_LARGE
+        },
         providerDetail = trace.providerDetail(classified.diagnostic?.providerDetail))
     return ModelRequestException(classified.failure, diagnostic)
 }

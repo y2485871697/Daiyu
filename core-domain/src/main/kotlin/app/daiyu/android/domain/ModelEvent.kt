@@ -259,6 +259,8 @@ data class ModelRequestDiagnostic(
     val confirmedOutputLimit: Boolean = false,
     val retryAfterMillis: Long? = null,
     val rejectedReasoningInputIndex: Int? = null,
+    /** Entire encoded POST size, not necessarily the provider-limited field. */
+    val postBodyBytes: Int? = null,
 ) {
     init {
         require(httpStatus == null || httpStatus in 300..599)

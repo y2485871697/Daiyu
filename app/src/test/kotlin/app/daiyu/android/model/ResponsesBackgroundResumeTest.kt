@@ -89,9 +89,13 @@ class ResponsesBackgroundResumeTest {
         assertEquals(3L, JSONObject(terminal.transport!!.decoderState).getLong("sequence"))
     }
 
-    @Test fun forbiddenDuringResumeRetriesSameGetWithoutReposting() {
+    @Test fun forbiddenDuringResumeRetriesSameGetWithoutReposting() = checkRetrySameGet(403)
+
+    @Test fun timeoutDuringResumeRetriesSameGetWithoutReposting() = checkRetrySameGet(408)
+
+    private fun checkRetrySameGet(status: Int) {
         val connections = mutableListOf<Connection>()
-        val port = model(listOf((created() + delta(1, "a")) to 200, "" to 403,
+        val port = model(listOf((created() + delta(1, "a")) to 200, "" to status,
             (delta(2, "b") + completed(3)) to 200), connections)
         val result = run(port, Runtime())
         assertEquals(RunStatus.COMPLETED, result.status)

@@ -36,10 +36,11 @@ internal object ProviderHttpFailure {
     private fun from(errorStream: () -> java.io.InputStream?, disconnect: () -> Unit, status: Int,
                      cancelled: () -> Boolean, diagnosticTimeoutMillis: Long, request: JSONObject?,
                      responseHeader: (String) -> String?, redactions: Collection<String>): ModelRequestException {
-        val failure = when (status) {
+        var failure = when (status) {
             401 -> ModelFailure.AUTHENTICATION
             403 -> ModelFailure.PERMISSION
             404, 405, 410 -> ModelFailure.ENDPOINT
+            408 -> ModelFailure.TIMEOUT
             429 -> ModelFailure.RATE_LIMIT
             in 300..399 -> ModelFailure.REDIRECT
             in 500..599 -> ModelFailure.SERVER
@@ -88,6 +89,12 @@ internal object ProviderHttpFailure {
                     if (complete && count <= MAX_ERROR_BYTES && !expired.get()) {
                         val root = MessagesRequest.jsonObject(String(bytes, 0, count, Charsets.UTF_8), 16, rejectDuplicateKeys = true)
                         val error = root.optJSONObject("error") ?: root
+                        // A conflict alone is not retryable; require an explicit lock timeout.
+                        if (status == 409 && error.opt("code") == "lock_timeout" && error.isNull("param") &&
+                            (error.isNull("type") || error.opt("type") == "error" || error.opt("type") == "lock_timeout") &&
+                            error.isNull("status") && error.isNull("status_code") && error.isNull("http_status")) {
+                            failure = ModelFailure.TIMEOUT
+                        }
                         val parsed = diagnostic(error, status, request)
                         val semantic = if (status in setOf(400, 404, 422)) parsed
                             else detail.copy(providerCode = providerCode(error))
@@ -112,15 +119,21 @@ internal object ProviderHttpFailure {
 
     fun event(error: JSONObject?, secrets: Collection<String> = emptyList(), requestId: String? = null): ModelRequestException {
         val kinds = setOf(error?.opt("type") as? String, error?.opt("code") as? String, error?.opt("status") as? String)
-        val status = (error?.opt("code") as? Number)?.toInt()
+        val status = (error?.opt("code") as? Number)?.toString()?.toIntOrNull()
         val failure = when {
             status == 401 || kinds.any { it in setOf("authentication_error", "invalid_api_key", "UNAUTHENTICATED") } -> ModelFailure.AUTHENTICATION
             status == 403 || kinds.any { it in setOf("permission_error", "permission_denied", "PERMISSION_DENIED") } -> ModelFailure.PERMISSION
+            error?.opt("type") == "not_found_error" -> ModelFailure.ENDPOINT
+            listOf("code", "status", "http_status", "status_code").any { key ->
+                val marker = scalar(error, key)?.takeIf { it.length == 3 }?.toIntOrNull() ?: return@any false
+                marker in 400..499 && marker != 408 && marker != 429
+            } -> ModelFailure.REQUEST
+            kinds.any { it in permanentStreamRejections } -> ModelFailure.REQUEST
             status == 429 || kinds.any { it in setOf("rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED") } -> ModelFailure.RATE_LIMIT
             status != null && status in 500..599 || kinds.any { it in setOf("api_error", "server_error", "overloaded_error", "UNAVAILABLE", "INTERNAL") } -> ModelFailure.SERVER
             isAccountConcurrencyLimit(error) -> ModelFailure.RATE_LIMIT
             isStreamGatewayError(error) || isStreamOverload(error) -> ModelFailure.SERVER
-            else -> ModelFailure.REQUEST
+            else -> transientStreamFailure(error) ?: ModelFailure.REQUEST
         }
         val detail = if (failure == ModelFailure.REQUEST) diagnostic(error, null)
             else ModelRequestDiagnostic(providerCode = providerCode(error))
@@ -128,9 +141,41 @@ internal object ProviderHttpFailure {
             requestId ?: scalar(error, "request_id"), secrets)))
     }
 
+    private val permanentStreamRejections = setOf("invalid_request_error", "invalid_argument", "INVALID_ARGUMENT",
+        "unsupported_parameter", "unsupported_value", "model_not_found", "context_length_exceeded",
+        "request_too_large", "payload_too_large", "input_too_large", "request_too_large_error")
+
+    // Only recognize explicit, mutually compatible machine fields. SSE codes are not
+    // HTTP response statuses and must never populate diagnostic.httpStatus.
+    private fun transientStreamFailure(error: JSONObject?): ModelFailure? {
+        if (error == null || !error.isNull("param")) return null
+        var result: ModelFailure? = null
+        for (key in listOf("type", "code", "status", "status_code", "http_status")) {
+            if (error.isNull(key)) continue
+            val value = scalar(error, key) ?: return null
+            if (key == "type" && value == "error") continue
+            val signal = when (value) {
+                "408", "timeout", "timeout_error", "request_timeout", "request_timeout_error", "upstream_timeout",
+                "gateway_timeout", "DEADLINE_EXCEEDED", "deadline_exceeded" -> ModelFailure.TIMEOUT
+                "429", "too_many_requests", "rate_limit", "rate_limit_error", "rate_limit_exceeded",
+                "concurrency_limit_exceeded", "RESOURCE_EXHAUSTED" -> ModelFailure.RATE_LIMIT
+                "internal_server_error", "internal_error", "service_unavailable", "service_unavailable_error",
+                "temporarily_unavailable", "bad_gateway", "upstream_error", "server_busy", "model_overloaded",
+                "server_is_overloaded", "overloaded_error", "gateway_error", "server_error" -> ModelFailure.SERVER
+                else -> if (value.length == 3 && (value.toIntOrNull() ?: 0) in 500..599) ModelFailure.SERVER else return null
+            }
+            if (result != null && result != signal) {
+                // A 504 or 5xx envelope may carry a more specific timeout.
+                if (signal == ModelFailure.RATE_LIMIT || result == ModelFailure.RATE_LIMIT) return null
+                result = ModelFailure.TIMEOUT
+            } else result = signal
+        }
+        return result
+    }
+
     // Some gateways report an account concurrency rejection without a status or code.
     // Accept only the complete stream signature, never a substring or an HTTP rejection.
-    fun isAccountConcurrencyLimit(error: JSONObject?): Boolean {
+    private fun isAccountConcurrencyLimit(error: JSONObject?): Boolean {
         if (error == null || !error.isNull("param") || !error.isNull("status") ||
             !error.isNull("status_code") || !error.isNull("http_status")) return false
         val type = error.opt("type")
@@ -145,7 +190,7 @@ internal object ProviderHttpFailure {
 
     // A structured gateway failure may arrive inside an HTTP-success stream. Do not infer
     // retry eligibility from the diagnostic prose or override an explicit rejection type.
-    fun isStreamGatewayError(error: JSONObject?): Boolean {
+    private fun isStreamGatewayError(error: JSONObject?): Boolean {
         val type = error?.opt("type") as? String
         val code = error?.opt("code") as? String
         return type == "gateway_error" && (code == null || code == "gateway_error") ||
@@ -154,7 +199,7 @@ internal object ProviderHttpFailure {
 
     // Some providers send one or both fields inside a successful SSE response.
     // Only accept compatible pairs; a conflicting rejection must not become a retry.
-    fun isStreamOverload(error: JSONObject?): Boolean {
+    private fun isStreamOverload(error: JSONObject?): Boolean {
         if (error == null) return false
         val type = error.opt("type")
         val code = error.opt("code")
@@ -165,15 +210,27 @@ internal object ProviderHttpFailure {
         }
     }
 
+    private val byteLimit = Regex("""\brejects [^\r\n]{1,128} larger than ([0-9]{1,12}) bytes \(got ([0-9]{1,12}) bytes\)\.?$""", RegexOption.IGNORE_CASE)
+
     private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null): ModelRequestDiagnostic {
         val rejection = when (error?.opt("code") as? String) {
             "model_not_found" -> RequestRejection.MODEL_UNAVAILABLE
             "unsupported_parameter" -> RequestRejection.UNSUPPORTED_PARAMETER
             "unsupported_value" -> RequestRejection.UNSUPPORTED_VALUE
             "context_length_exceeded" -> RequestRejection.CONTEXT_LIMIT
+            "request_too_large", "payload_too_large", "input_too_large", "request_too_large_error" -> RequestRejection.PAYLOAD_TOO_LARGE
             else -> RequestRejection.UNSPECIFIED
         }
         val raw = error?.opt("param") as? String
+        if (error != null && status in setOf(400, 422) && raw == "input" && rejection == RequestRejection.UNSPECIFIED &&
+            (error.isNull("code") || error.opt("code") == "invalid_request_error")) {
+            val text = scalar(error, "message") ?: scalar(error, "msg")
+            val sizes = text?.takeIf { it.length <= 4096 }?.let { byteLimit.find(it.trim()) }?.groupValues
+            if (sizes != null && sizes[1].toLong() in 1L until sizes[2].toLong()) {
+                return ModelRequestDiagnostic(status, RequestRejection.PAYLOAD_TOO_LARGE, RequestField.INPUT,
+                    providerCode = providerCode(error))
+            }
+        }
         // Match the complete HTTP error signature, not an arbitrary 400 or an SSE error. A
         // provider may echo a shortened ciphertext here; do not export this message as a detail.
         if (status == 400 && error?.opt("type") == "invalid_request_error" &&

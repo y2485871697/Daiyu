@@ -164,8 +164,9 @@ class ResponsesModel internal constructor(
                 trace.headersReceived(); trace.responseHeaders(conn)
                 voiceSearch?.sent()
                 if (status !in 200..299) {
-                    val retryAuth = retryAuthentication(status, authentication)
-                    if (retryAuth == null && status != 403 && status != 429 && status !in 500..599) resumeAllowed = false
+                    // The catch below decides from the classified failure, including 408
+                    // and structured transient errors. Never drop a cursor before classification.
+                    retryAuthentication(status, authentication)
                     throw ProviderHttpFailure.from(conn, status, cancelled::get, extraRedactions = requestRedactions)
                 }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true) {
@@ -513,6 +514,7 @@ class ResponsesModel internal constructor(
                 requestRedactions = trace.diagnosticRedactions
                 trace.phase = ModelTransportPhase.SENDING
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
+                trace.postBodyBytes = requestBytes.size
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {

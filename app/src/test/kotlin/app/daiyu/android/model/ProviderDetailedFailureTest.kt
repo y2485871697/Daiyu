@@ -171,6 +171,67 @@ class ProviderDetailedFailureTest {
         assertEquals(ModelFailure.REQUEST, rejected.failure)
     }
 
+    @Test fun byteLimitRejectionPreservesRedactionAndDistinguishesEncodedBodyFromReportedSize() {
+        val message = "A bare-key-123 rejects inputs larger than 1048576 bytes (got 1061724 bytes)"
+        fun rejected(text: String, field: String = "input", code: String = "invalid_request_error"): ModelRequestException {
+            val error = JSONObject().put("type", "invalid_request_error").put("code", code).put("param", field).put("message", text)
+            return ProviderHttpFailure.from(Connection(400, JSONObject().put("error", error).toString()), 400, { false })
+        }
+        val trace = ProviderRequestTrace().also { it.postBodyBytes = 1200000 }
+        val failure = providerTransportFailure(rejected(message), false, trace) as ModelRequestException
+        assertEquals(ModelFailure.REQUEST, failure.failure)
+        assertEquals(RequestRejection.PAYLOAD_TOO_LARGE, failure.diagnostic!!.rejection)
+        assertEquals(RequestField.INPUT, failure.diagnostic!!.field)
+        assertEquals(400, failure.diagnostic!!.httpStatus)
+        assertTrue(failure.detailedMessage.contains("输入超过字节上限"))
+        assertTrue(failure.detailedMessage.contains("本次完整请求体：1200000"))
+        assertTrue(failure.detailedMessage.contains("1061724 bytes"))
+        assertFalse(failure.detailedMessage.contains("bare-key-123"))
+        val retry = ModelRequestRetry(); retry.capture(emptyList()) {}; retry.failed(failure)
+        assertFalse(retry.available)
+        for (other in listOf(rejected(message, "model"), rejected(message.replace("1061724", "100")),
+            rejected("something else"), rejected(message, code = "unsupported_parameter"))) {
+            assertNotEquals(RequestRejection.PAYLOAD_TOO_LARGE, other.diagnostic!!.rejection)
+            assertNull((providerTransportFailure(other, false, trace) as ModelRequestException).diagnostic!!.postBodyBytes)
+        }
+    }
+
+    @Test fun onlyLockTimeoutConflictPermitsRetry() {
+        for ((body, expected) in listOf("""{"error":{"code":"lock_timeout"}}""" to ModelFailure.TIMEOUT,
+            """{"code":"conflict","message":"please retry later"}""" to ModelFailure.REQUEST,
+            """{"type":"invalid_request_error","code":"lock_timeout"}""" to ModelFailure.REQUEST,
+            """{"code":"lock_timeout","param":"input"}""" to ModelFailure.REQUEST)) {
+            val failure = ProviderHttpFailure.from(Connection(409, body), 409, { false })
+            assertEquals(expected, failure.failure); assertEquals(409, failure.diagnostic!!.httpStatus)
+            val retry = ModelRequestRetry(); retry.capture(emptyList()) {}; retry.failed(failure)
+            assertEquals(expected == ModelFailure.TIMEOUT, retry.available)
+        }
+    }
+
+    @Test fun structuredTransientSignalsReachAllProtocolsWithoutInventingHttpStatuses() {
+        for (code in listOf("request_timeout", "timeout_error", "gateway_timeout", "DEADLINE_EXCEEDED", "408"))
+            checkRetryAcrossStreams(JSONObject().put("type", "error").put("code", code), ModelFailure.TIMEOUT)
+        for (code in listOf("internal_server_error", "service_unavailable", "server_error", "bad_gateway", "503"))
+            checkRetryAcrossStreams(JSONObject().put("type", "error").put("code", code), ModelFailure.SERVER)
+        for (code in listOf("too_many_requests", "rate_limit_exceeded", "429"))
+            checkRetryAcrossStreams(JSONObject().put("type", "error").put("code", code), ModelFailure.RATE_LIMIT)
+        for ((key, value, expected) in listOf(Triple("status_code", 408, ModelFailure.TIMEOUT),
+            Triple("http_status", "503", ModelFailure.SERVER), Triple("status", "DEADLINE_EXCEEDED", ModelFailure.TIMEOUT),
+            Triple("code", 408, ModelFailure.TIMEOUT), Triple("status", 429, ModelFailure.RATE_LIMIT))) {
+            val event = JSONObject().put(key, value)
+            val failure = ProviderHttpFailure.event(event)
+            assertEquals(expected, failure.failure)
+            assertNull(failure.diagnostic!!.httpStatus)
+        }
+        for (event in listOf(JSONObject().put("type", "invalid_request_error").put("code", "request_timeout"),
+            JSONObject().put("code", "request_timeout").put("status", 400),
+            JSONObject().put("type", "error").put("message", "temporary timeout, retry later"),
+            JSONObject().put("status_code", 403).put("code", "server_error"),
+            JSONObject().put("type", "error").put("code", "request_timeout").put("param", "input"))) {
+            assertEquals(ModelFailure.REQUEST, ProviderHttpFailure.event(event).failure)
+        }
+    }
+
     @Test fun onlyConfirmedHttpForbiddenCanRetryAndKeepsItsDetails() {
         val connection = Connection(403, """{"error":{"message":"api.openai.com returned HTTP 403"}}""")
         val failure = ProviderHttpFailure.from(connection, 403, { false })

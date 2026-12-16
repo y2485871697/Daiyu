@@ -275,6 +275,9 @@ class AllProtocolRequestRetryTest {
     @Test fun http403UsesExistingReconnectAndNoneStillStopsForEveryProtocol() =
         checkReconnectForEveryProtocol("", 403)
 
+    @Test fun http408RetriesOnlyWhenEnabledForEveryProtocol() =
+        checkReconnectForEveryProtocol("", 408)
+
     private fun checkReconnectForEveryProtocol(firstBody: String, firstStatus: Int) {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
             for (duration in listOf(ReconnectDurationPreset.WINDOW_30S, ReconnectDurationPreset.NONE)) {
@@ -298,7 +301,7 @@ class AllProtocolRequestRetryTest {
 
     @Test fun rejectedCredentialsAndConfigurationNeverBlindlyRepost() {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
-            for (status in listOf(400, 401, 404)) {
+            for (status in listOf(400, 401, 404, 409, 413, 422)) {
                 val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)
                 var requests = 0
                 val connect: (URL) -> HttpsURLConnection = { url -> requests++; Connection(url, "", status) }

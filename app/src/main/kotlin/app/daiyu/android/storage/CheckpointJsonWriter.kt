@@ -297,10 +297,11 @@ internal class CheckpointJsonWriter(
             // Only borrow full slabs released by this insertion. Never keep a free list
             // across strings, or expose cached bytes as a payload or a SQL witness.
             var spare: ArrayList<ByteArray>? = null
-            val chunks = if (cacheBytes in 0..(MAX_UTF8_CACHE_BYTES - 2)) {
+            val ceiling = if (cacheBytes < 0) MAX_UTF8_CACHE_BYTES else fragmentBudget(source.length)
+            val chunks = if (cacheBytes in 0..(ceiling - 2)) {
                 // Evict before allocating fragment copies, not after the peak has already occurred.
                 while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
-                    retainedUtf8Bytes + cacheBytes > MAX_UTF8_CACHE_BYTES)) {
+                    retainedUtf8Bytes + cacheBytes > ceiling)) {
                     val entries = utf8Strings.entries.iterator()
                     val removed = entries.next().value
                     entries.remove()
@@ -379,6 +380,19 @@ internal class CheckpointJsonWriter(
         }
     }
 
+    // A rotating writer can otherwise retain seven multi-megabyte UTF-16 keys
+    // as well as their UTF-8 fragments. Under heap pressure make room for the
+    // active old/new pair only. Leave any cache-ineligible wide value uncached.
+    // This is a soft insertion ceiling, never permission to enlarge the cache.
+    internal fun insertionBudget(used: Long, heap: Long): Int =
+        if (heap > 0 && used >= heap - heap / 4) 3 * 1024 * 1024 else MAX_UTF8_CACHE_BYTES
+
+    private fun fragmentBudget(chars: Int): Int {
+        if (checkpointBuffers == null || chars < 512 * 1024) return MAX_UTF8_CACHE_BYTES
+        val runtime = Runtime.getRuntime()
+        return insertionBudget(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+    }
+
     private fun stringByteCount(source: String): Int {
         utf8Strings[source]?.let { return it.bytes + 2 }
         val large = source.length >= minCacheChars
@@ -386,8 +400,9 @@ internal class CheckpointJsonWriter(
         if (large) measuredLargeStrings++
         val size = scanStringUtf8(source) + 2L
         require(size <= Int.MAX_VALUE)
-        if (large && maxEntries > 0 && source.length <= maxRetainedChars) {
-            while (utf8Lengths.size >= maxEntries || utf8LengthChars + source.length > maxRetainedChars) {
+        val charBudget = minOf(maxRetainedChars, fragmentBudget(source.length))
+        if (large && maxEntries > 0 && source.length <= charBudget) {
+            while (utf8Lengths.size >= maxEntries || utf8LengthChars + source.length > charBudget) {
                 val entries = utf8Lengths.entries.iterator()
                 utf8LengthChars -= entries.next().key.length
                 entries.remove()

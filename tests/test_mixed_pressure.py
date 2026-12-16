@@ -1,4 +1,4 @@
-from scripts.diagnostics.mixed_pressure import parse
+from scripts.diagnostics.mixed_pressure import parse, goals
 from pathlib import Path
 import subprocess
 import unittest
@@ -16,7 +16,7 @@ class CloudMixedTest(unittest.TestCase):
             elif w <= 245:
                 n += 2 if w%7 == 0 else 3
         self.assertEqual(n,720)
-        rows.extend([[3,100,110,120,200,350,500,25,4500,90,80,110],[4,20,16000,9000,5]])
+        rows.extend([[3,100,110,120,200,350,500,25,4500,90,80,110],[4,20,16000,9000,5,5000000000,70,20,20,20,20,20]])
         return ['INSTRUMENTATION_STATUS: test=testTwentyMixed','private'] + [
             'INSTRUMENTATION_STATUS: mixed20='+','.join(map(str,row)) for row in rows
         ] + ['INSTRUMENTATION_STATUS_CODE: 0','INSTRUMENTATION_CODE: -1']
@@ -34,9 +34,20 @@ class CloudMixedTest(unittest.TestCase):
         self.check(lines[:-1],'incomplete')
         self.check(lines+lines,'incomplete')
         self.check(lines+['INSTRUMENTATION_STATUS: mixed20=private'],'incomplete')
-        for a,b in [('4,20,','4,19,'),('67108864','0'),('4500,90','5100,90'),('80,110','800,110'),('9000,5','0,5'),('40000','618663760'),('5120,720','5120,719'),('20480','20479'),('1,35,','1,34,'),
+        for a,b in [('4,20,','4,19,'),('67108864','0'),('4500,90','5100,90'),('70,20,20','70,55,20'),('5000000000','99999999999'),('80,110','800,110'),('9000,5','0,5'),('40000','618663760'),('5120,720','5120,719'),('20480','20479'),('1,35,','1,34,'),
                     ('100,110,120','100,90,120'),('20000,40000','50000,40000'),('testTwentyMixed','other')]:
             self.check([l.replace(a,b) for l in lines],'incomplete')
+
+    def test_goals_are_separate_from_correctness_and_use_unrounded_totals(self):
+        samples=[]
+        self.assertTrue(parse(self.sample(),lambda rows,s:samples.append((list(rows),s))))
+        rows=samples[-1][0]
+        rows[-3][7:11]=[474*2**20,524*2**20,2500,300]
+        rows[-2][1:7]=[1000000,1500000,1600000,600000,5120*500000,5120*50000]
+        self.assertEqual([[1]*9,[0]*9],goals(rows))
+        rows[-2][5]+=1
+        self.assertEqual([1,1,1,1,0,1,1,1,1],goals(rows)[0])
+        with self.assertRaises(ValueError): goals(rows[:-1])
 
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')

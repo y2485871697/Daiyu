@@ -827,7 +827,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val history = MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)
         val row = assistant.copy(blocks = blocks, historySegments = listOf(history))
         transaction { db, reuse ->
-            database.writeRuntimeMessage(db, row, reuse)
+            val writer = CheckpointJsonWriter()
+            database.writeRuntimeMessage(db, row, reuse, writer)
             check(reuse.pairHits == 1L)
             val proved = checkNotNull(reuse.verifiedHistory(db, assistant.id.value))
             val h = proved.witness.copyOf()
@@ -846,6 +847,17 @@ class ConversationMessageDecodeReuseSQLiteTest {
             rejected { reuse.readBoundPair(db, assistant.id.value, bad, b) }
             check(reuse.pairHits == 2L)
             db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT) WHERE id='assistant'", arrayOf(h))
+            val owned = b.copyOf()
+            val transferred = checkNotNull(reuse.takeWrittenPair(db, assistant.id.value, h.copyOf(), owned, null))
+            check(transferred.blocks === owned && transferred.history.value == row.historySegments)
+            check(reuse.takeWrittenPair(db, assistant.id.value, changed(h), b.copyOf(), null) == null)
+            check(reuse.takeWrittenPair(db, assistant.id.value, h.copyOf(), changed(b), null) == null)
+            run {
+                val witness = checkNotNull(reuse.verifiedHistory(db, assistant.id.value))
+                val before = checkNotNull(witness.blocks).copyOf()
+                repeat(10) { writer.writeRunningColumnUtf8(org.json.JSONArray().put("n".repeat(1_120_000)+it),2_000_000) }
+                check(before.contentEquals(checkNotNull(witness.blocks)))
+            }
         }
     }
 

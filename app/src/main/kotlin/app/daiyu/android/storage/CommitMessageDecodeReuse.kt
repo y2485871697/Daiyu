@@ -143,13 +143,26 @@ internal class CommitMessageDecodeReuse(
     // only the same private block copy and history witness as the separate
     // proofs. On either mismatch the normal independent SQL reads still run.
     internal fun readBoundPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
-        textHint: String? = null): BoundPair? {
+        textHint: String? = null): BoundPair? = checkedPair(db, id, history, blocks, textHint, false)
+
+    // Only the fresh, non-recycled running column of the private UPDATE path.
+    // The SQL statement has closed, no writer cache owns its output, and neither
+    // the caller's domain objects nor the checkpoint cache have an array alias.
+    // Never transfer an externally supplied buffer through this entry point.
+    internal fun takeWrittenPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
+        textHint: String?): BoundPair? = checkedPair(db, id, history, blocks, textHint, true)
+
+    private fun checkedPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
+        textHint: String?, owned: Boolean): BoundPair? {
         check(!closed && db.inTransaction())
         val limit = historyWitnessLimit
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
             history.size.toLong() > limit || blocks.size.toLong() > limit ||
             history.size.toLong() + blocks.size > maxCharacters) return null
-        return provePair(db, id, history, blocks.copyOf(), textHint, cold = false)
+        val witness = if (owned) blocks else blocks.copyOf()
+        val pair = provePair(db, id, history, witness, textHint, cold = false) ?: return null
+        if (owned) RuntimeDiagnostics.checkpointPressure?.transferredBlock(witness.size)
+        return pair
     }
 
     // The candidate arrays here are freshly allocated by the column writer, not

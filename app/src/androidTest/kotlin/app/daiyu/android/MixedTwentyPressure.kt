@@ -137,6 +137,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             return RunCheckpoint(reply.copy(blocks=blocks,historySegments=listOf(history)),listOf(q),
                 ExecutionPhase.BOUNDARY,owner="mixed-$i",revision=revision.toLong())
         }
+        val intervals = LongArray(7)
         val retained = arrayOfNulls<List<Message>>(20)
         val pool = Executors.newFixedThreadPool(40)
         val sampler = Executors.newSingleThreadScheduledExecutor()
@@ -211,6 +212,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 val stats = JSONObject().also { pressure.appendTo(it) }
                 check(stats.getLong("cp_admitted_total")==5120L && stats.getLong("cp_pending")==0L &&
                     stats.getLong("cp_mismatch_total")==0L)
+                intervals[0] = pressure.transferredBytes()
+                intervals[1] = stats.getLong("cp_encode_us_total")
+                pressure.writeIntervals().copyInto(intervals, 2)
                 times.sort(); readTimes.sort()
                 emit(3,times[4863],times[5068],times.last(),readTimes[683],stats.getLong("cp_wait_us_total"),
                     stats.getLong("cp_held_us_total"),stats.getLong("cp_proven_total"),pressure.coldPairCount(),
@@ -239,7 +243,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             check(saved.status==RunStatus.INTERRUPTED && saved.blocks==expected.blocks && saved.historySegments==expected.historySegments)
             check(database.messages(expected.conversationId).last().second==saved)
         }
-        emit(4,20,used(),accepted.get(),invalid.get())
+        emit(4,20,used(),accepted.get(),invalid.get(),*intervals)
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun activityUpdate(text: String) { check(main.post { progress.value = text }) }

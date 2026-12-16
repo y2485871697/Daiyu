@@ -11,6 +11,21 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun highHeapInsertionBudgetOnlyTightensExistingLimits() {
+        val w = CheckpointJsonWriter(checkpointBuffers=RuntimeCheckpointReuse())
+        assertEquals(CheckpointJsonWriter.MAX_UTF8_CACHE_BYTES,w.insertionBudget(74,100))
+        assertEquals(3*1024*1024,w.insertionBudget(75,100))
+        assertEquals(3*1024*1024,w.insertionBudget(100,100))
+        val ref = CheckpointJsonWriter(maxEntries=0,retainUtf8Fragments=false)
+        repeat(5) { n ->
+            val column = JSONArray().put("x".repeat(1_120_000)+n+"中🙂")
+            val bytes = w.writeRunningColumnUtf8(column,2_000_000)
+            assertArrayEquals(ref.writeRunningColumnUtf8(column,2_000_000),bytes)
+            assertTrue(w.retainedUtf8Bytes<=CheckpointJsonWriter.MAX_UTF8_CACHE_BYTES)
+            check(w.matchesColumn(column,bytes))
+        }
+    }
+
     @Test fun columnProofRejectsLossyCachedSurrogatesMismatchesAndBadPadding() {
         val writer = CheckpointJsonWriter()
         val body = "a".repeat(1_120_000) + "中🙂\"\r\n\\/Aa"

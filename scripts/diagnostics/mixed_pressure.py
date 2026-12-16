@@ -25,12 +25,28 @@ def validated(rows):
             return False
         if i > 1 and any(record[j] < rows[i-1][j] for j in (5,6,8,9,10,11)):
             return False
-    if not (draws and overlap and len(rows[-2]) == 12 and len(rows[-1]) == 5):
+    if not (draws and overlap and len(rows[-2]) == 12 and len(rows[-1]) == 12):
         return False
     kind,p95,p99,maximum,read,wait,held,hits,cold,prior,initial,write = rows[-2]
     return (kind == 3 and 0 < p95 <= p99 <= maximum and min(read,wait,held) > 0 and hits+cold <= 5100
-            and min(prior,initial,write)>0 and prior+initial+write <= held
+            and min(prior,initial,write)>0 and prior+initial+write+rows[-1][6] <= held
+            and min(rows[-1][6:])>0 and sum(rows[-1][7:])<=write
+            and 0<=rows[-1][5]<=5120*8*2**20
             and rows[-1][:2] == [4,20] and 0 < rows[-1][2] <= cap and rows[-1][3] > 0)
+
+
+def goals(rows):
+    # Performance gates are not a substitute for the runner's integrity checks.
+    if not validated(rows):
+        raise ValueError('incomplete')
+    _,p95,p99,_,read,wait,held,*_ = rows[-2]
+    _,_,writes,_,_,_,_,current,peak,gc,blocking,_ = rows[-3]
+    reserve = rows[0][3]
+    metrics = (peak-reserve, current-reserve, p95, p99, wait, held, read, gc, blocking)
+    def score(high, tail, p, q, queue, lock, history, total, blocked):
+        limits = (high*2**20,tail*2**20,p*1000,q*1000,queue*writes*1000,lock*writes*1000,history*1000,total,blocked)
+        return [int(x<=y) for x,y in zip(metrics,limits)]
+    return [score(460,410,1000,1500,500,50,600,2500,300),score(420,370,500,800,200,25,300,1000,50)]
 
 
 def parse(lines, save):
@@ -65,6 +81,8 @@ if __name__ == '__main__':
         record = dict(source_sha=os.environ['SOURCE_SHA'], build=int(os.environ['SOURCE_RUN_ID']),
                       run=int(os.environ['GITHUB_RUN_ID']), attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
                       state=state, counters=rows)
+        if state == 'passed':
+            record['goals'] = goals(rows)
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)

@@ -26,6 +26,9 @@ internal class CheckpointPressure {
     private val retireHit = AtomicLong()
     private val boundBlocksBytes = AtomicLong()
     private val historyReadBytes = AtomicLong()
+    private val transferred = AtomicLong()
+    fun transferredBlock(size: Int) { transferred.addAndGet(size.toLong()) }
+    fun transferredBytes() = transferred.get()
     private val coldPairs = AtomicLong()
     fun coldPair() { coldPairs.incrementAndGet() }
     fun coldPairCount() = coldPairs.get()

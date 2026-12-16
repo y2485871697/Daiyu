@@ -574,7 +574,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
-            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks, textHint)
+            decodeReuse?.takeWrittenPair(db, messageId, boundHistory, boundBlocks, textHint)
         else if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             decodedPrior != null && priorWriter != null && decodedPrior.conversationId == conversation &&
             decodedPrior.runId.value == metadata.runId && decodedPrior.role == metadata.role &&
@@ -921,7 +921,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             pressure?.updatedRow(updateStart)
             val verifyStart = pressure?.mark() ?: 0L
-            // Only borrow fresh running column arrays, never a recyclable checkpoint payload.
+            // Transfer only fresh running columns after statement close. Nothing mutates changed after this point.
             val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
             val writtenBlocks = if (running && decodeReuse != null) changed.firstOrNull { it.first == "blocks" }?.second else null
             val textHint = if (writtenBlocks != null && writtenHistory != null)

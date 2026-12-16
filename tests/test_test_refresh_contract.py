@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from verify_test_refresh import validate_changes, validate_graph, verify_archive, validate_build_group_only, VALIDATION_FILES
+from verify_test_refresh import validate_changes, validate_graph, verify_archive, verify_hashes, validate_build_group_only, VALIDATION_FILES
 
 
 class TestRefreshContract(unittest.TestCase):
@@ -475,7 +475,7 @@ class TestRefreshContract(unittest.TestCase):
             validate_graph([':app:compileReleaseAndroidTestKotlin'])
 
     def test_archive_binds_old_application_without_rejecting_new_instrumentation(self):
-        app = '代鱼-0.2.0-12345678.apk'
+        app = '代鱼-0.3.0-12345678.apk'
         contents = {app: b'application', 'tests/platform-test.apk': b'old test'}
         record = {'sha256': {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}}
         record_bytes = json.dumps(record).encode()
@@ -491,6 +491,7 @@ class TestRefreshContract(unittest.TestCase):
             record_path = directory / '应用原始构建记录.json'
             record_path.write_bytes(record_bytes)
             (directory / app).write_bytes(contents[app])
+            verify_hashes(directory, {app: record['sha256'][app]})
             (directory / 'tests').mkdir()
             (directory / 'tests/platform-test.apk').write_bytes(b'new test')
             verify_archive(artifact, directory, record_path, record, archive, local_apks={app})

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.settings
 
+import android.content.SharedPreferences
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -85,19 +86,23 @@ internal fun rememberSettingsReleaseCheck(
     return SettingsReleaseUi(checking, check)
 }
 
+// 0.3.0 起不再读取旧的 automatic，后续版本沿用此键，保留用户的新选择。
+private const val AUTO_CHECK_RELEASES = "auto_check_releases"
+private fun SharedPreferences.autoCheckReleases() = getBoolean(AUTO_CHECK_RELEASES, true)
+
 @Composable
 internal fun AutoReleaseSetting() {
     val prefs = LocalContext.current.updatePrefs()
-    var automatic by remember(prefs) { mutableStateOf(prefs.getBoolean("automatic", false)) }
+    var automatic by remember(prefs) { mutableStateOf(prefs.autoCheckReleases()) }
     SettingsSwitchRow("自动检查更新", automatic, summary = "启动时检查 GitHub 正式版，不自动下载") {
         automatic = it
-        prefs.edit().putBoolean("automatic", it).apply()
+        prefs.edit().putBoolean(AUTO_CHECK_RELEASES, it).apply()
     }
 }
 
 private val startupAttempted = AtomicBoolean()
 
-/** Once per process, opt-in only. A manual check always bypasses a skipped tag. */
+/** Once per process unless disabled. A manual check always bypasses a skipped tag. */
 @Composable
 internal fun StartupReleaseReminder(eligible: Boolean, dialogs: ReleaseDialogs) {
     val app = LocalContext.current.applicationContext
@@ -107,15 +112,16 @@ internal fun StartupReleaseReminder(eligible: Boolean, dialogs: ReleaseDialogs) 
     LaunchedEffect(eligible, lifecycle) {
         if (!eligible) { offer = null; return@LaunchedEffect }
         if (offer != null || !startupAttempted.compareAndSet(false, true)) return@LaunchedEffect
-        val enabled = withContext(Dispatchers.IO) { app.updatePrefs().getBoolean("automatic", false) }
-        if (!enabled || ReleaseDownloads.state.value != null) return@LaunchedEffect
+        val prefs = withContext(Dispatchers.IO) { app.updatePrefs().takeIf { it.autoCheckReleases() } }
+            ?: return@LaunchedEffect
+        if (ReleaseDownloads.state.value != null) return@LaunchedEffect
         lifecycle.withResumed { }
         val result = try { GithubReleaseChecker().check(BuildConfig.VERSION_NAME) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return@LaunchedEffect }
         if (result is ReleaseCheckResult.Available && (result.comparison ?: 0) > 0 &&
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && ReleaseDownloads.state.value == null &&
-            app.updatePrefs().getString("skipped", null) != result.tag) offer = result
+            prefs.autoCheckReleases() && prefs.getString("skipped", null) != result.tag) offer = result
     }
     val release = offer
     if (eligible && release != null) {

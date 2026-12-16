@@ -119,15 +119,15 @@ def delivery(files, document, expected, repo_root, *, mode="full_build"):
             and record.get("signing") == "daiyu-fixed"
             and record.get("variant") == ("release" if release else "debug")
             and record.get("debuggable") is (False if release else True), "delivery_record_mismatch")
-    app_name = "代鱼-0.2.0-" + expected["sha"][:8] + ".apk"
+    app_name = "代鱼-0.3.0-" + expected["sha"][:8] + ".apk"
     members = {"构建记录.json": document["record"], "SHA256SUMS": document["sums"],
                "签名证据.txt": document["signature"], app_name: document["app"],
                "tests/platform-test.apk": document["test"]}
     if release:
         members.update({"app-manifest.xml": document["app_manifest"], "test-manifest.xml": document["test_manifest"]})
         require(record.get("production_delivery") is True and record.get("profileable") is False
-                and record.get("version_name") == "0.2.0" and type(record.get("version_code")) is int
-                and record["version_code"] == 2 and record.get("test_application_id") == "app.daiyu.android.test"
+                and record.get("version_name") == "0.3.0" and type(record.get("version_code")) is int
+                and record["version_code"] == 3 and record.get("test_application_id") == "app.daiyu.android.test"
                 and record.get("sha256") == {app_name: document["app"]["sha256"],
                     "tests/platform-test.apk": document["test"]["sha256"]}
                 and record.get("manifest_sha256") == {"app-manifest.xml": document["app_manifest"]["sha256"],

@@ -132,7 +132,7 @@ class DailyReleaseTests(unittest.TestCase):
         directory = self.root / 'delivery'
         directory.mkdir()
         (directory / 'tests').mkdir()
-        names = [f"代鱼-0.2.0-{self.env['GITHUB_SHA'][:8]}.apk", 'tests/platform-test.apk']
+        names = [f"代鱼-0.3.0-{self.env['GITHUB_SHA'][:8]}.apk", 'tests/platform-test.apk']
         for name in names:
             (directory / name).write_bytes(b'fixture apk')
         record = dict(source_sha=self.env['GITHUB_SHA'], run_id='123', attempt='1',

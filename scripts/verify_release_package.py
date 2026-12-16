@@ -19,7 +19,7 @@ def verify_manifests(app_xml, test_xml, diagnostic=False):
     app, tests = ET.fromstring(app_xml), ET.fromstring(test_xml)
     if app.tag != 'manifest' or tests.tag != 'manifest' or app.get('package') != APP_ID or tests.get('package') != TEST_ID:
         raise ValueError('release_package_identity_mismatch')
-    if app.get(ANDROID + 'versionName') != '0.2.0' or app.get(ANDROID + 'versionCode') != '2':
+    if app.get(ANDROID + 'versionName') != '0.3.0' or app.get(ANDROID + 'versionCode') != '3':
         raise ValueError('release_version_mismatch')
     applications = app.findall('application')
     if len(applications) != 1 or applications[0].get(ANDROID + 'name') != APP_ID + '.ChatApplication':
@@ -57,7 +57,7 @@ def verify_delivery(apkanalyzer, apksigner, delivery, env, run=subprocess.run, d
     sha = env['GITHUB_SHA']
     if not re.fullmatch(r'[0-9a-f]{40}', sha) or any(not re.fullmatch(r'[1-9][0-9]*', env[key]) for key in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')):
         raise ValueError('release_source_identity_invalid')
-    name = f'代鱼-0.2.0-{sha[:8]}.apk'
+    name = f'代鱼-0.3.0-{sha[:8]}.apk'
     app, test = delivery / name, delivery / 'tests/platform-test.apk'
     if list(delivery.glob('*.apk')) != [app] or list((delivery / 'tests').glob('*.apk')) != [test]:
         raise ValueError('release_apk_pair_missing')
@@ -81,7 +81,7 @@ def verify_delivery(apkanalyzer, apksigner, delivery, env, run=subprocess.run, d
         (delivery / name).write_bytes(raw)
         manifest_sums[name] = hashlib.sha256(raw).hexdigest()
     (delivery / '签名证据.txt').write_text('\n'.join(signatures), encoding='utf-8')
-    record = dict(source_sha=sha, version_name='0.2.0', version_code=2, application_id=APP_ID,
+    record = dict(source_sha=sha, version_name='0.3.0', version_code=3, application_id=APP_ID,
                   test_application_id=TEST_ID, signing='daiyu-fixed', certificate_sha256=EXPECTED_CERT,
                   variant='release-diagnostic' if diagnostic else 'release', debuggable=False, profileable=diagnostic,
                   jank_diagnostics=diagnostic, production_delivery=not diagnostic,

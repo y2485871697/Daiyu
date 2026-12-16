@@ -83,7 +83,7 @@ class SigningTests(unittest.TestCase):
     def test_both_apks_checked_before_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); (root / 'tests').mkdir()
-            (root / '代鱼-0.2.0-aaaaaaaa.apk').write_bytes(b'app')
+            (root / '代鱼-0.3.0-aaaaaaaa.apk').write_bytes(b'app')
             (root / 'tests/platform-test.apk').write_bytes(b'test')
             env = dict(GITHUB_SHA='a' * 40, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='1')
             commands = []

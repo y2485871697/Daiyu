@@ -57,7 +57,7 @@ def archive(data, *, passed=True, method='testShortHistory', sha='a' * 40, api='
     with zipfile.ZipFile(stream, 'w') as z:
         z.writestr('diagnostic-source.json', json.dumps(source))
         z.writestr('diagnostic-result.json', json.dumps(result))
-        z.writestr('apk-source.json', json.dumps({'代鱼-0.2.0-aaaaaaaa.apk': '1' * 64, 'tests/platform-test.apk': '2' * 64}))
+        z.writestr('apk-source.json', json.dumps({'代鱼-0.3.0-aaaaaaaa.apk': '1' * 64, 'tests/platform-test.apk': '2' * 64}))
         z.writestr('instrumentation-result.json', json.dumps(dict(valid=passed, tests_passed=int(passed))))
         z.writestr(base + 'visits.json', json.dumps(data))
         z.writestr(base + 'frames.tsv', 'vsync_ns\ttotal_ns\tfirst\tdrops\n3001000000\t50000000\t0\t1\n'

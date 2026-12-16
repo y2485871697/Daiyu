@@ -340,7 +340,7 @@ def report(archive):
             source['run_id'] == result['check_run'] and source['attempt'] == result['check_attempt'] and
             str(result['source_attempt']) == '1', 'not_one_replay')
     apk = json.loads(read('apk-source.json'))
-    require(set(apk) == {f'代鱼-0.2.0-{sha[:8]}.apk', 'tests/platform-test.apk'} and
+    require(set(apk) == {f'代鱼-0.3.0-{sha[:8]}.apk', 'tests/platform-test.apk'} and
             all(re.fullmatch('[0-9a-f]{64}', v) for v in apk.values()), 'bad_apk_pair')
     base = f'visual-diagnostics/sidebar-switch/{method}/'
     data = json.loads(read(base + 'visits.json'))

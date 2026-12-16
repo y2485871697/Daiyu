@@ -124,6 +124,13 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }', card)
         self.assertIn('Image(sample.image.asImageBitmap()', card)
 
+    def test_markdown_preview_does_not_use_chat_viewport_coordinates(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        preview = card.split('internal fun FilePreview(', 1)[1].split('\n}', 1)[0]
+        # Reopening a dialog can hit a cached size from a different layout root.
+        self.assertRegex(preview, r'CompositionLocalProvider\(LocalReplySegments provides null\)\s*\{\s*'
+                                  r'MessageMarkdown\(text,')
+
     def test_delivery_and_workspace_share_fullscreen_media_not_document_sheet(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         route = card.split('internal fun FilePreview(', 1)[1].split('private fun DeliveryCardSurface', 1)[0]

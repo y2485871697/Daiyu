@@ -112,6 +112,27 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
                       "it.copy(summaries = it.summaries.toList())"]:
             self.assertIn(token, facts)
 
+    def test_prefix_is_prepared_outside_sql_and_old_storage_detaches_only_after_validation(self):
+        commit = STORE.split('private fun commit(input:', 1)[1].split('@Synchronized override fun readCommittedCheckpoint', 1)[0]
+        tokens = ['CheckpointPreservation.freeze(input)', 'if (supplement == null) checkpointReuse.appendCandidate',
+                  'RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,', 'transactions.run { db ->',
+                  'checkpointReuse.preservation(stamp, c.getInt(6) == 1)', 'preparations.preserve(preserved, checkpoint)',
+                  'database.runtimeMessage(db, m, decodeReuse)', 'check(persisted.status == RunStatus.RUNNING)',
+                  'encoded = output.finish(checkpointReuse, prior)', 'writeCheckpoint(db, checkpoint, encoded, prior?.first)',
+                  'checkpointReuse.committed(checkpoint, processOwner, encoded)']
+        offsets = [commit.index(token) for token in tokens]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(1, commit.count('output.finish('))
+        cache = (APP / 'storage/RuntimeCheckpointReuse.kt').read_text()
+        for token in ['bytes.size <= maxBytes - retainedBytes', 'entry.facts !== facts', 'entry.stamp != stamp',
+                      'entry.encoded !== bytes', 'it !== entry && it.encoded === bytes']:
+            self.assertIn(token, cache)
+        payload = (APP / 'storage/CheckpointPayload.kt').read_text()
+        self.assertLess(payload.index('cache.detachVerified'), payload.index('suffix.copyInto(result'))
+        self.assertIn('TAIL_BYTES = 64 * 1024', payload)
+        codec = (APP / 'storage/RunCheckpointCodec.kt').read_text()
+        self.assertIn('writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)', codec)
+
     def test_all_original_preservation_rejections_remain(self):
         facts = (APP / "context/CheckpointPreservation.kt").read_text()
         for code in ["main_request_coverage_dropped", "summary_usage_changed_after_handoff", "runtime_compaction_dropped",

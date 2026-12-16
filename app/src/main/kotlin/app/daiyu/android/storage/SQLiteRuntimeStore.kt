@@ -173,10 +173,14 @@ internal class SQLiteRuntimeStore private constructor(
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
-            val encoded = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
-                RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
-                    historyReceipts = messageDecodeReuse.historyReceipts)
+            val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
+                val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
+                if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,
+                    previous, messageDecodeReuse.historyReceipts)
+                else CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
+                    historyReceipts = messageDecodeReuse.historyReceipts))
             }
+            lateinit var encoded: ByteArray
             pressure?.encoded(encodeStart)
             // Message columns use this writer too; snapshot the padding before their writes.
             if (checkpointJsonWriter.recycledFragmentBytes > 0 && RuntimeDiagnostics.enabled) {
@@ -187,10 +191,10 @@ internal class SQLiteRuntimeStore private constructor(
             var verifiedBytes = -1
             if (checkpointJsonWriter.reusedPayload) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
-                    RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = encoded.size.toLong())
+                    RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = output.size.toLong())
             }
             database.checkpointWrites.writing {
-            RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, encoded.size.toLong()) {
+            RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
@@ -215,7 +219,7 @@ internal class SQLiteRuntimeStore private constructor(
                 } else {
                     val preserved = prior.second
                     pressure?.prior(preserved != null, checkpointReuse.expectedPayload(m.id.value).isNotEmpty())
-                    if (preserved != null && RuntimeDiagnostics.enabled && encoded.size >= 2 * 1024 * 1024) {
+                    if (preserved != null && RuntimeDiagnostics.enabled && output.size >= 2 * 1024 * 1024) {
                         verifiedBytes = checkpointReuse.expectedPayload(m.id.value).size
                     }
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
@@ -227,6 +231,8 @@ internal class SQLiteRuntimeStore private constructor(
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
                 pressure?.rowChecked(rowStart)
                 val writeStart = pressure?.mark() ?: 0L
+                // Cursor closed; payload equality, preservation and the live row were checked above.
+                encoded = output.finish(checkpointReuse, prior)
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
                 pressure?.payloadWritten(writeStart)
@@ -258,6 +264,10 @@ internal class SQLiteRuntimeStore private constructor(
             }
             }
             checkpointReuse.committed(checkpoint, processOwner, encoded)
+            }
+            if (output.reusedWitness) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
+                    RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = output.size.toLong())
             }
             // Length stability is not a count of dirty pages or physical writes.
             if (verifiedBytes >= 0 && checkpoint.message.status == RunStatus.RUNNING) {

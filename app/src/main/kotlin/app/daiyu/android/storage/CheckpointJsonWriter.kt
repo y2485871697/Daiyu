@@ -83,15 +83,37 @@ internal class CheckpointJsonWriter(
         encodeUtf8(root, maxBytes, running = false, runningColumn = true)
 
     // Own the normalized tree through both passes; never cache sizes for mutable JSON.
-    fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean): ByteArray {
+    private inline fun <T> measuredCheckpoint(root: JSONObject, maxBytes: Int, encode: (JSONObject, Int) -> T): T {
         resetOutput()
         val scan = CheckpointStringPool.Scan()
         val expanded = measureUtf8(root, maxBytes, scan)
         val packed = scan.pack(root)
         // Only an actual envelope needs a second size check. Validate both before allocation.
         val size = if (packed === root) expanded else measureUtf8(packed, maxBytes)
-        return writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
+        return encode(packed, size)
     }
+
+    fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean): ByteArray =
+        measuredCheckpoint(root, maxBytes) { packed, size ->
+            writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
+        }
+
+    internal fun stageAppend(root: JSONObject, maxBytes: Int, previous: ByteArray): CheckpointPayload =
+        measuredCheckpoint(root, maxBytes) { packed, size ->
+            val padding = paddingFor(size, maxBytes, stable = size >= STABLE_MIN_BYTES, runningColumn = false)
+            if (size < STABLE_MIN_BYTES || previous.size != size + padding) {
+                CheckpointPayload(writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false))
+            } else {
+                val prefix = CheckpointPayload.Prefix(previous, size)
+                appendUtf8(packed, stable = true) { bytes, start, length ->
+                    utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
+                    prefix.append(bytes, start, length)
+                }
+                paddingBytes = padding
+                utf8PayloadBytes = size + padding
+                prefix.complete()
+            }
+        }
 
     private fun encodeUtf8(root: Any, maxBytes: Int, running: Boolean, runningColumn: Boolean = false): ByteArray {
         resetOutput()
@@ -107,8 +129,7 @@ internal class CheckpointJsonWriter(
         utf8PayloadBytes = 0
     }
 
-    private fun writeMeasuredUtf8(root: Any, size: Int, maxBytes: Int, running: Boolean, runningColumn: Boolean): ByteArray {
-        val stable = running && size >= STABLE_MIN_BYTES
+    private fun paddingFor(size: Int, maxBytes: Int, stable: Boolean, runningColumn: Boolean): Int {
         // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
         // absorbs small deltas without a second buffer or consuming the recovery reserve.
         val bucket = when {
@@ -120,7 +141,12 @@ internal class CheckpointJsonWriter(
             runningColumn && size >= COLUMN_MIN_BYTES -> COLUMN_BUCKET
             else -> 1
         }
-        val padding = minOf(maxBytes - size, (bucket - size % bucket) % bucket)
+        return minOf(maxBytes - size, (bucket - size % bucket) % bucket)
+    }
+
+    private fun writeMeasuredUtf8(root: Any, size: Int, maxBytes: Int, running: Boolean, runningColumn: Boolean): ByteArray {
+        val stable = running && size >= STABLE_MIN_BYTES
+        val padding = paddingFor(size, maxBytes, stable, runningColumn)
         // Only the store's running snapshot may borrow an exact-size retired array.
         // Every byte is overwritten, including padding when the new JSON is shorter.
         val recycled = if (stable) checkpointBuffers?.takeRetired(size + padding) else null

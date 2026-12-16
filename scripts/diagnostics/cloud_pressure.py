@@ -12,11 +12,15 @@ CHAT = 'app.daiyu.android.ui.screens.chat.conversation.'
 STORE = 'app.daiyu.android.storage.'
 DB = STORE + 'ConversationMessageDecodeReuseSQLiteTest'
 ROT = STORE + 'RuntimeCheckpointReuseTest'
+APPEND = STORE + 'CheckpointAppendTest'
 PROJ = CHAT + 'CloudProjectionStressTest'
 CARD = CHAT + 'CloudCardStressTest'
 CASES = {
     DB: ('stressOneCheckpointWriter', 'stressFourCheckpointWriters', 'stressEightCheckpointWriters'),
     ROT: ('stressEqualBucketRotationAndMixedBudget',),
+    APPEND: ('compareSameProcessMixedCheckpointAppends', 'suffixMatchesIndependentEncodingAndMismatchesDoNotMutateProofs',
+             'boundaryOffsetsPaddingAndAliasedProofsAreSafe'),
+    STORE + 'CheckpointAppendSQLiteTest': ('priorProofIsRetiredOnlyOnExactMatchAndRollbackKeepsDurableVersion',),
     PROJ: ('markdownWithNewAndReusedCaches', 'smallAndLargeHistoryWindows'),
     CARD: ('pairLiveHandoffWithMismatchedControl', 'rotateFiveLiveCaches'),
     CHAT + 'AssistantWorkflowCompositionTest': (
@@ -248,7 +252,7 @@ def collect(directory):
     outcomes = re.findall(r'^> Task :app:testDebugUnitTest(.*)$', log, re.M)
     require(set(outcomes) == {''} and 'Test JVM: task=:app:testDebugUnitTest version=21' in log,
             'expected a fresh test task on JDK 21')
-    seen, ops, bursts, rotations = set(), {}, {}, {}
+    seen, ops, bursts, rotations, appends = set(), {}, {}, {}, []
     for path in directory.glob('TEST-*.xml'):
         suite = ET.parse(path).getroot()
         cls = suite.get('name')
@@ -267,6 +271,16 @@ def collect(directory):
                         'unexpected operation')
                 require(re.fullmatch(r'[1-9][0-9]{0,12}(,[1-9][0-9]{0,12}){99}', csv), 'invalid operation samples')
                 ops[label] = percentiles([int(n) for n in csv.split(',')])
+            elif key == 'CP_APPEND':
+                m = re.fullmatch(r'n=(\d+) old=(\d+) next=(\d+) full=(\d+) new_full=(\d+) old_ns=(\d+) new_ns=(\d+) hits=1', rest)
+                require(m and cls == APPEND, 'invalid checkpoint append probe')
+                n, old, new, full, new_full, before, after = map(int, m.groups())
+                require(n == len(appends)+1 and all(natural(v) and v > 0 for v in (old, new, full, before, after))
+                        and 0 <= new_full <= ROTATIONS['mixed']*1024 - 7296*1024
+                        and 7296*1024 <= full <= ROTATIONS['mixed']*1024
+                        and new_full <= new < old and full <= old, 'bad append counters')
+                appends.append(dict(old_bytes=old, new_bytes=new, old_array=full, new_array=new_full,
+                                    old_ns=before, new_ns=after))
             elif key in ('CP_BURST', 'CP_ROTATION'):
                 expected, result = (DB, bursts) if key == 'CP_BURST' else (ROT, rotations)
                 group, row = storage(key, rest)
@@ -274,7 +288,8 @@ def collect(directory):
                 result[group] = row
     require(seen == CASES.keys() and ops.keys() == LABELS.keys() and bursts.keys() == set(map(str, WIDTHS)) and
             rotations.keys() == ROTATIONS.keys(), 'incomplete coverage')
-    return dict(operations=ops, sqlite=bursts, buffers=rotations)
+    require(len(appends) == 6, 'incomplete checkpoint appends')
+    return dict(operations=ops, sqlite=bursts, buffers=rotations, appends=appends)
 
 
 def workload_id():
@@ -378,6 +393,17 @@ def report(now, prior=None):
         name = '4 路混合' if group == 'mixed' else f'{width} 路等长'
         change = delta('buffers', group, 'new_payload_bytes')
         lines.append(f'|{name}|{total/2**20:.3f}|{alloc/2**20:.3f}|{hits}/{width*7}|{change}|')
+    lines += ['', '## 同进程配对：四路混合长度快照追加', '',
+              '与上方原有固定轮转分开。按历史在前、增量在后的存储顺序，四路每轮合计 11.922 MiB。',
+              '各 JVM 预热两轮，交替先后六轮；下表为每轮四次编码及缓存交接合计的中位数。',
+              '旧路径和新路径每次比对完整输出。累计分配是同线程 JVM 计量，不是堆峰值或整笔事务时间。',
+              '此处模拟已核实的旧版本；另用原生 SQLite 验证等长异文、故障回滚及重获租约恢复。', '',
+              '|独立 JVM|原分配 MiB|新分配 MiB|原新建输出 MiB|现新建输出 MiB|原耗时 ms|现耗时 ms|',
+              '|---|---:|---:|---:|---:|---:|---:|']
+    for i, run in enumerate(now['rounds'], 1):
+        fields = ('old_bytes', 'new_bytes', 'old_array', 'new_array', 'old_ns', 'new_ns')
+        vals = [median(row[k] for row in run['appends']) / (1e6 if k.endswith('_ns') else 2**20) for k in fields]
+        lines.append(f'|{i}|' + '|'.join(f'{v:.3f}' for v in vals) + '|')
     return '\n'.join(lines) + '\n'
 
 

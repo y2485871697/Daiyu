@@ -33,6 +33,31 @@ internal class RuntimeCheckpointReuse(
     // length; live proofs always take priority within the same lease byte budget.
     private val retired = ArrayList<java.lang.ref.WeakReference<ByteArray>>(MAX_ENTRIES)
 
+    // A second buffer of this length would not fit even with no other retired
+    // arrays. Never make space by evicting a live proof or increasing the budget.
+    internal fun appendCandidate(next: RunCheckpoint, process: String): ByteArray? {
+        if (next.phase == ExecutionPhase.TERMINAL || next.message.status != app.daiyu.android.domain.RunStatus.RUNNING ||
+            next.revision <= 1L) return null
+        val entry = entries[next.message.id.value] ?: return null
+        val bytes = entry.encoded
+        if (bytes.size < 2 * 1024 * 1024 || bytes.size <= maxBytes - retainedBytes) return null
+        val stamp = entry.stamp
+        if (stamp.process != process || stamp.owner != next.owner || stamp.revision != next.revision - 1 ||
+            stamp.conversation != next.message.conversationId.value || stamp.run != next.message.runId.value) return null
+        return bytes
+    }
+
+    // Called only after the prior row and running message have passed all checks.
+    // Losing an entry on rollback is safe: the store clears all caches on failure.
+    internal fun detachVerified(stamp: RuntimeCheckpointStamp, facts: CheckpointPreservation?, bytes: ByteArray): Boolean {
+        val entry = entries[stamp.message] ?: return false
+        if (entry.stamp != stamp || entry.facts !== facts || entry.encoded !== bytes ||
+            entries.values.any { it !== entry && it.encoded === bytes }) return false
+        entries.remove(stamp.message)
+        retainedBytes -= bytes.size
+        return true
+    }
+
     internal fun takeRetired(size: Int): ByteArray? {
         for (i in retired.lastIndex downTo 0) {
             val candidate = retired[i].get()

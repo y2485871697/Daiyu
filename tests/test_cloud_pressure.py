@@ -34,6 +34,9 @@ class CloudPressureTest(unittest.TestCase):
                         first_cp_wait_us_total=2, first_cp_held_us_total=4, first_cp_encode_us_total=1,
                         first_cp_prior_us_total=0, first_cp_row_us_total=0, first_cp_write_us_total=2,
                         **dict.fromkeys(cp.WAVE_MAX, 3), **dict.fromkeys(cp.WAVE_TAIL, 1), cp_pending=0, p50_us=1, p95_us=2, max_us=3)))
+            if cls == cp.APPEND:
+                stdout.extend(f'CP_APPEND n={n} old=9437184 next=1048576 full=8388608 new_full=900000 '
+                              'old_ns=10 new_ns=13 hits=1' for n in range(1, 7))
             if cls == cp.ROT:
                 for group, kib in cp.ROTATIONS.items():
                     w = 4 if group == 'mixed' else int(group)
@@ -62,6 +65,18 @@ class CloudPressureTest(unittest.TestCase):
         self.assertNotIn('not a metric', json.dumps(data))
         self.assertNotIn('unrelated raw output', cp.report(data))
         self.assertIn('本次建立基线', cp.report(data))
+
+    def test_mixed_append_pairs_require_complete_order_and_actual_allocation_drop(self):
+        self.assertIn('|1|9.000|1.000|', cp.report(self.sample()))
+        p = self.xml(cp.APPEND)
+        doc = p.read_text()
+        for old, bad in [('n=6 ', 'n=1 '), ('hits=1', 'hits=0'), ('old=9437184', 'old=1'),
+                         ('old_ns=10', 'old_ns=0'), ('next=1048576', 'next=9437184'),
+                         ('full=8388608', 'full=0'), ('new_full=900000', 'new_full=9000000'),
+                         ('CP_APPEND n=3', 'absent'), ('hits=1', 'hits=1 private')]:
+            with self.subTest(old=old, bad=bad), self.assertRaises(ValueError):
+                p.write_text(doc.replace(old, bad))
+                cp.collect(self.path)
 
     def test_no_cached_or_skipped_tests(self):
         good = self.log.read_text()

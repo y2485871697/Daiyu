@@ -900,6 +900,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val running = message.status == RunStatus.RUNNING
             fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
                 else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
+            if (running && prior.blocks != message.blocks && prior.historySegments != message.historySegments)
+                decodeReuse?.retirePair(message.id.value, writer)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
             if (prior.blocks != message.blocks) changed += "blocks" to column(encodeStoredBlocks(message.blocks))
             if (prior.protocolItems != message.protocolItems) changed += "protocol" to writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)

@@ -24,6 +24,40 @@ internal class RuntimeCheckpointReuse(
     private val maxBytes: Int = 16 * 1024 * 1024,
     private val pressure: () -> CheckpointPressure? = { null },
 ) {
+    // Opt-in only for the serialized runtime writer. Unpacked entries and the two
+    // reusable buffers are debited against the same 16 MiB lease as packed entries.
+    private var compact = false
+    internal fun enablePacking() { check(entries.isEmpty()); compact = true }
+    private class Packed(val stamp: RuntimeCheckpointStamp, val bytes: PackedSqlBytes, val facts: CheckpointPreservation)
+    private val packed = LinkedHashMap<String, Packed>()
+    private var encoder: PackedSqlBytes.Encoder? = null
+    private var scratch: ByteArray? = null
+    private var spare: ByteArray? = null
+    private var restored: Packed? = null
+    private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.bytes.charge } +
+        (scratch?.size ?: 0) + (spare?.size ?: 0) + (if (encoder == null) 0 else 544 * 1024)
+    internal fun availableForRows(): Int = if (!compact || retired.isNotEmpty()) 0
+        else (maxBytes - retainedBytes - reserved).coerceIn(0, 10 * 1024 * 1024)
+    private fun releasePacked() {
+        packed.clear(); scratch = null; spare = null; restored = null; encoder = null
+    }
+    private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray): Boolean {
+        if (!compact || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return false
+        val codec = encoder ?: PackedSqlBytes.Encoder()
+        val data = codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
+        val size = encoded.size
+        val reserve = retainedBytes + 544 * 1024 + 2 * size + data.charge
+        if (reserve > maxBytes) return false
+        while (packed.size >= 32 || packed.values.sumOf { it.bytes.charge } > maxBytes - reserve)
+            packed.remove(packed.keys.first())
+        retired.clear()
+        encoder = codec
+        if (scratch?.size != size) scratch = null
+        spare = encoded
+        packed[checkpoint.message.id.value] = Packed(RuntimeCheckpointStamp.of(checkpoint, process), data,
+            CheckpointPreservation.capture(checkpoint))
+        return true
+    }
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
     private val entries = LinkedHashMap<String, Entry>()
     private var retainedBytes = 0
@@ -59,6 +93,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     internal fun takeRetired(size: Int): ByteArray? {
+        spare?.takeIf { it.size == size }?.let { spare = null; return it }
         for (i in retired.lastIndex downTo 0) {
             val candidate = retired[i].get()
             if (candidate == null) {
@@ -75,7 +110,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     private fun retire(previous: ByteArray?, encoded: ByteArray) {
-        var remaining = maxBytes - retainedBytes
+        var remaining = maxBytes - retainedBytes - reserved
         val candidate = previous?.takeIf { it.size == encoded.size && it.size >= 512 * 1024 &&
             entries.values.none { live -> live.encoded === it } }
         // Only keep lengths still in use. Sorted largest first: a smaller, newer
@@ -119,21 +154,43 @@ internal class RuntimeCheckpointReuse(
         if (pending != null) insert(pending, index)
     }
 
-    fun expectedPayload(message: String): ByteArray = entries[message]?.encoded ?: EMPTY
+    fun expectedPayload(message: String): ByteArray {
+        entries[message]?.let { return it.encoded }
+        val candidate = packed[message] ?: return EMPTY
+        if (restored === candidate) return checkNotNull(scratch)
+        restored = null
+        val size = candidate.bytes.size
+        if (scratch?.size != size) {
+            scratch = null
+            if (size > maxBytes - retainedBytes - reserved) return EMPTY
+            retired.clear()
+            scratch = ByteArray(size)
+        }
+        val out = checkNotNull(scratch)
+        candidate.bytes.restore(out)
+        restored = candidate
+        return out
+    }
 
     fun preservation(stamp: RuntimeCheckpointStamp, exactPayload: Boolean): CheckpointPreservation? =
         entries[stamp.message]?.takeIf { exactPayload && it.stamp == stamp }?.facts
+            ?: restored?.takeIf { exactPayload && it.stamp == stamp && packed[stamp.message] === it }?.facts
 
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray) {
         val id = checkpoint.message.id.value
+        restored = null
+        packed.remove(id)
         val previous = entries.remove(id)?.encoded
         if (previous != null) retainedBytes -= previous.size
         if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) {
+            if (packed.isEmpty()) releasePacked()
             scanMisses = 0
             retired.clear()
             return
         }
+        if (pack(checkpoint, process, encoded)) return
+        if (retainedBytes + reserved > maxBytes - encoded.size) releasePacked()
         // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
         // At capacity a cold insertion can displace an equally sized proof even
         // though it has no previous row in the cache. Only recycle its byte storage,
@@ -164,6 +221,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     fun clear() {
+        releasePacked()
         scanMisses = 0
         retired.clear()
         entries.clear()

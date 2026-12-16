@@ -45,10 +45,97 @@ internal class CommitMessageDecodeReuse(
     internal val historyReceipts = ScreenHistoryReceiptReuse()
     internal val textReads = SQLiteVerifiedTextReuse()
     private var characters = 0L
+    // Private store only. Packed evidence holds no caller lists or writer buffers.
+    // Budget in the same units as StoredMessageColumns, charging the single
+    // shared text too. Ten MiB move from the payload cache for rotating rows.
+    private class PackedRow(val fields: StoredMessageColumns, val message: Message,
+        val history: PackedSqlBytes, val body: PackedSqlBytes, val charge: Long)
+    private val packedRows = LinkedHashMap<String, PackedRow>()
+    private var packer: PackedSqlBytes.Encoder? = null
+    private var packing = false
+    private var ownedHistory: ByteArray? = null
+    private var ownedBody: ByteArray? = null
+    private var recycleHistory: ByteArray? = null
+    private var recycleBody: ByteArray? = null
+    private var packedCost = 0L
+    private var credit = 0L
+    private val budget get() = maxCharacters + credit
+    internal fun limitPacking(bytes: Int) {
+        credit = bytes.toLong()
+        makeSpace(0L)
+    }
+    private val extra get() = packedCost + (if (packer == null) 0L else 544L * 1024) +
+        (recycleHistory?.size ?: 0) + (recycleBody?.size ?: 0)
+    internal fun enablePacking() { check(entries.isEmpty()); packing = true }
+    private fun removePacked(id: String): PackedRow? = packedRows.remove(id)?.also { packedCost -= it.charge }
+    private fun makeSpace(need: Long) {
+        while (packedRows.isNotEmpty() && characters + extra + need > budget) removePacked(packedRows.keys.first())
+        if (characters + extra + need > budget) {
+            recycleHistory = null; recycleBody = null; packer = null
+        }
+    }
+    // Called only by the private store AFTER its database transaction succeeded.
+    internal fun committed(id: String) {
+        if (!packing) return
+        removePacked(id)
+        val h = ownedHistory; val b = ownedBody
+        ownedHistory = null; ownedBody = null
+        if (h == null || b == null || h.size > 4 * 1024 * 1024 || b.size > 4 * 1024 * 1024) return
+        val entry = entries.firstOrNull { it.columns.messageId == id &&
+            it.columns.historyWitness === h && it.columns.blocksWitness === b } ?: return
+        val message = entry.message
+        val text = message.blocks.singleOrNull() as? MessageBlock.Text ?: return
+        val segment = message.historySegments.singleOrNull() ?: return
+        if (segment.blocks.singleOrNull() !== text || message.protocolItems.isNotEmpty() ||
+            segment.protocolItems.isNotEmpty() || segment.reportedReasoning.isNotEmpty() ||
+            message.reportedReasoning.isNotEmpty() || message.error != null) return
+        val fields = entry.columns.copy(historyWitness = null, blocksWitness = null)
+        if (fields.characterCount > 4096) return
+        val codec = packer ?: PackedSqlBytes.Encoder()
+        val history = codec.pack(h, 512 * 1024) ?: return
+        val body = codec.pack(b, 512 * 1024) ?: return
+        val charge = fields.characterCount + history.charge + body.charge + text.text.length + 1024L
+        entries.remove(entry)
+        characters -= entry.columns.characterCount
+        recycleHistory = h; recycleBody = b; packer = codec
+        makeSpace(charge)
+        if (characters + extra + charge > budget) return
+        if (packedRows.size >= 32) removePacked(packedRows.keys.first())
+        packedRows[id] = PackedRow(fields, message, history, body, charge)
+        packedCost += charge
+    }
+    // Unpack a single candidate before the first read. Both reads must still
+    // pass verifiedHistory's complete SQL equality and the scalar checks.
+    internal fun prepare(id: String) {
+        val row = removePacked(id) ?: return
+        val h = recycleHistory?.takeIf { it.size == row.history.size } ?: ByteArray(row.history.size)
+        val b = recycleBody?.takeIf { it.size == row.body.size } ?: ByteArray(row.body.size)
+        recycleHistory = null; recycleBody = null
+        row.history.restore(h); row.body.restore(b)
+        val fields = row.fields.copy(historyWitness = h, blocksWitness = b)
+        if (reserve(fields, fields.characterCount)) {
+            entries.add(Entry(fields, row.message, decodeCount))
+            characters += fields.characterCount
+            ownedHistory = h; ownedBody = b
+        }
+    }
+    // Retire BOTH pieces of evidence after the second cursor has closed.
+    // A failed verification never grants ownership of a caller's array.
+    internal fun retirePair(id: String, writer: CheckpointJsonWriter) {
+        if (!packing) return
+        val h = ownedHistory ?: return
+        val b = ownedBody ?: return
+        val entry = entries.firstOrNull { it.columns.messageId == id &&
+            it.columns.historyWitness === h && it.columns.blocksWitness === b } ?: return
+        entries.remove(entry); characters -= entry.columns.characterCount
+        ownedHistory = null; ownedBody = null
+        writer.lendColumns(h, b)
+    }
+
     private var closed = false
     internal var decodeCount: Int = 0
         private set
-    internal val retainedCharacters: Long get() = characters
+    internal val retainedCharacters: Long get() = characters + extra
     internal val retainedEntries: Int get() = entries.size
 
     internal var boundHistoryHits = 0L
@@ -161,6 +248,7 @@ internal class CommitMessageDecodeReuse(
             history.size.toLong() + blocks.size > maxCharacters) return null
         val witness = if (owned) blocks else blocks.copyOf()
         val pair = provePair(db, id, history, witness, textHint, cold = false) ?: return null
+        if (owned && packing) { ownedHistory = history; ownedBody = witness }
         if (owned) RuntimeDiagnostics.checkpointPressure?.transferredBlock(witness.size)
         return pair
     }
@@ -300,7 +388,8 @@ internal class CommitMessageDecodeReuse(
             trimPairs(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
         }
         if (maxEntries == 0 || size > maxCharacters) return false
-        while (entries.isNotEmpty() && characters > maxCharacters - size) {
+        makeSpace(size)
+        while (entries.isNotEmpty() && characters > minOf(maxCharacters, budget - extra) - size) {
             characters -= entries.removeAt(0).columns.characterCount
         }
         if (entries.size < maxEntries) return true
@@ -363,6 +452,8 @@ internal class CommitMessageDecodeReuse(
     }
 
     fun clear() {
+        packedRows.clear(); packedCost = 0L; packer = null; credit = 0L
+        recycleHistory = null; recycleBody = null; ownedHistory = null; ownedBody = null
         textReads.clear()
         historyReceipts.clear()
         entries.clear()

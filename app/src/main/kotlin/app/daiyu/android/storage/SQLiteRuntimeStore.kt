@@ -26,9 +26,9 @@ internal class SQLiteRuntimeStore private constructor(
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
-    private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }
+    private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }.apply { enablePacking() }
     private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
-    private val messageDecodeReuse = CommitMessageDecodeReuse()
+    private val messageDecodeReuse = CommitMessageDecodeReuse().apply { enablePacking() }
     // Terminal cleanup can run on the UI thread. It must not queue behind unrelated
     // checkpoint I/O. Only touch the in-memory maps under this lock, never call back
     // into the runtime, the controller, or SQLite while holding it.
@@ -193,6 +193,7 @@ internal class SQLiteRuntimeStore private constructor(
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
                     RuntimeDiagnostics.Code.PAYLOAD_RECYCLED, size = output.size.toLong())
             }
+            messageDecodeReuse.prepare(checkpoint.message.id.value)
             database.checkpointWrites.writing {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
@@ -270,6 +271,9 @@ internal class SQLiteRuntimeStore private constructor(
             }
             }
             checkpointReuse.committed(checkpoint, processOwner, encoded)
+            messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
+            checkpointJsonWriter.releaseColumns()
+            if (checkpoint.phase != ExecutionPhase.TERMINAL) messageDecodeReuse.committed(checkpoint.message.id.value)
             }
             if (output.reusedWitness) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,

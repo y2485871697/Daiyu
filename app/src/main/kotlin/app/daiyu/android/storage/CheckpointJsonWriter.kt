@@ -46,7 +46,20 @@ internal class CheckpointJsonWriter(
     internal var measuredLargeStrings = 0L
         private set
 
+    private var firstColumn: ByteArray? = null
+    private var secondColumn: ByteArray? = null
+    internal fun lendColumns(history: ByteArray, body: ByteArray) {
+        require(history !== body)
+        firstColumn = body; secondColumn = history
+    }
+    internal fun releaseColumns() { firstColumn = null; secondColumn = null }
+    private fun takeColumn(size: Int): ByteArray? {
+        firstColumn?.takeIf { it.size == size }?.let { firstColumn = null; return it }
+        secondColumn?.takeIf { it.size == size }?.let { secondColumn = null; return it }
+        return null
+    }
     fun clear() {
+        releaseColumns()
         reusedPayload = false
         paddingBytes = 0
         utf8Strings.clear()
@@ -149,8 +162,9 @@ internal class CheckpointJsonWriter(
         val padding = paddingFor(size, maxBytes, stable, runningColumn)
         // Only the store's running snapshot may borrow an exact-size retired array.
         // Every byte is overwritten, including padding when the new JSON is shorter.
-        val recycled = if (stable) checkpointBuffers?.takeRetired(size + padding) else null
-        reusedPayload = recycled != null
+        val payload = if (stable) checkpointBuffers?.takeRetired(size + padding) else null
+        val recycled = if (runningColumn) takeColumn(size + padding) else payload
+        reusedPayload = payload != null
         val result = recycled ?: ByteArray(size + padding)
         var offset = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->

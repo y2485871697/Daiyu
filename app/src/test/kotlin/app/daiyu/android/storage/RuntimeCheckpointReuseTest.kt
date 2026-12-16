@@ -24,6 +24,30 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun extremePackedEvidenceRestoresExactBytesAcrossRotationAndDropsOnFailure() {
+        val cache = RuntimeCheckpointReuse().apply { enablePacking() }
+        val values = List(24) { n -> runFor("packed-$n") }
+        fun raw(i: Int) = ByteArray(1_175_552) { 42 }.apply {
+            this[3] = i.toByte(); this[8192 * 16 + i] = 0; this[lastIndex] = (i + 1).toByte()
+        }
+        values.forEachIndexed { i, value -> cache.committed(value, "lease", raw(i)) }
+        values.forEachIndexed { i, value ->
+            val stamp = RuntimeCheckpointStamp.of(value, "lease")
+            assertArrayEquals(raw(i), cache.expectedPayload(stamp.message))
+            assertNull(cache.preservation(stamp.copy(process = "other"), true))
+            assertNull(cache.preservation(stamp, false))
+            assertNotNull(cache.preservation(stamp, true))
+        }
+        cache.clear()
+        assertTrue(values.all { cache.expectedPayload(it.message.id.value).isEmpty() })
+        val codec = PackedSqlBytes.Encoder()
+        val words = "多行🙂a\n\u0000".repeat(67001).toByteArray()
+        val expected = words.copyOf()
+        val bytes = checkNotNull(codec.pack(words, 131072))
+        words.fill(3); bytes.restore(words); assertArrayEquals(expected, words)
+        assertNull(codec.pack(kotlin.random.Random(19).nextBytes(512 * 1024), 8192))
+    }
+
     // Fixed order separates a cache policy cliff from scheduler and transaction latency.
     @Test fun stressEqualBucketRotationAndMixedBudget() {
         for (sizes in listOf(listOf(1152), List(4) { 1152 }, List(8) { 1152 }, listOf(7296, 3392, 720, 800))) {

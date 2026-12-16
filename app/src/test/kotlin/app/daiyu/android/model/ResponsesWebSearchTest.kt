@@ -238,6 +238,61 @@ class ResponsesWebSearchTest {
         assertEquals(5, result.getJSONArray("options").getJSONObject(0).getInt("duration"))
     }
 
+    @Test fun lookupSourceMismatchDiagnosesTwentyLinksWithoutAdmittingExcludedRecordsOrRetrying() {
+        val config = settings.copy(endpoint = "https://ark.cn-beijing.volces.com/api/v3/responses")
+        val snapshot = MediaCapabilityLookup.textSnapshot(config, app.daiyu.android.delegation.ReasoningEffort.DEFAULT)
+        val claimed = "$lookupSource#private-canary"
+        val links = JSONArray()
+        repeat(18) { links.put(JSONObject().put("type", "url").put("url", "https://vendor.org/other-$it")) }
+        val indexed = search().apply { getJSONObject("action").put("sources", links) }
+        val opened = search().put("id", "opened").put("action", JSONObject().put("type", "open_page").put("url", lookupSource))
+        val excluded = withoutAction().put("kind", "read_link").put("page", JSONObject().put("url", claimed))
+        val reply = lookupMessage("https://vendor.org/video/cited", claimed).apply {
+            getJSONArray("content").getJSONObject(0).getJSONArray("annotations")
+                .put(JSONObject().put("type", "unknown").put("url", claimed))
+        }
+        val rows = (0 until 36).map { search().put("id", "s-$it") } + listOf(indexed, opened, excluded,
+            withoutAction("second"), JSONObject().put("type", "reasoning").put("id", "r"), reply)
+        val connection = Connection(wire(*rows.toTypedArray()))
+        var calls = 0
+        val session = ResponsesModel(snapshot.asModelSettings()) { calls++; connection }
+            .open(listOf(user()), emptyList<ToolDefinition>())
+        val failure = runCatching { runBlocking {
+            MediaCapabilityLookup.readResult(session, snapshot, "api.example.org", "fixture-video", true, config) {}
+        } }.exceptionOrNull()
+        assertTrue(failure.toString(), failure is MediaLookupFailure && failure.message.orEmpty().contains("锚点"))
+        assertEquals(1, calls)
+        val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+        assertEquals("ANSWER_SOURCE_MISMATCH", log.getString("validation_site"))
+        assertEquals("FRAGMENT", log.getString("source_difference"))
+        assertEquals(20, log.getInt("source_count"))
+        assertEquals(18, log.getInt("search_links"))
+        assertEquals(1, log.getInt("page_links"))
+        assertEquals(1, log.getInt("citation_links"))
+        assertEquals(2, log.getInt("excluded_calls"))
+        assertEquals(1, log.getInt("excluded_pages"))
+        assertEquals(1, log.getInt("skipped_annotations"))
+        assertFalse(log.getBoolean("wire_sources_include"))
+        assertEquals(40, log.getInt("protocol_items"))
+        val exposed = log.toString() + failure?.message
+        assertFalse(listOf("https", "example.org", "vendor.org", "private-canary", "fixture", "synthetic-key", "720p").any { it in exposed })
+    }
+
+    @Test fun lookupSourceDifferencesNeverRelaxExactMatching() {
+        val variants = listOf("$lookupSource/" to "TRAILING_SLASH", "$lookupSource.md" to "MARKDOWN_SUFFIX",
+            "$lookupSource?token=hidden" to "QUERY", "$lookupSource#details" to "FRAGMENT",
+            lookupSource.replace("guide", "Guide") to "PATH_CASE", "$lookupSource-other" to "PATH",
+            lookupSource.replace("docs", "DOCS") to "HOST_CASE", "https://other.org/video/guide" to "HOST",
+            lookupSource.replace("https:", "http:") to "ORIGIN", "bad url" to "INVALID")
+        for ((url, expected) in variants) {
+            val other = "https://unrelated.org/another"
+            for (sources in listOf(setOf(other, lookupSource), setOf(lookupSource, other)))
+                assertEquals(expected, LookupSourceDifference.classify(url, sources).name)
+            val failure = runCatching { lookupResult(search(), lookupMessage(source = url)) }.exceptionOrNull()
+            assertTrue(expected, failure is MediaLookupFailure && failure.message.orEmpty().contains("不一致"))
+        }
+    }
+
     @Test fun lookupStillRequiresSearchAndMatchingTrustedEvidence() {
         fun refusal(vararg items: JSONObject): String {
             val problem = runCatching { lookupResult(*items) }.exceptionOrNull()

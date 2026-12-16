@@ -7,6 +7,8 @@ import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.LookupSearchTrace
+import app.daiyu.android.model.LookupSearchTrace.Check
+import app.daiyu.android.model.LookupSourceDifference
 import app.daiyu.android.model.ModelFactory
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
@@ -241,9 +243,18 @@ internal object MediaCapabilityLookup {
             text.append(value)
         }
 
-        private fun source(item: JSONObject, key: String = "url") {
+        private enum class Origin { SEARCH, PAGE, CITATION }
+
+        private fun source(item: JSONObject, origin: Origin, key: String = "url") {
             val url = item.opt(key) as? String ?: return
-            if (url.length > 2048) return
+            if (url.length > 2048) { trace?.let { it.skippedLongLinks++ }; return }
+            trace?.let {
+                when (origin) {
+                    Origin.SEARCH -> it.searchLinks++
+                    Origin.PAGE -> it.pageLinks++
+                    Origin.CITATION -> it.citationLinks++
+                }
+            }
             val title = (item.opt("title") as? String).orEmpty().take(2048)
             if (sources[url].isNullOrBlank()) sources[url] = title
             require(sources.size <= 256)
@@ -262,14 +273,14 @@ internal object MediaCapabilityLookup {
                         "web_search_call" -> {
                             require(row.opt("status") == "completed" && row.getString("id") in receipt.completed)
                             val action = row.getJSONObject("action")
-                            action.optJSONArray("sources")?.objects { source(it) }
-                            if (action.opt("type") in setOf("open_page", "find_in_page")) source(action)
-                            row.optJSONObject("page")?.let { source(it) }
+                            action.optJSONArray("sources")?.objects { source(it, Origin.SEARCH) }
+                            if (action.opt("type") in setOf("open_page", "find_in_page")) source(action, Origin.PAGE)
+                            row.optJSONObject("page")?.let { source(it, Origin.PAGE) }
                         }
                         "message" -> row.getJSONArray("content").objects { part ->
                             require(part.opt("type") == "output_text")
                             append(part)
-                            part.optJSONArray("annotations")?.objects { if (it.opt("type") == "url_citation") source(it) }
+                            part.optJSONArray("annotations")?.objects { if (it.opt("type") == "url_citation") source(it, Origin.CITATION) }
                         }
                         "reasoning" -> Unit
                         else -> throw MediaLookupFailure(NO_SOURCE)
@@ -280,12 +291,12 @@ internal object MediaCapabilityLookup {
                         "text" -> {
                             append(block)
                             block.optJSONArray("citations")?.objects {
-                                if (it.opt("type") == "web_search_result_location") source(it)
+                                if (it.opt("type") == "web_search_result_location") source(it, Origin.CITATION)
                             }
                         }
                         "web_search_tool_result" -> {
                             require(block.getString("tool_use_id") in receipt.completed)
-                            block.getJSONArray("content").objects { if (it.opt("type") == "web_search_result") source(it) }
+                            block.getJSONArray("content").objects { if (it.opt("type") == "web_search_result") source(it, Origin.SEARCH) }
                         }
                         "server_tool_use" -> require(block.opt("name") in setOf("web_search", "deepseek_web_search"))
                         "thinking", "redacted_thinking" -> Unit
@@ -301,7 +312,7 @@ internal object MediaCapabilityLookup {
                     metadata.getJSONArray("groundingSupports").objects { support ->
                         val indices = support.optJSONArray("groundingChunkIndices") ?: return@objects
                         for (i in 0 until indices.length()) {
-                            chunks.getJSONObject(indices.get(i) as Int).optJSONObject("web")?.let { source(it, "uri") }
+                            chunks.getJSONObject(indices.get(i) as Int).optJSONObject("web")?.let { source(it, Origin.SEARCH, "uri") }
                         }
                     }
                 }
@@ -325,20 +336,30 @@ internal object MediaCapabilityLookup {
                 }
                 throw MediaLookupFailure("未找到确切依据，查询模型未返回${mediaInputMode(video, hasImage)}组合")
             }
+            trace?.check = Check.ANSWER_SOURCE_MISSING
             val url = (root.opt("source") as? String)?.takeIf { it.isNotBlank() }
                 ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
-            val title = sources[url] ?: throw MediaLookupFailure("返回的来源链接与搜索回执不一致")
+            val title = sources[url] ?: run {
+                trace?.check = Check.ANSWER_SOURCE_MISMATCH
+                val difference = LookupSourceDifference.classify(url, sources.keys)
+                trace?.sourceDifference = difference
+                throw MediaLookupFailure("来源与回执不一致：${difference.hint}（${sources.size} 个链接）", Code.LOOKUP_SOURCE)
+            }
+            trace?.check = Check.ANSWER_SOURCE_UNSAFE
             if (!safeSource(url) || sensitive(url, settings))
                 throw MediaLookupFailure("来源链接未通过可信校验")
             // A matching API domain alone is not proof of the model's manufacturer.
+            trace?.check = Check.ANSWER_SOURCE_REFERENCE
             val upstream = GrokVideoReference.eligible(model, video)
             if (upstream && !GrokVideoReference.accepts(url, hasImage)) throw MediaLookupFailure(NO_SOURCE)
             // Reject unrelated pages even on the right domain. Never use model-written prose as a title.
+            trace?.check = Check.ANSWER_SOURCE_TOPIC
             val topic = url.substringAfter("://").substringAfter('/') + " " + title
             val family = if (video) VIDEO_DOC else IMAGE_DOC
             val name = model.substringAfterLast('/')
             if (!family.containsMatchIn(topic) && !(name.length >= 3 && topic.contains(name, ignoreCase = true)))
                 throw MediaLookupFailure(NO_SOURCE)
+            trace?.check = null
             stage(Code.LOOKUP_OPTIONS)
             require(root.length() == 2)
             val options = root.getJSONArray("options")

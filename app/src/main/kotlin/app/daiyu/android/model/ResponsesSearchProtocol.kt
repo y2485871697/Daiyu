@@ -38,6 +38,7 @@ internal object ResponsesSearchProtocol {
     fun checkExcludedCall(item: JSONObject, lookup: LookupSearchTrace?) {
         lookup?.check = Check.CALL_FIELDS
         lookup?.missingCallField = LookupSearchTrace.CallField.ACTION
+        if (item.optJSONObject("page")?.opt("url") is String) lookup?.let { it.excludedPages++ }
         require(item.opt("type") == "web_search_call" && !item.has("action"))
         require(text(item, "id", 200).isNotBlank())
         require(item.opt("status") == "completed" && item.isNull("error"))
@@ -165,7 +166,10 @@ internal object ResponsesSearchProtocol {
             for (i in 0 until annotations.length()) {
                 lookup?.check = Check.CITATION_FIELDS
                 val citation = annotations.optJSONObject(i) ?: invalid()
-                if (citation.opt("type") != "url_citation") continue
+                if (citation.opt("type") != "url_citation") {
+                    lookup?.let { it.skippedAnnotations++ }
+                    continue
+                }
                 lookup?.check = Check.CITATION_URL
                 val link = text(citation, "url", MAX_URL)
                 url(link) // Validate, but preserve the exact URL for matching against the answer.

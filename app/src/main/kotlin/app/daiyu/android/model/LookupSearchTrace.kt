@@ -9,7 +9,8 @@ internal class LookupSearchTrace {
         ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
         SOURCE_TITLE, SNIPPET, SITE_NAME, PUBLISHED_AT, SITE_ICON, PAGE_ACTION, PAGE_ACTION_URL,
         CONTENT, TEXT, ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_RANGE, CITATION_URL, CITATION_TITLE,
-        EMPTY_ANSWER;
+        EMPTY_ANSWER, ANSWER_SOURCE_MISSING, ANSWER_SOURCE_MISMATCH, ANSWER_SOURCE_UNSAFE,
+        ANSWER_SOURCE_REFERENCE, ANSWER_SOURCE_TOPIC;
 
         val label: String get() = when (this) {
             EMPTY_ANSWER -> "空的查询结果"
@@ -38,6 +39,13 @@ internal class LookupSearchTrace {
     var receipts = 0
     var sourceCount: Int? = null
     var referencePresent: Boolean? = null
+    var sourceDifference: LookupSourceDifference? = null
+    var searchLinks = 0
+    var pageLinks = 0
+    var citationLinks = 0
+    var skippedLongLinks = 0
+    var excludedPages = 0
+    var skippedAnnotations = 0
     private var searchTool: Boolean? = null
     private var includeSources: Boolean? = null
 
@@ -55,7 +63,13 @@ internal class LookupSearchTrace {
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
             out.put("done_items", doneCount)
-            sourceCount?.let { out.put("source_count", it) }
+            sourceCount?.let {
+                out.put("source_count", it).put("search_links", searchLinks).put("page_links", pageLinks)
+                    .put("citation_links", citationLinks).put("skipped_long_links", skippedLongLinks)
+            }
+            if (excludedPages > 0) out.put("excluded_pages", excludedPages)
+            if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)
+            sourceDifference?.let { out.put("source_difference", it.name) }
             referencePresent?.let { out.put("reference_present", it) }
             if (ignoredCallFields > 0) out.put("ignored_call_fields", ignoredCallFields)
             if (excludedCalls > 0) out.put("excluded_calls", excludedCalls)

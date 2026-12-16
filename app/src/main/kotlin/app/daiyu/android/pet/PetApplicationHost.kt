@@ -53,13 +53,17 @@ class PetApplicationHost internal constructor(
 ) : AutoCloseable {
     constructor(context: Context, resolver: PetModelResolver, voice: PetVoicePort? = null,
         onOpenSettings: () -> Unit) : this(context.applicationContext, AndroidPetModelPort(resolver),
-        voice, onOpenSettings, null, systemOverlayPermission(context.applicationContext))
+        voice, onOpenSettings, null, systemOverlayPermission(context.applicationContext)) {
+        // Daiyu's global switch is an explicit, default-off choice. Restore it only at startup:
+        // later permission refreshes and Activity reattachments must not undo a policy change.
+        overlayGateOpen = host.controller.snapshot().state.settings.globalVisible
+    }
 
     private val ui = Handler(Looper.getMainLooper())
     private var closing = false
     @Volatile var closed: Boolean = false
         private set
-    /** Session-local opt-in; persisted globalVisible alone is never permission to open a window. */
+    /** App opt-in only. The first mount and current Android permission are still required. */
     val overlayAllowed: Boolean get() = overlayGateOpen
     @Volatile private var overlayGateOpen = false
 

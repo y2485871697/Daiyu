@@ -96,6 +96,34 @@ class PetApplicationHostTest : InstrumentationTestCase() {
     }
     private fun reply() = PetModelResult.Completed("{\"mood\":\"happy\",\"speech\":\"独立反应\"}", 11, 7)
 
+    fun testProductionRestoresGlobalSwitchOnceAndRespectsSavedOff() {
+        instrumentation.runOnMainSync {
+            val context = context()
+            fun start() = PetApplicationHost(context, PetModelResolver { null }, onOpenSettings = {})
+            try {
+                start().use { first ->
+                    assertFalse(first.overlayAllowed)
+                    first.setOverlayAllowed(true)
+                    assertEquals(PetCommandResult.Applied, first.host.setGlobalVisible(true))
+                }
+                start().use { restored ->
+                    assertTrue(restored.overlayAllowed)
+                    assertEquals(PetOverlayState.DISABLED, restored.host.snapshot().overlayState)
+                    assertEquals(android.provider.Settings.canDrawOverlays(context), restored.host.snapshot().canDrawOverlays)
+                    restored.setOverlayAllowed(false)
+                    restored.refreshOverlayPermission()
+                    assertTrue(restored.host.snapshot().pet.state.settings.globalVisible)
+                    assertFalse(restored.overlayAllowed)
+                    assertEquals(PetCommandResult.Applied, restored.host.setGlobalVisible(false))
+                }
+                start().use { disabled ->
+                    assertFalse(disabled.overlayAllowed)
+                    assertFalse(disabled.host.snapshot().pet.state.settings.globalVisible)
+                }
+            } finally { context.getSharedPreferences("daiyu_pet_v1", 0).edit().clear().commit() }
+        }
+    }
+
     fun testExplicitGateRequiresSystemPermissionAndRevokesWhileDetached() {
         instrumentation.runOnMainSync {
             val f = Fixture()

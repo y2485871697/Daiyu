@@ -23,6 +23,7 @@ import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.assistants.AssistantProfile
 import app.daiyu.android.pet.PetApplicationHost
 import app.daiyu.android.pet.PetHost
+import app.daiyu.android.pet.PetOverlayState
 import app.daiyu.android.storage.IndependentModelSettings
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
@@ -83,7 +84,12 @@ internal fun PetSettingsContent(host: PetHost, model: IndependentModelControls, 
                         host.updateSettings(host.snapshot().pet.state.settings.copy(workReactions = it))
                     }
                     SettingsSwitchRow("全局显示", settings.globalVisible, enabled,
-                        tag = "pet-global-visible") { requested ->
+                        tag = "pet-global-visible", summary = when {
+                            !settings.globalVisible || !settings.enabled -> null
+                            snapshot.overlayState == PetOverlayState.PERMISSION_REQUIRED -> "需允许悬浮窗，当前仅在应用内显示"
+                            snapshot.overlayState == PetOverlayState.ERROR -> "当前仅在应用内显示"
+                            else -> null
+                        }) { requested ->
                         if (!requested) {
                             host.setGlobalVisible(false)
                             onOverlayAllowedChange(false)

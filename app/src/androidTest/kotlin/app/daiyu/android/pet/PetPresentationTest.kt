@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import app.daiyu.android.R
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.domain.pet.*
@@ -288,11 +291,20 @@ class PetPresentationTest : WiredActivityTestCase() {
         assertEquals(expected, stable())
     }
 
-    private fun mountOverlay() {
+    private fun allowTestOverlay() {
         val packageName = instrumentation.targetContext.packageName
         android.os.ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand("appops set $packageName SYSTEM_ALERT_WINDOW allow")
         ).use { it.readBytes() }
+    }
+    private fun trackOverlay() {
+        val host = checkNotNull(overlay)
+        val field = PetOverlayHost::class.java.getDeclaredField("owner").apply { isAccessible = true }
+        val frame = (field.get(host) as PetOverlayWindowOwner<*>).window as FrameLayout
+        root = frame; recordFrames(frame)
+    }
+    private fun mountOverlay() {
+        allowTestOverlay()
         instrumentation.runOnMainSync {
             controller = newController(70, 120, true)
             val host = PetOverlayHost(activity, checkNotNull(controller), WhaleMaidResources(activity), {}, onState = { _, error ->
@@ -300,9 +312,51 @@ class PetPresentationTest : WiredActivityTestCase() {
             })
             overlay = host
             host.sync(checkNotNull(controller).snapshot())
-            val field = PetOverlayHost::class.java.getDeclaredField("owner").apply { isAccessible = true }
-            val frame = (field.get(host) as PetOverlayWindowOwner<*>).window as FrameLayout
-            root = frame; recordFrames(frame)
+            trackOverlay()
+        }
+    }
+
+    private class PetScreen : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
+    }
+
+    fun testRestoredGlobalSwitchKeepsRealOverlayPaintedAfterStop() {
+        allowTestOverlay()
+        var app: PetApplicationHost? = null
+        lateinit var screen: PetScreen
+        try {
+            instrumentation.runOnMainSync {
+                val context = fixture.application
+                AndroidPetStore(context).save(PetState(settings = PetSettings(
+                    enabled = true, globalVisible = true, scale = .6f, x = 70, y = 120)))
+                val restored = PetApplicationHost(context, PetModelResolver { null }, onOpenSettings = {})
+                app = restored
+                assertEquals(PetOverlayState.DISABLED, restored.host.snapshot().overlayState)
+                screen = PetScreen()
+                screen.lifecycle.currentState = Lifecycle.State.STARTED
+                val container = FrameLayout(activity)
+                restored.attach(container, screen)
+                assertEquals(PetOverlayState.VISIBLE, restored.host.snapshot().overlayState)
+                assertEquals(View.GONE, container.getChildAt(0).visibility)
+                val field = PetHost::class.java.getDeclaredField("overlay").apply { isAccessible = true }
+                overlay = field.get(restored.host) as PetOverlayHost
+                trackOverlay()
+            }
+            val before = stable()
+            instrumentation.runOnMainSync { screen.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP) }
+            assertEquals(before, stable())
+            assertTrue("Missing global sprite after stop", overlayBluePixels(before) > 32)
+            instrumentation.runOnMainSync {
+                val restored = checkNotNull(app)
+                assertEquals(PetCommandResult.Applied, restored.host.setGlobalVisible(false))
+                restored.setOverlayAllowed(false)
+                assertFalse(checkNotNull(root).isAttachedToWindow)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                app?.close(); overlay = null; root = null
+                fixture.application.getSharedPreferences("daiyu_pet_v1", 0).edit().clear().commit()
+            }
         }
     }
 

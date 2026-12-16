@@ -16,6 +16,24 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class CompressionHistoryScopeTest(unittest.TestCase):
+    def test_only_exact_history_smoke_uses_targeted_contracts(self):
+        def choose(mode, names):
+            return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))
+        names = recorder.COMPRESSION_HISTORY_CLASSES
+        self.assertEqual(7, len(set(names)))
+        self.assertIn("app.daiyu.android.context.ContextHistoryServiceTest", names)
+        self.assertIn("app.daiyu.android.ControllerContextManagementEntryTest", names)
+        for name in names:
+            self.assertTrue((ROOT / "app/src/androidTest/kotlin" / (name.replace(".", "/") + ".kt")).is_file())
+        args, scope = choose("smoke", reversed(names))
+        self.assertEqual("compression-history-targeted", scope)
+        self.assertIn("test_large_history_storage_contract", args)
+        self.assertIn("test_chat_timeline_contract", args)
+        for mode, selected in (("release", names), ("smoke", names[:-1]), ("smoke", names + names[:1])):
+            self.assertEqual("full", choose(mode, selected)[1])
+
+
 class SettingsPagesScopeTest(unittest.TestCase):
     def test_exact_page_selection_includes_all_screen_contracts(self):
         classes = recorder.SETTINGS_PAGES_CLASSES

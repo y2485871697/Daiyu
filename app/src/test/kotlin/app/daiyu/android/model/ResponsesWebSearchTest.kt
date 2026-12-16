@@ -80,8 +80,12 @@ class ResponsesWebSearchTest {
         val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
         val connection = Connection(body)
         val session = ResponsesModel(isolated) { connection }.open(listOf(user()), emptyList<ToolDefinition>())
-        MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), "api.example.org", model,
-            true, isolated, hasImage) {}
+        val target = MediaTarget(model, "api.example.org", "responses", true, hasImage, "fixture-key")
+        val evidence = MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), target.host, model,
+            true, isolated, hasImage, protocol = target.protocol, cacheKey = target.cacheKey) {}
+        // Simulate the explicit review only for the fixture URL. Unknown links are never auto-trusted.
+        (evidence.verifiedOnly() ?: evidence.resolve(target, evidence.source == lookupSource)
+            ?: throw MediaLookupFailure("未确认来源")).encode()
     }
 
     private fun doneFrame(item: JSONObject, slot: Int? = null) = "data: " + JSONObject()
@@ -243,7 +247,7 @@ class ResponsesWebSearchTest {
         assertTrue(refusal(lookupMessage()).contains("搜索事件"))
         assertTrue(refusal(search(), lookupMessage(source = lookupSource + "-different")).contains("不一致"))
         val other = "https://other.org/video/guide"
-        assertTrue(refusal(search(), lookupMessage(other, other)).contains("可信校验"))
+        assertTrue(refusal(search(), lookupMessage(other, other)).contains("未确认来源"))
         val noSource = lookupMessage()
         val part = noSource.getJSONArray("content").getJSONObject(0)
         part.put("text", "{}")
@@ -267,16 +271,93 @@ class ResponsesWebSearchTest {
 
     private val generationGuide = guide.replace("overview", "generation")
 
-    @Test fun lookupTextVideoSearchChecksRelayThenTheExactExampleWithoutSupplyingValues() {
-        val prompt = MediaCapabilityLookup.instructions(grok, true, false)
-        assertTrue(prompt.contains("先查 host") && prompt.indexOf("先查 host") < prompt.indexOf(generationGuide))
-        assertTrue(prompt.contains("必须继续核对") && prompt.contains("不要求中转 host、protocol 匹配"))
-        assertTrue(prompt.contains("Quick start") && prompt.contains("aspect_ratio") && prompt.contains("同一条文生视频请求"))
-        assertFalse(prompt.contains("720p") || prompt.contains("16:9") || prompt.contains("跟随原图"))
-        assertEquals(prompt, MediaCapabilityLookup.instructions("xai/$grok", true, false))
-        assertFalse(MediaCapabilityLookup.instructions(grok, true, true).contains(generationGuide))
-        assertFalse(MediaCapabilityLookup.instructions("$grok-lite", true, false).contains(generationGuide))
-        assertFalse(MediaCapabilityLookup.instructions(grok, false, false).contains(generationGuide))
+    @Test fun lookupNewModelsUseTheSameWireAndManualReviewForAllFourModes() {
+        val modes = mutableSetOf<String>()
+        for (video in listOf(true, false)) for (image in listOf(true, false)) {
+            val t = MediaTarget("new-maker/prism-8.42", "relay-canary.example.org", "wire-canary", video, image, "cache-canary")
+            val input = MediaCapabilityLookup.lookupInput(settings, t.model, t.host, video, image, t.protocol)
+            val data = JSONObject(input)
+            assertEquals(setOf("model", "video", "hasImage"), data.keys().asSequence().toSet())
+            assertEquals(t.model, data.getString("model"))
+            assertEquals(video, data.getBoolean("video"))
+            assertEquals(image, data.getBoolean("hasImage"))
+            val doc = "https://docs.new-maker.org/models/prism-8.42"
+            val row = JSONObject().put("ratio", if (image) "跟随原图" else "3:2").put("resolution", "2K")
+            if (video) row.put("duration", 7)
+            val json = JSONObject().put("source", doc).put("options", JSONArray().put(row))
+            val reply = lookupMessage(doc, doc).apply { getJSONArray("content").getJSONObject(0).put("text", json.toString()) }
+            val connection = Connection(wire(search(), reply))
+            val snapshot = MediaCapabilityLookup.textSnapshot(settings, app.daiyu.android.delegation.ReasoningEffort.DEFAULT)
+            val msg = Message(MessageId("u"), ConversationId("c"), RunId("r"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("input", input)), RunStatus.COMPLETED)
+            var calls = 0
+            val prompt = MediaCapabilityLookup.instructions(video, image)
+            val session = ResponsesModel(snapshot.asModelSettings(), { calls++; connection }, null, prompt)
+                .open(listOf(msg), emptyList<ToolDefinition>())
+            val evidence = runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, video, settings, image,
+                    protocol = t.protocol, cacheKey = t.cacheKey) {}
+            }
+            assertEquals(prompt, connection.body().getString("instructions"))
+            assertTrue(evidence.mode in prompt && "只查原厂" in prompt)
+            assertFalse(listOf("host", "protocol", "docs.grok.com", "720p", "16:9").any { it in prompt })
+            val sent = connection.body().toString()
+            assertTrue("prism-8.42" in sent && "hasImage" in sent)
+            assertFalse(listOf(t.host, t.protocol, t.cacheKey).any { it in sent })
+            assertNull(evidence.verifiedOnly())
+            assertEquals(doc, evidence.source)
+            assertEquals("docs.new-maker.org", evidence.domain)
+            modes.add(evidence.mode)
+            val accepted = requireNotNull(evidence.resolve(t, true))
+            assertNull(evidence.resolve(t, true))
+            assertEquals(accepted, MediaCapabilities.parse(accepted.encode(), t))
+            assertEquals(row.getString("ratio"), accepted.options.single().ratio)
+            assertEquals(if (video) 7 else null, accepted.options.single().duration)
+            assertEquals(1, calls)
+        }
+        assertEquals(setOf("文生图", "图生图", "文生视频", "图生视频"), modes)
+    }
+
+    @Test fun lookupRejectedOrStaleSourceCannotReleaseRowsOrApproveTheNextResult() {
+        val t = MediaTarget("unlisted-9", "api.example.org", "responses", true, false, "scope")
+        val url = "https://vendor.org/video/guide"
+        fun review() = runBlocking {
+            val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
+            val session = ResponsesModel(isolated) { Connection(wire(search(), lookupMessage(url, url))) }
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), t.host, t.model, t.video, isolated,
+                protocol = t.protocol, cacheKey = t.cacheKey) {}
+        }
+        val declined = review()
+        assertNull(declined.resolve(t, false))
+        assertNull(declined.resolve(t, true))
+        for (other in listOf(t.copy(cacheKey = "different"), t.copy(model = "unlisted-8"), t.copy(hasImage = true),
+            t.copy(video = false), t.copy(host = "other.org"), t.copy(protocol = "different"))) {
+            assertNull(review().resolve(other, true))
+        }
+        assertNotNull(review().resolve(t, true))
+        assertNull(review().verifiedOnly())
+    }
+
+    @Test fun lookupReviewNeverOverridesInvalidEvidenceOrParameterChecks() {
+        val url = "https://vendor.org/video/guide"
+        val snapshot = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true)).requestSnapshot()
+        fun denied(item: JSONObject) {
+            val session = ResponsesModel(snapshot.asModelSettings()) { Connection(wire(search(), item)) }
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            val result = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "api.example.org", "unlisted-9", true, settings) {}
+            } }
+            assertTrue(result.isFailure)
+        }
+        listOf("http://vendor.org/video", "$url?token=value", "https://127.0.0.1/video", "https://vendor.local/video",
+            "$url/synthetic-key", "https://vendor.org/news", "https://a@vendor.org/video").forEach { denied(lookupMessage(it, it)) }
+        denied(lookupMessage(url, "$url-mismatch"))
+        denied(grokMessage(url, "跟随原图"))
+        denied(grokMessage(url, duration = 121))
+        denied(grokMessage(url, ratio = "1000:1"))
+        denied(grokMessage(url, resolution = "123x999"))
+        reject { MediaCapabilityLookup.lookupInput(settings, "synthetic-key", "api.example.org", true, false, "responses") }
     }
 
     @Test fun lookupEmptyAnswerNeverUsesOpenedGuideAsAnOptionOrRetries() {
@@ -286,7 +367,7 @@ class ResponsesWebSearchTest {
             val connection = Connection(wire(call, empty))
             val snapshot = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true)).requestSnapshot()
             var requests = 0
-            val prompt = MediaCapabilityLookup.instructions(grok, true, false)
+            val prompt = MediaCapabilityLookup.instructions(true, false)
             val session = ResponsesModel(snapshot.asModelSettings(), { requests++; connection }, null, prompt)
                 .open(listOf(user()), emptyList<ToolDefinition>())
             val failure = runCatching { runBlocking {
@@ -382,8 +463,8 @@ class ResponsesWebSearchTest {
         assertFalse(GrokVideoReference.isRelayReference(target, lookupSource))
         assertEquals("16:9", caps.options.single().ratio)
         assertEquals(caps, MediaCapabilities.parse(caps.encode(), target))
-        val relay = lookupResult(search(), grokMessage(lookupSource), model = grok)
-        assertEquals(lookupSource, MediaCapabilities.parse(relay, target).source)
+        assertTrue(runCatching { lookupResult(search(), grokMessage(lookupSource), model = grok) }.isFailure)
+        reject { MediaCapabilities.parse(JSONObject(text).put("source", lookupSource).toString(), target) }
         val pic = target.copy(hasImage = true, model = "xai/$grok")
         val url = guide.replace("docs.grok.com", "docs.x.ai").replace("overview", "image-to-video")
         val image = lookupResult(search(), grokMessage(url, "跟随原图"), model = pic.model, hasImage = true)
@@ -391,8 +472,8 @@ class ResponsesWebSearchTest {
         assertEquals("跟随原图", saved.options.single().ratio)
         assertEquals(saved, MediaCapabilities.parse(saved.encode(), pic))
         reject { MediaCapabilities.parse(saved.encode(), target) }
-        assertTrue(MediaCapabilityLookup.instructions(grok, true, true).contains("跟随原图"))
-        assertFalse(MediaCapabilityLookup.instructions("sora-2", true, true).contains("docs.grok.com"))
+        assertTrue(MediaCapabilityLookup.instructions(true, true).contains("跟随原图"))
+        assertFalse(MediaCapabilityLookup.instructions(true, true).contains("docs.grok.com"))
     }
 
     @Test fun lookupGrokRejectsUnrelatedHostsModelsModesRowsAndMissingEvidence() {

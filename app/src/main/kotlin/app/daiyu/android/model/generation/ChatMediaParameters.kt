@@ -38,15 +38,17 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
         duration?.let { put("duration", it) }; size?.let { put("size", it) }
     }
     companion object {
+        const val FOLLOW_IMAGE = "跟随原图"
         private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
         private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?[kK]|[1-9][0-9]{1,4}[pP]")
         fun read(row: JSONObject, video: Boolean, followImage: Boolean = false): MediaOption {
             val ratio = row.getString("ratio")
             if (followImage) {
-                require(video && ratio == GrokVideoReference.FOLLOW_IMAGE && !row.has("size"))
+                require(ratio == FOLLOW_IMAGE && !row.has("size"))
                 val resolution = row.getString("resolution")
-                val duration = row.get("duration") as Int
-                require(GrokVideoReference.validRow(true, ratio, resolution, duration, null))
+                require(tier.matches(resolution))
+                require(video == row.has("duration"))
+                val duration = if (video) (row.get("duration") as Int).also { require(it in 1..120) } else null
                 return MediaOption(ratio, resolution, duration)
             }
             require(ratio.matches(Regex("[1-9][0-9]{0,3}:[1-9][0-9]{0,3}")))
@@ -84,10 +86,14 @@ internal data class MediaCapabilities(val source: String, val options: List<Medi
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
             val rows = obj.getJSONArray("options")
             require(rows.length() in 1..120)
-            val upstream = target != null && GrokVideoReference.eligible(target.model, video) &&
-                GrokVideoReference.accepts(source, target.hasImage)
+            if (target != null) require(MediaCapabilityLookup.safeSource(source))
+            val upstream = target != null && GrokVideoReference.eligible(target.model, video)
+            if (upstream) require(GrokVideoReference.accepts(source, requireNotNull(target).hasImage))
             val options = List(rows.length()) {
-                MediaOption.read(rows.getJSONObject(it), video, upstream && target?.hasImage == true)
+                val row = rows.getJSONObject(it)
+                val follow = row.opt("ratio") == MediaOption.FOLLOW_IMAGE
+                require(!follow || target?.hasImage == true)
+                MediaOption.read(row, video, follow)
             }.distinct()
             if (upstream) require(options.all {
                 GrokVideoReference.validRow(requireNotNull(target).hasImage, it.ratio, it.resolution, it.duration, it.size)

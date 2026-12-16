@@ -17,6 +17,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -57,7 +58,10 @@ import top.yukonga.miuix.kmp.basic.Text
 internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
     private val scope: CoroutineScope, context: Context) {
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
-    private val key = target.cacheKey
+    // Old caches could contain relay documentation without a source decision.
+    private val key = "reviewed-v2:${target.cacheKey}"
+    var pending by mutableStateOf<MediaLookupEvidence?>(null)
+        private set
     val picker = MediaLookupPicker()
     val agent get() = picker.catalog?.selectedModel
     var effort by mutableStateOf(ReasoningEffort.DEFAULT)
@@ -78,7 +82,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var resolution by mutableStateOf<String?>(null)
     var duration by mutableStateOf<Int?>(null)
     private var job: Job? = null
-    val ready get() = confirmed != null && (!expanded || minimized) && !querying
+    val ready get() = pending == null && confirmed != null && (!expanded || minimized) && !querying
     val choice get() = caps?.options?.singleOrNull { it.ratio == ratio && it.resolution == resolution && it.duration == duration }
     val title get() = if (target.video) "视频" else "图片"
 
@@ -86,9 +90,9 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         try {
             val (cached, previous) = withContext(Dispatchers.IO) {
                 val saved = runCatching { prefs.getString(key, null)?.let { MediaCapabilities.parse(it, target) } }.getOrNull()
-                val follow = saved?.options?.firstOrNull()?.ratio == GrokVideoReference.FOLLOW_IMAGE
                 saved to runCatching { prefs.getString("last:$key", null)?.let {
-                    MediaOption.read(JSONObject(it), target.video, follow)
+                    val row = JSONObject(it)
+                    MediaOption.read(row, target.video, target.hasImage && row.opt("ratio") == MediaOption.FOLLOW_IMAGE)
                 } }.getOrNull()
             }
             caps = cached
@@ -113,7 +117,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         }
         effort = savedEffort(agent)
     }
-    val canChoose get() = !initialLoading && !querying && picker.idle
+    val canChoose get() = pending == null && !initialLoading && !querying && picker.idle
     fun pick() {
         if (!canChoose) return
         scope.launch {
@@ -137,30 +141,39 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         val lookup = agent ?: return pick()
         val depth = effort
         val providerName = picker.catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
-        source = false; expanded = false; error = null; querying = true
+        source = false; expanded = false; error = null; clear(); querying = true
         job = scope.launch {
             try {
-                val data = withContext(Dispatchers.IO) {
+                val evidence = withContext(Dispatchers.IO) {
                     val settings = controller.readSavedChildProviderModel(lookup.providerId, lookup.id)
                     check(settings.model == lookup.apiModelId)
-                    val raw = MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
-                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth)
-                    MediaCapabilities.parse(raw, target)
+                    MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
+                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey)
                 }
                 ensureActive()
-                val last = prior?.takeIf { it in data.options }
-                prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
-                caps = data; prior = last; clear(); expanded = true
+                val verified = evidence.verifiedOnly()
+                if (verified == null) pending = evidence else publish(verified)
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: MediaLookupFailure) { error = failure.message }
             catch (_: Exception) { error = "未能核对参数，请检查查询模型后重试" }
             finally { querying = false }
         }
     }
+    fun review(evidence: MediaLookupEvidence, accept: Boolean) {
+        if (pending !== evidence || querying || !scope.isActive) return
+        pending = null
+        val approved = evidence.resolve(target, accept)
+        if (approved == null) error = "未采用此次来源，未发起新查询" else publish(approved)
+    }
+    private fun publish(data: MediaCapabilities) {
+        val last = prior?.takeIf { it in data.options }
+        prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
+        caps = data; prior = last; clear(); expanded = true; minimized = false
+    }
     fun cancel() { job?.cancel() }
     fun clear() { confirmed = null; ratio = null; resolution = null; duration = null }
     fun confirm(option: MediaOption) {
-        if (querying || option !in caps?.options.orEmpty()) return
+        if (pending != null || querying || option !in caps?.options.orEmpty()) return
         ratio = option.ratio; resolution = option.resolution; duration = option.duration
         confirmed = MediaSelection(target, option); prior = option; expanded = false; error = null
         prefs.edit().putString("last:$key", option.encode().toString()).apply()
@@ -187,6 +200,26 @@ internal fun mediaPanelPosition(shift: Offset, area: IntSize, panel: IntSize): O
 
 @Composable
 internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, motion: MediaParameterMotion) {
+    // Outside the compact/expanded animation: exactly one sheet, even if minimized during the lookup.
+    if (enabled) s.pending?.let { evidence ->
+        val colors = usagePalette()
+        val decline = { s.review(evidence, false) }
+        ChatSelectionSheet("核对参数来源", decline, showCloseButton = false, footer = {
+            Text("不采用", Modifier.weight(1f).clickable { decline() }.padding(12.dp), color = colors.toolbar)
+            Text("确认来源，查看参数", Modifier.testTag("media-source-accept").clickable {
+                s.review(evidence, true)
+            }.padding(12.dp), color = colors.selectionContent, fontWeight = FontWeight.Medium)
+        }) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("${s.target.model} · ${evidence.mode}", fontSize = 16.sp, color = colors.text)
+                Text("来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
+                Text("该链接出现在本次搜索回执中。请核对是否为该型号、版本和输入方式的原厂文档。", color = colors.toolbar, fontSize = 13.sp)
+                Text(evidence.domain, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                SelectionContainer { Text(evidence.source, color = colors.toolbar, fontSize = 13.sp) }
+                Text("只采用这次结果，不信任整个网站。仍需另行确认参数。", color = colors.toolbar, fontSize = 13.sp)
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp),
         contentAlignment = androidx.compose.ui.AbsoluteAlignment.BottomLeft) {
         val area = IntSize(constraints.maxWidth, constraints.maxHeight)
@@ -245,8 +278,9 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     val focus = LocalFocusManager.current
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
-    val reference = caps != null && GrokVideoReference.isRelayReference(s.target, caps.source)
-    val warning = "xAI 原厂参考 · 中转未验证"
+    val known = GrokVideoReference.eligible(s.target.model, s.target.video)
+    val reference = caps != null && (!known || GrokVideoReference.isRelayReference(s.target, caps.source))
+    val warning = if (known) "xAI 原厂参考 · 中转未验证" else "用户确认来源 · 中转未验证"
     val showing = caps != null && s.expanded && !forceCompact
     BackHandler(enabled && showing && !s.source && s.picker.idle) { s.expanded = false }
     if (showing && enabled) LaunchedEffect(s) { focus.clearFocus() }
@@ -315,7 +349,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
                 val rows = caps.options
                 MediaOptions("画面比例", rows.map { it.ratio }.distinct(), s.ratio,
-                    rows.first().ratio != GrokVideoReference.FOLLOW_IMAGE, enabled, { r -> rows.any {
+                    rows.none { it.ratio == MediaOption.FOLLOW_IMAGE }, enabled, { r -> rows.any {
                     it.ratio == r && (s.resolution == null || s.resolution == it.resolution) && (s.duration == null || s.duration == it.duration)
                 } }) { s.confirmed = null; s.ratio = it }
                 MediaOptions("分辨率", rows.map { it.resolution }.distinct(), s.resolution, false, enabled, { r -> rows.any {
@@ -348,8 +382,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
-            Text(caps.source, fontSize = 13.sp, color = colors.toolbar)
-            Text("${caps.options.size} 种文档组合，非生成实测。查询仅发送模型名、域名、协议和生成方式。", color = colors.toolbar, fontSize = 13.sp)
+            SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
+            Text("${caps.options.size} 种文档组合，非生成实测。查询内容仅含模型标识和生成方式。", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
                 onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)

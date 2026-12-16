@@ -545,7 +545,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
-        boundHistory: ByteArray?, boundBlocks: ByteArray? = null): Message {
+        boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null): Message {
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
@@ -573,7 +573,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
-            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks) else null
+            decodeReuse?.readBoundPair(db, messageId, boundHistory, boundBlocks, textHint) else null
         val bound = pair?.history ?: if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
             decodeReuse?.readBoundHistory(db, messageId, boundHistory) else null
         val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
@@ -708,13 +708,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private fun validateRunHistory(db: SQLiteDatabase, id: ConversationId, run: RunId,
         decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null,
-        boundBlocks: ByteArray? = null) {
+        boundBlocks: ByteArray? = null, textHint: String? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
         MessageHistory.validate(ids.map {
             if ((boundHistory != null || boundBlocks != null) && it == writtenId)
                 readMessageRow(db, id, it, decodeReuse, strictBlocks = false, compactRead = false,
-                    boundHistory = boundHistory, boundBlocks = boundBlocks)
+                    boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint)
             else storedMessage(db, id, it, decodeReuse = decodeReuse)
         })
     }
@@ -913,7 +913,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             // Only borrow fresh running column arrays, never a recyclable checkpoint payload.
             val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
             val writtenBlocks = if (running && decodeReuse != null) changed.firstOrNull { it.first == "blocks" }?.second else null
-            validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value, writtenHistory, writtenBlocks)
+            val textHint = if (writtenBlocks != null && writtenHistory != null)
+                (message.blocks.singleOrNull() as? MessageBlock.Text)?.text else null
+            validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value,
+                writtenHistory, writtenBlocks, textHint)
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },

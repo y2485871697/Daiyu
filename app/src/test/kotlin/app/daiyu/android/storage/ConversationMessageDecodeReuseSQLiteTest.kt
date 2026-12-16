@@ -761,7 +761,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 val decoded: List<MessageHistorySegment>
                 val copy: ByteArray
                 if (pair) {
-                    val result = checkNotNull(reuse.readBoundPair(db, reply.id.value, h, b))
+                    val result = checkNotNull(reuse.readBoundPair(db, reply.id.value, h, b, blocks.single().text))
                     decoded = result.history.value
                     copy = result.blocks
                 } else {
@@ -778,8 +778,33 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 val bNext = one(n % 2 != 0)
                 val single = if (n % 2 == 0) bNext else a
                 val paired = if (n % 2 == 0) a else bNext
+                if (n > 0) check(paired.second < single.second)
                 if (n > 0) println("CP_DUAL n=$n split=${single.first} paired=${paired.first} old=${single.second} new=${paired.second}")
             }
+        }
+    }
+
+    @Test fun streamingHintSharesOnlyCompletePlainStringsAndPreservesFallback() {
+        val start = "a".repeat(131072)
+        val original = start + "🙂中Aa"
+        fun decode(body: String, hint: String): String {
+            val segment = MessageHistorySegment(assistant.id, "assistant", listOf(MessageBlock.Text("body", body)))
+            val raw = MessageHistoryCodec.encode(listOf(segment)).toString()
+            val result = MessageHistoryCodec.read(raw.reader(), null, HistoryStringReader.Scratch(hint)).single()
+            check(result == segment)
+            return (result.blocks.single() as MessageBlock.Text).text
+        }
+        check(decode(original, original) === original)
+        for (body in listOf(original + "!", original.dropLast(1), start + "🙂中BB", start + "\"\\\n中",
+            start + "\u0000", start + "\t", start + "🙂", "!" + original)) {
+            check(decode(body, original) == body)
+        }
+        for (offset in listOf(8191,8192,8193,65535,65536,65537)) {
+            val changed = original.replaceRange(offset, offset+1, "中")
+            check(decode(changed, original) == changed)
+        }
+        for (bad in listOf("[\"$original", "[\"$original\\q\"]", "[\"$original\"][]", "[\"$original\u0000\"]")) {
+            rejected { MessageHistoryCodec.read(bad.reader(), null, HistoryStringReader.Scratch(original)) }
         }
     }
 

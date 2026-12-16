@@ -139,7 +139,8 @@ internal class CommitMessageDecodeReuse(
     // Both inputs are the fresh non-recycled columns of this UPDATE. Retain
     // only the same private block copy and history witness as the separate
     // proofs. On either mismatch the normal independent SQL reads still run.
-    internal fun readBoundPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray): BoundPair? {
+    internal fun readBoundPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
+        textHint: String? = null): BoundPair? {
         check(!closed && db.inTransaction())
         val limit = historyWitnessLimit
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
@@ -155,7 +156,7 @@ internal class CommitMessageDecodeReuse(
             }
         }
         if (!same) return null
-        val decoded = decodeProvenHistory(history)
+        val decoded = decodeProvenHistory(history, textHint)
         boundBlocksHits++
         pairHits++
         RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
@@ -180,7 +181,7 @@ internal class CommitMessageDecodeReuse(
         return decodeProvenHistory(bytes)
     }
 
-    private fun decodeProvenHistory(bytes: ByteArray): SQLiteText.Streamed<List<MessageHistorySegment>> {
+    private fun decodeProvenHistory(bytes: ByteArray, textHint: String? = null): SQLiteText.Streamed<List<MessageHistorySegment>> {
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val source = object : java.io.ByteArrayInputStream(bytes) {
@@ -190,7 +191,7 @@ internal class CommitMessageDecodeReuse(
             }
         }
         val segments = java.io.InputStreamReader(source, decoder).use { reader ->
-            MessageHistoryCodec.read(reader, historyReceipts).also { check(reader.read() == -1) }
+            MessageHistoryCodec.read(reader, historyReceipts, HistoryStringReader.Scratch(textHint)).also { check(reader.read() == -1) }
         }
         boundHistoryHits++
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,

@@ -166,7 +166,9 @@ class CloudPressureTest(unittest.TestCase):
         row = 'CP_SOAK count=512 pending=0 mismatch=0 recovered=8 p95=75000 later=69000 max=90000 wait=512000 held=512000 write=256000'
         out = 'private\nCP_PARTS us=10000,20000,30000,40000,50000\n' + samples + '\n' + row
         out = ''.join(f'CP_DUAL n={i} split=3000000 paired=2000000 old=800 new=700\n' for i in range(1,7)) + out
-        self.assertIn('分开 / 合并 3.000 / 2.000 ms', cp.checkpoint_soak(out))
+        self.assertIn('分开 / 合并与流式比对 3.000 / 2.000 ms', cp.checkpoint_soak(out))
+        with self.assertRaises(ValueError):
+            cp.checkpoint_soak(out.replace('new=700','new=800'))
         for bad in ['n=0','n=6','n=1 extra']:
             with self.assertRaises(ValueError):
                 cp.checkpoint_soak(out.replace('CP_DUAL n=1','CP_DUAL '+bad))

@@ -12,7 +12,7 @@ import java.util.concurrent.CancellationException
 internal class HistoryStringReader(private val source: Reader, private val scratch: Scratch = Scratch()) : Reader() {
     // Private to one synchronous history traversal. Not a proof or result cache.
     // Reset before reuse; neither a token ordinal nor a source escapes this reader.
-    internal class Scratch {
+    internal class Scratch(val hint: String? = null) {
         val input = CharArray(8192)
         var spare: StringBuilder? = null
         var completedLongStrings = 0
@@ -50,6 +50,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     private var consumed = 0
     private var pending = 0
     private var prefix: StringBuilder? = null
+    private var matched: String? = null
 
     private fun fill(): Boolean {
         if (at < end) return true
@@ -108,6 +109,28 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         else -> null
     }
 
+    // A write may already own an immutable long string. Compare the decoded
+    // input in place, without materializing a second UTF-16 buffer. Consume
+    // only ordinary characters. Leave quotes, escapes and controls untouched.
+    // A mismatch must give the parser exactly the matched prefix, not a hint
+    // suffix, even when the very next character is a backslash or EOF.
+    private fun tryPlain(hint: String, text: StringBuilder): Boolean {
+        var n = 0
+        while (n < hint.length && fill()) {
+            val stop = at + minOf(end - at, hint.length - n)
+            while (at < stop) {
+                val c = input[at]
+                if (c == '"' || c == '\\' || c < ' ' || c != hint[n]) break
+                n++
+                at++
+            }
+            if (at != stop) break
+        }
+        if (n == hint.length && fill() && input[at] == '"') return true
+        if (n > 0) text.append(hint, 0, n)
+        return false
+    }
+
     private fun collect() {
         val text = prefix ?: (scratch.spare ?: StringBuilder(8192)).also {
             scratch.spare = null
@@ -118,6 +141,11 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         // Do not take a partial escape. Unicode, control characters, bad
         // escapes, and any oversized suffix remain with the strict parser.
         val limit = 4 * 1024 * 1024
+        val hint = scratch.hint
+        if (hint != null && hint.length in (64 * 1024)..limit && tryPlain(hint, text)) {
+            matched = hint
+            return
+        }
         while (text.length < limit && fill()) {
             val start = at
             val stop = at + minOf(end - at, limit - text.length)
@@ -168,6 +196,12 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         check(consumed <= opened)
         if (pending != consumed) return suffix
         pending = 0
+        matched?.let {
+            check(suffix.isEmpty())
+            matched = null
+            if (it.length >= 1024 * 1024) scratch.completedLongStrings++
+            return it
+        }
         val text = checkNotNull(prefix)
         val result = when {
             suffix.isEmpty() -> scratch.copyOrShare(text)
@@ -180,7 +214,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     }
 
     fun finish() {
-        check(!quoted && !escaped && consumed == opened && pending == 0 && end < 0)
+        check(!quoted && !escaped && consumed == opened && pending == 0 && matched == null && end < 0)
         prefix?.let { check(it.isEmpty()); scratch.spare = it }
         prefix = null
     }

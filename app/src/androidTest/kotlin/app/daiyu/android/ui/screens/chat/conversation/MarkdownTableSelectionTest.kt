@@ -12,12 +12,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownParser
 import app.daiyu.android.WiredActivityTestCase
@@ -66,12 +64,15 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         val blocks = MarkdownParser.parse(source)
         val projection = if (restored) MarkdownProjection(listOf(source), mapOf(source to blocks), defaultMarkdownParser) else null
         val reply = ChatTurnUi.Assistant("table-selection", status = RunStatus.COMPLETED, finalText = source)
+        android.util.Log.i("TablePressProbe", "mount assistant=$assistant segmented=$segmented restored=$restored")
         mainThread {
             activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     Box(Modifier.safeDrawingPadding()) {
-                        CompositionLocalProvider(LocalDensity provides Density(2.625f), LocalReplySegments provides segments,
-                            LocalEarlierHistory provides restored) {
+                        // The 320px instrumentation window is 320dp at its native density. Forcing
+                        // 2.625 here shrinks it to 122dp, putting the cell below the viewport:
+                        // performScrollTo on a cell addresses its horizontal scroll parent first.
+                        CompositionLocalProvider(LocalReplySegments provides segments, LocalEarlierHistory provides restored) {
                             key(generation.intValue) {
                                 Column(Modifier.size(366.dp, 610.dp).onPlaced { viewport = it }.verticalScroll(rememberScrollState())) {
                                     if (restored) {
@@ -88,9 +89,11 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
             }
         }
         awaitBody()
+        android.util.Log.i("TablePressProbe", "mounted")
     }
 
     private fun remount() {
+        android.util.Log.i("TablePressProbe", "remount")
         ui.runOnIdle { generation.intValue++ }
         awaitBody()
     }
@@ -98,8 +101,10 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
     private fun checkPress(label: String, text: String, segmented: Boolean? = null, sustained: Boolean = false,
         afterTable: Boolean = text != before) {
         val target = textLeaf(text)
+        android.util.Log.i("TablePressProbe", "$label before scroll")
         target.performScrollTo()
         ui.waitForIdle()
+        android.util.Log.i("TablePressProbe", "$label target=${target.fetchSemanticsNode().boundsInRoot}")
         awaitNodeTouchReady(target)
         assertEquals("$label stale handles", 0, handles())
         val layouts = mutableListOf<TextLayoutResult>()

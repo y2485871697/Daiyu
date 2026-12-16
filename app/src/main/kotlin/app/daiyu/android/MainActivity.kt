@@ -6571,7 +6571,10 @@ class MainActivity : ComponentActivity() {
                             .filter { first == null || it.first >= first } }
                         val context = coroutineContext
                         val presentations = try {
-                            prepareHistoryPresentations(id.value, rows.map { it.second },
+                            // Prepare the same block identities that the live overlay will mount. Keep
+                            // the durable rows untouched; admission below re-reads the latest reply.
+                            val live = controller.activeFor(id)
+                            prepareHistoryPresentations(id.value, rows.map { it.second.forHistoryPresentation(live) },
                                 presentations = presentationSeed, checkActive = { context.ensureActive() })
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }

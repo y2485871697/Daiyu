@@ -236,6 +236,42 @@ class ToolPresentationCacheTest {
         assertEquals(3, hostBuilds)
     }
 
+    @Test fun refreshPreparesLiveTerminalBlocksBeforeExpansionAndNeverPinsStaleResults() {
+        val stored = MessageBlock.Tool(ToolInvocation(ToolCallId("job"), "terminal_exec", "{}"),
+            """{"ok":true,"stdout":"${"x".repeat(30_000)}"}""")
+        val live = stored.copy()
+        assertNotSame(stored, live)
+        fun row(block: MessageBlock.Tool) = message().copy(status = RunStatus.RUNNING,
+            historySegments = listOf(MessageHistorySegment(MessageId("m"), Message.ASSISTANT_ROLE, listOf(block))))
+        val durable = row(stored)
+        val snapshot = row(live)
+        assertSame(durable, durable.forHistoryPresentation(null))
+        for (other in listOf(snapshot.copy(id = MessageId("other")), snapshot.copy(runId = RunId("other")),
+            snapshot.copy(conversationId = ConversationId("other")))) {
+            assertSame(durable, durable.forHistoryPresentation(other))
+        }
+        var hostBuilds = 0
+        val host = ToolPresentationCache({ name, args, result ->
+            hostBuilds++
+            ToolCardPresentations.presentForChat(name, args, result)
+        }, maxEntries = 0)
+        host.scope("c")
+        val seed = host.copyForRefresh()
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val prepared = try {
+            worker.submit<ToolPresentationCache> {
+                prepareHistoryPresentations("c", listOf(durable.forHistoryPresentation(snapshot)), presentations = seed)
+            }.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        } finally { worker.shutdownNow() }
+        host.adoptPrepared(prepared)
+        val current = listOf(snapshot)
+        assertEquals(ChatTurnMapper.map(current), ChatTurnMapper.map(current, presentations = host))
+        assertEquals(0, hostBuilds)
+        val newer = listOf(row(live.copy(result = """{"ok":true,"stdout":"updated"}""")))
+        assertEquals(ChatTurnMapper.map(newer), ChatTurnMapper.map(newer, presentations = host))
+        assertEquals(1, hostBuilds)
+    }
+
     @Test fun presentationPreparationChecksCancellationAndNeverChangesAnotherOwnerCache() {
         val old = ToolPresentationCache()
         val block = tool("same", 128)

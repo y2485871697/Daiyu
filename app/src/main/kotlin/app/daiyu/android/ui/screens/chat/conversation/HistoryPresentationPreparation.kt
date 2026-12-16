@@ -5,6 +5,10 @@ import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageHistory
 import app.daiyu.android.storage.MessageDisplayWindow
 
+/** Only the matching physical owner can replace the stored row before segment expansion. */
+internal fun Message.forHistoryPresentation(live: Message?): Message =
+    if (live != null && conversationId == live.conversationId && id == live.id && runId == live.runId) live else this
+
 /** Worker-owned until the host accepts the exact history request; contains no action capabilities. */
 internal fun prepareHistoryPresentations(
     conversation: String,

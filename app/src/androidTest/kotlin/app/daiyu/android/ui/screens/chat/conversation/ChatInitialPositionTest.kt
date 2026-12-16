@@ -120,7 +120,10 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
 
     fun testSidebarShortWindowWaitsForMeasuredArchiveOnFirstDraw() = checkSidebarPreview(archiveGap = true)
 
-    private fun checkSidebarPreview(archiveGap: Boolean) {
+    fun testSidebarRunningTailWaitsForLateHistoryBeyondProjectionBudget() =
+        checkSidebarPreview(archiveGap = true, lateRunningTail = true)
+
+    private fun checkSidebarPreview(archiveGap: Boolean, lateRunningTail: Boolean = false) {
         val source = "# Sidebar preview ${java.util.UUID.randomUUID()}" +
             List(24) { "\n\nRestored paragraph $it." }.joinToString("")
         val entered = CountDownLatch(1)
@@ -132,7 +135,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             }
             MarkdownParser.parse(text)
         }
-        val archive = archiveFor(app.daiyu.android.domain.ConversationId("preview"), 6)
+        val prefix = if (lateRunningTail) 64 else 6
+        val archive = archiveFor(app.daiyu.android.domain.ConversationId("preview"), prefix)
         val presented = CopyOnWriteArrayList<String>()
         val placed = java.util.concurrent.atomic.AtomicBoolean()
         var switching by mutableStateOf(false)
@@ -147,14 +151,16 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                                 val page = if (incoming) "new" else "old"
                                 ChatPageHost(page, completeSidebarWindow = incoming && !archiveGap,
                                     onSidebarSwitchListDraw = { if (incoming) presented += it() }) { _, ready ->
+                                    val running = incoming && lateRunningTail
                                     val rows = listOf(ChatTurnUi.User("$page-q", "$page question"),
-                                        ChatTurnUi.Assistant("$page-a", status = RunStatus.COMPLETED,
+                                        ChatTurnUi.Assistant("$page-a", isStreaming = running,
+                                            status = if (running) RunStatus.RUNNING else RunStatus.COMPLETED,
                                             finalText = if (incoming && !archiveGap) source else ""))
                                     ChatMessageList(rows, ChatScreenActions(),
                                         scrollRequest = ChatScrollRequest(if (incoming) 2L else 1L,
                                             allowPendingProjection = incoming, bottomAlignRecentWindow = incoming && archiveGap),
                                         indexedHistory = archive.takeIf { incoming && attached },
-                                        indexedPrefixSize = if (incoming && attached) 6 else 0,
+                                        indexedPrefixSize = if (incoming && attached) prefix else 0,
                                         turnExtras = { Box(Modifier.fillMaxWidth().height(48.dp)) },
                                         onViewportReady = { if (incoming && it) placed.set(true) },
                                         onPresentationReady = ready)
@@ -170,13 +176,23 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
             assertTrue("Incoming list never aligned", placed.get())
             if (!archiveGap) assertTrue(entered.await(5, TimeUnit.SECONDS))
+            if (lateRunningTail) {
+                // Two live rows fit with space above. Let the 420 ms projection deadline
+                // and the host's handoff frames pass before publishing the 64-row prefix.
+                ui.mainClock.advanceTimeBy(416L)
+                repeat(3) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            }
             assertTrue("Presented an incomplete page: $presented", presented.isEmpty())
             if (archiveGap) ui.runOnUiThread { attached = true } else release.countDown()
+            if (lateRunningTail) {
+                repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+                assertTrue("Ready archive waited for the fallback timeout", presented.isNotEmpty())
+            }
             ui.mainClock.autoAdvance = true
             ui.waitUntil(5_000) { presented.isNotEmpty() }
             val first = presented.first()
             assertTrue(first, "tailOverflow=0 " in first && "pendingSettled=0 " in first)
-            if (archiveGap) assertTrue(first, "total=8 " in first && "x5:" in first)
+            if (archiveGap) assertTrue(first, "total=${prefix + 2} " in first && "x${prefix - 1}:" in first)
             else assertTrue(first, "rows=a1:-" in first)
         } finally {
             release.countDown()

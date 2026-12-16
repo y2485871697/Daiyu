@@ -136,8 +136,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
-// Upper bound for an incomplete sidebar preview, not a minimum page transition time.
-private const val SidebarPreviewBudgetMs = 420L
+// Both limits start on the same visit. A slow Markdown projection must not consume
+// the allowance for filling a measured hole above the bottom-aligned recent rows.
+private const val SidebarProjectionBudgetMs = 420L
+private const val SidebarHistoryGapBudgetMs = 900L
 
 private val DefaultChatBottomFollowIntent: State<Boolean> = mutableStateOf(true)
 // Scroll changes the value, not the provider identity of the whole assistant row.
@@ -2647,10 +2649,17 @@ private fun ChatMessageListContent(
     // Wait only on the incoming, bottom-following visit. A changing stream or a new
     // archive layout must never restart the budget or postpone the old page's release.
     val partialSidebarWindow by rememberUpdatedState(scrollRequest?.bottomAlignRecentWindow == true)
-    var previewExpired by remember(listState) { mutableStateOf(false) }
-    if (sidebarLandingPending && allowPendingProjection) LaunchedEffect(listState) {
-        delay(SidebarPreviewBudgetMs)
-        previewExpired = true
+    var projectionWaitExpired by remember(listState) { mutableStateOf(false) }
+    var historyGapWaitExpired by remember(listState) { mutableStateOf(false) }
+    if (sidebarLandingPending && allowPendingProjection) {
+        LaunchedEffect(listState) {
+            delay(SidebarProjectionBudgetMs)
+            projectionWaitExpired = true
+        }
+        if (partialSidebarWindow) LaunchedEffect(listState) {
+            delay(SidebarHistoryGapBudgetMs)
+            historyGapWaitExpired = true
+        }
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
     // Keep sampling briefly after drawer closure (listDraw stops there). Bind to this
@@ -2688,13 +2697,13 @@ private fun ChatMessageListContent(
             }
             val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty() && currentTailIndex < 0
             val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)
-            if (sidebarLandingOwnsFollow() && !previewExpired && !confirmedEmpty) {
+            if (sidebarLandingOwnsFollow() && !confirmedEmpty) {
                 // Lazy item offsets exclude top padding. A positive first-row offset
                 // is space reserved by Alignment.Bottom, not the toolbar or status bar.
                 val first = layout.visibleItemsInfo.firstOrNull()
                 if (partialSidebarWindow && currentIndexedHistory == null && first != null &&
-                    first.index == 0 && first.offset > 1) return@snapshotFlow false
-                if (layout.visibleItemsInfo.any { item ->
+                    first.index == 0 && first.offset > 1 && !historyGapWaitExpired) return@snapshotFlow false
+                if (!projectionWaitExpired && layout.visibleItemsInfo.any { item ->
                         val reply = currentAssistants[item.key] ?: return@any false
                         reply.status != RunStatus.RUNNING && !reply.isStreaming && !projectionReady(reply)
                     }) return@snapshotFlow false

@@ -819,6 +819,68 @@ class ChatTurnMapperTest {
         assertTrue((turns.last() as ChatTurnUi.Assistant).workProcess!!.running)
     }
 
+    @Test fun settledToolProjectionVisitsEachUnchangedStepOnlyOnce() {
+        for (count in listOf(64, 512)) {
+            val blocks = List(count) { tool("call-$it") }
+            val live = message(*blocks.toTypedArray(), status = RunStatus.RUNNING)
+            val turn = mapped(live)
+            val work = checkNotNull(turn.workProcess)
+            val group = work.segments.single()
+            var reads = 0
+            val counted = object : AbstractList<WorkStepUi>() {
+                override val size get() = group.steps.size
+                override fun get(index: Int): WorkStepUi { reads++; return group.steps[index] }
+            }
+            val turns = listOf(turn.copy(workProcess = work.copy(segments = listOf(group.copy(steps = counted)))))
+            // Reference only the former list passes for settled steps: collect keys, map, compare.
+            val keys = mutableSetOf<String>()
+            counted.forEach { keys += it.renderKey }
+            assertEquals(count, keys.size)
+            assertEquals(counted.map { it }, counted)
+            val previousReads = reads
+            reads = 0
+            assertSame(turns, RunningTerminalTargets.project(turns, live, emptyMap()))
+            println("SETTLED_STEP_READS steps=$count oldPasses=$previousReads newProjection=$reads")
+            assertEquals(count * 3, previousReads)
+            assertEquals(count, reads)
+        }
+    }
+
+    @Test fun liveTimingCopiesOnlyAffectedBranchesAndClearsAfterTheLastResult() {
+        val a = ToolInvocation(ToolCallId("a"), "wait_seconds", """{"seconds":1}""")
+        val b = a.copy(id = ToolCallId("b"))
+        val live = message(tool("done"), MessageBlock.Tool(a), text("middle", "text"), MessageBlock.Tool(b),
+            status = RunStatus.RUNNING)
+        val anchor = app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0)
+        val cut = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("cut", anchor, 1L, "succeeded", 2L,
+            "NETWORK", 0, "model", app.daiyu.android.timeline.ReconnectPosition(1))
+        val prior = mapped(message(tool("older")).copy(id = MessageId("prior")))
+        val initial = listOf(prior) + ChatTurnMapper.map(listOf(live), reconnects = listOf(cut))
+        val timings = mapOf(a to app.daiyu.android.domain.runtime.WaitTiming(11L),
+            b to app.daiyu.android.domain.runtime.WaitTiming(22L))
+        val running = RunningTerminalTargets.project(initial, live, emptyMap(), timings)
+        assertSame(prior, running.first())
+        assertSame(running, RunningTerminalTargets.project(running, live, emptyMap(), timings))
+        fun allSteps(rows: List<ChatTurnUi>): List<List<WorkStepUi>> {
+            val tail = rows.last() as ChatTurnUi.Assistant
+            return listOf(tail.workProcess!!.segments.single().steps,
+                tail.content.filterIsInstance<MessageContentUi.Tool>().map { it.step },
+                tail.reconnectSource!!.content.filterIsInstance<MessageContentUi.Tool>().map { it.step })
+        }
+        val settled = live.copy(blocks = live.blocks.map { block ->
+            if (block is MessageBlock.Tool) block.copy(result = "done") else block
+        })
+        val cleared = RunningTerminalTargets.project(running, settled, emptyMap(), timings)
+        assertEquals(initial, cleared)
+        assertSame(prior, cleared.first())
+        for ((before, after) in allSteps(initial).zip(allSteps(running))) {
+            assertSame(before.first(), after.first())
+            assertEquals(listOf(null, 11L, 22L), after.map { it.waitStartedAtNanos })
+            assertTrue(before.all { it.waitStartedAtNanos == null })
+        }
+        assertSame(cleared, RunningTerminalTargets.project(cleared, null, emptyMap()))
+    }
+
     @Test fun streamingProjectionRetainsUnchangedListAndElementIdentity() {
         val user = message(text("question", "question")).copy(id = MessageId("user"), role = Message.USER_ROLE)
         val active = message(text("answer", "answer"), status = RunStatus.RUNNING)

@@ -10,21 +10,43 @@ import app.daiyu.android.integration.tools.WaitSecondsTool
 import org.json.JSONObject
 
 internal object RunningTerminalTargets {
+    // Each transform returns its input when unchanged. Never mutate a published snapshot.
+    private inline fun <T : Any> List<T>.mapChanges(transform: (T) -> T): List<T> {
+        var copy: MutableList<T>? = null
+        for ((index, item) in withIndex()) {
+            val next = transform(item)
+            if (next !== item) {
+                val result = copy ?: toMutableList().also { copy = it }
+                result[index] = next
+            }
+        }
+        return copy ?: this
+    }
+
+    private inline fun List<ChatTurnUi>.visitSteps(visit: (WorkStepUi) -> Unit) {
+        for (turn in this) if (turn is ChatTurnUi.Assistant) {
+            turn.workProcess?.segments?.forEach { it.steps.forEach(visit) }
+            for (item in turn.content) if (item is MessageContentUi.Tool) visit(item.step)
+            turn.reconnectSource?.content?.forEach { if (it is MessageContentUi.Tool) visit(it.step) }
+        }
+    }
+
     fun project(turns: List<ChatTurnUi>, owner: Message?, targets: Map<ToolInvocation, TerminalExecutionTarget>,
         waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap(),
         previousTurns: List<ChatTurnUi> = emptyList()): List<ChatTurnUi> {
         val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
         val scope = live?.let { WorkStepOwnerUi(it.conversationId.value, it.runId.value, it.id.value) }
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val liveBlocks = live?.blocks.orEmpty()
+        val hasPending = liveBlocks.any { it is MessageBlock.Tool && it.result == null }
         val renderedKeys = mutableMapOf<String, MutableSet<String>>()
-        fun record(value: WorkStepUi) {
-            if (scope != null && value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
+        // A finished batch needs no occurrence lookup, but stale wait clocks still need clearing below.
+        if (scope != null && (hasPending || previousTurns.isNotEmpty() && trace.active)) {
+            turns.visitSteps { value ->
+                if (value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
+            }
         }
-        turns.filterIsInstance<ChatTurnUi.Assistant>().forEach { turn ->
-            turn.workProcess?.segments?.forEach { it.steps.forEach(::record) }
-            turn.content.filterIsInstance<MessageContentUi.Tool>().forEach { record(it.step) }
-            turn.reconnectSource?.content?.filterIsInstance<MessageContentUi.Tool>()?.forEach { record(it.step) }
-        }
-        val unresolved = live?.blocks.orEmpty().filterIsInstance<MessageBlock.Tool>()
+        val unresolved = if (!hasPending) emptyList() else liveBlocks.filterIsInstance<MessageBlock.Tool>()
             .groupBy { it.invocation.id.value }.mapNotNull { (id, blocks) ->
                 blocks.singleOrNull()?.takeIf { it.result == null && renderedKeys[id]?.size == 1 }
             }
@@ -49,14 +71,9 @@ internal object RunningTerminalTargets {
         // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
         val admitted = mutableSetOf<String>()
         if (pending.isNotEmpty() || screens.isNotEmpty()) {
-            fun retain(step: WorkStepUi) {
+            previousTurns.visitSteps { step ->
                 if (step.owner == scope && (pending[step.id]?.first ?: screens[step.id]) == step.toolName &&
                     step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
-            }
-            previousTurns.filterIsInstance<ChatTurnUi.Assistant>().forEach { turn ->
-                turn.workProcess?.segments?.forEach { it.steps.forEach(::retain) }
-                turn.content.filterIsInstance<MessageContentUi.Tool>().forEach { retain(it.step) }
-                turn.reconnectSource?.content?.filterIsInstance<MessageContentUi.Tool>()?.forEach { retain(it.step) }
             }
         }
         fun step(value: WorkStepUi): WorkStepUi {
@@ -81,10 +98,11 @@ internal object RunningTerminalTargets {
                 }
                 return value.copy(awaitingDispatch = false, activity = activity)
             }
-            if (value.category !in setOf("terminal", "background_job")) return value
+            if (value.category != "terminal" && value.category != "background_job") return value
             val label = pending[value.id]?.takeIf { it.first == value.toolName }?.second
             val awaiting = value.executionTargetLabel == null && value.state == WorkStepState.PENDING &&
-                value.activity == ToolActivityUi.RUNNING && value.toolName in setOf("terminal_exec", "terminal_job_start")
+                value.activity == ToolActivityUi.RUNNING &&
+                (value.toolName == "terminal_exec" || value.toolName == "terminal_job_start")
             val resolved = if (label == null || value.executionTargetLabel != null) {
                 if (value.awaitingExecutionTarget == awaiting) value else value.copy(awaitingExecutionTarget = awaiting)
             } else value.copy(name = "${value.name} · $label", executionTargetLabel = label, awaitingExecutionTarget = false)
@@ -94,33 +112,29 @@ internal object RunningTerminalTargets {
                 resolved.renderKey in admitted) resolved.copy(awaitingDispatch = false, activity = ToolActivityUi.RUNNING)
             else resolved
         }
-        fun content(items: List<MessageContentUi>): List<MessageContentUi> = items.map { item ->
+        fun content(items: List<MessageContentUi>): List<MessageContentUi> = items.mapChanges { item ->
             if (item !is MessageContentUi.Tool) item else {
                 val value = step(item.step)
                 if (value === item.step) item else item.copy(step = value)
             }
         }
-        var changed = false
-        val projected = turns.map { turn ->
-            if (turn !is ChatTurnUi.Assistant) return@map turn
+        val projected = turns.mapChanges { turn ->
+            if (turn !is ChatTurnUi.Assistant) return@mapChanges turn
             val work = turn.workProcess?.let { process ->
-                val segments = process.segments.map { segment ->
-                    val steps = segment.steps.map(::step)
-                    if (steps == segment.steps) segment else segment.copy(steps = steps)
+                val segments = process.segments.mapChanges { segment ->
+                    val steps = segment.steps.mapChanges(::step)
+                    if (steps === segment.steps) segment else segment.copy(steps = steps)
                 }
-                if (segments == process.segments) process else process.copy(segments = segments)
+                if (segments === process.segments) process else process.copy(segments = segments)
             }
             val displayedContent = content(turn.content)
             val reconnect = turn.reconnectSource?.let { source ->
                 val items = content(source.content)
-                if (items == source.content) source else source.copy(content = items)
+                if (items === source.content) source else source.copy(content = items)
             }
-            if (work === turn.workProcess && displayedContent == turn.content && reconnect === turn.reconnectSource) turn else {
-                changed = true
-                turn.copy(workProcess = work, content = displayedContent, reconnectSource = reconnect)
-            }
+            if (work === turn.workProcess && displayedContent === turn.content && reconnect === turn.reconnectSource) turn
+            else turn.copy(workProcess = work, content = displayedContent, reconnectSource = reconnect)
         }
-        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (trace.active && previousTurns.isNotEmpty()) {
             // A target can disappear without a count or streaming change. Compare the same
             // occurrence only; no labels, invocation arguments or durable identifiers in logs.
@@ -148,6 +162,6 @@ internal object RunningTerminalTargets {
                     "awaiting_dispatch" to after.awaitingDispatch, "state" to after.state.name)
             }
         }
-        return if (changed) projected else turns
+        return projected
     }
 }

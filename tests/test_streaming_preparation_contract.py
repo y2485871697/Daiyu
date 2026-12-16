@@ -10,11 +10,14 @@ CHAT = APP / "ui/screens/chat/conversation"
 class StreamingPreparationContract(unittest.TestCase):
     def test_displayed_parts_depend_on_projected_text_not_pending_appends(self):
         source = (CHAT / "MarkdownTyping.kt").read_text()
-        self.assertIn("val partIds = sources.map { it.id }", source)
-        self.assertIn("val parts = remember(partIds, projection, compatible)", source)
+        self.assertIn("val partIds = remember(sources) { sources.map { it.id } }", source)
         self.assertIn("remember(projection, requested.size, acceptsProjection)", source)
-        self.assertNotIn("remember(projection, sources)", source)
-        self.assertIn("MarkdownTypingSource(id, parsed.sources[index], parsed.windows.getOrNull(index))", source)
+        # Only the equality check needs pending text. Displayed parts use the accepted projection.
+        parts = source.split("val parts = remember(", 1)[1].split("val motion =", 1)[0]
+        self.assertTrue(parts.startswith("partIds, projection, compatible) {"))
+        self.assertNotRegex(parts, r"(?<!\.)\bsources\b")
+        self.assertIn("MarkdownTypingSource(id, parsed.sources[index], parsed.windows.getOrNull(index))", parts)
+        self.assertIn("val exactProjection = remember(projection, sources)", source)
         self.assertIn("target.parts.map { it.source } == sources", source)
         self.assertEqual(1, source.count("withFrameNanos { frameNanos ->"))
         frame = source.split("withFrameNanos { frameNanos ->", 1)[1].split("} finally", 1)[0]

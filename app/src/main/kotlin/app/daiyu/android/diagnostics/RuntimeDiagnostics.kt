@@ -53,7 +53,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
-        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, COMPRESSION_TIMELINE_READ, WORKFLOW_SURFACE_GEOMETRY, WORKFLOW_TOOL_STATUS_CHANGE, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, COMPRESSION_TIMELINE_READ, CHILD_PREVIEW_LIFETIME, WORKFLOW_SURFACE_GEOMETRY, WORKFLOW_TOOL_STATUS_CHANGE, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
         VIEWPORT_REPLY_INACTIVE, VIEWPORT_REPLY_PAUSED, VIEWPORT_REPLY_NO_PENDING, VIEWPORT_REPLY_WAITING_WORKFLOW,
         VIEWPORT_REPLY_WAITING_SOURCE, VIEWPORT_REPLY_ADVANCING, VIEWPORT_REPLY_CAUGHT_UP,
@@ -681,6 +681,40 @@ internal object RuntimeDiagnostics {
         emit(Stage.CONVERSATION_DELETE, code, 0, 0, -1, selected.toLong(), deletionBlock = block)
     }
 
+    internal enum class PreviewPhase { SHOWN, OVERFLOW_LOST, SYSTEM_DISMISS, OUTSIDE_DISMISS, LEFT_COMPOSITION }
+
+    // A single open intent can lose and regain overflow without another tap. Keep its span
+    // until the intent leaves composition. No text, agent name, task ID or content hash.
+    internal class ChildPreviewTrace(private val rowId: Long?, private val receipt: Boolean) {
+        private val epoch = currentEpoch()
+        private val span = sequence.incrementAndGet()
+        private var visible: Boolean? = null
+        private var dismissed = false
+
+        fun visibility(showing: Boolean, bodyChanged: Boolean) {
+            if (showing == visible) return
+            visible = showing
+            record(if (showing) PreviewPhase.SHOWN else PreviewPhase.OVERFLOW_LOST, bodyChanged)
+        }
+
+        fun dismiss(outside: Boolean) {
+            dismissed = true
+            record(if (outside) PreviewPhase.OUTSIDE_DISMISS else PreviewPhase.SYSTEM_DISMISS)
+        }
+
+        fun dispose() = record(PreviewPhase.LEFT_COMPOSITION)
+
+        private fun record(phase: PreviewPhase, bodyChanged: Boolean = false) {
+            if (!enabled || epoch != currentEpoch()) return
+            try {
+                val detail = JSONObject().put("phase", phase.name).put("row", rowId).put("receipt", receipt)
+                    .put("visible", visible).put("dismiss_requested", dismissed).put("body_changed", bodyChanged)
+                emit(Stage.CHAT_PRESENTATION, Code.CHILD_PREVIEW_LIFETIME, span, 0, -1, -1,
+                    sourceEpoch = epoch, presentation = detail)
+            } catch (_: Throwable) { dropped.incrementAndGet() }
+        }
+    }
+
     /** Sparse projection transitions are kept in the runtime ring even if frame capture is saturated. */
     internal fun compressionProjection(beforeNotices: Int, afterNotices: Int, beforeReceipts: Int, afterReceipts: Int,
         addedBoundaries: Int, removedBoundaries: Int, beforeRows: Int, afterRows: Int, sameRowKeys: Boolean,
@@ -965,6 +999,8 @@ internal object RuntimeDiagnostics {
                     if (stage == Stage.DIAGNOSTIC_PICKER_IME)
                         appendRetainedRow(DIAGNOSTIC_PICKER_IME, row, limit = DIAGNOSTIC_PICKER_IME_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
+                    if (code == Code.CHILD_PREVIEW_LIFETIME || code == Code.COMPRESSION_PROJECTION)
+                        appendRetainedRow(CHILD_PREVIEWS, row, limit = CHILD_PREVIEW_LIMIT)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     if (code == Code.WORKFLOW_TOOL_STATUS_CHANGE)
                         appendRetainedRow(WORKFLOW_TOOL_STATUS, row, limit = WORKFLOW_TOOL_STATUS_LIMIT)
@@ -1291,6 +1327,7 @@ internal object RuntimeDiagnostics {
                     CONVERSATION_DELETE_TIMINGS -> 32
                     MIMO_PREVIEWS -> MIMO_PREVIEW_LIMIT
                     SCREEN_EVENTS -> SCREEN_EVENT_LIMIT
+                    CHILD_PREVIEWS -> CHILD_PREVIEW_LIMIT
                     WORKFLOW_TOOL_STATUS -> WORKFLOW_TOOL_STATUS_LIMIT
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
                     COMPOSER_ADMISSIONS -> COMPOSER_ADMISSION_LIMIT
@@ -1339,6 +1376,8 @@ internal object RuntimeDiagnostics {
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_TOOL_STATUS = "workflow-tool-status.jsonl"
     private const val WORKFLOW_TOOL_STATUS_LIMIT = 32
+    private const val CHILD_PREVIEWS = "child-previews.jsonl"
+    private const val CHILD_PREVIEW_LIMIT = 48
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val BACK_GESTURES = "back-gestures.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
@@ -1361,7 +1400,7 @@ internal object RuntimeDiagnostics {
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
+        CHILD_PREVIEWS, WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

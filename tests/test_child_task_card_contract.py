@@ -66,6 +66,23 @@ class ChildTaskCardContractTest(unittest.TestCase):
         self.assertNotIn('Int.MAX_VALUE', source)
         self.assertNotIn('ToolMiniAction', source)
 
+    def test_child_preview_diagnosis_outlives_overflow_and_retains_no_payload(self):
+        card = (CHAT / 'ChildTaskCardContent.kt').read_text()
+        self.assertLess(card.index('DisposableEffect(trace)'), card.index('if (opened && truncated)'))
+        self.assertIn('onDispose { trace.dispose() }', card)
+        self.assertIn('trace?.dismiss(outside = false)', card)
+        self.assertIn('trace?.dismiss(outside = true)', card)
+        self.assertIn('onOutsideDismiss = onOutsideDismiss', (CHAT / 'ToolOutputDialog.kt').read_text())
+        log = (CHAT.parents[3] / 'diagnostics/RuntimeDiagnostics.kt').read_text()
+        trace = log.split('internal class ChildPreviewTrace', 1)[1].split('    /**', 1)[0]
+        self.assertNotIn('String', trace)
+        self.assertIn('if (!enabled || epoch != currentEpoch()) return', trace)
+        self.assertIn('PreviewPhase.OVERFLOW_LOST', trace)
+        self.assertIn('PreviewPhase.LEFT_COMPOSITION', trace)
+        self.assertIn('code == Code.CHILD_PREVIEW_LIFETIME || code == Code.COMPRESSION_PROJECTION', log)
+        self.assertIn('CHILD_PREVIEWS -> CHILD_PREVIEW_LIMIT', log)
+        self.assertIn('CHILD_PREVIEWS', log.split('private val retainedTraceFiles =', 1)[1])
+
     def test_live_cards_keep_frozen_identity_and_read_only_details(self):
         source = (CHAT / 'ChildTaskToolContent.kt').read_text()
         for fragment in ('owners.associateWith(controller::childTaskProgress)', 'live.forEach { merged[it.record.owner] = it.record }',

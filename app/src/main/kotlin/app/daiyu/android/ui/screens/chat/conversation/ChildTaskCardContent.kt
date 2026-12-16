@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
 import top.yukonga.miuix.kmp.basic.Text
@@ -64,9 +68,30 @@ internal fun ChildTaskProgressContent(text: String?, status: String, tag: String
         style = MiuixTheme.textStyles.footnote1.copy(color = conversationColors().text),
         maxLines = 6, overflow = TextOverflow.Ellipsis,
         onTextLayout = { truncated = it.hasVisualOverflow })
+    // Observe the intent outside the overflow gate so a relayout is distinguishable from
+    // disposal of the whole card. Only compare anonymous tokens across committed layouts.
+    val trace = if (opened) {
+        val row = LocalWorkflowDisclosureContext.current?.itemKey
+        remember(tag) {
+            if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.ChildPreviewTrace(
+                ChatGeometryTrace.replayOwnerId(row), tag.startsWith("receipt-")) else null
+        }
+    } else null
+    if (trace != null) {
+        val showing = truncated
+        val revision = remember(body) { Any() }
+        val previous = remember(trace) { java.util.concurrent.atomic.AtomicReference(revision) }
+        DisposableEffect(trace) { onDispose { trace.dispose() } }
+        SideEffect { trace.visibility(showing, previous.getAndSet(revision) !== revision) }
+    }
     if (opened && truncated) CompositionLocalProvider(LocalToolOutputContext provides ToolOutputContext(agentName, status)) {
-        ToolOutputDialog(ToolDisclosureUi(agentName, body), onDismiss = { opened = false },
-            titleOverride = agentName, plainText = true)
+        ToolOutputDialog(ToolDisclosureUi(agentName, body), onDismiss = {
+            trace?.dismiss(outside = false)
+            opened = false
+        }, titleOverride = agentName, plainText = true, onOutsideDismiss = {
+            trace?.dismiss(outside = true)
+            opened = false
+        })
     }
 }
 

@@ -69,7 +69,7 @@ internal fun toolDocumentTitle(title: String): String = when (title) {
 
 @Composable
 internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
-    titleOverride: String? = null, plainText: Boolean = false) {
+    titleOverride: String? = null, plainText: Boolean = false, onOutsideDismiss: () -> Unit = onDismiss) {
     val owner = LocalToolOutputContext.current
     val dark = conversationColors().dark
     val colors = toolOutputColors(dark)
@@ -84,7 +84,7 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
         else -> owner?.operation?.let { "$it · 输出" } ?: "完整输出"
     }
     val meta = "${document.text.count { it == '\n' } + 1} 行" + (owner?.state?.let { " · $it" } ?: "")
-    PreviewDialog(onDismiss, scrimColor = Color(0xCC16101F), scrimBlurRadius = 4f) {
+    PreviewDialog(onDismiss, scrimColor = Color(0xCC16101F), scrimBlurRadius = 4f, onOutsideDismiss = onOutsideDismiss) {
         val viewportHeight = maxHeight
         val shape = RoundedCornerShape(18.dp)
         Column(Modifier.align(Alignment.Center).width(minOf(maxWidth * .92f, 620.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))

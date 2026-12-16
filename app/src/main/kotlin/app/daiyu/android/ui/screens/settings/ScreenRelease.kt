@@ -90,7 +90,7 @@ internal fun rememberScreenRelease(notice: (String) -> Unit): ScreenReleaseUi {
                         notice("无法检查新版，显示已下载的安装包")
                     } else notice(when (result.reason) {
                         ReleaseCheckFailure.NOT_FOUND -> "暂未找到虚拟屏正式版"
-                        ReleaseCheckFailure.RATE_LIMITED -> "GitHub 请求过于频繁，请稍后再试"
+                        ReleaseCheckFailure.RATE_LIMITED -> "访问 GitHub 暂时受限，请稍后重试或切换网络"
                         ReleaseCheckFailure.INVALID_RESPONSE, ReleaseCheckFailure.TOO_LARGE -> "未找到有效的虚拟屏安装包"
                         else -> "无法获取虚拟屏版本，请检查网络后重试"
                     })

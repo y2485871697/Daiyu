@@ -179,6 +179,23 @@ class ChatInitialPositionContract(unittest.TestCase):
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw', device)
 
+    def test_sidebar_late_history_growth_only_corrects_the_previous_aligned_anchor_before_draw(self):
+        chat = CHAT.read_text()
+        anchor = chat.split('private class SidebarHistoryAnchor {', 1)[1].split('\n}', 1)[0]
+        for token in ('first.index >= tailIndex', 'layout.totalItemsCount != tailIndex + 1',
+                      'last.key == tailKey && last.offset + last.size == end', 'if (aligned)',
+                      'key == first.key && index == first.index && viewportBottom == end',
+                      'minOf(first.size - height, first.offset + first.size - bottom)',
+                      'if (drift > 0)', 'state.dispatchRawDelta(drift.toFloat())', 'val corrected = state.layoutInfo'):
+            self.assertIn(token, anchor)
+        gate = chat.split('val anchor = SidebarHistoryAnchor()', 1)[1].split('\n    }', 1)[0]
+        for token in ('OnPreDrawListener', 'tail == currentTurns.lastOrNull()?.listKey',
+                      'touchEpoch == requestTouchEpoch', '!exactNavigationOwnsScroll', 'canFollowBottom()',
+                      '!listState.isScrollInProgress', 'anchor.correctBeforeDraw(', 'else anchor.clear()',
+                      'removeOnPreDrawListener(listener)'):
+            self.assertIn(token, gate)
+        self.assertNotIn('chatView.post', gate)
+
     def test_sidebar_window_expansion_only_reanchors_an_aligned_unchanged_tail(self):
         chat = CHAT.read_text()
         gate = chat.split('if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) {', 1)[1]

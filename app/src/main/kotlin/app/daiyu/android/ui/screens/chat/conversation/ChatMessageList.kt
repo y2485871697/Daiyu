@@ -142,6 +142,57 @@ internal val LocalChatBottomFollowIntent = compositionLocalOf { DefaultChatBotto
 internal val ChatTailClearance = 8.dp
 internal val ChatTurnSpacing = 26.dp
 
+// A cold historical row may grow a second time without any change to the item count.
+// Keep only the measured leading row's geometry, never the list or its message content.
+private class SidebarHistoryAnchor {
+    private var key: Any? = null
+    private var index = -1
+    private var height = 0
+    private var bottom = 0
+    private var viewportBottom = 0
+
+    fun clear() { key = null }
+
+    fun correctBeforeDraw(state: androidx.compose.foundation.lazy.LazyListState, tailIndex: Int, tailKey: String) {
+        val layout = state.layoutInfo
+        val first = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex }
+        if (first == null || first.index >= tailIndex || layout.totalItemsCount != tailIndex + 1) {
+            clear()
+            return
+        }
+        val end = layout.viewportEndOffset - layout.afterContentPadding
+        val last = layout.visibleItemsInfo.lastOrNull()
+        val aligned = last != null && last.index == tailIndex && last.key == tailKey && last.offset + last.size == end
+        if (aligned) {
+            key = first.key
+            index = first.index
+            height = first.size
+            bottom = first.offset + first.size
+            viewportBottom = end
+            return
+        }
+        // The old anchor can now fill the entire viewport. Compensate only its remaining
+        // growth, even if the tail is no longer measurable. Never fast-forward live text.
+        val sameRow = key == first.key && index == first.index && viewportBottom == end
+        clear()
+        if (!sameRow || first.size <= height || !state.canScrollForward) return
+        val drift = minOf(first.size - height, first.offset + first.size - bottom)
+        if (drift > 0) {
+            state.dispatchRawDelta(drift.toFloat())
+            // A second section may finish in the very next frame. Re-arm only on a
+            // confirmed alignment; never reuse the pre-scroll offset or retry a delta.
+            val corrected = state.layoutInfo
+            val tail = corrected.visibleItemsInfo.lastOrNull()
+            if (tail != null && tail.index == tailIndex && tail.key == tailKey && tail.offset + tail.size == end) {
+                val row = corrected.visibleItemsInfo.firstOrNull { it.index == index && it.key == first.key } ?: return
+                key = row.key
+                height = row.size
+                bottom = row.offset + row.size
+            }
+        }
+    }
+}
+
 // A standalone notice has a regular LazyColumn gap before it. Use only that guaranteed
 // blank space; report the shorter height so the bottom edge and normal rows stay aligned.
 private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = layout { measurable, constraints ->
@@ -1345,6 +1396,29 @@ private fun ChatMessageListContent(
     fun canFollowBottom(): Boolean =
         currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
+
+    // Run after layout, outside placement callbacks, but before a displaced frame is drawn.
+    if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom &&
+        touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll) {
+        DisposableEffect(chatView, listState, scrollRequest.serial, currentTailKey, currentTailIndex) {
+            val anchor = SidebarHistoryAnchor()
+            val observer = chatView.viewTreeObserver
+            val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+                val tail = currentTailKey
+                if (tail != null && tail == currentTurns.lastOrNull()?.listKey && presentationActive &&
+                    touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll && canFollowBottom() &&
+                    !listState.isScrollInProgress) {
+                    anchor.correctBeforeDraw(listState, currentTailIndex, tail)
+                } else anchor.clear()
+                true
+            }
+            observer.addOnPreDrawListener(listener)
+            onDispose {
+                if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+                else chatView.viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+        }
+    }
 
     // Expanding the recent window can split a single indexed item into several live rows.
     // Its first key may survive, but its old pixel offset is no longer a stable anchor. Use

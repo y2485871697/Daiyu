@@ -14,11 +14,10 @@ import android.view.ViewGroup
 import android.view.Window
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.platform.graphics.HardwareRendererCompat
-import androidx.test.platform.view.inspector.WindowInspectorCompat
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
@@ -62,29 +61,36 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     // Resolve the current focused Compose window each time, not a cached coordinate.
     private data class Hit(val view: View, val x: Float, val y: Float, val selected: Boolean?)
 
-    private fun hit(id: String?): Hit? {
+    private var discovery = "unobserved"
+
+    private fun hit(host: MainActivity, id: String): Hit? {
         val results = mutableListOf<Hit>()
-        fun walk(node: SemanticsNode, view: View) {
-            if (!node.layoutInfo.isPlaced || !node.layoutInfo.coordinates.isAttached) return
-            val matches = if (id == null)
-                node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("打开侧边栏") == true
-            else node.config.getOrNull(SemanticsProperties.TestTag) == "drawer-conversation:$id"
-            if (matches) {
-                val r = node.boundsInRoot
-                if (r.width > 0f && r.height > 0f) results += Hit(view, r.center.x, r.center.y,
-                    node.config.getOrNull(SemanticsProperties.Selected))
-            } else node.children.forEach { walk(it, view) }
-        }
+        var roots = 0
+        var rows = 0
+        val decor = host.window.decorView
         fun visit(view: View) {
-            if (!view.isShown || !view.isAttachedToWindow) return
-            if (view is ViewRootForTest) walk(view.semanticsOwner.unmergedRootSemanticsNode, view)
-            else if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            if (view is ViewRootForTest && view.isShown && view.isAttachedToWindow) {
+                roots++
+                for (node in view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)) {
+                    val tag = node.config.getOrNull(SemanticsProperties.TestTag) ?: continue
+                    if (tag.startsWith("drawer-conversation:")) rows++
+                    if (tag != "drawer-conversation:$id" || !node.layoutInfo.isPlaced ||
+                        !node.layoutInfo.coordinates.isAttached) continue
+                    val r = node.boundsInRoot
+                    if (r.width > 0f && r.height > 0f && r.center.x >= 0f && r.center.x < view.width &&
+                        r.center.y >= 0f && r.center.y < view.height) results += Hit(view, r.center.x, r.center.y,
+                            node.config.getOrNull(SemanticsProperties.Selected))
+                }
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
         }
-        WindowInspectorCompat.getGlobalWindowViews().filter { it.hasWindowFocus() }.forEach { visit(it) }
-        return results.singleOrNull()
+        visit(decor)
+        discovery = "focus=${decor.hasWindowFocus()} roots=$roots rows=$rows matches=${results.size} " +
+            "selected=${results.singleOrNull()?.selected}"
+        return results.singleOrNull()?.takeIf { it.view.hasWindowFocus() }
     }
 
-    private fun tap(id: String?) {
+    private fun tap(host: MainActivity, id: String) {
         lateinit var point: Hit
         var down = 0L
         fun send(action: Int) {
@@ -94,9 +100,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             try { check(point.view.dispatchTouchEvent(event)) { "touch rejected: $action" } }
             finally { event.recycle() }
         }
-        awaitControl(if (id == null) "sidebar button" else "unselected drawer row") {
-            val current = hit(id) ?: return@awaitControl false
-            check(id == null || current.selected == false) { "not a distinct destination" }
+        awaitControl("unselected drawer row") {
+            val current = hit(host, id) ?: return@awaitControl false
+            check(current.selected == false) { "not a distinct destination" }
             point = current
             down = SystemClock.uptimeMillis()
             send(MotionEvent.ACTION_DOWN)
@@ -178,22 +184,28 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 host.window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
                 attached = true
             }
-            awaitControl("restored initial selection") { selectionJob.get(host) == null && hit(null) != null }
-            tap(null)
+            // Setup only. Avoid depending on an icon's description or a global window scan.
+            awaitControl("restored initial selection") {
+                selectionJob.get(host) == null && host.hasWindowFocus() &&
+                    fixture.controller.preferences.getString("selected", null) == pair.first().id.value
+            }
+            controlMain {
+                MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(host)
+            }
             awaitControl("both rows visible, first restored") {
-                hit(pair[0].id.value)?.selected == true && hit(pair[1].id.value)?.selected == false
+                hit(host, pair[0].id.value)?.selected == true && hit(host, pair[1].id.value)?.selected == false
             }
             Thread.sleep(500) // drawer entrance, outside all measured intervals
             repeat(32) { ordinal ->
                 val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal)
                 visits.put(visit.row)
                 controlMain { target = visit }
-                tap(visit.owner)
+                tap(host, visit.owner)
                 check(visit.done.await(14, TimeUnit.SECONDS)) { "missing endpoint at $ordinal" }
                 awaitControl("selection drained, correct page and sidebar at $ordinal") {
                     selectionJob.get(host) == null && visit.row.has("owner_draw") &&
                         fixture.controller.preferences.getString("selected", null) == visit.owner &&
-                        hit(visit.owner)?.selected == true
+                        hit(host, visit.owner)?.selected == true
                 }
                 controlMain {
                     target = null
@@ -207,6 +219,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 Thread.sleep(300) // outside switch; let asynchronous presents arrive
             }
             check(fixture.opens.get() == 0)
+        } catch (e: AssertionError) {
+            throw AssertionError("${e.message}; $discovery; initiated=${visits.length()}", e)
         } finally {
             lease.close()
             controlMain {

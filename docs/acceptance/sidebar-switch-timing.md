@@ -26,6 +26,8 @@ adb logcat -T 1 -v brief -s DaiyuChatSwitch:I > sidebar-switch.log
 
 复用同一源码 SHA 的增量 Release 和配套测试包。用 `smoke-diagnostic.yml` 在同一 API **分两次**选择 `app.daiyu.android.SidebarSwitchReplayTest` 的 `testShortHistory`、`testDeferredHistory`，一次一个方法。两组末轮相同。短组只有 2 行；补载组共 50 行，倒数第二轮含 4 条合成工具结果，要求最近窗口 2 行、暂缓 48 行。这是对照两种窗口形状，不是只测某一种工具或还原某条聊天。
 
-每次用隔离的 `RunControlFixture` 启动完整 Activity，等 A 恢复后用触摸事件打开侧栏，逐次重新定位未选中的行。B、A 各预热 1 次，然后 B、A 交替 30 次。使用系统时钟，不用 Compose 测试时钟推进动画；下一次输入在首绘、选择任务结束、选中行和实际绘制归属都确认以后。等待期不计入上次首绘。缺少端点或点错页时保留已发起样本并失败，不补点。
+每次用隔离的 `RunControlFixture` 启动完整 Activity，等 A 恢复后，仅在计时前用页面的 `openSidebar` 打开侧栏。逐次在宿主窗口重新定位未选中的行，向该行派发真实的按下和抬起事件，不调用内部选中方法。B、A 各预热 1 次，然后 B、A 交替 30 次。使用系统时钟，不用 Compose 测试时钟推进动画；下一次输入在首绘、选择任务结束、选中行和实际绘制归属都确认以后。等待期不计入上次首绘。缺少端点或点错页时保留已发起样本并失败，不补点。
 
 `visual-diagnostics/sidebar-switch/<方法>/visits.json` 仅含序号、匿名切换编号、时间和计数/标志。以 `accepted` 到 `recent`、`recent` 到 `list_draw` 对齐帧备份；`first_draw` 是页宿主确认，`owner_draw` 核实目标归属。`placed`、`ready` 是页面首次布局和就绪检查，不是 Markdown 展示就绪。`frames.tsv` 为同一单调时钟下的主窗口帧，按预期 VSYNC 对齐，不以回调抵达时间匹配；缺失帧、回调丢失和首帧标记单列。云端只比较同 API、相同输入及渲染设置，不能拿软件渲染帧率和真机作加速比。读取既有 `DaiyuChatSwitch` 时，注意工具准备与时间线、缩略图等可能并行，不能把重叠区间相加。
+
+下载并核对单用例诊断工件的归属和摘要后，直接运行 `python3 scripts/acceptance/sidebar_switch_replay.py <诊断工件.zip>`。按方法各自输出 JSON：预热与正式样本分开，中位数取中间两项均值，p95 取上取整秩；`ms` 各栏各有有效/缺失数。`not_attempted` 不计为已失败的点击。`counts` 中重试、取消只统计可见日志，结合 `log_pairs` 看覆盖率。`frames` 以 `accepted` 至 `list_draw` 的预期 VSYNC 归组，首帧标记单列，丢回调数按整次采集报告。`complete` 只核对测试、32 次切换和有无常规帧样本，不保证所有日志段都可见，不是性能合格线。

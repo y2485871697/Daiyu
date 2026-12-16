@@ -1174,6 +1174,38 @@ class ConversationMessageDecodeReuseSQLiteTest {
         }
     }
 
+    @Test fun extremeReceiptSpellingIsExactWithoutTheOriginalOrItsLists() {
+        val seed = nativeHistoryMessage()
+        val retained = app.daiyu.android.context.SharedReceiptProtocol.compact(seed)
+        val view = retained.protocolItems as app.daiyu.android.context.SharedReceiptProtocol
+        assertEquals(seed.protocolItems.last(),view.reconstructed())
+        assertNotSame(retained.protocolItems,retained.historySegments.single().protocolItems)
+        assertSame(retained.protocolItems.last(),retained.historySegments.single().protocolItems.last())
+        assertEquals(seed,retained)
+        assertEquals(seed.hashCode(),retained.hashCode())
+        assertThrows(IndexOutOfBoundsException::class.java) { view[2] }
+        val body = "start \"\\/🙂" + "abc".repeat(100000) + "\\end"
+        val tool = (seed.blocks.single() as MessageBlock.Tool).copy(result=body)
+        val raw = org.json.JSONObject().put("output",body).put("extra","tail").toString()
+        val items = mutableListOf("start",raw)
+        val segment = seed.historySegments.single().copy(blocks=listOf(tool),protocolItems=items)
+        val row = seed.copy(blocks=listOf(tool),protocolItems=items,historySegments=listOf(segment))
+        val packed = app.daiyu.android.context.SharedReceiptProtocol.compact(row)
+        val code = packed.protocolItems as app.daiyu.android.context.SharedReceiptProtocol
+        assertEquals(raw, code.reconstructed())
+        val changed = row.copy(protocolItems=listOf("start",raw.replaceFirst("abc","acc")))
+        assertSame(changed,app.daiyu.android.context.SharedReceiptProtocol.compact(changed))
+        items[1]=raw.dropLast(10).replaceFirst("abc","xbc")
+        assertSame(row,app.daiyu.android.context.SharedReceiptProtocol.compact(row))
+        items.clear()
+        assertEquals(listOf("start",raw),packed.protocolItems)
+        assertEquals(raw,code.reconstructed())
+        database.save(seed)
+        val actual = app.daiyu.android.context.ContextService.read(database.writableDatabase, assistant.conversationId).last()
+        assertEquals(seed,actual)
+        assertEquals(seed.protocolItems.last(),(actual.protocolItems as app.daiyu.android.context.SharedReceiptProtocol).reconstructed())
+    }
+
     @Test fun contextLargeProtocolAndBodyShareOnlyByteProvenHistoryValues() {
         val original = nativeHistoryMessage()
         database.save(original)

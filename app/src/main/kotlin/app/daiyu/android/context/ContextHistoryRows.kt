@@ -55,7 +55,8 @@ internal class ContextHistoryRows(
             val message = frozen?.getOrNull(index)?.takeIf { it == decoded } ?: decoded
             scratch.previous(message)
             adjacent = message.historySegments
-            message
+            // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
+            if (frozen == null) SharedReceiptProtocol.compact(message) else message
         }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
     }
 

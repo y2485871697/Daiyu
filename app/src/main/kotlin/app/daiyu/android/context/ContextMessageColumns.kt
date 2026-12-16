@@ -29,6 +29,7 @@ internal class ContextMessageColumns(
     // The SQLite cursor is closed before any byte in the slab can be reused.
     internal class Proof {
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val probe: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(4096) }
         val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }
     }
 
@@ -40,6 +41,23 @@ internal class ContextMessageColumns(
         if (proof == null) return null
         cancelled()
         val candidate = app.daiyu.android.storage.MessageHistoryCodec.adjacentCandidate(previous, id) ?: return null
+        // A neighboring tool call usually has a different ID near the start.
+        // Reject only, never grant a match from this small prefix.
+        if (previous.blocks.singleOrNull() is MessageBlock.Tool) {
+            var different = false
+            proof.writer.matchesChunks(candidate, proof.probe, ::cancelled) { _, count, _ ->
+                cancelled()
+                val sql = "SELECT substr(CAST(history_segments AS BLOB),1,?)=substr(?,1,?) FROM messages WHERE id=?"
+                different = !db.rawQueryWithFactory({ _, driver, table, query ->
+                    query.bindLong(1, count.toLong()); query.bindBlob(2, proof.probe)
+                    query.bindLong(3, count.toLong()); query.bindString(4, id)
+                    android.database.sqlite.SQLiteCursor(driver, table, query)
+                }, sql, null, "messages", signal).use { it.moveToFirst() && it.getInt(0) == 1 }
+                false
+            }
+            cancelled()
+            if (different) return null
+        }
         if (!matches("history_segments", candidate, true)) return null
         cancelled()
         return app.daiyu.android.storage.MessageHistoryCodec.decode(candidate, receipt)

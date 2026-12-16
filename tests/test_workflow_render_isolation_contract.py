@@ -34,11 +34,13 @@ class WorkflowRenderIsolationContract(unittest.TestCase):
 
     def test_workflow_and_items_keep_exact_equality_and_identity_gates(self):
         source = (CHAT / 'AssistantWorkflowContent.kt').read_text()
-        for token in ('val work = remember(ordered.work) { ordered.work }',
-                      'val steps = remember(ordered.steps) { ordered.steps }',
-                      'val narration = remember(ordered.plainNarration) { ordered.plainNarration }',
+        for token in ('val work = rememberEqualNavigationInput(NavigationInput(ordered.work))',
+                      'val steps = rememberEqualNavigationInput(NavigationInput(ordered.steps))',
+                      'val narration = rememberEqualNavigationInput(NavigationInput(ordered.plainNarration))',
                       'val snapshot = ReplySnapshotKey(turn)', 'return remember(snapshot) {'):
             self.assertIn(token, source)
+        self.assertIn('previous.value === input.value || previous.value == input.value', source)
+        self.assertIn('SideEffect { applied.input = selected }', source)
         content = (CHAT / 'MessageContent.kt').read_text()
         self.assertIn('key(source.workflowKey(index)) { rememberWorkflowItem(source) }', content)
         self.assertIn('rememberWorkflowItem(item: MessageContentUi): MessageContentUi = remember(item) { item }', content)

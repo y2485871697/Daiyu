@@ -1002,6 +1002,28 @@ class FramePerformanceLogTest {
         assertEquals(12, calls)
     }
 
+    @Test fun navigationMemoryEvidenceFollowsTheMovingPageOnlyAndKeepsTheSharedThrottle() {
+        var now = 2_000_000_000L
+        var reads = 0
+        val evidence = FrameMemoryEvidence(FrameWorkHistory(), read = { ++reads; 1L }, clock = { now })
+        fun observe(page: String): JSONObject? {
+            val frame = memoryFrame(now - 45_000_000L)
+            evidence.observe(1, 1, page, frame)
+            return frame.memoryEvidence
+        }
+        assertNull(observe("settings/navigation=idle"))
+        assertEquals(0, reads)
+        assertNotNull(observe("settings/navigation=forward"))
+        now += 10_000_000L
+        assertNull(observe("chat/navigation=return"))
+        assertEquals(6, reads)
+        now += 150_000_000L
+        assertNotNull(observe("providers/navigation=drag"))
+        now += 150_000_000L
+        assertNotNull(observe("settings/navigation=return"))
+        assertEquals(18, reads)
+    }
+
     @Test fun frameMemoryOmitsDeltasWithoutABaselineOrAcrossEpochsAndDelayedCallbacks() {
         var now = 2_000_000_000L
         val evidence = FrameMemoryEvidence(FrameWorkHistory(), read = { 100L }, clock = { now })

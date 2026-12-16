@@ -70,7 +70,8 @@ internal class FrameMemoryEvidence(
     private var lastReport = 0L
 
     fun observe(epoch: Long, runtimeEpoch: Long, route: String, frame: PerformanceFrame) {
-        if (route != "chat" && !route.startsWith("chat/") && route != "chat-sidebar" && !route.startsWith("chat-sidebar/")) return
+        if (route != "chat" && !route.startsWith("chat/") && route != "chat-sidebar" && !route.startsWith("chat-sidebar/") &&
+            !route.isNavigationMotionRoute()) return
         val now = clock()
         if (capture != epoch || runtime != runtimeEpoch) {
             capture = epoch; runtime = runtimeEpoch; previous = null; lastReport = 0L

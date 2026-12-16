@@ -14,21 +14,32 @@ internal class ReplyRevisionPolicy : SnapshotMutationPolicy<ChatTurnUi.Assistant
     private class Comparison(a: ChatTurnUi.Assistant, b: ChatTurnUi.Assistant, val equal: Boolean) {
         val left = WeakReference(a)
         val right = WeakReference(b)
+        fun matches(a: ChatTurnUi.Assistant, b: ChatTurnUi.Assistant) = left.get() === a && right.get() === b
     }
 
+    // Ready, laid out and revealed can each hold a different, equal publication.
+    // Keep at most three exact ordered pairs. Concurrent eviction only costs a miss.
     @Volatile private var last: Comparison? = null
+    @Volatile private var second: Comparison? = null
+    @Volatile private var third: Comparison? = null
 
     override fun equivalent(a: ChatTurnUi.Assistant?, b: ChatTurnUi.Assistant?): Boolean {
         if (a === b) return true
         if (a == null || b == null) return false
         val cached = last
-        if (cached != null && cached.left.get() === a && cached.right.get() === b) return cached.equal
+        if (cached != null && cached.matches(a, b)) return cached.equal
+        val previous = second
+        if (previous != null && previous.matches(a, b)) return previous.equal
+        val older = third
+        if (older != null && older.matches(a, b)) return older.equal
         // Assistant.equals visits workProcess before the answer and content. Reject
         // append/status changes first. Matching these hints never grants a receipt.
         val equal = a.status == b.status && a.isStreaming == b.isStreaming &&
             a.stopRequested == b.stopRequested && a.finalText.length == b.finalText.length &&
             a.content.size == b.content.size && a.reportedReasoning.size == b.reportedReasoning.size &&
             a.workProcess?.segments?.size == b.workProcess?.segments?.size && a == b
+        third = previous
+        second = cached
         last = Comparison(a, b, equal)
         return equal
     }

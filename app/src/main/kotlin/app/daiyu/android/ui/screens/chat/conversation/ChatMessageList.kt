@@ -3780,36 +3780,66 @@ internal fun AssistantTurn(
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
     onTerminalDrawn: (Boolean) -> Unit = {},
-) = AssistantTurnContent(
-    SectionReplies(turn, actionTurn), actions, imageLoader, dedicatedTool, toolContent,
-    speaking, revealResetEpoch, onVisibleAdvance, onRevealSettled, onContentDisplayed,
-    showIdentity, showActions, onContentReady, onResumeSectionsLaidOut, workflowContent,
-    preparing, actionSlotOwner, onTerminalDrawn,
+) {
+    val replies = SectionReplies(turn, actionTurn)
+    // Narrow the inputs BEFORE the reply restart scope. Rebinding the row must still
+    // deliver all five existing gates to the current readers, even if the body skips.
+    val bindings = rememberReplySectionBindings(replies, actions, onVisibleAdvance, dedicatedTool, toolContent)
+    val callbacks = key(turn.listKey, actionTurn.listKey) {
+        rememberUpdatedState(ReplyReceiptCallbacks(onContentReady, onContentDisplayed, onRevealSettled,
+            onTerminalDrawn, onResumeSectionsLaidOut))
+    }
+    AssistantTurnContent(replies, bindings, callbacks, imageLoader, speaking, revealResetEpoch,
+        showIdentity, showActions, workflowContent, preparing, actionSlotOwner)
+}
+
+internal class ReplyReceiptCallbacks(
+    val onContentReady: (Boolean) -> Unit,
+    val onContentDisplayed: (Boolean) -> Unit,
+    val onRevealSettled: (Boolean) -> Unit,
+    val onTerminalDrawn: (Boolean) -> Unit,
+    val onResumeSectionsLaidOut: (Boolean) -> Unit,
 )
+
+@Composable
+internal fun ReplyReceiptSlot(
+    callbacks: State<ReplyReceiptCallbacks>,
+    allReady: Boolean, allDisplayed: Boolean, allSettled: Boolean, allDrawn: Boolean,
+    allBackgroundSectionsLaidOut: Boolean,
+) {
+    val current = callbacks.value
+    SideEffect {
+        current.onContentReady(allReady)
+        current.onContentDisplayed(allDisplayed)
+        current.onRevealSettled(allSettled)
+        current.onTerminalDrawn(allDrawn)
+        current.onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)
+    }
+    DisposableEffect(callbacks) {
+        onDispose {
+            with(callbacks.value) {
+                onContentReady(false); onRevealSettled(false); onContentDisplayed(false)
+                onTerminalDrawn(false); onResumeSectionsLaidOut(false)
+            }
+        }
+    }
+}
 
 @Composable
 private fun AssistantTurnContent(
     replies: SectionReplies,
-    suppliedActions: ChatScreenActions,
+    actions: ReplySectionBindings,
+    callbacks: State<ReplyReceiptCallbacks>,
     imageLoader: MessageImageLoader?,
-    dedicatedTool: @Composable (WorkStepUi) -> Boolean,
-    toolContent: @Composable (WorkStepUi) -> Unit,
     speaking: Boolean,
     revealResetEpoch: Long,
-    onVisibleAdvance: () -> Unit,
-    onRevealSettled: (Boolean) -> Unit,
-    onContentDisplayed: (Boolean) -> Unit,
     showIdentity: Boolean,
     showActions: Boolean,
-    onContentReady: (Boolean) -> Unit,
-    onResumeSectionsLaidOut: (Boolean) -> Unit,
     workflowContent: AssistantWorkflowContent?,
     preparing: Boolean,
     actionSlotOwner: Boolean,
-    onTerminalDrawn: (Boolean) -> Unit,
 ) = key(replies.section.listKey) {
     val replyWork = navigationDetail(NavigationStage.REPLY)
-    val actions = rememberReplySectionBindings(replies, suppliedActions, onVisibleAdvance, dedicatedTool, toolContent)
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
@@ -3854,16 +3884,7 @@ private fun AssistantTurnContent(
     val allDrawn = sections.indices.all { drawn[it] == receiptSources[it] }
     receiptWork?.finish()
     val allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }
-    SideEffect {
-        onContentReady(allReady)
-        onContentDisplayed(allDisplayed)
-        onRevealSettled(allSettled)
-        onTerminalDrawn(allDrawn)
-        onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)
-    }
-    DisposableEffect(turn.listKey) {
-        onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false); onResumeSectionsLaidOut(false) }
-    }
+    ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var imageOffset = 0
         for ((index, section) in sections.withIndex()) {
@@ -4043,7 +4064,7 @@ private fun AssistantTurnSection(
         retainedText -> "pending_request_boundary"
         !bodyVisible && ordered.body.any { it is MessageContentUi.Text && it.text.isNotBlank() } -> "pending_disclosure"
         else -> null
-    }.takeIf { app.daiyu.android.diagnostics.ChatGeometryTrace.active && LocalChatPresentationActive.current &&
+    }?.takeIf { app.daiyu.android.diagnostics.ChatGeometryTrace.active && LocalChatPresentationActive.current &&
         !turn.reasoningStopped && playback?.let { it.paused || it.control.stopped } != true }
     val waitingParts by rememberUpdatedState(if (retainedText) ordered.pending else ordered.body)
     LaunchedEffect(turn.listKey, revealResetEpoch, blockedStage) {

@@ -12,6 +12,8 @@ import androidx.compose.runtime.Composition
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
@@ -102,6 +104,16 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { record(replies.section.finalText, binding) }
     }
 
+    // Do not read the changing predicate in the scope that publishes it. A Boolean-
+    // returning composable has no restart scope of its own. Exercise the real consumer
+    // relationship, including the case where only the tool reader restarts.
+    @Composable
+    private fun ToolReader(bindings: ReplySectionBindings, step: WorkStepUi, record: (Boolean) -> Unit) {
+        val admitted = bindings.dedicatedTool(step)
+        bindings.toolContent(step)
+        SideEffect { record(admitted) }
+    }
+
     @Test fun navigationActionHandoffIsolatesSevenSectionsButUpdatesTheRealFooterAndToolReaders() = runBlocking {
         val host = Host(this)
         val version = mutableStateOf(0)
@@ -136,9 +148,8 @@ class ChatMenuIsolationCompositionTest {
                     SectionCommit(reply, bindings, record)
                     if (index == 0) {
                         ReplyActionSlot(bindings) { current -> SideEffect { footer = current } }
-                        val admitted = bindings.dedicatedTool(step)
-                        bindings.toolContent(step)
-                        SideEffect { live = bindings; dedicated = admitted }
+                        ToolReader(bindings, step) { dedicated = it }
+                        SideEffect { live = bindings }
                     }
                 }
             }
@@ -160,6 +171,139 @@ class ChatMenuIsolationCompositionTest {
             assertEquals(7 * 25, wide)
             assertEquals(7, narrow)
         } finally { host.close() }
+    }
+
+    @Composable
+    private fun ReceiptBody(replies: SectionReplies, actions: ReplySectionBindings,
+        callbacks: State<ReplyReceiptCallbacks>, record: (String, Any) -> Unit) {
+        SideEffect { record(replies.section.finalText, actions) }
+        ReplyReceiptSlot(callbacks, allReady = true, allDisplayed = false, allSettled = true,
+            allDrawn = false, allBackgroundSectionsLaidOut = true)
+    }
+
+    @Test fun handoffRebindsFiveReceiptsWithoutReenteringUnchangedReplyBodies() = runBlocking {
+        val host = Host(this)
+        val tick = mutableStateOf(0)
+        val rows = List(2) { ChatTurnUi.Assistant("r$it", finalText = "body$it") }
+        val publication = mutableStateOf(rows, androidx.compose.runtime.referentialEqualityPolicy())
+        var before = 0
+        val after = mutableListOf<String>()
+        val reports = mutableListOf<String>()
+        val record: (String, Any) -> Unit = { text, key -> if (key is ReplyReceiptCallbacks) before++ else after.add(text) }
+        try {
+            host.composition.setContent {
+                val frame = tick.value
+                val actions = rememberStableChatActions(ChatScreenActions(messageActionsCovered = frame % 3 == 1))
+                for (turn in publication.value) {
+                    val input = SectionReplies(turn, turn)
+                    val bindings = rememberReplySectionBindings(input, actions, {}, { false }, {})
+                    val output = ReplyReceiptCallbacks({ reports.add("$frame:${turn.id}:ready:$it") },
+                        { reports.add("$frame:${turn.id}:display:$it") }, { reports.add("$frame:${turn.id}:settled:$it") },
+                        { reports.add("$frame:${turn.id}:draw:$it") }, { reports.add("$frame:${turn.id}:layout:$it") })
+                    SectionCommit(input, output, record)
+                    ReceiptBody(input, bindings, rememberUpdatedState(output), record)
+                }
+            }
+            for (frame in 0..24) {
+                tick.value = frame
+                host.settle()
+                assertEquals((frame + 1) * 10, reports.size)
+                for (turn in rows) {
+                    val prefix = "$frame:${turn.id}:"
+                    assertEquals(listOf("ready:true", "display:false", "settled:true", "draw:false", "layout:true"),
+                        reports.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) })
+                }
+            }
+            assertEquals(50, before)
+            assertEquals(listOf("body0", "body1"), after)
+            publication.value = listOf(rows.first(), rows.last().copy(finalText = "live"))
+            host.settle()
+            assertEquals(listOf("body0", "body1", "live"), after)
+            reports.clear()
+            publication.value = emptyList(); host.settle()
+            assertEquals(10, reports.size)
+            assertTrue(reports.all { it.startsWith("24:") && it.endsWith(":false") })
+        } finally { host.close() }
+    }
+
+    @Test fun sameWorkflowPublicationDoesNotRecompareAnEqualToolTreeOnEachBind() = runBlocking {
+        val host = Host(this)
+        val tick = mutableStateOf(0)
+        var oldChecks = 0
+        var newChecks = 0
+        fun snapshot(legacy: Boolean, body: String, detail: String): ChatTurnUi.Assistant {
+            val part = WorkSegmentUi(steps = listOf(WorkStepUi("call", "tool", detail)))
+            val segments = object : AbstractList<WorkSegmentUi>() {
+                override val size = 64
+                override fun get(index: Int) = part
+                override fun equals(other: Any?): Boolean {
+                    if (legacy) oldChecks++ else newChecks++
+                    return super.equals(other)
+                }
+            }
+            return ChatTurnUi.Assistant("r", finalText = body, workProcess = WorkProcessUi(segments, "done"))
+        }
+        val old = mutableStateOf(snapshot(true, "a", "ok"), androidx.compose.runtime.referentialEqualityPolicy())
+        val fresh = mutableStateOf(snapshot(false, "a", "ok"), androidx.compose.runtime.referentialEqualityPolicy())
+        val baseline = fresh.value.workProcess
+        var rendered: AssistantWorkflowContent? = null
+        var seen = -1
+        try {
+            host.composition.setContent {
+                val frame = tick.value
+                val legacy = old.value
+                val ordered = remember(ReplySnapshotKey(legacy)) { legacy.workflowContent() }
+                val retained = remember(ordered.work) { ordered.work }
+                val current = rememberAssistantWorkflowContent(fresh.value)
+                SideEffect { seen = frame; rendered = current; check(retained != null) }
+            }
+            host.settle()
+            old.value = snapshot(true, "b", "ok"); fresh.value = snapshot(false, "b", "ok"); host.settle()
+            repeat(24) { tick.value++; host.settle() }
+            assertEquals(24, seen)
+            assertEquals(25, oldChecks)
+            assertEquals(1, newChecks)
+            assertSame(baseline, rendered!!.work)
+            assertEquals("b", (rendered!!.body.single() as MessageContentUi.Text).text)
+            fresh.value = snapshot(false, "c", "changed"); host.settle()
+            assertSame(fresh.value.workProcess, rendered!!.work)
+            assertEquals(2, newChecks)
+            assertEquals("c", (rendered!!.body.single() as MessageContentUi.Text).text)
+            fresh.value = ChatTurnUi.Assistant("r", finalText = "plain"); host.settle()
+            assertNull(rendered!!.work)
+        } finally { host.close() }
+    }
+
+    @Test fun threeIndependentReceiptRevisionsDoNotEvictEachOtherOrAdmitChangedDetails() {
+        var checks = 0
+        fun row(detail: String): ChatTurnUi.Assistant {
+            val segments = object : AbstractList<WorkSegmentUi>() {
+                override val size = 32
+                override fun get(index: Int) = WorkSegmentUi(steps = listOf(WorkStepUi("call", "tool",
+                    if (index == lastIndex) detail else "same")))
+                override fun equals(other: Any?): Boolean { checks++; return super.equals(other) }
+            }
+            return ChatTurnUi.Assistant("r", workProcess = WorkProcessUi(segments, "done"))
+        }
+        val receipts = ReplyRowReceipt().apply {
+            ready = row("old"); revealed = row("old"); resumeSectionsLaidOut = row("old")
+        }
+        val published = row("old")
+        repeat(24) {
+            assertTrue(receipts.readyFor(published))
+            assertTrue(receipts.laidOutFor(published))
+            assertTrue(receipts.revealedFor(published))
+        }
+        assertEquals(3, checks)
+        val changed = row("new")
+        repeat(24) {
+            assertFalse(receipts.readyFor(changed))
+            assertFalse(receipts.laidOutFor(changed))
+            assertFalse(receipts.revealedFor(changed))
+        }
+        assertEquals(6, checks)
+        assertTrue(receipts.readyFor(published))
+        assertEquals(7, checks)
     }
 
     @Test fun sectionBindingsKeepTheExactSnapshotsAdmissionClosingAndVisitBoundaries() = runBlocking {

@@ -79,9 +79,18 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
                 self.assertIn('sourceWorkflow = section', text)
                 self.assertIn('receipts[index] !== receiptSources[index]', text)
             start = text.index('    val allReady =')
-            effect = text.index('    SideEffect {', start)
-            aggregated = text[start:effect]
-            published = text[effect:].split('    }', 1)[0]
+            if name == 'ChatMessageList.kt':
+                call = 'ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)'
+                aggregated = text[start:text.index(call, start)]
+                slot = text.split('internal fun ReplyReceiptSlot(', 1)[1].split('DisposableEffect(callbacks)', 1)[0]
+                self.assertIn('val current = callbacks.value', slot)
+                published = slot.split('    SideEffect {', 1)[1].split('    }', 1)[0]
+                self.assertIn('current.onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)', published)
+                self.assertNotIn('SideEffect {', aggregated)
+            else:
+                effect = text.index('    SideEffect {', start)
+                aggregated = text[start:effect]
+                published = text[effect:].split('    }', 1)[0]
             self.assertIn(expected, aggregated)
             for aggregate, callback in (
                 ('allReady', 'onContentReady'), ('allDisplayed', 'onContentDisplayed'),

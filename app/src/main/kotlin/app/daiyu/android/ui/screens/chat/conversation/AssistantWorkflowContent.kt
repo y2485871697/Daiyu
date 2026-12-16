@@ -249,9 +249,11 @@ internal class WorkflowSnapshotKey(private val source: AssistantWorkflowContent)
 internal fun rememberAssistantWorkflowContent(turn: ChatTurnUi.Assistant): AssistantWorkflowContent {
     val snapshot = ReplySnapshotKey(turn)
     val ordered = remember(snapshot) { turn.workflowContent() }
-    val work = remember(ordered.work) { ordered.work }
-    val steps = remember(ordered.steps) { ordered.steps }
-    val narration = remember(ordered.plainNarration) { ordered.plainNarration }
+    // An equal replacement need not become Compose's stored remember key. Without
+    // the publication key every unrelated bind can walk the same tool trees again.
+    val work = rememberEqualNavigationInput(NavigationInput(ordered.work))
+    val steps = rememberEqualNavigationInput(NavigationInput(ordered.steps))
+    val narration = rememberEqualNavigationInput(NavigationInput(ordered.plainNarration))
     // All fields come from this one immutable input. Do not compare the entire
     // section tree again after retaining the individual workflow inputs above.
     return remember(snapshot) {

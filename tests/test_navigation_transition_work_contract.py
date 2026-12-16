@@ -97,7 +97,17 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_navigation_actions_are_read_at_the_footer_and_never_replace_the_reply(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         source = (CHAT / 'ReplySectionBindings.kt').read_text()
-        self.assertIn('rememberReplySectionBindings(replies, suppliedActions, onVisibleAdvance, dedicatedTool, toolContent)', listing)
+        forward, reply = listing.split('private fun AssistantTurnContent(', 1)
+        self.assertIn('rememberReplySectionBindings(replies, actions, onVisibleAdvance, dedicatedTool, toolContent)', forward)
+        self.assertIn('AssistantTurnContent(replies, bindings, callbacks,', forward)
+        signature = reply.split(') = key(', 1)[0]
+        self.assertNotIn('ChatScreenActions', signature)
+        self.assertNotIn('->', signature)
+        self.assertIn('actions: ReplySectionBindings', signature)
+        self.assertIn('callbacks: State<ReplyReceiptCallbacks>', signature)
+        self.assertIn('ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)', reply)
+        self.assertIn('val current = callbacks.value', forward)
+        self.assertNotIn('callbacks.value', reply.split('internal class SectionReplies', 1)[0])
         self.assertIn('AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions,', listing)
         section = listing.split('private fun AssistantTurnSection(', 1)[1].split('private fun rememberWorkflowEntrances', 1)[0]
         self.assertIn('actions: ReplySectionBindings,', section)

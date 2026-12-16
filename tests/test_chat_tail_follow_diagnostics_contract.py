@@ -100,3 +100,32 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('stopScroll(', relay)
         self.assertNotIn('scrollToItem(', relay)
         self.assertIn('state.bounded || state.relayToList', chat)
+
+    def test_send_scroll_evidence_is_bounded_passive_and_survives_an_offscreen_tail(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        window = chat.split('private class SendScrollTrace {', 1)[1].split('private class RegenerationPositionTrace', 1)[0]
+        for token in ('request.diagnosticId == entrance', 'ChatGeometryTrace.active', 'remaining = 96',
+                      'remaining--', 'started < 10_000L', 'lastDraw == flags', 'sample("chat_send_scroll"'):
+            self.assertIn(token, window)
+        probe = chat.split('fun traceSendScroll(', 1)[1].split('DisposableEffect(clearanceLayout)', 1)[0]
+        for token in ('withoutReadObservation', 'if (!sendScroll.active()) return', 'sendScroll.changedDraw',
+                      'pointer_dy_px', 'velocity_y_px_s', 'inner_remaining_px', 'first_offset_px',
+                      'tail_overflow_px', 'request_pending', 'follow_sum_px', 'restore_sum_px'):
+            self.assertIn(token, probe)
+        for token in ('scrollToItem(', 'scrollBy(', 'requestScrollToItem(', 'followBottom =', 'withFrame',
+                      'snapshotFlow', 'delay(', '.text', 'messageId', 'last == null'):
+            self.assertNotIn(token, window + probe)
+        for phase in ('history_attach', 'before_press', 'press', 'release', 'pre_fling', 'post_fling',
+                      'request_intent', 'request_bottom', 'request_retry', 'request_overflow', 'request_complete',
+                      'drag_settled', 'idle_tap_resume', 'disclosure_resume', 'navigation_bottom', 'follow_missing_tail'):
+            self.assertIn(f'"{phase}"', chat)
+        gestures = chat.split('val historyGestures = remember(listState)', 1)[1]
+        for method, phase in [('onPreFling', 'pre_fling'), ('onPostFling', 'post_fling')]:
+            fling = gestures.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]
+            self.assertIn(f'traceSendScroll("{phase}", available.y', fling)
+        recorder = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('sendScrollFileBytes = minOf(maxFileBytes, 128L * 1024)', recorder)
+        self.assertIn('row.optString("event") == "chat_send_scroll"', recorder)
+        self.assertIn('writeRow(bytes, "chat-send-scroll", sendScrollFileBytes)', recorder)
+        self.assertIn('.put("chat_send_scroll", exportRows("chat-send-scroll", sendScrollFileBytes))', recorder)
+        self.assertIn('"chat-send-scroll"', recorder.split('fun clear() =', 1)[1].split('fun export()', 1)[0])

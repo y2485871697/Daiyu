@@ -207,6 +207,43 @@ private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = lay
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
+// Plain, list-local state. A short trace survives the preview -> saved row handoff.
+// Read only from existing callbacks; no new draw subscriptions, timers or scroll jobs.
+private class SendScrollTrace {
+    private var entrance = -1L
+    private var started = 0L
+    private var lastDraw = -1
+    private var remaining = 0
+
+    fun begin(request: UserMessageEntrance?) {
+        if (request == null || request.editReplacement || !ChatGeometryTrace.active ||
+            request.diagnosticId == entrance) return
+        entrance = request.diagnosticId
+        started = android.os.SystemClock.uptimeMillis()
+        lastDraw = -1
+        remaining = 96
+    }
+
+    fun active() = remaining > 0 && ChatGeometryTrace.active &&
+        android.os.SystemClock.uptimeMillis() - started < 10_000L
+
+    fun changedDraw(follow: Boolean, forward: Boolean, measured: Boolean, innerAway: Boolean,
+        pending: Boolean, scrolling: Boolean): Boolean {
+        val flags = (if (follow) 1 else 0) or (if (forward) 2 else 0) or
+            (if (measured) 4 else 0) or (if (innerAway) 8 else 0) or
+            (if (pending) 16 else 0) or (if (scrolling) 32 else 0)
+        if (lastDraw == flags) return false
+        lastDraw = flags
+        return true
+    }
+
+    fun emit(phase: String, vararg fields: Pair<String, Any?>) {
+        remaining--
+        ChatGeometryTrace.sample("chat_send_scroll", "entrance" to entrance,
+            "elapsed_ms" to (android.os.SystemClock.uptimeMillis() - started), "phase" to phase, *fields)
+    }
+}
+
 private class RegenerationPositionTrace {
     val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     var drawState: List<Any?>? = null
@@ -1027,6 +1064,8 @@ private fun ChatMessageListContent(
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
+    val sendScroll = remember(listState) { SendScrollTrace() }
+    SideEffect { sendScroll.begin(userMessageEntrance?.request) }
     val appliedArchivePrefix = remember(listState) { intArrayOf(indexedPrefixSize) }
     SideEffect {
         val firstArchiveAttach = appliedArchivePrefix[0] == 0 && indexedPrefixSize > 0
@@ -1039,6 +1078,9 @@ private fun ChatMessageListContent(
             if (liveIndex >= 0) {
                 // A large prefix can move the existing key beyond the lazy list's local lookup.
                 // Relocate that measured row before the next measure can interpret its old index as archive history.
+                if (sendScroll.active()) sendScroll.emit("history_attach", "gesture" to touchEpoch,
+                    "first_index" to firstIndex, "target_index" to indexedPrefixSize + liveIndex,
+                    "first_offset_px" to listState.firstVisibleItemScrollOffset, "follow" to followBottom)
                 listState.requestScrollToItem(indexedPrefixSize + liveIndex, listState.firstVisibleItemScrollOffset)
             }
         }
@@ -1203,6 +1245,32 @@ private fun ChatMessageListContent(
     val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
     val turnKeys = remember(turnSnapshot) { turns.map { it.listKey } }
     val clearanceLayout = remember(listState) { FollowClearanceLayout() }
+    fun traceSendScroll(phase: String, velocity: Float? = null, consumed: Float? = null) {
+        if (!sendScroll.active()) return
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val inner = currentNestedTail
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+            val pending = currentScrollSerial != null && currentScrollSerial != consumedScrollSerial
+            if (phase == "draw" && !sendScroll.changedDraw(followBottom, listState.canScrollForward,
+                    last != null, inner.bounded && inner.scrollOffset + 1f < inner.maxOffset,
+                    pending, listState.isScrollInProgress)) return@withoutReadObservation
+            sendScroll.emit(phase, "gesture" to touchEpoch, "serial" to currentScrollSerial,
+                "request_pending" to pending, "initial" to initialPositionPending,
+                "follow" to followBottom, "dragging" to currentDragging, "scrolling" to listState.isScrollInProgress,
+                "pointer_dy_px" to handoffPointer.totalY.takeIf { handoffPointer.epoch == touchEpoch },
+                "velocity_y_px_s" to velocity, "consumed_velocity_y_px_s" to consumed,
+                "first_index" to listState.firstVisibleItemIndex, "first_offset_px" to listState.firstVisibleItemScrollOffset,
+                "first_owner" to ChatGeometryTrace.replayOwnerId(layout.visibleItemsInfo.firstOrNull()?.key as? String),
+                "tail_owner" to ChatGeometryTrace.replayOwnerId(currentTailKey), "tail_index" to currentTailIndex,
+                "tail_overflow_px" to last?.let { it.offset + it.size + layout.afterContentPadding - layout.viewportEndOffset },
+                "can_forward" to listState.canScrollForward, "can_backward" to listState.canScrollBackward,
+                "inner_bounded" to inner.bounded, "inner_remaining_px" to (inner.maxOffset - inner.scrollOffset),
+                "inner_scrolling" to inner.scroller?.isScrollInProgress, "migrating" to inner.migrating,
+                "bottom_padding_px" to layout.afterContentPadding, "occlusion_px" to currentOcclusionPx,
+                "follow_sum_px" to clearanceLayout.tracedFollowPx, "restore_sum_px" to clearanceLayout.tracedRestorePx)
+        }
+    }
     DisposableEffect(clearanceLayout) {
         clearanceLayout.active = true
         onDispose {
@@ -1239,7 +1307,10 @@ private fun ChatMessageListContent(
                         origin.x + it.size.width, origin.y + (it.size.height - currentOcclusionPx - currentFollowClearancePx).coerceAtLeast(0))
                 }
             },
-            resumeFollow = { if (pageActive && scrollResumed && !currentDragging) followBottom = true },
+            resumeFollow = { if (pageActive && scrollResumed && !currentDragging) {
+                followBottom = true
+                traceSendScroll("disclosure_resume")
+            } },
             canAnchor = { pageActive && scrollResumed && !currentDragging && !initialPositionPending && !currentRetainingRows && !currentNestedTail.migrating &&
                 (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !exactNavigationOwnsScroll },
             anchorClearance = { itemKey ->
@@ -1437,6 +1508,7 @@ private fun ChatMessageListContent(
                 val last = layout.visibleItemsInfo.lastOrNull()
                 if (last != null && last.index == layout.totalItemsCount - 1 && last.key == currentTailKey &&
                     last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset) {
+                    traceSendScroll("history_expand")
                     listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
                 }
             }
@@ -1833,6 +1905,7 @@ private fun ChatMessageListContent(
             disclosureViewport.cancelAnchor()
             // Apply the cut and its final bottom alignment in the same list measure.
             // The overshoot is clamped to the end, including the composer inset and tail gap.
+            traceSendScroll("regeneration_bottom")
             listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
             followBottom = true
             wasDragged = false
@@ -1856,8 +1929,10 @@ private fun ChatMessageListContent(
     LaunchedEffect(localSendFailureKey, scrollResumed, pageActive, presentationActive, retainingRows) {
         if (localSendFailureKey == null || !scrollResumed || !pageActive || !presentationActive || currentRetainingRows) return@LaunchedEffect
         withFrameNanos { }
-        if (followBottom && !currentDragging && currentTailIndex >= 0 && currentTailKey == localSendFailureKey)
+        if (followBottom && !currentDragging && currentTailIndex >= 0 && currentTailKey == localSendFailureKey) {
+            traceSendScroll("failure_bottom")
             listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
+        }
     }
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
         viewportRestore == null || historyReady) {
@@ -1881,6 +1956,7 @@ private fun ChatMessageListContent(
         if (request != null || initialPositionPending && scrollRequest == null) {
             if (request != null) {
                 followBottom = request.followBottom && request.messageId == null && request.listKey == null
+                traceSendScroll("request_intent")
             }
             initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)
             wasDragged = false
@@ -1919,6 +1995,7 @@ private fun ChatMessageListContent(
                     nestedTail.boundaryDelta = 0f
                     nestedTail.bounded = true
                 }
+                traceSendScroll("request_bottom")
                 listState.scrollToItem(tailIndex)
                 if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {
                     // Restore and place a new send before revealing it; live output keeps its follower.
@@ -1930,11 +2007,13 @@ private fun ChatMessageListContent(
                         if (index < 0 || layout.viewportSize.height <= 0) continue
                         val last = layout.visibleItemsInfo.lastOrNull { it.index == index && it.key == currentTailKey }
                         if (last == null) {
+                            traceSendScroll("request_retry")
                             listState.scrollToItem(index)
                             continue
                         }
                         val overflow = last.offset + last.size + layout.afterContentPadding - layout.viewportEndOffset
                         if (overflow > 0 && listState.canScrollForward) {
+                            traceSendScroll("request_overflow")
                             listState.scrollBy(overflow.toFloat())
                             continue
                         }
@@ -1951,6 +2030,7 @@ private fun ChatMessageListContent(
                     }
                 }
                 if (request != null) consumedScrollSerial = request.serial
+                traceSendScroll("request_complete")
             }
         }
     }
@@ -1981,6 +2061,7 @@ private fun ChatMessageListContent(
                 else if (!scrolling && wasDragged) {
                     wasDragged = false
                     followBottom = !listState.canScrollForward
+                    traceSendScroll("drag_settled")
                 }
             }
     }
@@ -2076,12 +2157,14 @@ private fun ChatMessageListContent(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
+                traceSendScroll("pre_fling", available.y)
                 if (ChatGeometryTrace.active && available.y != 0f)
                     tailScrollTransferTrace("pre_fling", currentNestedTail, assistantOwnerKey, available.y, null)
                 return Velocity.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                traceSendScroll("post_fling", available.y, consumed.y)
                 if (ChatGeometryTrace.active && (consumed.y != 0f || available.y != 0f))
                     tailScrollTransferTrace("post_fling", currentNestedTail, assistantOwnerKey, available.y, consumed.y)
                 return Velocity.Zero
@@ -2182,6 +2265,7 @@ private fun ChatMessageListContent(
                     it.index == index && it.key == currentTailKey
                 }
                 if (last == null) {
+                    traceSendScroll("follow_missing_tail")
                     listState.scrollToItem(index)
                     layout = listState.layoutInfo
                     last = layout.visibleItemsInfo.lastOrNull {
@@ -2734,6 +2818,7 @@ private fun ChatMessageListContent(
             val tail = currentNestedTail
             tail.boundaryDelta = 0f
             if (tail.bounded) tail.scrollOffset = tail.maxOffset.toFloat()
+            traceSendScroll("navigation_bottom")
             listState.requestScrollToItem(index, Int.MAX_VALUE / 4)
         } else {
             nestedStates[destination]?.let { viewport ->
@@ -2800,6 +2885,7 @@ private fun ChatMessageListContent(
             val tail = last as? ChatTurnUi.Assistant
             val user = last as? ChatTurnUi.User ?: rows.getOrNull(rows.lastIndex - 1) as? ChatTurnUi.User
             val layout = listState.layoutInfo
+            if (!initialPositionPending) traceSendScroll("draw")
             val visibleItems = layout.visibleItemsInfo
             val measured = visibleItems.lastOrNull { last != null && it.key == last.listKey }
             val measuredUser = visibleItems.lastOrNull { user != null && it.key == user.listKey }
@@ -3096,6 +3182,7 @@ private fun ChatMessageListContent(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 if (currentTailIndex < 0) return@awaitEachGesture
+                traceSendScroll("before_press")
                 if (initialPositionPending) {
                     down.consume()
                     do {
@@ -3135,6 +3222,7 @@ private fun ChatMessageListContent(
                 historyGestureObserved = false
                 val pointerEpoch = touchEpoch
                 handoffPointer.begin(pointerEpoch, down.uptimeMillis)
+                traceSendScroll("press")
                 try {
                     do {
                         // Sample before nested scroll dispatch on Main, without consuming the event.
@@ -3168,7 +3256,9 @@ private fun ChatMessageListContent(
                     currentTailKey == pressedTail && currentScrollSerial == pressedRequest && pageActive &&
                     pageInputOwned && scrollResumed && !currentDragging && !listState.isScrollInProgress) {
                     followBottom = true
+                    traceSendScroll("idle_tap_resume")
                 }
+                traceSendScroll("release")
                 runningProbe("after_release")
             }
         },

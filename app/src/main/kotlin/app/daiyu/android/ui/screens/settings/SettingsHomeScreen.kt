@@ -188,16 +188,17 @@ internal fun DaiyuSettingsScreen(
     scrollBehavior: ScrollBehavior = MiuixScrollBehavior(),
     releaseChecker: ReleaseCheck = remember { GithubReleaseChecker() },
     onReleaseNotice: ((String) -> Unit)? = null,
+    releaseDialogs: ReleaseDialogs = remember { ReleaseDialogs() },
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val visit = remember { SettingsHomeVisit() }
     DisposableEffect(visit) { onDispose { visit.active = false } }
-    var localPage by remember { mutableStateOf<SettingsLocalPage?>(null) }
+    var localPage by remember { mutableStateOf(releaseDialogs.settingsPage()) }
     val diagnosticsUi = rememberSettingsDiagnosticsSlot()
     SettingsDiagnosticsHost(diagnostics, isCurrent = { visit.active && localPage == null }, output = diagnosticsUi)
-    val release = rememberSettingsReleaseCheck(releaseChecker, BuildConfig.VERSION_NAME,
+    val release = rememberSettingsReleaseCheck(releaseChecker, BuildConfig.VERSION_NAME, releaseDialogs,
         ownerCurrent = { visit.active && localPage == SettingsLocalPage.APP_INFO },
         onNotice = onReleaseNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() })
     var showSponsor by remember { mutableStateOf(false) }
@@ -242,7 +243,7 @@ internal fun DaiyuSettingsScreen(
             }
             BackHandler(onBack = localBack)
             if (openedPage == SettingsLocalPage.TASK_SURFACE) {
-                TaskSurfaceSettingsPanel(onBack = localBack, modifier = modifier)
+                TaskSurfaceSettingsPanel(onBack = localBack, modifier = modifier, releaseDialogs = releaseDialogs)
             } else if (openedPage == SettingsLocalPage.STORAGE) {
                 StorageSettingsScreen(onBack = localBack, modifier = modifier)
             } else if (openedPage == SettingsLocalPage.APP_INFO) {

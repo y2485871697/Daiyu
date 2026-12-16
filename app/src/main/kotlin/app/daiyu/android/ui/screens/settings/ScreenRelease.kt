@@ -26,15 +26,15 @@ private class ScreenVisit {
 }
 
 @Composable
-internal fun rememberScreenRelease(notice: (String) -> Unit): ScreenReleaseUi {
+internal fun rememberScreenRelease(dialogs: ReleaseDialogs, notice: (String) -> Unit): ScreenReleaseUi {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val visit = remember(lifecycle) { ScreenVisit() }
     val task by ScreenDownloads.state.collectAsState()
-    var installed by remember { mutableStateOf<String?>(null) }
+    var installed by dialogs.installed
     var checking by remember { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<ReleaseCheckResult.Available?>(null) }
+    var dialog by dialogs.screen
     fun current() = visit.active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun stopChecking() {
         visit.revision++
@@ -45,15 +45,15 @@ internal fun rememberScreenRelease(notice: (String) -> Unit): ScreenReleaseUi {
     fun refreshVersion(version: String?) {
         installed = version
         val cached = ScreenDownloads.state.value
-        if (version != null && cached != null && (compareScreenVersions(version, cached.release.tag) ?: 1) <= 0) {
-            ScreenDownloads.clear()
-            dialog = null
-        }
+        fun alreadyInstalled(release: ReleaseCheckResult.Available) = version != null &&
+            (compareScreenVersions(version, release.tag) ?: 1) <= 0
+        if (cached != null && alreadyInstalled(cached.release)) ScreenDownloads.clear()
+        if (dialog?.let(::alreadyInstalled) == true) dialog = null
     }
     // Local only. Returning from Android's installer must not trigger another network request.
     DisposableEffect(visit) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) { stopChecking(); dialog = null }
+            if (event == Lifecycle.Event.ON_PAUSE) stopChecking()
             if (event == Lifecycle.Event.ON_RESUME) {
                 val revision = ++visit.revision
                 scope.launch {
@@ -65,7 +65,7 @@ internal fun rememberScreenRelease(notice: (String) -> Unit): ScreenReleaseUi {
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { visit.active = false; stopChecking(); lifecycle.removeObserver(observer) }
+        onDispose { visit.active = false; stopChecking(); dialog = null; lifecycle.removeObserver(observer) }
     }
     fun open() {
         if (!current() || checking || dialog != null) return
@@ -111,7 +111,7 @@ internal fun rememberScreenRelease(notice: (String) -> Unit): ScreenReleaseUi {
     }
     dialog?.let { release ->
         ScreenReleaseDialog(release, installed, task?.takeIf { it.release == release },
-            active = { current() && dialog === release }, dismiss = { dialog = null }, notice = notice)
+            active = { current() && dialog === release }, dismiss = { if (visit.active && dialog === release) dialog = null }, notice = notice)
     }
     val trailing: (@Composable () -> Unit)? = if (!checking && task == null) null else {
         { ScreenReleaseStatus(checking, task) }

@@ -29,6 +29,7 @@ internal fun TaskSurfaceSettingsPanel(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     store: TaskSurfaceStore = AndroidTaskSurfaceStore.get(LocalContext.current),
+    releaseDialogs: ReleaseDialogs = remember { ReleaseDialogs() },
 ) {
     val visit = remember(store) { TaskSurfaceSettingsVisit() }
     DisposableEffect(visit) { onDispose { visit.active = false } }
@@ -39,6 +40,8 @@ internal fun TaskSurfaceSettingsPanel(
     val context = LocalContext.current.applicationContext
     val focus = LocalFocusManager.current
     val connection = rememberScreenConnection()
+    // The dialog belongs to the page, not a recyclable LazyColumn row.
+    val release = rememberScreenRelease(releaseDialogs, connection::notice)
     LaunchedEffect(store) {
         val loaded = withContext(Dispatchers.IO) { TaskSurfaceSettingsEditor(store) }
         if (visit.active) {
@@ -83,7 +86,7 @@ internal fun TaskSurfaceSettingsPanel(
                 }
             }
         }
-        item { ScreenConnectionPanel(connection) }
+        item { ScreenConnectionPanel(connection, release) }
     }
 }
 

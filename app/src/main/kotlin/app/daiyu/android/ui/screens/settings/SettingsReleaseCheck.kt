@@ -22,6 +22,7 @@ internal data class SettingsReleaseUi(val checking: Boolean, val check: () -> Un
 internal fun rememberSettingsReleaseCheck(
     checker: ReleaseCheck,
     currentVersion: String,
+    dialogs: ReleaseDialogs,
     ownerCurrent: () -> Boolean,
     onNotice: (String) -> Unit,
 ): SettingsReleaseUi {
@@ -33,20 +34,19 @@ internal fun rememberSettingsReleaseCheck(
     val notify by rememberUpdatedState(onNotice)
     var job by remember(visit) { mutableStateOf<Job?>(null) }
     var checking by remember(visit) { mutableStateOf(false) }
-    var available by remember(visit) { mutableStateOf<ReleaseCheckResult.Available?>(null) }
+    var available by dialogs.manual
     fun current() = visit.active && currentOwner() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-    fun cancel() {
+    fun stopChecking() {
         visit.request++
         job?.cancel(); job = null
         checking = false
-        available = null
     }
     DisposableEffect(visit, lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) cancel() }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) stopChecking() }
         lifecycle.addObserver(observer)
-        onDispose { visit.active = false; cancel(); lifecycle.removeObserver(observer) }
+        onDispose { visit.active = false; stopChecking(); available = null; lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(enabled) { if (!enabled) cancel() }
+    LaunchedEffect(enabled) { if (!enabled) { stopChecking(); available = null } }
     val check: () -> Unit = {
         val existing = ReleaseDownloads.state.value
         if (current() && !checking && existing != null) {
@@ -80,7 +80,7 @@ internal fun rememberSettingsReleaseCheck(
     }
     val release = available
     if (release != null && enabled) {
-        ReleaseDialog(release, current = { current() && available == release }, dismiss = { available = null })
+        ReleaseDialog(release, current = { current() && available == release }, dismiss = { if (visit.active && available === release) available = null })
     }
     return SettingsReleaseUi(checking, check)
 }
@@ -99,13 +99,14 @@ private val startupAttempted = AtomicBoolean()
 
 /** Once per process, opt-in only. A manual check always bypasses a skipped tag. */
 @Composable
-internal fun StartupReleaseReminder(eligible: Boolean) {
+internal fun StartupReleaseReminder(eligible: Boolean, dialogs: ReleaseDialogs) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var offer by remember { mutableStateOf<ReleaseCheckResult.Available?>(null) }
+    var offer by dialogs.startup
+    DisposableEffect(dialogs) { onDispose { offer = null } }
     LaunchedEffect(eligible, lifecycle) {
         if (!eligible) { offer = null; return@LaunchedEffect }
-        if (!startupAttempted.compareAndSet(false, true)) return@LaunchedEffect
+        if (offer != null || !startupAttempted.compareAndSet(false, true)) return@LaunchedEffect
         val enabled = withContext(Dispatchers.IO) { app.updatePrefs().getBoolean("automatic", false) }
         if (!enabled || ReleaseDownloads.state.value != null) return@LaunchedEffect
         lifecycle.withResumed { }

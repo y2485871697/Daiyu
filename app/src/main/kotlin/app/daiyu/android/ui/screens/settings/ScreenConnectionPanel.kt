@@ -142,7 +142,9 @@ internal class ScreenConnection(private val context: Context, private val scope:
     return state
 }
 
-@Composable internal fun ScreenConnectionPanel(state: ScreenConnection) = with(state) {
+@Composable internal fun ScreenConnectionPanel(state: ScreenConnection,
+    release: ScreenReleaseUi = rememberScreenRelease(remember { ReleaseDialogs() }, state::notice),
+) = with(state) {
     val activity = LocalContext.current
     val focus = LocalFocusManager.current
     val editable = android.os.Build.VERSION.SDK_INT >= 33 && ready
@@ -156,7 +158,6 @@ internal class ScreenConnection(private val context: Context, private val scope:
                     activity.startActivity(launch)
                 }.onFailure { notice("未找到代鱼虚拟屏，请先安装新版") }
             })
-            val release = rememberScreenRelease { notice(it) }
             val openRelease = { focus.clearFocus(); release.open() }
             if (release.installed) {
                 SettingsRow("检查虚拟屏更新", onClick = openRelease, trailing = release.trailing)

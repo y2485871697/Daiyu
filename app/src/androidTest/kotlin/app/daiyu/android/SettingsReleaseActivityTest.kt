@@ -7,6 +7,9 @@ import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
+import app.daiyu.android.ui.screens.settings.ReleaseDialogs
+import app.daiyu.android.ui.screens.settings.SettingsLocalPage
+import app.daiyu.android.ui.screens.settings.rememberScreenRelease
 import app.daiyu.android.ui.screens.settings.SettingControl
 import app.daiyu.android.ui.screens.settings.SettingsCatalog
 import app.daiyu.android.update.*
@@ -200,6 +203,74 @@ class SettingsReleaseActivityTest : WiredActivityTestCase() {
         {"name":"Daiyu-0.2.0.apk","state":"uploaded","size":3,"browser_download_url":"https://example.invalid/a.apk",
         "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
         """.toByteArray(), "0.1.0")
+
+    fun testPausePreservesOpenUpdateWithoutRecheckingOrReopeningAfterDismiss() {
+        val calls = AtomicInteger()
+        showChecker(ReleaseCheck { calls.incrementAndGet(); published() })
+        checkEntry().performClick()
+        awaitUniqueTag("release-result")
+        realPauseResume(activity)
+        node("release-open").assertTextContains("立即下载")
+        node("release-dismiss").performClick()
+        realPauseResume(activity)
+        node("release-result").assertDoesNotExist()
+        assertEquals(1, calls.get())
+    }
+
+    private fun screenOffer() = decodeStableRelease("""{
+        "tag_name":"v999.0.0-daiyu.1","draft":false,"prerelease":false,
+        "assets":[{"name":"daiyu-screen-release.apk","state":"uploaded","size":3,
+        "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
+        """.toByteArray(), null, ReleaseRepo.SCREEN)
+
+    fun testScreenInstallOfferSurvivesPauseAndExplicitCancelStaysClosed() {
+        val dialogs = ReleaseDialogs().also { it.screen.value = screenOffer() }
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
+                    rememberScreenRelease(dialogs) { notices += it }
+                }
+            }
+        }
+        awaitUniqueTag("screen-release-dialog")
+        realPauseResume(activity)
+        node("screen-release-primary").assertTextContains("下载")
+        node("screen-release-cancel").performClick()
+        realPauseResume(activity)
+        node("screen-release-dialog").assertDoesNotExist()
+        assertTrue(notices.isEmpty())
+    }
+
+    fun testReclaimedPageRestoresOnlyItsOpenDialogAndConsumesSnapshotOnce() {
+        val app = published()
+        val screen = screenOffer()
+        mainThread {
+            val dialogs = ReleaseDialogs()
+            fun roundTrip(route: String): ReleaseDialogs {
+                val state = android.os.Bundle()
+                dialogs.save(state, route)
+                val restored = ReleaseDialogs().also { it.restore(state) }
+                val duplicate = ReleaseDialogs().also { it.restore(state) }
+                assertNull(duplicate.settingsPage())
+                assertNull(duplicate.startup.value)
+                return restored
+            }
+            dialogs.manual.value = app
+            assertSame(app, roundTrip("settings").manual.value)
+            dialogs.manual.value = null
+            assertNull(roundTrip("settings").settingsPage())
+            dialogs.screen.value = screen
+            dialogs.installed.value = "0.2.1-daiyu.11"
+            val restored = roundTrip("settings")
+            assertEquals(SettingsLocalPage.TASK_SURFACE, restored.settingsPage())
+            assertSame(screen, restored.screen.value)
+            assertEquals("0.2.1-daiyu.11", restored.installed.value)
+            dialogs.screen.value = null
+            dialogs.startup.value = app
+            assertSame(app, roundTrip("chat").startup.value)
+            assertNull(roundTrip("settings").startup.value)
+        }
+    }
 
     fun testNotesExpandAndSkippedVersionRemainsManuallyAvailable() {
         val prefs = activity.updatePrefs()

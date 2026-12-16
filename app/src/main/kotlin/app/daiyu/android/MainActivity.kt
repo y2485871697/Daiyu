@@ -1564,6 +1564,7 @@ class MainActivity : ComponentActivity() {
     // A deferred refresh request is not an interaction lock on the retained chat.
     private class ChatReturnRefresh(val conversation: ConversationId?, val editor: Long, var full: Boolean)
     private var chatReturnRefresh by mutableStateOf<ChatReturnRefresh?>(null)
+    private val releaseDialogs = ReleaseDialogs()
     private var retainedPageState by mutableStateOf("chat")
     // Covered settings routes all have the same retained-chat ownership.
     private val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }
@@ -2694,6 +2695,10 @@ class MainActivity : ComponentActivity() {
             waitingForMode = true
             if (state == null) pendingModeIntent = intent
         } else if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
+        else if (state != null && retainedPage == "chat" && (intent?.action == Intent.ACTION_MAIN || intent?.action == null)) {
+            releaseDialogs.restore(state)
+            if (releaseDialogs.settingsPage() != null) retainedPageState = "settings"
+        }
         app.daiyu.android.diagnostics.WindowFramePerformance.install(this, controller.diagnostics)
         val decor = window.decorView
         app.daiyu.android.diagnostics.ChatViewPresentationTrace(decor, this, lifecycleTraceId)
@@ -2713,7 +2718,7 @@ class MainActivity : ComponentActivity() {
                 val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
                 val transparentChatStatus = retainedPage == "chat"
                 val modeChosen by runningModes.hasSelection.collectAsState()
-                if (modeChosen) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible)
+                if (modeChosen) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }
@@ -3130,6 +3135,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.testTag("open-session-gateway"), onClick = { if (retainedPage == "settings") guard { openSessionGateway() } })
                                 Box(Modifier.weight(1f)) {
                                     DaiyuSettingsScreen(
+                                        releaseDialogs = releaseDialogs,
                                         scrollBehavior = settingsScrollBehavior,
                                         diagnostics = controller.diagnostics,
                                         engineeringUi = engineeringUi,
@@ -6976,6 +6982,7 @@ class MainActivity : ComponentActivity() {
             state.putString("supplement-editor-text", supplementEditor.text)
         }
 
+        releaseDialogs.save(state, retainedPage)
         state.putBoolean("terminal-page", retainedPage == "terminal")
         state.putString("terminal-return-page", terminalReturnPage)
         state.putString("linux-settings-return-page", linuxSettingsReturnPage)
@@ -7024,6 +7031,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() {
+        releaseDialogs.forgetSnapshot()
         logChatRestore("resume", "selectionReady=$selectionReady controllerReady=${controller.ready} dataBusy=${controller.dataBusy}")
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_RESUME, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (selectionReady) 1 else 0)

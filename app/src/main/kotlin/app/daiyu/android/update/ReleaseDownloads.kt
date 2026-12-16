@@ -6,6 +6,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.virtualscreen.SCREEN_PACKAGE
 import java.security.MessageDigest
 import kotlinx.coroutines.*
@@ -35,6 +37,12 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
     @Volatile private var attempt: ApkTransfer? = null
     private var target: File? = null
 
+    // At most one sample per quarter; never log URLs, paths, release notes or exceptions.
+    private fun trace(code: Code, bytes: Long = state.value?.bytes ?: 0L) {
+        RuntimeDiagnostics.event(if (repo == ReleaseRepo.APP) RuntimeDiagnostics.Stage.APP_APK_DOWNLOAD
+            else RuntimeDiagnostics.Stage.SCREEN_APK_DOWNLOAD, code, size = bytes)
+    }
+
     fun start(context: Context, release: ReleaseCheckResult.Available) {
         val apk = release.apk ?: return
         if (apk.repo != repo) return
@@ -49,6 +57,7 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
         attempt = transfer
         val running = ReleaseDownload(release, DownloadStage.RUNNING, old?.bytes ?: 0L)
         mutable.value = running
+        trace(Code.APK_START)
         workers.launch {
             disk.withLock {
                 try {
@@ -59,7 +68,13 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
                     var sample = -1L
                     var since = System.nanoTime()
                     var speed = 0L
+                    var quarter = running.bytes * 4 / apk.size
                     transfer.download(file) { count ->
+                        val next = count * 4 / apk.size
+                        if (next > quarter && attempt === transfer) {
+                            quarter = next
+                            trace(Code.APK_PROGRESS, count)
+                        }
                         if (repo == ReleaseRepo.SCREEN) {
                             val now = System.nanoTime()
                             if (sample < 0 || now - since >= 500_000_000L) {
@@ -73,6 +88,7 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
                     }
                     withContext(Dispatchers.Main) {
                         if (attempt !== transfer) return@withContext
+                        trace(Code.APK_VERIFY, apk.size)
                         mutable.value = running.copy(stage = DownloadStage.VERIFYING, bytes = apk.size)
                     }
                     if (attempt !== transfer) return@withLock
@@ -82,13 +98,17 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
                         ReleaseRepo.SCREEN -> verifyScreen(app, file, release.tag)
                     }
                     withContext(Dispatchers.Main) {
-                        if (attempt === transfer) mutable.value = running.copy(stage = DownloadStage.READY, bytes = apk.size)
+                        if (attempt !== transfer) return@withContext
+                        mutable.value = running.copy(stage = DownloadStage.READY, bytes = apk.size)
+                        trace(Code.APK_READY)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     if (e is UpdateProblem) file.delete()
                     withContext(Dispatchers.Main) {
-                        if (attempt === transfer) mutable.value = running.copy(stage = DownloadStage.ERROR, bytes = 0,
+                        if (attempt !== transfer) return@withContext
+                        trace(if (e is UpdateProblem) Code.APK_REJECTED else Code.APK_IO_ERROR)
+                        mutable.value = running.copy(stage = DownloadStage.ERROR, bytes = 0,
                             error = (e as? UpdateProblem)?.message ?: "下载中断，请检查网络和可用空间")
                     }
                 }
@@ -101,9 +121,11 @@ internal open class ReleaseQueue(private val repo: ReleaseRepo) {
         if (current.stage != DownloadStage.RUNNING) return
         stopWorker()
         mutable.value = current.copy(stage = DownloadStage.PAUSED)
+        trace(Code.APK_PAUSE)
     }
 
     fun clear() {
+        trace(Code.APK_CLEAR)
         stopWorker()
         val old = target
         target = null

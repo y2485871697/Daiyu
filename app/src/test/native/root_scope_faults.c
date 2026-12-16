@@ -325,11 +325,11 @@ static void verify_adopted_drain(int output) {
 static int adopted_faults(int output) {
     int tests=0;
     deny_kill=EIO;
-    assert(root_create()<0 && errno==EIO && !exists()); clean_failure_receipt(output,"CGROUP_KILL"); tests++;
+    assert(root_create()<0 && errno==EIO); clean_failure_receipt(output,"CGROUP_KILL"); assert(!exists()); tests++;
     deny_kill=0; missing_control="cgroup.kill"; deny_members=1;
-    assert(root_create()<0 && errno==EACCES && !exists()); clean_failure_receipt(output,"CGROUP_MEMBERS"); tests++;
+    assert(root_create()<0 && errno==EACCES); clean_failure_receipt(output,"CGROUP_MEMBERS"); assert(!exists()); tests++;
     deny_members=0; deny_handle=1;
-    assert(root_create()<0 && errno==ENOSYS && !exists()); clean_failure_receipt(output,"PID_HANDLE"); tests++;
+    assert(root_create()<0 && errno==ENOSYS); clean_failure_receipt(output,"PID_HANDLE"); assert(!exists()); tests++;
     deny_handle=0;
     assert(root_create()==0 && root_scope.killfd<0 && root_scope.members>=0);
     assert(root_finish(-1,-1,0)==0 && !exists() && root_scope.members<0);

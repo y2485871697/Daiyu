@@ -26,7 +26,32 @@ internal object Utf8Payload {
         require(limit >= 0)
         var count = 0L
         var index = 0
+        // Screen receipts and long tool text often contain large ASCII spans.
+        // Examine every code unit, but charge a run at once. Any non-ASCII
+        // lane returns to the original scalar path, including surrogate pairs.
+        val lastGroup = text.length - 8
+        var nextProbe = if (text.length >= 4096) 0 else Int.MAX_VALUE
         while (index < text.length) {
+            if (index >= nextProbe && index <= lastGroup) {
+                val start = index
+                while (index <= lastGroup) {
+                    val bits = text[index].code or text[index + 1].code or text[index + 2].code or
+                        text[index + 3].code or text[index + 4].code or text[index + 5].code or
+                        text[index + 6].code or text[index + 7].code
+                    if (bits >= 128) {
+                        // Avoid rechecking overlapping windows in mixed scripts.
+                        nextProbe = index + minOf(text.length - index, 32)
+                        break
+                    }
+                    index += 8
+                    if (index - start >= 8192) break
+                }
+                if (index > start) {
+                    count += index - start
+                    require(count <= limit) { "备份超过字节上限" }
+                    continue
+                }
+            }
             val char = text[index++]
             count += when {
                 char < '\u0080' -> 1

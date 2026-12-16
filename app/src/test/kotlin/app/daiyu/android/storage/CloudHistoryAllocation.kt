@@ -72,12 +72,39 @@ internal class CloudHistoryAllocation(private val count: () -> Long) {
         }
     }
 
+    private fun scalarCount(text: String, limit: Long): Long {
+        require(limit >= 0)
+        var count = 0L
+        var index = 0
+        while (index < text.length) {
+            val char = text[index++]
+            count += when {
+                char < '\u0080' -> 1
+                char < '\u0800' -> 2
+                char.isHighSurrogate() && index < text.length && text[index].isLowSurrogate() -> { index++; 4 }
+                char.isSurrogate() -> 1 // UTF-8 encoder replaces an unpaired surrogate with '?'.
+                else -> 3
+            }
+            require(count <= limit) { "备份超过字节上限" }
+        }
+        return count
+    }
+
     private fun controls(db: SQLiteDatabase, row: Message) {
         val key = row.id.value
         val segment = row.historySegments.single()
         val items = segment.protocolItems
         val tool = segment.blocks.single() as MessageBlock.Tool
         val result = checkNotNull(tool.result)
+        val limit = 4L * 1024 * 1024
+        val wire = items.last()
+        fun baseline() = sample("scalar_count") { scalarCount(result, limit) + scalarCount(wire, limit) }
+        fun current() = sample("run_count") {
+            app.daiyu.android.context.Utf8Payload.byteCount(result, limit) +
+                app.daiyu.android.context.Utf8Payload.byteCount(wire, limit)
+        }
+        val oldFirst = row.id.value.last().digitToInt() % 2 == 0
+        if (oldFirst) check(baseline() == current()) else check(current() == baseline())
         val parsed = sample("history_json") {
             checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", key) { input ->
                 val reader = JsonReader(input).apply { strictness = Strictness.STRICT }

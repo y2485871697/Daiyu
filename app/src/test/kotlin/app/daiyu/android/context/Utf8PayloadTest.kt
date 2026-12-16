@@ -101,6 +101,27 @@ class Utf8PayloadTest {
         refuse { Utf8Payload.read(ByteArrayInputStream(byteArrayOf()), -1) }
         refuse { Utf8Payload.byteCount("", -1) }
     }
+    @Test fun asciiRunChargeChecksEachLaneAndUnicodeAtEveryBudgetBoundary() {
+        val suffix = "b".repeat(31)
+        for (base in listOf(4096, 8192, 16384)) {
+            for (lane in -8..7) {
+                val prefix = "a".repeat(base + lane)
+                for (token in listOf("\u0000", "\u007f", "\u0080", "\u07ff", "\u0800", "中", "🙂", "\uD800", "\uDC00")) {
+                    val text = prefix + token + suffix
+                    val n = text.toByteArray(Charsets.UTF_8).size.toLong()
+                    assertEquals(n, Utf8Payload.byteCount(text, n))
+                    refuse { Utf8Payload.byteCount(text, n - 1) }
+                    refuse { Utf8Payload.byteCount(text, prefix.length.toLong() - 1) }
+                }
+            }
+        }
+        for (n in listOf(4095, 4096, 8192, 8193, 65536)) {
+            val text = "a".repeat(n)
+            assertEquals(n.toLong(), Utf8Payload.byteCount(text, n.toLong()))
+            refuse { Utf8Payload.byteCount(text, n.toLong() - 1) }
+        }
+    }
+
     @Test fun realCheckpointSizedCountKeepsExactUnicodeAndReplacementBytes() {
         val ascii = "x".repeat(13_578_756)
         repeat(8) { assertEquals(13_578_756L, Utf8Payload.byteCount(ascii, Long.MAX_VALUE)) }

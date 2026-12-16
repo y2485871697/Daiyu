@@ -153,6 +153,7 @@ import app.daiyu.android.ui.screens.assistants.AssistantEditScreen
 import app.daiyu.android.ui.screens.assistants.AssistantPickerDialog
 import app.daiyu.android.assistants.create
 import app.daiyu.android.ui.screens.chat.ManageChatsScreen
+import app.daiyu.android.ui.screens.chat.FirstChatModeDialog
 import app.daiyu.android.ui.screens.chat.conversation.*
 import app.daiyu.android.ui.screens.settings.*
 import app.daiyu.android.ui.screens.search.ConversationSearchScreen
@@ -169,9 +170,12 @@ internal val RetainedPausedResumeAction = androidx.compose.ui.semantics.Semantic
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as ChatApplication).controller
     private var balanceRuntime by mutableStateOf<app.daiyu.android.balance.BalanceRuntime?>(null)
+    private val runningModes by lazy { app.daiyu.android.runningmode.AndroidRunningModeStore.get(this) }
+    private var pendingModeIntent: Intent? = null
+    private var waitingForMode = false
     private val pets get() = (application as ChatApplication).pets
     private val openPetSettings: () -> Unit = {
-        if (activityUsable()) { dismissSidebar(); retainedPage = "pet-settings" }
+        if (activityUsable() && runningModes.hasSelection.value) { dismissSidebar(); retainedPage = "pet-settings" }
     }
     private val terminalProvider get() = (application as ChatApplication).terminalProvider
     private var linuxSettingsVisit: Any? = null
@@ -2685,7 +2689,11 @@ class MainActivity : ComponentActivity() {
                 .takeIf { pendingBackupRequest == 105 })
         exportPickerPending = pendingBackupRequest == 105
         if (retainedPage == "child-tasks" || state?.containsKey("task-records-conversation") == true) retainedPage = "chat"
-        if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
+        if (!runningModes.hasSelection.value) {
+            retainedPageState = "chat"
+            waitingForMode = true
+            if (state == null) pendingModeIntent = intent
+        } else if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
         app.daiyu.android.diagnostics.WindowFramePerformance.install(this, controller.diagnostics)
         val decor = window.decorView
         app.daiyu.android.diagnostics.ChatViewPresentationTrace(decor, this, lifecycleTraceId)
@@ -2704,7 +2712,8 @@ class MainActivity : ComponentActivity() {
             AgentAppTheme(appearance, applyInterfaceScale = true) {
                 val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
                 val transparentChatStatus = retainedPage == "chat"
-                app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible)
+                val modeChosen by runningModes.hasSelection.collectAsState()
+                if (modeChosen) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }
@@ -3772,13 +3781,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 ChatThinkingPickerSurface()
+                // Keep one window above the live chat, outside replaceable conversation hosts.
+                if (!modeChosen) FirstChatModeDialog(runningModes)
+                else if (waitingForMode) LaunchedEffect(Unit) {
+                    waitingForMode = false
+                    val open = pendingModeIntent
+                    pendingModeIntent = null
+                    if (open?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
+                    else offerOpenedBackup(open)
+                    consumeOpenedAttachments()
+                }
             }
         }
         } }
         controller.observe(listener)
         refresh()
         // External VIEW/import confirmations belong to the original Activity instance.
-        if (state == null) offerOpenedBackup(intent)
+        if (state == null && runningModes.hasSelection.value) offerOpenedBackup(intent)
         consumeOpenedAttachments()
     }
 
@@ -6970,6 +6989,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent); setIntent(intent)
         revokeBackupExportPage()
         cancelDeferredOpenedBackup() // Replacement, including invalid VIEW/other actions, revokes.
+        if (!runningModes.hasSelection.value) {
+            pendingModeIntent = intent
+            return
+        }
+        pendingModeIntent = null
         if (intent.action == ChatApplication.OPEN_PET_SETTINGS) {
             dismissSidebar(); retainedPage = "pet-settings"
         } else offerOpenedBackup(intent)
@@ -9022,6 +9046,7 @@ class MainActivity : ComponentActivity() {
         consumeOpenedAttachments()
     } }
     private fun consumeOpenedAttachments() {
+        if (!runningModes.hasSelection.value) return
         if (!app.daiyu.android.attachments.OpenedAttachmentInbox.hasPending() || !generationResumed()) return
         if ((!controller.ready || !selectionReady) && controller.problem?.startsWith("会话恢复失败") != true) return
         val batch = app.daiyu.android.attachments.OpenedAttachmentInbox.take() ?: return

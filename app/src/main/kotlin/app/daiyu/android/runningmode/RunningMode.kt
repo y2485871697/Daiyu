@@ -14,18 +14,21 @@ internal interface RunningModePersistence {
 }
 
 internal class RunningModeStore(private val persistence: RunningModePersistence) {
-    private val mutable = MutableStateFlow(runCatching {
-        persistence.read()?.let(RunningMode::valueOf) ?: RunningMode.NORMAL
-    }.getOrDefault(RunningMode.NORMAL))
+    // NORMAL is a safe runtime fallback, not evidence that the user chose a mode.
+    private val persisted = runCatching { persistence.read()?.let(RunningMode::valueOf) }.getOrNull()
+    private val confirmed = MutableStateFlow(persisted != null)
+    val hasSelection = confirmed.asStateFlow()
+    private val mutable = MutableStateFlow(persisted ?: RunningMode.NORMAL)
     val mode = mutable.asStateFlow()
     @Synchronized fun invalidate(value: RunningMode) {
-        if (mutable.value != value) return
+        if (!confirmed.value || mutable.value != value) return
         mutable.value = RunningMode.NORMAL
         runCatching { persistence.write(RunningMode.NORMAL.name) }
     }
     @Synchronized fun save(value: RunningMode): Boolean = try {
         persistence.write(value.name)
         mutable.value = value
+        confirmed.value = true
         true
     } catch (_: Exception) { false }
 }

@@ -973,6 +973,15 @@ adb_stage logcat-restored 20 logcat -d -b all > smoke/logcat-before.txt
 check_preinstall_crashes restored smoke/logcat-before.txt
 adb_stage install-app 120 install "$APK" 2>&1 | tee smoke/install.txt
 adb_stage install-tests 120 install delivery/tests/platform-test.apk 2>&1 | tee smoke/test-install.txt
+# Fresh emulator only: choose normal through the real UI. Do not seed app data or
+# weaken the final post-instrumentation cold launch / chat accessibility checks.
+if test -f app/src/androidTest/kotlin/app/daiyu/android/FirstChatModeTest.kt; then
+  adb_stage first-chat-mode 120 shell am instrument -w -r -e freshMode true \
+    -e class app.daiyu.android.FirstChatModeTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner |
+    tee smoke/first-chat-mode.txt
+  grep -Fq 'OK (2 tests)' smoke/first-chat-mode.txt
+  grep -q '^INSTRUMENTATION_CODE: -1' smoke/first-chat-mode.txt
+fi
 if test "$expected" -gt 0; then
   if { test "$api" = 26 || test "$api" = 37; } && test "${SMOKE_MODE:-}" = smoke &&
       { test "${SMOKE_TEST_CLASSES:-}" = "app.daiyu.android.ui.screens.chat.conversation.DoubaoCallOverlayTest,app.daiyu.android.ui.screens.chat.conversation.DoubaoCallOrbPixelsTest,app.daiyu.android.ui.screens.chat.conversation.DoubaoCallOverlayZeroDurationTest" ||

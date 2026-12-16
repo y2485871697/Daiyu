@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -74,7 +75,8 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
                         // performScrollTo on a cell addresses its horizontal scroll parent first.
                         CompositionLocalProvider(LocalReplySegments provides segments, LocalEarlierHistory provides restored) {
                             key(generation.intValue) {
-                                Column(Modifier.size(366.dp, 610.dp).onPlaced { viewport = it }.verticalScroll(rememberScrollState())) {
+                                Column(Modifier.size(366.dp, 610.dp).testTag("table-press-viewport")
+                                    .onPlaced { viewport = it }.verticalScroll(rememberScrollState())) {
                                     if (restored) {
                                         val reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", source)),
                                             projection, streaming = false, terminal = true, streamSnapshot = true)
@@ -136,6 +138,7 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         android.util.Log.i("TablePressProbe", report)
         assertTrue(report, leaf?.optBoolean("hit") == true && leaf.optBoolean("inside"))
         assertTrue(report, leaf?.optBoolean("selected_after") == true && count == 2)
+        if (segmented == true) assertEquals(report, true, leaf?.optBoolean("force_after"))
         if (segmented != null) assertEquals(report, segmented, leaf?.isNull("force_before") == false)
         assertEquals(report, afterTable, leaf?.optBoolean("after_table"))
     }
@@ -248,8 +251,20 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
 
     fun testScrollPastTableAndBackThenSelect() {
         mount(segmented = true, assistant = false)
-        textLeaf("第 20 段补充说明，滚动后仍应可以选择。").performScrollTo().assertIsDisplayed()
-        textLeaf(before).performScrollTo().assertIsDisplayed()
+        // Exercise the real scrolling container. A nested performScrollTo on clipped text can
+        // keep asking for the same delta at an edge; bound the trip and verify both endpoints.
+        val viewport = node("table-press-viewport")
+        val last = textLeaf("第 20 段补充说明，滚动后仍应可以选择。")
+        repeat(6) {
+            if (!last.isDisplayed()) viewport.performTouchInput { swipeUp() }
+        }
+        last.assertIsDisplayed()
+        textLeaf(before).assertIsNotDisplayed()
+        repeat(6) {
+            if (!textLeaf(before).isDisplayed()) viewport.performTouchInput { swipeDown() }
+        }
+        textLeaf(before).assertIsDisplayed()
+        last.assertIsNotDisplayed()
         checkPress("scroll-return", after, true)
     }
 

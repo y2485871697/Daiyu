@@ -180,9 +180,12 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, co
 // A long press may lead to Select All. Mount the remaining selectable text before that
 // gesture, without consuming events or doing the work for ordinary drags and flings.
 internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modifier =
-    if (all == null || all.value) this else pointerInput(all) {
+    // Removing an ancestor pointer node mid-press cancels the hit path down to BasicText.
+    // Keep it attached after mounting the rest, and skip the timer on subsequent presses.
+    if (all == null) this else pointerInput(all) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (all.value) return@awaitEachGesture
             if (down.type != PointerType.Touch) {
                 all.value = true
                 return@awaitEachGesture

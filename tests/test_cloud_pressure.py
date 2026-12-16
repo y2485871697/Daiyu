@@ -158,6 +158,18 @@ class CloudPressureTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cp.history_profile('\n'.join(invalid))
 
+    def test_checkpoint_soak_requires_exact_durable_counts_and_numeric_only(self):
+        samples = '\n'.join(f'CP_BODY round={i} old=1048576 proof=1024 old_ns=9000000 proof_ns=3000000' for i in range(1, 7))
+        row = 'CP_SOAK count=512 pending=0 mismatch=0 recovered=8 p95=75000 later=69000 max=90000 wait=512000 held=512000 write=256000'
+        out = 'private\n' + samples + '\n' + row
+        self.assertNotIn('private', cp.checkpoint_soak(out))
+        self.assertIn('1.000 / 0.001 MiB', cp.checkpoint_soak(out))
+        for bad in [samples, row, out+' extra', out+'\n'+row, out+'\n'+samples,
+                    *[out.replace(a,b) for a,b in [('512 ', '511 '), ('pending=0','pending=1'), ('mismatch=0','mismatch=1'),
+                    ('recovered=8','recovered=7'), ('round=1','round=6'), ('old=1048576','old=0'), ('max=90000','max=1')]]]:
+            with self.assertRaises(ValueError):
+                cp.checkpoint_soak(bad)
+
     def test_only_manual_fixed_scope_and_summary_artifacts(self):
         source = Path('.github/workflows/cloud-pressure.yml').read_text()
         self.assertIn('workflow_dispatch:', source)

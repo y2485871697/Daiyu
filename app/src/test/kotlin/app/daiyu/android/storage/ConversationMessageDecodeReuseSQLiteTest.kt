@@ -68,8 +68,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
     @Test fun repeatEightWritersA() = stressWriters(8)
     @Test fun repeatEightWritersB() = stressWriters(8)
 
-    private fun stressWriters(width: Int) {
-        val steps = 6
+    private fun stressWriters(width: Int, steps: Int = 6) {
         val inputs = List(width) { index ->
             val conversation = database.create("default").id
             val question = user.copy(id = MessageId("q-$index"), conversationId = conversation, runId = RunId("r-$index"))
@@ -164,7 +163,63 @@ class ConversationMessageDecodeReuseSQLiteTest {
             stats.put("wave_${wave + 1}_max_us", times.maxOf { it[wave] })
             stats.put("wave_${wave + 1}_tail_count", times.count { it[wave] >= stats.getLong("p95_us") })
         }
-        println("CP_BURST $stats")
+        if (steps == 6) println("CP_BURST $stats") else {
+            check(width == 8 && steps == 64 && Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+            println("CP_SOAK count=${stats.getLong("cp_admitted_total")} pending=${stats.getInt("cp_pending")} " +
+                "mismatch=${stats.getLong("cp_mismatch_total")} recovered=$width p95=${stats.getLong("p95_us")} " +
+                "later=${stats.getLong("later_p95_us")} max=${samples.last()} wait=${stats.getLong("cp_wait_us_total")} " +
+                "held=${stats.getLong("cp_held_us_total")} write=${stats.getLong("cp_write_us_total")}")
+        }
+    }
+
+    // Exact single-text grammar only; never accept a candidate based on a
+    // prefix, a hash or a caller's unverified message. Only ASCII space padding.
+    internal fun provenPlainText(raw: String, candidate: MessageBlock.Text): org.json.JSONArray? {
+        val text = candidate.text
+        if (text.length < 65536 || text.length > raw.length || candidate.itemId.length !in 1..200) return null
+        if (candidate.itemId.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "-_." }) return null
+        val head = "[{\"type\":\"text\",\"item\":\"${candidate.itemId}\",\"text\":\""
+        if (!raw.startsWith(head) || raw.length - head.length - 3 < text.length) return null
+        val end = head.length + text.length
+        if (!raw.startsWith("\"}]", end) || raw.length - end - 3 >= CheckpointJsonWriter.COLUMN_BUCKET) return null
+        for (i in end + 3 until raw.length) if (raw[i] != ' ') return null
+        for (i in text.indices) {
+            val c = text[i]
+            if (c < ' ' || c == '"' || c == '\\' || c != raw[head.length + i]) return null
+        }
+        return org.json.JSONArray().put(org.json.JSONObject().put("type", "text")
+            .put("item", candidate.itemId).put("text", text))
+    }
+
+    @Test fun sustainedCheckpointDecodeControl() {
+        val block = MessageBlock.Text("body", "0:" + "x".repeat(1_120_000) + "增🙂".repeat(6))
+        val bytes = CheckpointJsonWriter().writeRunningColumnUtf8(database.encodeStoredBlocks(listOf(block)), RunCheckpointCodec.MAX_BYTES)
+        val raw = SQLiteText.decodeBoundUtf8(bytes)
+        fun full() = database.decodeStoredBlock(org.json.JSONArray(raw).getJSONObject(0))
+        fun proven() = database.decodeStoredBlock(checkNotNull(provenPlainText(raw, block)).getJSONObject(0))
+        check(full() == block && proven() == block)
+        val api = Class.forName("com.sun.management.ThreadMXBean")
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        check(api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true)
+        val read = api.getMethod("getCurrentThreadAllocatedBytes")
+        fun used() = (read.invoke(bean) as Long).also { check(it >= 0) }
+        fun run(work: () -> MessageBlock): Pair<Long, Long> {
+            val start = used()
+            val t = System.nanoTime()
+            val result = work()
+            val ns = System.nanoTime() - t
+            val allocated = used() - start
+            check(result == block && ns > 0 && allocated > 0)
+            return allocated to ns
+        }
+        repeat(6) { i ->
+            val a = if (i % 2 == 0) run(::full) else run(::proven)
+            val b = if (i % 2 == 0) run(::proven) else run(::full)
+            val old = if (i % 2 == 0) a else b
+            val next = if (i % 2 == 0) b else a
+            println("CP_BODY round=${i+1} old=${old.first} proof=${next.first} old_ns=${old.second} proof_ns=${next.second}")
+        }
+        if (System.getProperty("daiyu.context.soak") == "true") stressWriters(8, 64)
     }
 
     @Test fun boundBodyChecksEveryByteAndRollsBackCorruption() {

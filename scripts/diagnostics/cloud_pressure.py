@@ -62,6 +62,31 @@ PROBES = {
 }
 
 
+def checkpoint_soak(output):
+    body, summary = [], []
+    for line in output.splitlines():
+        if line.startswith('CP_BODY'):
+            m = re.fullmatch(r'CP_BODY round=(\d+) old=(\d+) proof=(\d+) old_ns=(\d+) proof_ns=(\d+)', line)
+            require(m, 'invalid body probe')
+            n, *values = map(int, m.groups())
+            require(n == len(body)+1 and all(natural(v) and v > 0 for v in values), 'invalid body counters')
+            body.append(values)
+        if line.startswith('CP_SOAK'):
+            m = re.fullmatch(r'CP_SOAK count=512 pending=0 mismatch=0 recovered=8 p95=(\d+) later=(\d+) max=(\d+) wait=(\d+) held=(\d+) write=(\d+)', line)
+            require(m, 'incomplete checkpoint soak')
+            summary.append(list(map(int, m.groups())))
+    require(len(body) == 6 and len(summary) == 1, 'missing checkpoint soak')
+    p95, later, peak, wait, held, write = summary[0]
+    require(all(natural(v) and v > 0 for v in summary[0]) and max(p95, later) <= peak and write <= held, 'invalid soak counters')
+    old, proof, old_ns, proof_ns = map(median, zip(*body))
+    return ('\n## 八写者连续 64 波（独立 512 MiB JVM，无主动 GC）\n'
+            '512 次提交，排队剩余 0，证据不匹配 0；注入失败后 8 路重新恢复。\n'
+            f'保存 P95 {p95/1000:.2f} ms，去首波 P95 {later/1000:.2f} ms，最大 {peak/1000:.2f} ms。\n'
+            f'平均等待 {wait/512000:.2f} ms，持锁 {held/512000:.2f} ms，其中写入复核 {write/512000:.2f} ms。\n'
+            f'单文本列解码独立配对（六轮中位数，非整个保存）：完整解析 / 逐字符核对 {old/2**20:.3f} / {proof/2**20:.3f} MiB，'
+            f'{old_ns/1e6:.3f} / {proof_ns/1e6:.3f} ms。')
+
+
 def history_profile(output):
     samples = {}
     for line in output.splitlines():

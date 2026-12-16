@@ -151,6 +151,8 @@ data class ReconnectPolicy(
     val budgetFactory: TransportReconnectBudgetFactory? = null,
     /** Allow a retained session to correct an explicitly rejected Responses input, not generic HTTP 400. */
     val repairRejectedEncryptedReasoning: Boolean = false,
+    /** Only a confirmed HTTP 403, not every PERMISSION failure. */
+    val retryHttpForbidden: Boolean = false,
 ) {
     init { require(maxAttempts in 0..20); require(delayMillis in 0..60_000) }
 }

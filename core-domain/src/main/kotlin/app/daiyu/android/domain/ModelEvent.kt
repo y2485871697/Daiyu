@@ -272,6 +272,8 @@ open class ModelRequestException(
     val diagnostic: ModelRequestDiagnostic? = null,
     val transportInterrupted: Boolean = false,
 ) : RuntimeException("Model request failed") {
+    // A local SecurityException or an SSE permission error has no HTTP rejection status.
+    val isHttpForbidden: Boolean get() = failure == ModelFailure.PERMISSION && diagnostic?.httpStatus == 403
     val hasUnconfirmedTerminalTools: Boolean get() =
         failure == ModelFailure.PROTOCOL && diagnostic?.transport?.streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED
 

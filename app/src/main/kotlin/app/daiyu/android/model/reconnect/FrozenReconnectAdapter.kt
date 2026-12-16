@@ -33,6 +33,7 @@ class FrozenReconnectAdapter private constructor(
         return ReconnectPolicy(delayMillis = 1_000,
             failures = setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL, ModelFailure.AUTHENTICATION),
             repairRejectedEncryptedReasoning = true,
+            retryHttpForbidden = true,
             budgetFactory = app.daiyu.android.domain.runtime.TransportReconnectBudgetFactory { round, reason, diagnostic ->
             val retained = ModelErrorReconnect(round, windowMillis, SystemReconnectTiming, emit, reason, diagnostic)
             retained.start()

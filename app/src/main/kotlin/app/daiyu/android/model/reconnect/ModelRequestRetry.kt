@@ -27,8 +27,8 @@ internal class ModelRequestRetry {
             return
         }
         available = restore != null && (authenticationRetry || encryptedReasoningRepair || failure is ModelDeliveryRejectedException ||
-            failure is ModelRequestException && failure.failure in setOf(
-            ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL))
+            failure is ModelRequestException && (failure.isHttpForbidden || failure.failure in setOf(
+                ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL)))
     }
     fun completed() { available = false; restore = null; outputs = emptyList() }
     var replaying = false

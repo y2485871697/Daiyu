@@ -84,10 +84,6 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
         provider?.type?.takeUnless { it == provider?.code || it == diagnostic?.providerCode?.wireName }
             ?.let { append("\n服务商类型：").append(it) }
         provider?.requestId?.let { append("\n请求 ID：").append(it) }
-        if (reason == ModelFailure.PERMISSION && diagnostic?.httpStatus == 403) {
-            append("\n\n此请求按访问被拒绝处理，不自动重试。")
-            diagnostic.retryAfterMillis?.let { append("\n服务商建议等待：").append((it + 999) / 1000).append(" 秒") }
-        }
     }
 }
 

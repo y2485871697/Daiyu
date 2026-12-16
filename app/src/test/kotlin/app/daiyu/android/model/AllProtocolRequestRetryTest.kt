@@ -269,13 +269,20 @@ class AllProtocolRequestRetryTest {
             assertEquals(connections[0].sent.toString("UTF-8"), connections[1].sent.toString("UTF-8"))
         }
     }
-    @Test fun protocolFailureUsesExistingReconnectAndNoneStillStopsForEveryProtocol() {
+    @Test fun protocolFailureUsesExistingReconnectAndNoneStillStopsForEveryProtocol() =
+        checkReconnectForEveryProtocol("data: {invalid}\n\n", 200)
+
+    @Test fun http403UsesExistingReconnectAndNoneStillStopsForEveryProtocol() =
+        checkReconnectForEveryProtocol("", 403)
+
+    private fun checkReconnectForEveryProtocol(firstBody: String, firstStatus: Int) {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
             for (duration in listOf(ReconnectDurationPreset.WINDOW_30S, ReconnectDurationPreset.NONE)) {
                 val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)
                 val connections = mutableListOf<Connection>()
                 val connect: (URL) -> HttpsURLConnection = { url -> Connection(url,
-                    if (connections.isEmpty()) "data: {invalid}\n\n" else stream(protocol, "answer", false)).also(connections::add) }
+                    if (connections.isEmpty()) firstBody else stream(protocol, "answer", false),
+                    if (connections.isEmpty()) firstStatus else 200).also(connections::add) }
                 val raw = when (protocol) {
                     ProviderProtocol.RESPONSES -> ResponsesModel(config, connect)
                     ProviderProtocol.MESSAGES -> MessagesModel(config, connect)
@@ -289,9 +296,9 @@ class AllProtocolRequestRetryTest {
         }
     }
 
-    @Test fun rejectedCredentialsPermissionsAndConfigurationNeverBlindlyRepost() {
+    @Test fun rejectedCredentialsAndConfigurationNeverBlindlyRepost() {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
-            for (status in listOf(400, 401, 403, 404)) {
+            for (status in listOf(400, 401, 404)) {
                 val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)
                 var requests = 0
                 val connect: (URL) -> HttpsURLConnection = { url -> requests++; Connection(url, "", status) }

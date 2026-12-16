@@ -89,6 +89,17 @@ class ResponsesBackgroundResumeTest {
         assertEquals(3L, JSONObject(terminal.transport!!.decoderState).getLong("sequence"))
     }
 
+    @Test fun forbiddenDuringResumeRetriesSameGetWithoutReposting() {
+        val connections = mutableListOf<Connection>()
+        val port = model(listOf((created() + delta(1, "a")) to 200, "" to 403,
+            (delta(2, "b") + completed(3)) to 200), connections)
+        val result = run(port, Runtime())
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(listOf("POST", "GET", "GET"), connections.map { it.requestMethod })
+        assertEquals(connections[1].url.toString(), connections[2].url.toString())
+        assertEquals("ab", (result.blocks.single() as MessageBlock.Text).text)
+    }
+
     @Test fun noHandleAndExpiredGetNeverFallbackToPost() {
         for (scripts in listOf(listOf(created() to 200, "" to 404), listOf(created() to 200, "" to 405), listOf(created() to 200, "" to 410))) {
             val connections = mutableListOf<Connection>()

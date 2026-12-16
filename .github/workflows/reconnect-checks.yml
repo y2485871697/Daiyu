@@ -159,6 +159,8 @@ jobs:
               -PdaiyuCheckGraph=reconnect-checks/app-task-graph.json \
               :app:compileDebugKotlin :app:testDebugUnitTest \
               --tests 'app.daiyu.android.model.ProviderDetailedFailureTest' \
+              --tests 'app.daiyu.android.model.AllProtocolRequestRetryTest' \
+              --tests 'app.daiyu.android.model.ResponsesBackgroundResumeTest' \
               --tests 'app.daiyu.android.model.ProviderHttpFailureTest' \
               --tests 'app.daiyu.android.model.ProviderRequestTraceTest' \
               --tests 'app.daiyu.android.model.ProviderFailureBoundaryTest' \
@@ -227,7 +229,7 @@ jobs:
                           'app': {'RunCheckpointCodecTest', 'SQLiteRuntimeSnapshotTest', 'RuntimeCheckpointReuseTest'}}
           if os.environ['CHECK_SCOPE'] == 'error-details':
               required = {'domain': {'ModelFailureDetailsTest', 'ModelRequestDiagnosticTest', 'ModelFailureProtocolNeutralTest', 'ChildFailureDiagnosticsTest', 'ChildModelBatchTest'},
-                          'app': {'ProviderDetailedFailureTest', 'ProviderHttpFailureTest', 'ProviderRequestTraceTest', 'ProviderFailureBoundaryTest', 'LargeChildTaskBackupTest', 'ReconnectErrorDetailsTest', 'ModelErrorReconnectTest', 'RunChildTaskAccessTest'}}
+                          'app': {'ProviderDetailedFailureTest', 'AllProtocolRequestRetryTest', 'ResponsesBackgroundResumeTest', 'ReconnectRunnerTimelineTest', 'ProviderHttpFailureTest', 'ProviderRequestTraceTest', 'ProviderFailureBoundaryTest', 'LargeChildTaskBackupTest', 'ReconnectErrorDetailsTest', 'ModelErrorReconnectTest', 'RunChildTaskAccessTest'}}
           reports = {}
           for scope, root in roots.items():
               suites = [ET.parse(p).getroot() for p in root.glob('TEST-*.xml')]

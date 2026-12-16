@@ -47,8 +47,7 @@ internal object ProviderHttpFailure {
         }
         var detail = ModelRequestDiagnostic(status, if (status == 413)
             RequestRejection.PAYLOAD_TOO_LARGE else RequestRejection.UNSPECIFIED)
-        // On 403 keep only a bounded wait hint for diagnostics, never grant a replay.
-        if (status == 429 || status == 403) detail = detail.copy(retryAfterMillis = runCatching {
+        if (status == 429) detail = detail.copy(retryAfterMillis = runCatching {
             val value = responseHeader("Retry-After")?.trim()?.takeIf { it.length <= 64 } ?: return@runCatching null
             value.toLongOrNull()?.coerceIn(0L, 604_800L)?.times(1_000L) ?: run {
                 val at = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)

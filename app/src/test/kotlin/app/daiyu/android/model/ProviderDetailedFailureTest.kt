@@ -171,24 +171,23 @@ class ProviderDetailedFailureTest {
         assertEquals(ModelFailure.REQUEST, rejected.failure)
     }
 
-    @Test fun forbiddenKeepsDiagnosticsWithoutAuthorizingReplay() {
-        for (hint in listOf(null, "12", "not-a-delay")) {
-            val connection = object : ModelHttpConnection by Connection(403,
-                """{"error":{"message":"api.openai.com returned HTTP 403"}}""") {
-                override fun responseHeader(name: String) = if (name == "Retry-After") hint else null
-            }
-            val failure = ProviderHttpFailure.from(connection, 403, { false })
-            assertEquals(ModelFailure.PERMISSION, failure.failure)
-            assertEquals(if (hint == "12") 12000L else null, failure.diagnostic!!.retryAfterMillis)
-            assertTrue(failure.detailedMessage.contains("不自动重试"))
-            assertTrue(failure.detailedMessage.contains("未说明具体原因"))
-            assertEquals(hint == "12", failure.detailedMessage.contains("建议等待：12 秒"))
-            assertFalse(failure.detailedMessage.contains("not-a-delay"))
-            val retry = ModelRequestRetry()
-            retry.capture(emptyList()) { fail("must not replay forbidden request") }
-            retry.failed(failure)
+    @Test fun onlyConfirmedHttpForbiddenCanRetryAndKeepsItsDetails() {
+        val connection = Connection(403, """{"error":{"message":"api.openai.com returned HTTP 403"}}""")
+        val failure = ProviderHttpFailure.from(connection, 403, { false })
+        assertEquals(ModelFailure.PERMISSION, failure.failure)
+        assertTrue(failure.detailedMessage.contains("PERMISSION · HTTP 403"))
+        assertTrue(failure.detailedMessage.contains("api.openai.com returned HTTP 403"))
+        val retry = ModelRequestRetry()
+        retry.capture(emptyList()) {}
+        retry.failed(failure)
+        assertTrue(retry.available)
+        assertTrue(FrozenReconnectAdapter.freeze(ReconnectSettings(), ProviderProtocol.RESPONSES).runnerPolicy().retryHttpForbidden)
+        for (other in listOf(ModelRequestException(ModelFailure.PERMISSION),
+            ProviderHttpFailure.event(JSONObject().put("type", "permission_error").put("code", 403)),
+            ModelRequestException(ModelFailure.PERMISSION, ModelRequestDiagnostic(400)))) {
+            retry.capture(emptyList()) {}
+            retry.failed(other)
             assertFalse(retry.available)
-            assertFalse(failure.failure in FrozenReconnectAdapter.freeze(ReconnectSettings(), ProviderProtocol.RESPONSES).runnerPolicy().failures)
         }
     }
 

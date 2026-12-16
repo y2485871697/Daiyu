@@ -100,7 +100,8 @@ class ReconnectRunnerTimelineTest {
                     }
                     2 -> throw ModelRequestException(ModelFailure.NETWORK, transportInterrupted = true)
                     3 -> throw ModelRequestException(ModelFailure.SERVER, ModelRequestDiagnostic(502))
-                    else -> throw ModelRequestException(ModelFailure.PERMISSION, ModelRequestDiagnostic(403))
+                    4, 5 -> throw ModelRequestException(ModelFailure.PERMISSION, ModelRequestDiagnostic(403))
+                    else -> throw ModelRequestException(ModelFailure.PERMISSION)
                 }
             }
             override fun disconnectTransport() {}
@@ -112,14 +113,15 @@ class ReconnectRunnerTimelineTest {
         val answer = runner.run(Message(MessageId("a"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
         assertEquals(RunStatus.FAILED, answer.status)
-        assertEquals(1, opens); assertEquals(4, resumes)
+        assertEquals(1, opens); assertEquals(6, resumes)
         assertEquals(1, events.map { it.reconnectId }.distinct().size)
         assertEquals(503, events.first().diagnostic!!.httpStatus)
         assertTrue(events.any { it.status == "stopped" && it.diagnostic?.httpStatus == 503 })
         assertTrue(events.any { it.status == "running" && it.diagnostic?.httpStatus == 502 })
         assertTrue(events.none { it.reason == ModelFailure.NETWORK })
         assertEquals(ModelFailure.PERMISSION, events.last().reason)
-        assertEquals(403, events.last().diagnostic!!.httpStatus)
+        assertTrue(events.any { it.status == "running" && it.reason == ModelFailure.PERMISSION && it.diagnostic?.httpStatus == 403 })
+        assertNull(events.last().diagnostic)
         assertEquals("failed", events.last().status)
         assertTrue(answer.blocks.filterIsInstance<MessageBlock.Text>().none { "must not" in it.text })
     }

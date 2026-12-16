@@ -165,7 +165,7 @@ class ResponsesModel internal constructor(
                 voiceSearch?.sent()
                 if (status !in 200..299) {
                     val retryAuth = retryAuthentication(status, authentication)
-                    if (retryAuth == null && status != 429 && status !in 500..599) resumeAllowed = false
+                    if (retryAuth == null && status != 403 && status != 429 && status !in 500..599) resumeAllowed = false
                     throw ProviderHttpFailure.from(conn, status, cancelled::get, extraRedactions = requestRedactions)
                 }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true) {
@@ -196,6 +196,7 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, conn, codex = settings.oauth != null)
                 if (classified !is ModelDeliveryRejectedException &&
+                    (classified as? ModelRequestException)?.isHttpForbidden != true &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
                     !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
                 if (refreshFailed) { resumeAllowed = false; retry.completed() }
@@ -585,6 +586,7 @@ class ResponsesModel internal constructor(
                 if (!transportStarted) throw failure
                 val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection, codex = settings.oauth != null)
                 if (classified !is ModelDeliveryRejectedException &&
+                    (classified as? ModelRequestException)?.isHttpForbidden != true &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
                     !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
                 throw classified

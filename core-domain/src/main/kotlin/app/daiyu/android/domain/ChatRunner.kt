@@ -1336,6 +1336,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 } == true) {
                                 !options.reconnect.repairRejectedEncryptedReasoning ||
                                     (active as? RequestRetryModelSession)?.retriesCurrentRequest != true
+                            } else if (reported?.isHttpForbidden == true && options.reconnect.retryHttpForbidden) {
+                                false
                             } else classified !in options.reconnect.failures
                             if ((factory == null && attempt >= options.reconnect.maxAttempts) || notRetryable || !canResume) throw failure
                             val pauseContinuation = controlInterruption && factory != null

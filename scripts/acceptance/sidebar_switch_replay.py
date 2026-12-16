@@ -13,7 +13,8 @@ from collections import Counter, defaultdict
 CLASS = 'app.daiyu.android.SidebarSwitchReplayTest'
 ORDER_METHOD = 'testDeferredDrawOrder'
 ARMS = ('NATURAL', 'LATE_WINDOW', 'LATE_INDEX')
-DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48, ORDER_METHOD: 48}
+RUNNING_METHOD = 'testRunningSidebarSwitch'
+DEFERRED = {'testShortHistory': 0, 'testDeferredHistory': 48, ORDER_METHOD: 48, RUNNING_METHOD: 0}
 ENDPOINTS = ('click', 'accepted', 'published', 'recent', 'list_draw', 'first_draw', 'owner_draw')
 INTERVALS = (
     ('accepted', 'recent'), ('recent', 'list_draw'), ('accepted', 'list_draw'),
@@ -82,6 +83,9 @@ def summarize(data, frames, logs, method):
         if verified:
             require(token and row.get('open') is True and 'not_published' not in row and
                     row['rows'] == 2 and row['deferred'] == DEFERRED[method], 'wrong_fixture')
+            if method == RUNNING_METHOD:
+                require(row.get('running') is (ordinal % 2 == 0) and row.get('draw_number') == 1,
+                        'wrong_running_target')
             times = [row[k] for k in ENDPOINTS]
             require(all(type(t) is int for t in times) and times == sorted(times) and times[0] > last,
                     'incoherent_clock')
@@ -135,10 +139,30 @@ def summarize(data, frames, logs, method):
         sample['ge50ms'] = sum(f['total_ns'] >= 50_000_000 for f in regular)
         if regular:
             sample['max_frame_ms'] = max(f['total_ns'] for f in regular) / 1e6
+            for stage in ('delay', 'animation', 'layout', 'draw', 'gpu'):
+                values = [f[stage + '_ns'] for f in regular if f.get(stage + '_ns', -1) >= 0]
+                if values:
+                    sample['max_' + stage + '_ms'] = max(values) / 1e6
         samples.append(sample)
     measured = max(0, len(visits) - 2)
     keys = [a + '_to_' + b for a, b in INTERVALS] + list(SPANS) + ['visible_projection_ready']
+    # Peak of each individual phase per visit, not the components of one
+    # arbitrarily selected frame. Exclude missing/unsupported metrics, never sum peaks.
+    def peaks(group, n):
+        return {k: stats([s[k] for s in group if k in s], n) for k in
+                ('max_frame_ms', 'max_delay_ms', 'max_animation_ms', 'max_layout_ms', 'max_draw_ms', 'max_gpu_ms')}
+
+    by_target = {}
+    if method == RUNNING_METHOD:
+        for parity, label in enumerate(('running', 'settled')):
+            group = [s for s in samples if s['ordinal'] % 2 == parity]
+            n = len(visits[2 + parity::2])
+            by_target[label] = dict(attempted=n, verified=len(group), peaks_ms=peaks(group, n),
+                                    ms={k: stats([s[k] for s in group if k in s], n) for k in keys},
+                                    frames=sum(s['regular_frames'] for s in group),
+                                    ge50ms=sum(s['ge50ms'] for s in group))
     return dict(method=method, attempted=measured, not_attempted=30 - measured,
+                peaks_ms=peaks(samples, measured), by_target=by_target,
                 warmups=min(2, len(visits)), counts=dict(counts),
                 verified_series=(len(visits) == 32 and all(v.get('verified') is True for v in visits)),
                 ms={k: stats(stages[k], measured) for k in keys},
@@ -172,9 +196,13 @@ def compare_order(data, frames, logs):
                 require(v['index_start'] >= v['owner_draw'], 'early_index')
             if arm != 'NATURAL':
                 require(v['window_start'] >= v['owner_draw'], 'early_window')
+            if 'after_expanded_draw' in v:
+                require(v['after_expanded_draw'] >= max(v['expanded'], v['list_draw']), 'early_post_draw')
+                if 'filled_draw' in v:
+                    require(v['filled_draw'] >= v['after_expanded_draw'], 'fill_before_post_draw')
             if 'filled_draw' in v:
                 require(v['filled_draw'] >= max(v['expanded'], v['list_draw']), 'early_filled_draw')
-            last = max(v['owner_draw'], v['expanded'], v.get('filled_draw', 0))
+            last = max(v['owner_draw'], v['expanded'], v.get('after_expanded_draw', 0), v.get('filled_draw', 0))
         groups[arm].append(dict(v, ordinal=len(groups[arm])))
 
     results = {}
@@ -190,7 +218,11 @@ def compare_order(data, frames, logs):
             values = [v[key] for v in measured if type(v.get(key)) is int and v[key] >= 0]
             counts[key + '_missing'] = r['attempted'] - len(values)
             counts[key + '_above_threshold'] = sum(n > threshold for n in values)
+        counts['first_indexed'] = sum(v.get('first_indexed') is True for v in measured)
+        counts['first_indexed_missing'] = r['attempted'] - sum(type(v.get('first_indexed')) is bool for v in measured)
+        counts['installed_expansion'] = sum(v.get('installed_turns', 0) > 2 for v in measured)
         for a, b in (('accepted', 'filled_draw'), ('list_draw', 'filled_draw'),
+                     ('expanded', 'after_expanded_draw'),
                      ('index_request', 'index_start'), ('window_request', 'window_start')):
             r['ms'][a + '_to_' + b] = stats([(v[b] - v[a]) / 1e6 for v in measured if b in v], r['attempted'])
         for sample in r['samples']:

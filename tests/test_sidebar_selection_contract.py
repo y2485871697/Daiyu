@@ -20,7 +20,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('controller.database.draft(id, draft)', select)
         self.assertIn('selections[id] = selectionStart to selectionEnd', select)
         self.assertIn('selected = conversation; selectionReady = true; draft = targetDraft', select)
-        self.assertIn('publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true, bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0))', ' '.join(select.split()))
+        self.assertIn('val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true, bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0)', ' '.join(select.split()))
 
     def test_selection_feedback_precedes_async_history_and_keeps_pending_highlight(self):
         host = (SRC / 'MainActivity.kt').read_text()
@@ -48,7 +48,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('displayWindow = prepared?.display', selected)
         self.assertNotIn('database.messages(', selected)
         self.assertLess(selected.index('paneState = paneState.copy(selectedConversationId = conversation?.id?.value)'),
-                        selected.index('publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget'))
+                        selected.index('val landing = prepared?.scrollTarget'))
         pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
         self.assertIn('val rowSelected = if (managing) checked else selected', pane)
         self.assertIn('this.selected = rowSelected', pane)
@@ -269,6 +269,24 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('setSelection(2, 4, relativeToOriginalText = false)', test)
         self.assertIn('setSelection(4, 4, relativeToOriginalText = false)', test)
 
+
+    def test_sidebar_metadata_reuses_only_a_fresh_projection_and_matching_archive(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        select = host.split('val beforeRefresh = chatState.contentRevision', 1)[1].split('refreshConfirmedModelLabel()', 1)[0]
+        for guard in ('prepared?.sidebarSwitch == true', 'selectionGeneration == editorGeneration',
+                      'selected?.id == prepared.conversation.id', 'chatState.conversationKey == prepared.conversation.id.value',
+                      'chatState.contentRevision != beforeRefresh', 'displayWindow === prepared.display'):
+            self.assertLess(select.index(guard), select.index('chatState.copy(scrollRequest = landing)'))
+        self.assertIn('else publishChat(rowsChanged = false, scrollRequest = landing)', select)
+        attach = host.split('if (asyncIndex != null', 1)[1].split('traceHistoryPublication("index")', 1)[0]
+        for check in ('asyncIndex.index.conversation == snapshot.conversation.id', 'chatState.conversationKey == id',
+                      'paneSelectionRequest === request', 'editorGeneration == generation', 'displayWindow === firstWindow',
+                      'revision == currentPaneRevision()', 'historyTimeline == controller.timelineVersion',
+                      'timestamps == appearance.messageTimestampsEnabled', '!refreshHistoryLoading'):
+            self.assertLess(attach.index(check), attach.index('indexedHistory = asyncIndex'))
+        self.assertIn('chatState = chatState.copy(indexedHistory = asyncIndex,', attach)
+        self.assertIn('indexedPrefixSize = asyncIndex.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)
+        self.assertNotIn('publishChat(', attach)
 
     def test_latest_body_precedes_expansion_and_late_results_cannot_replace_it(self):
         host = (SRC / 'MainActivity.kt').read_text()

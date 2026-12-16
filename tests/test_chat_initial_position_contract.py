@@ -58,7 +58,11 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()
         select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
-        self.assertIn('refresh()\n        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)\n            ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,\n                bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0))', select)
+        self.assertLess(select.index('refresh()'), select.index('val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial)'))
+        self.assertIn('ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,', select)
+        self.assertIn('bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0', select)
+        self.assertIn('chatState = chatState.copy(scrollRequest = landing)', select)
+        self.assertIn('else publishChat(rowsChanged = false, scrollRequest = landing)', select)
         self.assertNotIn('publishChat(); jumpToBottom()', select)
         publish = host.split('private fun publishChat(rowsChanged:', 1)[1].split('private fun requestScroll(', 1)[0]
         self.assertIn('val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||', publish)

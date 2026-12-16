@@ -202,7 +202,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         source = (SRC / 'MainActivity.kt').read_text().split('fun traceHistoryPublication(stage: String)', 1)[1]
         stages = ['sidebarSwitchTrace !== switchTrace', 'switchTrace.historyPublished(chatState.conversationKey, editorGeneration',
                   'traceHistoryPublication("recent")', 'val asyncIndex =', 'indexedHistory = asyncIndex',
-                  'publishChat(rowsChanged = false)', 'traceHistoryPublication("index")', 'displayWindow = expanded.display',
+                  'chatState = chatState.copy(indexedHistory = asyncIndex,', 'indexedPrefixSize = asyncIndex.prefixSize(',
+                  'traceHistoryPublication("index")', 'displayWindow = expanded.display',
                   'publishChat()', 'traceHistoryPublication("expanded")']
         positions = [source.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))

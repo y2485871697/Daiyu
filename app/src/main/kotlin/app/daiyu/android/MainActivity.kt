@@ -7831,7 +7831,8 @@ class MainActivity : ComponentActivity() {
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
                     } else null
-                    if (asyncIndex != null && paneSelectionRequest === request && activityUsable() &&
+                    if (asyncIndex != null && asyncIndex.index.conversation == snapshot.conversation.id &&
+                        chatState.conversationKey == id && paneSelectionRequest === request && activityUsable() &&
                         paneRefreshAllowed() && retainedPage == "chat" && selected?.id == snapshot.conversation.id && editorGeneration == generation &&
                         revision == currentPaneRevision() && historyTimeline == controller.timelineVersion &&
                         timestamps == appearance.messageTimestampsEnabled &&
@@ -7840,7 +7841,10 @@ class MainActivity : ComponentActivity() {
                         indexedHistoryData = revision.data
                         indexedHistoryTimeline = historyTimeline
                         indexedHistoryTimestamps = timestamps
-                        publishChat(rowsChanged = false)
+                        // This receipt only attaches an archive. Keep the *current* live rows,
+                        // including any stream updates delivered during the IO read.
+                        chatState = chatState.copy(indexedHistory = asyncIndex,
+                            indexedPrefixSize = asyncIndex.prefixSize(firstWindow?.rows?.firstOrNull()?.first))
                         traceHistoryPublication("index")
                     }
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
@@ -8399,10 +8403,19 @@ class MainActivity : ComponentActivity() {
         if (prepared != null && prepared.display == null) streamingHistoryRefresh.needsRead(
             controller.activeFor(conversation?.id), true, controller.dataRevision, editorGeneration, false)
         childStatusVisit = null; usageVisit = null; revokeWorkspaceVisit(); collaborationOwner = null; collaborationVisible = false
+        val beforeRefresh = chatState.contentRevision
+        val selectionGeneration = editorGeneration
         refresh()
-        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
+        val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
             ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,
-                bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0))
+                bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0)
+        // refresh() just projected this owner synchronously. Only the fresh landing is
+        // missing; do not rebuild its live overlay, question cards and receipt readers.
+        if (prepared?.sidebarSwitch == true && selectionGeneration == editorGeneration &&
+            selected?.id == prepared.conversation.id && chatState.conversationKey == prepared.conversation.id.value &&
+            chatState.contentRevision != beforeRefresh && displayWindow === prepared.display) {
+            chatState = chatState.copy(scrollRequest = landing)
+        } else publishChat(rowsChanged = false, scrollRequest = landing)
         refreshConfirmedModelLabel()
     }
     private fun compressionSendBlocked(conversationId: ConversationId? = selected?.id): Boolean {

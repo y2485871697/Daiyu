@@ -130,11 +130,50 @@ class SidebarReplayTests(unittest.TestCase):
         self.assertEqual(result['ms']['recent_to_expanded']['n'], 30)
         self.assertEqual(result['frames']['ge50ms'], 1)
 
+    def test_live_and_settled_draws_have_distinct_denominators_and_no_imputed_gpu(self):
+        data = visits()
+        for i, row in enumerate(data['visits']):
+            row.update(running=i % 2 == 0, draw_number=1)
+        r = archive(data, method='testRunningSidebarSwitch')
+        live, settled = (r['by_target'][k] for k in ('running', 'settled'))
+        self.assertEqual((live['verified'], settled['verified']), (15, 15))
+        self.assertEqual((live['frames'], settled['frames']), (1, 0))
+        self.assertEqual(live['peaks_ms']['max_frame_ms']['p50'], 50)
+        self.assertEqual(live['peaks_ms']['max_gpu_ms'], dict(n=0, missing=15))
+        self.assertEqual(settled['peaks_ms']['max_frame_ms'], dict(n=0, missing=15))
+        data['visits'][2]['running'] = False
+        with self.assertRaisesRegex(ValueError, 'wrong_running_target'):
+            archive(data, method='testRunningSidebarSwitch')
+
+    def test_per_visit_stage_peaks_exclude_first_and_unsupported_values(self):
+        data = visits(3)
+        start = data['visits'][2]['accepted']
+        frames = [dict(vsync_ns=start+i, total_ns=60_000_000, first=int(i == 2), drops=0,
+                       gpu_ns=-1, draw_ns=draw*1_000_000, delay_ns=(9-i)*1_000_000)
+                  for i, draw in enumerate([3, 6, 33])]
+        peaks = summarize(data, frames, {}, 'testShortHistory')['peaks_ms']
+        self.assertEqual(peaks['max_gpu_ms'], dict(n=0, missing=1))
+        self.assertEqual((peaks['max_draw_ms']['max'], peaks['max_delay_ms']['max']), (6, 9))
+
     def test_median_and_nearest_rank(self):
         self.assertEqual(stats(range(1, 31), 31), dict(n=30, missing=1, p50=15.5, p95=29, max=30))
 
 
 class DrawOrderTests(unittest.TestCase):
+    def test_installed_expansion_and_first_indexed_row_do_not_impute_later_draw(self):
+        data = trials()
+        v = data['visits'][6]
+        v.update(installed_turns=50, first_indexed=True)
+        del v['filled_draw']
+        arm = archive(data, method='testDeferredDrawOrder')['arms'][v['arm']]
+        self.assertEqual((arm['counts']['installed_expansion'], arm['counts']['first_indexed']), (1, 1))
+        self.assertEqual(arm['counts']['first_indexed_missing'], 29)
+        self.assertEqual(arm['ms']['expanded_to_after_expanded_draw'], dict(n=0, missing=30))
+        self.assertEqual(arm['ms']['accepted_to_filled_draw']['missing'], 1)
+        v['after_expanded_draw'] = v['expanded'] - 1
+        with self.assertRaisesRegex(ValueError, 'early_post_draw'):
+            archive(data, method='testDeferredDrawOrder')
+
     def test_three_arms_in_one_capture(self):
         r = archive(trials(), method='testDeferredDrawOrder')
         self.assertTrue(r['complete'])

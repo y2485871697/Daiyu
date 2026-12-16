@@ -23,6 +23,7 @@ import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -36,6 +37,7 @@ import org.json.JSONObject
 class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testShortHistory() = replay(false)
     fun testDeferredHistory() = replay(true)
+    fun testRunningSidebarSwitch() = replay(deferred = false, running = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
 
     // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
@@ -195,13 +197,24 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     }
                 }
                 "sidebar_switch_draw" -> if (event.getLong("switch") == row.optLong("switch", -1L)) {
-                    if (trial != null && !row.has("list_draw")) {
-                        row.put("gap_px", event.opt("top_gap_px"))
+                    if (!row.has("list_draw")) {
+                        row.put("running", event.opt("running"))
+                            .put("streaming", event.opt("streaming"))
+                            .put("first_indexed", event.opt("first_indexed"))
+                            .put("prefix", event.opt("history_prefix"))
+                            .put("first_live", event.opt("live_turns"))
+                            .put("gap_px", event.opt("top_gap_px"))
                             .put("pending", event.opt("pending_settled"))
                             .put("draw_number", event.opt("draw"))
                     }
                     mark("list_draw", ns)
                     // Secondary observation only. Do not force another rendering pass.
+                    if (trial != null && row.has("expanded")) {
+                        mark("after_expanded_draw", ns)
+                        row.put("last_live", event.opt("live_turns"))
+                            .put("last_pending", event.opt("pending_settled"))
+                            .put("last_gap_px", event.opt("top_gap_px"))
+                    }
                     if (trial != null && row.has("expanded") && event.optInt("live_turns") > 2 &&
                         event.optInt("pending_settled", -1) == 0 && event.optInt("top_gap_px", -1) in 0..1)
                         mark("filled_draw", ns)
@@ -211,7 +224,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
-        deferred: Boolean, compareOrder: Boolean) {
+        deferred: Boolean, compareOrder: Boolean, running: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -226,6 +239,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.GPU_DURATION) else -1L)
         }
         val selectionJob = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
+        val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
         var target: Visit? = null // Main thread only. No conversation identifiers written to disk.
         val previous = ChatPageHostProbe.observer
         val readIndex = host.paneHistoryIndexReader
@@ -300,13 +314,26 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     check(row.getInt("rows") == 2 && row.getInt("deferred") == if (deferred) 48 else 0)
                     check(listOf("click", "accepted", "published", "recent", "list_draw", "first_draw", "owner_draw")
                         .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
-                    trial?.verify(row)
+                    if (running) {
+                        val live = ordinal % 2 == 0
+                        check(row.getBoolean("running") == live && row.getInt("draw_number") == 1)
+                        check(fixture.controller.activeFor(pair[1].id)?.status == RunStatus.RUNNING)
+                    }
+                    // Inspect state only after the passive interval. An installed prefix or
+                    // window is not a draw, and identical geometry need not be logged twice.
+                    val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                    check(state.conversationKey == visit.owner && state.scrollRequest?.allowPendingProjection == true)
+                    if (trial != null) {
+                        check(state.indexedHistory != null && state.indexedPrefixSize == 0 && state.turns.size > 2)
+                        row.put("installed_turns", state.turns.size)
+                        trial.verify(row)
+                    }
                     row.put("verified", true)
                     target = null
                 }
                 if (!compareOrder) Thread.sleep(300) // outside switch; let asynchronous presents arrive
             }
-            check(fixture.opens.get() == 0)
+            check(fixture.opens.get() == if (running) 1 else 0)
         } catch (e: AssertionError) {
             throw AssertionError("${e.message}; $discovery; initiated=${visits.length()}", e)
         } finally {
@@ -335,7 +362,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         check(frames.isNotEmpty() && frames.size < 16384)
     }
 
-    private fun replay(deferred: Boolean, compareOrder: Boolean = false) {
+    private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -349,7 +376,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
         awaitControl("previous hosts finished") { existing.all { it.isDestroyed } }
         RunControlFixture(context, beforeController = { db, prefs ->
-            repeat(2) { pair += seed(db, it, deferred) }
+            pair += seed(db, 0, deferred)
+            pair += if (running) db.create("default") else seed(db, 1, deferred)
             check(prefs.edit().putString("selected", pair.first().id.value).commit())
         }).use { fixture ->
             awaitControl("fixture controller ready") { fixture.controller.ready }
@@ -361,7 +389,26 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                measure(activity, fixture, pair, deferred, compareOrder)
+                // A held in-process fake session, never the user's model or history. Start
+                // only after A is restored, and inject a single fixed body outside timing.
+                val session = if (running) fixture.session(holdSeconds = 180) else null
+                try {
+                    if (session != null) {
+                        val selection = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
+                        awaitControl("initial page before synthetic run") {
+                            activity.hasWindowFocus() && selection.get(activity) == null &&
+                                fixture.controller.preferences.getString("selected", null) == pair[0].id.value
+                        }
+                        val other = pair[1]
+                        check(fixture.controller.send(other, "合成运行中问题")?.id == other.id)
+                        check(session.entered.await(15, TimeUnit.SECONDS))
+                        checkNotNull(session.sink.get())(ModelEvent.TextDelta("body", "合成回复，保留运行状态。\n".repeat(80)))
+                        awaitControl("synthetic reply active") {
+                            fixture.controller.activeFor(other.id)?.status == RunStatus.RUNNING
+                        }
+                    }
+                    measure(activity, fixture, pair, deferred, compareOrder, running)
+                } finally { session?.release?.countDown() }
             } finally {
                 try {
                     controlMain { host?.finish() }

@@ -238,6 +238,133 @@ class ResponsesWebSearchTest {
         assertEquals(5, result.getJSONArray("options").getJSONObject(0).getInt("duration"))
     }
 
+    private val citedTitle = "Prism — Video API · 完整文档"
+    private fun selector(domain: String = "docs.example.org", title: String = citedTitle) =
+        JSONObject().put("domain", domain).put("title", title)
+    private fun byTitle(ref: Any, links: JSONArray, video: Boolean = true, duration: Int = 5): JSONObject {
+        val output = lookupMessage()
+        val part = output.getJSONArray("content").getJSONObject(0)
+        val body = JSONObject(part.getString("text")).put("source", ref)
+        val row = body.getJSONArray("options").getJSONObject(0)
+        if (video) row.put("duration", duration) else row.remove("duration")
+        part.put("text", body.toString()).put("annotations", links)
+        return output
+    }
+    private fun cited(url: String = lookupSource, title: String = citedTitle) = citation(url).put("title", title)
+
+    @Test fun lookupCitationOnlyReceiptWith22LinksResolvesOneOf16AndRequiresReviewInAllModes() {
+        val config = settings.copy(endpoint = "https://ark.cn-beijing.volces.com/api/v3/responses")
+        for (video in listOf(true, false)) for (image in listOf(true, false)) {
+            val t = MediaTarget("vendor/prism-8", "api.example.org", "responses", video, image, "cache-canary")
+            val title = if (video) citedTitle else "Prism — Image API"
+            val doc = "https://docs.example.org/models/prism-8"
+            val links = JSONArray()
+            repeat(15) { links.put(cited("https://docs.example.org/models/other-$it", "$title $it")) }
+            repeat(7) { links.put(cited(doc, title)) }
+            val reply = byTitle(selector(title = title), links, video)
+            val rows = (0 until 37).map { search().put("id", "s-$it") } + listOf(withoutAction(),
+                JSONObject().put("type", "reasoning").put("id", "r"), reply)
+            val frames = rows.mapIndexed { slot, row -> doneFrame(row, slot) }.joinToString("")
+            val connection = Connection(frames + wire(*rows.toTypedArray()))
+            val snapshot = MediaCapabilityLookup.textSnapshot(config, app.daiyu.android.delegation.ReasoningEffort.DEFAULT)
+            val prompt = MediaCapabilityLookup.instructions(video, image)
+            var calls = 0
+            val session = ResponsesModel(snapshot.asModelSettings(), { calls++; connection }, null, prompt)
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            val result = runBlocking { MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, video, config,
+                image, protocol = t.protocol, cacheKey = t.cacheKey) {} }
+            assertTrue(result.byCitation && "\"domain\"" in prompt && "\"title\"" in prompt)
+            assertNull(result.verifiedOnly())
+            assertEquals(doc, result.source)
+            val trace = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals(39, trace.getInt("protocol_items")); assertEquals(1, trace.getInt("excluded_calls"))
+            assertEquals(22, trace.getInt("citation_links")); assertEquals(16, trace.getInt("source_count"))
+            assertEquals(0, trace.getInt("page_links")); assertEquals(0, trace.getInt("search_links"))
+            assertFalse(trace.getBoolean("wire_sources_include"))
+            assertFalse(listOf(title, "example.org", "prism-8", "720p").any { it in trace.toString() })
+            val accepted = requireNotNull(result.resolve(t, true))
+            assertNull(result.resolve(t, true)); assertEquals(doc, accepted.source)
+            assertEquals(if (video) 5 else null, accepted.options.single().duration)
+            assertEquals(accepted, MediaCapabilities.parse(accepted.encode(), t))
+            assertFalse(title in accepted.encode()); assertEquals(1, calls)
+        }
+    }
+
+    @Test fun lookupCitationRejectsAmbiguityWrongPathsUnsafeAndMixedEvidence() {
+        fun denied(ref: Any, vararg annotations: JSONObject, expected: String) {
+            val result = runCatching { lookupResult(search(), byTitle(ref, JSONArray(annotations.toList()))) }
+            val failure = result.exceptionOrNull()
+            assertTrue("$expected: $failure", failure is MediaLookupFailure && expected in failure.message.orEmpty())
+        }
+        denied(selector(), cited(), cited("$lookupSource-other"), expected = "多个")
+        denied(selector(), cited(), cited("$lookupSource?private=hidden"), expected = "多个")
+        denied(selector(), cited(title = "$citedTitle "), expected = "没有域名")
+        denied(selector("example.org"), cited(), expected = "没有域名")
+        denied(selector(), cited("https://docs.example.org.other.org/video"), expected = "没有域名")
+        denied(selector(), cited("$lookupSource?token=test"), expected = "可信校验")
+        denied(selector(), cited("$lookupSource/synthetic-key"), expected = "可信校验")
+        denied(selector(title = "synthetic-key"), cited(title = "synthetic-key"), expected = "只含")
+        denied(selector().put("url", "$lookupSource-other"), cited(), expected = "只含")
+        denied("$lookupSource-other", cited(), expected = "不一致")
+        denied(selector(), cited(title = ""), expected = "没有域名")
+        val page = search().put("action", JSONObject().put("type", "open_page").put("url", lookupSource))
+        val wrong = byTitle(selector(), JSONArray().put(cited("https://other.org/video")))
+        assertTrue(runCatching { lookupResult(page, wrong) }.exceptionOrNull()?.message.orEmpty().contains("没有域名"))
+        assertTrue(runCatching { lookupResult(byTitle(selector(), JSONArray().put(cited()))) }.isFailure)
+        assertTrue(runCatching { lookupResult(search(), byTitle(selector(), JSONArray().put(cited()), duration = 121)) }.isFailure)
+    }
+
+    @Test fun lookupCitationKnownUpstreamStillNeedsFreshReviewAndValidRows() {
+        val t = MediaTarget(grok, "api.example.org", "responses", true, false, "cache-canary")
+        fun review(url: String = guide, duration: Int = 5) = runBlocking {
+            val reply = byTitle(selector("docs.grok.com"), JSONArray().put(cited(url)), duration = duration)
+            val snapshot = MediaCapabilityLookup.textSnapshot(settings, app.daiyu.android.delegation.ReasoningEffort.DEFAULT)
+            val session = ResponsesModel(snapshot.asModelSettings()) { Connection(wire(search(), reply)) }
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, true, settings,
+                protocol = t.protocol, cacheKey = t.cacheKey) {}
+        }
+        val declined = review()
+        assertNull(declined.verifiedOnly()); assertNull(declined.resolve(t, false)); assertNull(declined.resolve(t, true))
+        assertNull(review().resolve(t.copy(hasImage = true), true))
+        assertEquals(guide, review().resolve(t, true)?.source)
+        assertTrue(runCatching { review(guide.replace("overview", "editing")) }.isFailure)
+        assertTrue(runCatching { review(duration = 16) }.isFailure)
+    }
+
+    @Test fun lookupCitationMessagesAndGeminiOnlyUseSupportedTextCitations() {
+        val t = MediaTarget("prism-8", "api.example.org", "responses", true, false, "key")
+        val text = byTitle(selector(), JSONArray()).getJSONArray("content").getJSONObject(0).getString("text")
+        fun read(protocol: ProviderProtocol, row: JSONObject) = runBlocking {
+            val snapshot = settings.copy(protocol = protocol, requestOptions = options.copy(lookupSources = true)).requestSnapshot()
+            val session = object : ModelSession {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    if (protocol == ProviderProtocol.MESSAGES) sink(ModelEvent.NativeSearch("s", NativeSearchPhase.COMPLETED))
+                    sink(ModelEvent.ProtocolOutput(listOf(row.toString())))
+                }
+                override fun cancel() = Unit
+            }
+            MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, true, settings,
+                protocol = t.protocol, cacheKey = t.cacheKey) {}.resolve(t, true)?.source
+        }
+        val citations = JSONArray().put(cited().put("type", "web_search_result_location"))
+        val hit = JSONObject().put("type", "web_search_tool_result").put("tool_use_id", "s")
+            .put("content", JSONArray().put(cited().put("type", "web_search_result")))
+        val block = JSONObject().put("type", "text").put("text", text).put("citations", citations)
+        val messages = JSONObject().put("content", JSONArray().put(hit).put(block))
+        assertEquals(lookupSource, read(ProviderProtocol.MESSAGES, messages))
+        block.remove("citations")
+        assertTrue(runCatching { read(ProviderProtocol.MESSAGES, messages) }.isFailure)
+        val web = JSONObject().put("uri", lookupSource).put("title", citedTitle)
+        val support = JSONObject().put("groundingChunkIndices", JSONArray().put(0))
+        val meta = JSONObject().put("groundingChunks", JSONArray().put(JSONObject().put("web", web)))
+            .put("groundingSupports", JSONArray().put(support))
+        val gemini = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text))).put("groundingMetadata", meta)
+        assertEquals(lookupSource, read(ProviderProtocol.GEMINI, gemini))
+        support.remove("groundingChunkIndices")
+        assertTrue(runCatching { read(ProviderProtocol.GEMINI, gemini) }.isFailure)
+    }
+
     @Test fun lookupSourceMismatchDiagnosesTwentyLinksWithoutAdmittingExcludedRecordsOrRetrying() {
         val config = settings.copy(endpoint = "https://ark.cn-beijing.volces.com/api/v3/responses")
         val snapshot = MediaCapabilityLookup.textSnapshot(config, app.daiyu.android.delegation.ReasoningEffort.DEFAULT)

@@ -213,7 +213,8 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, mot
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("${s.target.model} · ${evidence.mode}", fontSize = 16.sp, color = colors.text)
                 Text("来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
-                Text("该链接出现在本次搜索回执中。请核对是否为该型号、版本和输入方式的原厂文档。", color = colors.toolbar, fontSize = 13.sp)
+                val basis = if (evidence.byCitation) "域名和完整标题在本次正文引用中只对应这一个链接。" else "该链接出现在本次搜索回执中。"
+                Text("${basis}请核对是否为该型号、版本和输入方式的原厂文档。", color = colors.toolbar, fontSize = 13.sp)
                 Text(evidence.domain, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 SelectionContainer { Text(evidence.source, color = colors.toolbar, fontSize = 13.sp) }
                 Text("只采用这次结果，不信任整个网站。仍需另行确认参数。", color = colors.toolbar, fontSize = 13.sp)

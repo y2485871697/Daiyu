@@ -8,7 +8,7 @@ import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.LookupSearchTrace.Check
-import app.daiyu.android.model.LookupSourceDifference
+import app.daiyu.android.model.generation.MediaLookupSources.Origin
 import app.daiyu.android.model.ModelFactory
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
@@ -45,8 +45,11 @@ internal object MediaCapabilityLookup {
             只查 $mode。核对同一型号、版本、变体和输入方式。命名空间可辅助定位，不能据此替换型号。无法判明别名时返回 {}。
             优先核对参数表或同一条完整请求示例。一条明确的组合就足够，不必覆盖全部支持范围。
             每行须由同一份文档明确支持，不跨示例拼接，不用记忆、相似模型、默认值或枚举的笛卡尔积补齐。
-            仅输出一个 JSON 对象，键为 source 和 options。source 须逐字引用本次检索返回的原厂文档页 HTTPS URL，
-            不使用首页、重定向、查询参数或短链。options 是 1 至 120 项不重复对象的数组。
+            仅输出一个 JSON 对象，键为 source 和 options。用本次搜索的原生正文引用标注文档，引用标记不写进 JSON。
+            source 优先写成对象 {"domain":"原厂文档完整域名","title":"原始完整标题"}。从同一条正文引用逐字复制，
+            域名含子域名但不含协议、端口、路径。标题不翻译、不缩写、不改标点和大小写。必须唯一对应一页。
+            若无法这样标注，source 只能是本次检索返回的原厂文档页完整 HTTPS URL 字符串，逐字复制，不猜写或改写路径。
+            两种格式不能混用。不使用首页、重定向、查询参数或短链。options 是 1 至 120 项不重复对象的数组。
             每项必须有 ratio（$format）和 resolution（文档给定的数字K、数字p或宽x高）字符串。
             $duration 仅当文档给出实际像素时可有 size 字符串（宽x高，小写x）。不得换算、推算或添加说明、Markdown、额外字段。无确切依据时只输出 {}。
         """.trimIndent()
@@ -235,29 +238,12 @@ internal object MediaCapabilityLookup {
     // snapshot separates model text from provider citations, search results and hidden reasoning.
     private class Answer(private val trace: LookupSearchTrace?) {
         private val text = StringBuilder()
-        private val sources = mutableMapOf<String, String>()
+        private val sources = MediaLookupSources(trace)
 
         private fun append(part: JSONObject) {
             val value = part.get("text") as String
             require(value.length <= MAX_JSON - text.length)
             text.append(value)
-        }
-
-        private enum class Origin { SEARCH, PAGE, CITATION }
-
-        private fun source(item: JSONObject, origin: Origin, key: String = "url") {
-            val url = item.opt(key) as? String ?: return
-            if (url.length > 2048) { trace?.let { it.skippedLongLinks++ }; return }
-            trace?.let {
-                when (origin) {
-                    Origin.SEARCH -> it.searchLinks++
-                    Origin.PAGE -> it.pageLinks++
-                    Origin.CITATION -> it.citationLinks++
-                }
-            }
-            val title = (item.opt("title") as? String).orEmpty().take(2048)
-            if (sources[url].isNullOrBlank()) sources[url] = title
-            require(sources.size <= 256)
         }
 
         fun read(protocol: ProviderProtocol, receipt: Receipt) {
@@ -273,14 +259,14 @@ internal object MediaCapabilityLookup {
                         "web_search_call" -> {
                             require(row.opt("status") == "completed" && row.getString("id") in receipt.completed)
                             val action = row.getJSONObject("action")
-                            action.optJSONArray("sources")?.objects { source(it, Origin.SEARCH) }
-                            if (action.opt("type") in setOf("open_page", "find_in_page")) source(action, Origin.PAGE)
-                            row.optJSONObject("page")?.let { source(it, Origin.PAGE) }
+                            action.optJSONArray("sources")?.objects { sources.add(it, Origin.SEARCH) }
+                            if (action.opt("type") in setOf("open_page", "find_in_page")) sources.add(action, Origin.PAGE)
+                            row.optJSONObject("page")?.let { sources.add(it, Origin.PAGE) }
                         }
                         "message" -> row.getJSONArray("content").objects { part ->
                             require(part.opt("type") == "output_text")
                             append(part)
-                            part.optJSONArray("annotations")?.objects { if (it.opt("type") == "url_citation") source(it, Origin.CITATION) }
+                            part.optJSONArray("annotations")?.objects { if (it.opt("type") == "url_citation") sources.add(it, Origin.CITATION) }
                         }
                         "reasoning" -> Unit
                         else -> throw MediaLookupFailure(NO_SOURCE)
@@ -291,12 +277,12 @@ internal object MediaCapabilityLookup {
                         "text" -> {
                             append(block)
                             block.optJSONArray("citations")?.objects {
-                                if (it.opt("type") == "web_search_result_location") source(it, Origin.CITATION)
+                                if (it.opt("type") == "web_search_result_location") sources.add(it, Origin.CITATION)
                             }
                         }
                         "web_search_tool_result" -> {
                             require(block.getString("tool_use_id") in receipt.completed)
-                            block.getJSONArray("content").objects { if (it.opt("type") == "web_search_result") source(it, Origin.SEARCH) }
+                            block.getJSONArray("content").objects { if (it.opt("type") == "web_search_result") sources.add(it, Origin.SEARCH) }
                         }
                         "server_tool_use" -> require(block.opt("name") in setOf("web_search", "deepseek_web_search"))
                         "thinking", "redacted_thinking" -> Unit
@@ -312,14 +298,14 @@ internal object MediaCapabilityLookup {
                     metadata.getJSONArray("groundingSupports").objects { support ->
                         val indices = support.optJSONArray("groundingChunkIndices") ?: return@objects
                         for (i in 0 until indices.length()) {
-                            chunks.getJSONObject(indices.get(i) as Int).optJSONObject("web")?.let { source(it, Origin.SEARCH, "uri") }
+                            chunks.getJSONObject(indices.get(i) as Int).optJSONObject("web")?.let { sources.add(it, Origin.CITATION, "uri") }
                         }
                     }
                 }
                 else -> throw MediaLookupFailure(NO_SOURCE)
             }
-            trace?.sourceCount = sources.size
-            if (sources.isEmpty()) throw MediaLookupFailure("搜索回执中没有可核对的来源链接")
+            trace?.sourceCount = sources.keys.size
+            if (sources.keys.isEmpty()) throw MediaLookupFailure("搜索回执中没有可核对的来源链接")
         }
 
         fun validated(target: MediaTarget, settings: ModelSettings, stage: (Code) -> Unit): MediaLookupEvidence {
@@ -336,15 +322,9 @@ internal object MediaCapabilityLookup {
                 }
                 throw MediaLookupFailure("未找到确切依据，查询模型未返回${mediaInputMode(video, hasImage)}组合")
             }
-            trace?.check = Check.ANSWER_SOURCE_MISSING
-            val url = (root.opt("source") as? String)?.takeIf { it.isNotBlank() }
-                ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
-            val title = sources[url] ?: run {
-                trace?.check = Check.ANSWER_SOURCE_MISMATCH
-                val difference = LookupSourceDifference.classify(url, sources.keys)
-                trace?.sourceDifference = difference
-                throw MediaLookupFailure("来源与回执不一致：${difference.hint}（${sources.size} 个链接）", Code.LOOKUP_SOURCE)
-            }
+            val match = sources.match(root.opt("source")) { sensitive(it, settings) }
+            val url = match.url
+            val title = match.title
             trace?.check = Check.ANSWER_SOURCE_UNSAFE
             if (!safeSource(url) || sensitive(url, settings))
                 throw MediaLookupFailure("来源链接未通过可信校验")
@@ -382,8 +362,13 @@ internal object MediaCapabilityLookup {
                 require(row.length() == listOfNotNull(ratio, resolution, duration, size).size)
                 if (!seen.add(listOf(ratio, resolution, duration, size))) throw MediaLookupFailure("查询返回了重复的参数组合")
             }
+            // Only the exact receipt URL may reach the review sheet or the existing cache format.
+            if (match.byCitation) {
+                require(root.toString().toByteArray().size <= MAX_JSON)
+                root.put("source", url)
+            }
             val raw = root.toString().also { require(it.toByteArray().size <= MAX_JSON) }
-            return MediaLookupEvidence(target, MediaCapabilities.parse(raw, target))
+            return MediaLookupEvidence(target, MediaCapabilities.parse(raw, target), match.byCitation)
         }
     }
 

@@ -1,0 +1,71 @@
+package app.daiyu.android.model.generation
+
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.model.LookupSearchTrace
+import app.daiyu.android.model.LookupSearchTrace.Check
+import app.daiyu.android.model.LookupSourceDifference
+import java.net.URI
+import java.net.URISyntaxException
+import org.json.JSONObject
+
+/** Request-local. A title from an ordinary search hit must never be paired with a different citation. */
+internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
+    enum class Origin { SEARCH, PAGE, CITATION }
+    class Match(val url: String, val title: String, val byCitation: Boolean)
+    private val titles = mutableMapOf<String, String>()
+    private val citations = mutableSetOf<Pair<String, String>>()
+    val keys: Set<String> get() = titles.keys
+
+    fun add(item: JSONObject, origin: Origin, key: String = "url") {
+        val url = item.opt(key) as? String ?: return
+        val title = (item.opt("title") as? String).orEmpty()
+        // Keep all distinct typed links for ambiguity checks, even those too long to accept.
+        if (origin == Origin.CITATION && title.isNotBlank()) citations.add(url to title)
+        if (url.length > 2048) { trace?.let { it.skippedLongLinks++ }; return }
+        trace?.let {
+            when (origin) {
+                Origin.SEARCH -> it.searchLinks++
+                Origin.PAGE -> it.pageLinks++
+                Origin.CITATION -> it.citationLinks++
+            }
+        }
+        if (titles[url].isNullOrBlank()) titles[url] = title.take(2048)
+        require(titles.size <= 256)
+    }
+
+    fun match(source: Any?, sensitive: (String) -> Boolean): Match {
+        trace?.check = Check.ANSWER_SOURCE_MISSING
+        if (source is JSONObject) return citation(source, sensitive)
+        val url = (source as? String)?.takeIf { it.isNotBlank() }
+            ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
+        val title = titles[url] ?: run {
+            trace?.check = Check.ANSWER_SOURCE_MISMATCH
+            val difference = LookupSourceDifference.classify(url, keys)
+            trace?.sourceDifference = difference
+            throw MediaLookupFailure("来源与回执不一致：${difference.hint}（${titles.size} 个链接）", Code.LOOKUP_SOURCE)
+        }
+        return Match(url, title, false)
+    }
+
+    private fun citation(source: JSONObject, sensitive: (String) -> Boolean): Match {
+        trace?.check = Check.ANSWER_CITATION_INVALID
+        val domain = source.opt("domain") as? String
+        val title = source.opt("title") as? String
+        if (source.length() != 2 || domain == null || domain.length !in 4..253 || title.isNullOrBlank() ||
+            title.length > 2048 || title.any { it.isISOControl() } || sensitive(domain) || sensitive(title))
+            throw MediaLookupFailure("引用必须只含原厂完整域名和文档原始标题", Code.LOOKUP_SOURCE)
+        val matches = citations.filter { (link, citedTitle) ->
+            citedTitle == title && try { URI(link).host == domain } catch (_: URISyntaxException) { false }
+        }
+        if (matches.isEmpty()) {
+            trace?.check = Check.ANSWER_CITATION_MISSING
+            throw MediaLookupFailure("正文引用中没有域名和完整标题都一致的文档", Code.LOOKUP_SOURCE)
+        }
+        if (matches.size != 1) {
+            trace?.check = Check.ANSWER_CITATION_AMBIGUOUS
+            throw MediaLookupFailure("同一域名下有多个同名文档，无法确定来源", Code.LOOKUP_SOURCE)
+        }
+        val (url, citedTitle) = matches.single()
+        return Match(url, citedTitle, true)
+    }
+}

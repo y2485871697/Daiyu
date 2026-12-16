@@ -15,7 +15,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -43,11 +42,11 @@ class MarkdownTableDrawerTest : WiredActivityTestCase() {
             activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     Box(Modifier.safeDrawingPadding()) {
-                        CompositionLocalProvider(LocalDensity provides Density(2f), LocalConversationDrawerGestures provides true) {
+                        CompositionLocalProvider(LocalDensity provides Density(1f), LocalConversationDrawerGestures provides true) {
                             drawer = rememberDrawerState(DrawerValue.Closed)
                             page = rememberScrollState()
                             ModalNavigationDrawer(drawerContent = { Box(Modifier.size(180.dp, 400.dp)) },
-                                drawerState = drawer, modifier = Modifier.size(336.dp, 400.dp)) {
+                                drawerState = drawer, modifier = Modifier.size(310.dp, 400.dp)) {
                                 Column(Modifier.verticalScroll(page)) {
                                     ParsedMessageMarkdown(source, blocks)
                                     Box(Modifier.size(300.dp, 600.dp))
@@ -97,12 +96,23 @@ class MarkdownTableDrawerTest : WiredActivityTestCase() {
         openFromStart()
     }
 
-    private fun returnToStart(fraction: Float) {
+    private fun returnToStart(fromEnd: Boolean) {
         mount()
-        val target = axis.maxValue() * fraction
-        grid.performSemanticsAction(SemanticsActions.ScrollBy) { assertTrue(it(target, 0f)) }
+        // The smoke emulator is 320 px wide. Use a real drag and stop before lifting
+        // so that the next DOWN sees a settled column rather than an active fling.
+        grid.performTouchInput {
+            val end = Offset(width * (if (fromEnd) .10f else .60f), center.y)
+            down(Offset(width * .90f, center.y))
+            moveTo(end, delayMillis = 60)
+            moveTo(end, delayMillis = 180)
+            up()
+        }
         ui.waitForIdle()
-        assertEquals(axis.maxValue() * fraction, axis.value(), 1f)
+        val start = axis.value()
+        val max = axis.maxValue()
+        if (fromEnd) assertEquals(max, start, .01f)
+        else assertTrue("start=$start max=$max", start > max * .25f && start < max * .75f)
+        assertClosed()
         grid.performTouchInput {
             down(Offset(width * .04f, center.y))
             moveTo(Offset(width * .70f, center.y), delayMillis = 50)
@@ -114,8 +124,8 @@ class MarkdownTableDrawerTest : WiredActivityTestCase() {
         openFromStart()
     }
 
-    fun testFromMiddleRequiresNewDown() { returnToStart(.5f) }
-    fun testFromFarEndRequiresNewDown() { returnToStart(1f) }
+    fun testFromMiddleRequiresNewDown() { returnToStart(fromEnd = false) }
+    fun testFromFarEndRequiresNewDown() { returnToStart(fromEnd = true) }
 
     fun testCancelReleasesTable() {
         mount()

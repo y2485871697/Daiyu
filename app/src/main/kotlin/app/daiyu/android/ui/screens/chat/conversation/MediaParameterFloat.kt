@@ -83,7 +83,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var duration by mutableStateOf<Int?>(null)
     private var job: Job? = null
     val ready get() = pending == null && confirmed != null && (!expanded || minimized) && !querying
-    val choice get() = caps?.options?.singleOrNull { it.ratio == ratio && it.resolution == resolution && it.duration == duration }
+    val choice get() = caps?.choice(ratio, resolution, duration)
     val title get() = if (target.video) "视频" else "图片"
 
     suspend fun load() {
@@ -96,7 +96,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                 } }.getOrNull()
             }
             caps = cached
-            prior = previous?.takeIf { it in cached?.options.orEmpty() }
+            prior = previous?.takeIf { cached?.contains(it) == true }
             refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = "读取模型失败，请重新选择" }
@@ -166,14 +166,14 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         if (approved == null) error = "未采用此次来源，未发起新查询" else publish(approved)
     }
     private fun publish(data: MediaCapabilities) {
-        val last = prior?.takeIf { it in data.options }
+        val last = prior?.takeIf { it in data }
         prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
         caps = data; prior = last; clear(); expanded = true; minimized = false
     }
     fun cancel() { job?.cancel() }
     fun clear() { confirmed = null; ratio = null; resolution = null; duration = null }
     fun confirm(option: MediaOption) {
-        if (pending != null || querying || option !in caps?.options.orEmpty()) return
+        if (pending != null || querying || caps?.contains(option) != true) return
         ratio = option.ratio; resolution = option.resolution; duration = option.duration
         confirmed = MediaSelection(target, option); prior = option; expanded = false; error = null
         prefs.edit().putString("last:$key", option.encode().toString()).apply()
@@ -295,13 +295,15 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
                 s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
+                caps?.groupCount == 0 -> "查看参数范围"
                 selected != null -> selected.summary
                 caps != null -> "选择生成参数"
                 else -> "查找${s.title}参数"
             }
             val subtitle = when {
-                busy -> "核对支持的参数组合"
+                busy -> "核对参数范围和搭配限制"
                 s.error != null -> s.error.orEmpty()
+                caps?.groupCount == 0 -> "未查到明确搭配，仅供查看"
                 reference -> warning
                 selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
@@ -348,18 +350,20 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             if (reference) Text(warning, Modifier.padding(start = 14.dp, bottom = 4.dp),
                 color = colors.selectionContent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
-                val rows = caps.options
-                MediaOptions("画面比例", rows.map { it.ratio }.distinct(), s.ratio,
-                    rows.none { it.ratio == MediaOption.FOLLOW_IMAGE }, enabled, { r -> rows.any {
-                    it.ratio == r && (s.resolution == null || s.resolution == it.resolution) && (s.duration == null || s.duration == it.duration)
-                } }) { s.confirmed = null; s.ratio = it }
-                MediaOptions("分辨率", rows.map { it.resolution }.distinct(), s.resolution, false, enabled, { r -> rows.any {
-                    it.resolution == r && (s.ratio == null || s.ratio == it.ratio) && (s.duration == null || s.duration == it.duration)
-                } }) { s.confirmed = null; s.resolution = it }
-                if (s.target.video) MediaOptions("视频时长", rows.mapNotNull { it.duration }.distinct().sorted().map { "$it 秒" },
-                    s.duration?.let { "$it 秒" }, false, enabled, { d -> rows.any {
-                        "${it.duration} 秒" == d && (s.ratio == null || s.ratio == it.ratio) && (s.resolution == null || s.resolution == it.resolution)
-                    } }) { s.confirmed = null; s.duration = it?.substringBefore(' ')?.toIntOrNull() }
+                val axes = caps.parameters
+                caps.defaultHint?.let { hint ->
+                    Text("文档默认值（未代选）：$hint", color = colors.toolbar, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+                }
+                if (caps.groupCount == 0) Text("只查到单项参数，未查到明确搭配，不能确认。可在来源中重新查找。",
+                    color = colors.selectionContent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+                if (axes.ratios.isNotEmpty()) MediaOptions("画面比例", axes.ratios, s.ratio,
+                    MediaOption.FOLLOW_IMAGE !in axes.ratios, enabled, { caps.available(it, s.resolution, s.duration) }
+                ) { s.confirmed = null; s.ratio = it }
+                if (axes.resolutions.isNotEmpty()) MediaOptions("分辨率", axes.resolutions, s.resolution, false, enabled,
+                    { caps.available(s.ratio, it, s.duration) }) { s.confirmed = null; s.resolution = it }
+                if (axes.durations.isNotEmpty()) MediaOptions("视频时长", axes.durations.sorted().map { "$it 秒" },
+                    s.duration?.let { "$it 秒" }, false, enabled, { caps.available(s.ratio, s.resolution, it.substringBefore(' ').toInt()) }
+                ) { s.confirmed = null; s.duration = it?.substringBefore(' ')?.toIntOrNull() }
             }
             val choice = s.choice
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -384,7 +388,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
-            Text("${caps.options.size} 种文档组合，非生成实测。查询内容仅含模型标识和生成方式。", color = colors.toolbar, fontSize = 13.sp)
+            Text("${caps.groupCount} 组可用搭配规则，非生成实测。查询内容仅含模型标识和生成方式。", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
                 onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)

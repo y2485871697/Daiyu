@@ -24,6 +24,10 @@ internal object GrokVideoReference {
     fun isRelayReference(target: MediaTarget, source: String): Boolean = eligible(target.model, target.video) &&
         target.host.lowercase() !in setOf("api.x.ai", "api.grok.com", "x.ai", "grok.com") && accepts(source, target.hasImage)
 
+    fun validAxes(hasImage: Boolean, axes: MediaAxes) =
+        axes.ratios.all { if (hasImage) it == MediaOption.FOLLOW_IMAGE else it in ratios } &&
+            axes.resolutions.all { it in resolutions } && axes.durations.all { it in 1..15 }
+
     fun validRow(hasImage: Boolean, ratio: String, resolution: String, duration: Int?, size: String?): Boolean =
         (if (hasImage) ratio == MediaOption.FOLLOW_IMAGE else ratio in ratios) && resolution in resolutions &&
             duration != null && duration in 1..15 && size == null

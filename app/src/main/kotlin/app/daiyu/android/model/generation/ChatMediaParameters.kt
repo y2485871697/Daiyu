@@ -2,6 +2,7 @@ package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.storage.ModelSettings
 import java.net.URI
@@ -72,8 +73,34 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
     }
 }
 
-internal data class MediaCapabilities(val source: String, val options: List<MediaOption>) {
-    fun encode(): String = JSONObject().put("source",source).put("options", JSONArray().also { a ->
+internal data class MediaCapabilities private constructor(
+    val source: String, val options: List<MediaOption>, private val rules: MediaCapabilityRules? = null,
+) {
+    val parameters = rules?.parameters ?: MediaAxes(options.map { it.ratio }.distinct(),
+        options.map { it.resolution }.distinct(), options.mapNotNull { it.duration }.distinct())
+    val defaultHint get() = rules?.defaultHint
+    val groupCount get() = rules?.allowed?.size ?: options.size
+    fun available(ratio: String?, resolution: String?, duration: Int?) = rules?.allowed?.any {
+        it.axes.matches(ratio, resolution, duration)
+    } ?: options.any {
+        (ratio == null || it.ratio == ratio) && (resolution == null || it.resolution == resolution) &&
+            (duration == null || it.duration == duration)
+    }
+
+    fun choice(ratio: String?, resolution: String?, duration: Int?): MediaOption? {
+        if (ratio == null || resolution == null) return null
+        if (rules == null) return options.singleOrNull {
+            it.ratio == ratio && it.resolution == resolution && it.duration == duration
+        }
+        val group = rules.allowed.singleOrNull {
+            (duration != null) == it.axes.durations.isNotEmpty() && it.axes.matches(ratio, resolution, duration)
+        } ?: return null
+        return MediaOption(ratio, resolution, duration, group.size ?: resolution.takeIf { 'x' in it })
+    }
+
+    operator fun contains(option: MediaOption) = choice(option.ratio, option.resolution, option.duration) == option
+
+    fun encode(): String = rules?.encoded ?: JSONObject().put("source",source).put("options", JSONArray().also { a ->
         options.forEach { a.put(it.encode()) }
     }).toString()
     companion object {
@@ -81,14 +108,21 @@ internal data class MediaCapabilities(val source: String, val options: List<Medi
         fun parse(raw: String, video: Boolean) = parse(raw, video, null)
         private fun parse(raw: String, video: Boolean, target: MediaTarget?): MediaCapabilities {
             require(raw.length <= 32768)
-            val obj = JSONObject(raw)
-            val source = obj.getString("source")
+            val obj = MessagesRequest.jsonObject(raw, 4, rejectDuplicateKeys = true)
+            val source = obj.get("source") as String
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
-            val rows = obj.getJSONArray("options")
-            require(rows.length() in 1..120)
             if (target != null) require(MediaCapabilityLookup.safeSource(source))
             val upstream = target != null && GrokVideoReference.eligible(target.model, video)
             if (upstream) require(GrokVideoReference.accepts(source, requireNotNull(target).hasImage))
+            if (obj.has("parameters")) {
+                val rules = MediaCapabilityRules.read(obj, video, target?.hasImage == true)
+                if (upstream) require(GrokVideoReference.validAxes(requireNotNull(target).hasImage, rules.parameters) &&
+                    rules.allowed.none { it.size != null })
+                return MediaCapabilities(source, emptyList(), rules)
+            }
+            require(obj.length() == 2)
+            val rows = obj.getJSONArray("options")
+            require(rows.length() in 1..120)
             val options = List(rows.length()) {
                 val row = rows.getJSONObject(it)
                 val follow = row.opt("ratio") == MediaOption.FOLLOW_IMAGE

@@ -567,8 +567,12 @@ internal fun StreamingTailContainer(
                 val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom
                 // The pinned viewport is shorter than the list by its content padding. Clip
                 // overflow at the list edge, not at that inset a second time; placement stays unchanged.
-                val clipTop = if (state.bounded && list != null && viewport != null)
-                    minOf(0f, list.boundsInWindow().top - viewport.positionInWindow().y) else 0f
+                // In viewport coordinates the row starts at -q. The inset above a pinned
+                // viewport is ours, but the previous message above that row never is.
+                val clipTop = if (state.bounded && list != null && viewport != null) {
+                    val listTop = list.boundsInWindow().top - viewport.positionInWindow().y
+                    listTop.coerceIn(-state.viewportOffset.toFloat(), 0f)
+                } else 0f
                 if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                     app.daiyu.android.diagnostics.ChatGeometryTrace.sample("tail_clip_draw",
                         "owner" to state.diagnosticOwner, "bounded" to state.bounded, "protect" to protect,
@@ -1124,7 +1128,12 @@ private fun ChatMessageListContent(
     // All tool blocks belong to the workflow. A route change needs their question keys,
     // not a fresh partition of every historical answer into sections, prose and steps.
     assistantTurns.forEach { (key, turn) ->
-        nestedStates.getOrPut(key) { StreamingTailViewport(turn.status == RunStatus.RUNNING) }
+        nestedStates.getOrPut(key) {
+            // A restored reader has one saved list anchor, not a second inner scroll position.
+            // Never pin the first (possibly partial) window to the end while history loads.
+            val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
+            StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
+        }
     }
     if (initialQuestionContent) DisposableEffect(turnSnapshot, nestedStates) {
         assistantTurns.forEach { (key, turn) ->
@@ -1975,6 +1984,15 @@ private fun ChatMessageListContent(
                 followBottom = false
                 withFrameNanos { }
                 if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                // The bookmark can arrive after the short live window has already pinned
+                // its end. Release that offset in the same placement as the outer restore.
+                val restoredTail = currentNestedTail
+                if (restoredTail.bounded) {
+                    restoredTail.bounded = false
+                    restoredTail.boundaryDelta = 0f
+                    restoredTail.viewportOffset = 0
+                    restoredTail.scrollOffset = 0f
+                }
                 listState.scrollToItem(requestedIndex, restoreOffset)
                 consumedScrollSerial = passive.serial
                 initialPositionPending = false

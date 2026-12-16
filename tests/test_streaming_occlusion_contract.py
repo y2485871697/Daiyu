@@ -250,7 +250,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('!LocalChatBottomFollowIntent.current.value', assistant)
         self.assertIn('if (appended && !retainDetachedSlot) actionSlotHeightPx = 0', assistant)
         self.assertIn('if (!retainDetachedSlot || actionsVisible) previousActionSlotSources = actionSlotSources', assistant)
-        self.assertIn('if (actionsVisible || reserveHistoryActionSlot) {', assistant)
+        self.assertIn('if (actionsVisible || reserveHistoryActionSlot) ReplyActionSlot(actions) { actions ->', assistant)
         helper = source.split('internal fun assistantActionSlotAppended(', 1)[1].split('@Composable', 1)[0]
         self.assertIn('markdownTypingAppends(previous, next) &&', helper)
         self.assertIn('next.sumOf { it.text.length.toLong() } > previous.sumOf { it.text.length.toLong() }', helper)
@@ -467,13 +467,30 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'state.textClearance.whollyAboveViewport(leaf, leaf.size.height)'):
             self.assertIn(token, device)
 
+    def test_passive_restore_has_one_anchor_even_if_the_live_window_arrived_first(self):
+        chat = CHAT.read_text()
+        init = chat.split("nestedStates.getOrPut(key)", 1)[1].split("if (initialQuestionContent)", 1)[0]
+        self.assertIn("viewportRestore != null && scrollRequest?.serial != consumedScrollSerial", init)
+        self.assertIn("StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)", init)
+        restore = chat.split("if (passive != null)", 1)[1].split("request = passive.copy", 1)[0]
+        landing = restore.index("listState.scrollToItem(requestedIndex, restoreOffset)")
+        release = restore.index("val restoredTail = currentNestedTail")
+        self.assertLess(restore.index("if (requestedIndex >= 0)"), release)
+        self.assertLess(restore.index("followBottom = false"), release)
+        for reset in ("bounded = false", "boundaryDelta = 0f", "viewportOffset = 0", "scrollOffset = 0f"):
+            self.assertIn("restoredTail." + reset, restore[release:landing])
+        self.assertNotIn("withFrameNanos", restore[release:landing])
+        self.assertLess(landing, restore.index("consumedScrollSerial = passive.serial"))
+        self.assertIn("request = passive.copy(listKey = null, ownerMessageId = null, viewportOffsetPx = null, followBottom = true)", chat)
+
     def test_protected_drawing_caps_current_frame_without_clipping_manual_backdrop(self):
         source = CHAT.read_text()
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
         self.assertIn("val followingCatchup = state.bounded && state.followCatchup && followIntent()", viewport)
         self.assertIn("val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom", viewport)
         self.assertIn("val clipTop = if (state.bounded && list != null && viewport != null)", viewport)
-        self.assertIn("minOf(0f, list.boundsInWindow().top - viewport.positionInWindow().y) else 0f", viewport)
+        self.assertIn("val listTop = list.boundsInWindow().top - viewport.positionInWindow().y", viewport)
+        self.assertIn("listTop.coerceIn(-state.viewportOffset.toFloat(), 0f)", viewport)
         self.assertIn("clipRect(top = clipTop, bottom = clipBottom)", viewport)
         self.assertIn("internal val ChatTailClearance = 8.dp", source)
         device = DEVICE.read_text()

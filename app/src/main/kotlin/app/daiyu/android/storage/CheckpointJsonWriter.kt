@@ -34,14 +34,29 @@ internal class CheckpointJsonWriter(
         private set
 
     private data class Utf8String(val chunks: List<ByteArray>, val bytes: Int, val lossless: Boolean)
-    private val utf8Strings = LinkedHashMap<String, Utf8String>(16, 0.75f, true)
+    // Only the bounded fragment and length caches use this index. A lookup
+    // always compares the complete immutable String, including any collision.
+    private class FragmentKey(val source: String) {
+        override fun equals(other: Any?) = other is FragmentKey && source == other.source
+        override fun hashCode(): Int {
+            val n = source.length
+            if (n < 65536) return source.hashCode()
+            var hash = n
+            for (i in 0 until 8) {
+                hash = hash * 31 + source[n - 1 - i].code
+                hash = hash * 31 + source[(n ushr 3) * i].code
+            }
+            return hash
+        }
+    }
+    private val utf8Strings = LinkedHashMap<FragmentKey, Utf8String>(16, 0.75f, true)
     internal var recycledFragmentBytes = 0L
         private set
     internal var retainedUtf8Bytes = 0L
         private set
     internal var utf8StringQuoteCalls = 0L
         private set
-    private val utf8Lengths = LinkedHashMap<String, Int>(16, 0.75f, true)
+    private val utf8Lengths = LinkedHashMap<FragmentKey, Int>(16, 0.75f, true)
     private var utf8LengthChars = 0L
     internal var measuredLargeStrings = 0L
         private set
@@ -208,7 +223,7 @@ internal class CheckpointJsonWriter(
         var offset = 0
         val compare = ByteArray(UTF8_CHUNK_CHARS)
         val pieces = if (text != null && text.length >= 65536 && capture != null)
-            utf8Strings[text]?.takeIf { it.lossless && it.chunks.isNotEmpty() } else null
+            utf8Strings[FragmentKey(text)]?.takeIf { it.lossless && it.chunks.isNotEmpty() } else null
         var spanStart = -1
         var matched = 0
         return try {
@@ -332,7 +347,8 @@ internal class CheckpointJsonWriter(
         fun string(source: String) {
             if (countOnly) { emit(EMPTY_BYTES, 0, stringByteCount(source)); return }
             token("\"")
-            val cached = utf8Strings[source]
+            val key = if (source.length >= minCacheChars) FragmentKey(source) else null
+            val cached = key?.let { utf8Strings[it] }
             if (cached != null) {
                 if (exact && !cached.lossless) throw UnequalUtf8()
                 cached.chunks.forEach { emit(it, 0, it.size) }
@@ -381,7 +397,7 @@ internal class CheckpointJsonWriter(
             }
             if (chunks != null) {
                 check(bytesTotal == cacheBytes)
-                utf8Strings[source] = Utf8String(chunks, bytesTotal, lossless)
+                utf8Strings[checkNotNull(key)] = Utf8String(chunks, bytesTotal, lossless)
                 retainedUtf8Bytes += bytesTotal
             }
             token("\"")
@@ -441,9 +457,12 @@ internal class CheckpointJsonWriter(
     }
 
     private fun stringByteCount(source: String): Int {
-        utf8Strings[source]?.let { return it.bytes + 2 }
         val large = source.length >= minCacheChars
-        if (large) utf8Lengths[source]?.let { return it }
+        val key = if (large) FragmentKey(source) else null
+        if (key != null) {
+            utf8Strings[key]?.let { return it.bytes + 2 }
+            utf8Lengths[key]?.let { return it }
+        }
         if (large) measuredLargeStrings++
         val size = scanStringUtf8(source) + 2L
         require(size <= Int.MAX_VALUE)
@@ -451,10 +470,10 @@ internal class CheckpointJsonWriter(
         if (large && maxEntries > 0 && source.length <= charBudget) {
             while (utf8Lengths.size >= maxEntries || utf8LengthChars + source.length > charBudget) {
                 val entries = utf8Lengths.entries.iterator()
-                utf8LengthChars -= entries.next().key.length
+                utf8LengthChars -= entries.next().key.source.length
                 entries.remove()
             }
-            utf8Lengths[source] = size.toInt()
+            utf8Lengths[checkNotNull(key)] = size.toInt()
             utf8LengthChars += source.length
         }
         return size.toInt()

@@ -13,30 +13,52 @@ internal object CheckpointStringPool {
     // Fed only JSON values (never object keys) by the expanded UTF-8 sizing pass.
     class Scan {
         private val counts = HashMap<String, Int>()
+        private var first: String? = null
+        private var occurrences = 0
 
         fun visit(value: Any?, depth: Int) {
             require(depth <= MAX_DEPTH)
             if (value !is String || value.length < MIN_CHARS) return
+            // Owner and history commonly contain exactly one long immutable
+            // value. Avoid hashing it at all; a second distinct value promotes
+            // the original count to the ordinary map in encounter order.
+            if (counts.isEmpty()) {
+                val saved = first
+                if (saved == null || value == saved) {
+                    if (saved == null) first = value
+                    occurrences++
+                    return
+                }
+                counts[saved] = occurrences
+                first = null
+            }
             val count = counts[value]
             if (count != null || counts.size < MAX_ITEMS) counts[value] = (count ?: 0) + 1
         }
 
-        fun pack(root: JSONObject): JSONObject = packCounted(root, counts)
+        fun pack(root: JSONObject): JSONObject = if (counts.isEmpty() && occurrences < 2) root
+            else packCounted(root, counts, first)
     }
 
-    private fun packCounted(root: JSONObject, counts: Map<String, Int>): JSONObject {
-        if (counts.isEmpty()) return root
+    private fun packCounted(root: JSONObject, counts: Map<String, Int>, single: String?): JSONObject {
         val indices = HashMap<String, Int>()
         val strings = JSONArray()
         counts.forEach { (text, count) -> if (count > 1) { indices[text] = strings.length(); strings.put(text) } }
-        if (indices.isEmpty()) return root
+        if (single != null) strings.put(single)
+        if (strings.length() == 0) return root
+        fun indexOf(text: String): Int? = when {
+            text.length < MIN_CHARS -> null
+            single == null -> indices[text]
+            text == single -> 0
+            else -> null
+        }
         val references = JSONArray()
         // Reuse the traversal stack. JSONArray copies the path only for actual references.
         val path = ArrayList<Any>(MAX_DEPTH)
         fun replace(value: Any?): Any? {
             require(path.size <= MAX_DEPTH)
             when (value) {
-                is String -> indices[value]?.let { index ->
+                is String -> indexOf(value)?.let { index ->
                     require(references.length() < MAX_ITEMS)
                     references.put(JSONArray().put(JSONArray(path)).put(index))
                     return JSONObject.NULL

@@ -55,8 +55,11 @@ class MarkdownTableStyleContract(unittest.TestCase):
             self.assertIn(token, grid)
 
     def test_complete_restored_plain_cells_share_column_geometry_without_a_box(self):
-        columns = self.table.split('val columns = remember(widths, style, table.alignment)', 1)[1].split('val outerWidth', 1)[0]
-        self.assertIn('Modifier.width(width).padding(horizontal = 10.dp, vertical = 7.dp)', columns)
+        columns = self.table.split('val columns = remember(widths, style, table.alignment, density.density, shareWidth)', 1)[1].split('val outerWidth', 1)[0]
+        self.assertIn('val padding = 10.dp', columns)
+        self.assertIn('Modifier.width(width).padding(horizontal = padding, vertical = 7.dp)', columns)
+        self.assertIn('width.roundToPx() - 2 * padding.roundToPx()', columns)
+        self.assertIn('inlineWidth = spec.innerPx', self.table)
         self.assertIn('markdownTableCellStyle(style, alignment, header = true)', columns)
         self.assertIn('markdownTableCellStyle(style, alignment, header = false)', columns)
         warmup = (ROOT / (BASE + "MarkdownTableTextWarmup.kt")).read_text()

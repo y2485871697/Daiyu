@@ -294,7 +294,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
         } else if (ink != null && !restored) {
             // A Column passes the same maxWidth to every direct, unweighted paragraph and
             // heading. Resolve it once, including when an already streaming body remounts.
-            // A quote, list item or table cell must still use its own inner constraints.
+            // Tables resolve their inner widths per column; lists and quotes have their own constraints.
             BoxWithConstraints(modifier, propagateMinConstraints = true) {
                 ScrollTextTiming.active?.inlineWidthComposition()
                 val width = constraints.maxWidth
@@ -844,6 +844,9 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
     }
 }
 
+// The paired remount probe also runs the original constraint-based plan in the same window.
+internal val LocalShareTableInlineWidth = staticCompositionLocalOf { true }
+
 /** Header widths and row-major reveal offsets do not move when body rows are appended. */
 @Composable
 private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit,
@@ -889,10 +892,18 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val widths = remember(minimumWidths, extra) { minimumWidths.map { it + extra } }
         // Same geometry and typography down a column. Share only immutable inputs,
         // never the selectable text node, draw receipt, or a measured paragraph.
-        val columns = remember(widths, style, table.alignment) {
+        val density = LocalDensity.current
+        val shareWidth = LocalShareTableInlineWidth.current
+        val columns = remember(widths, style, table.alignment, density.density, shareWidth) {
+            val padding = 10.dp
             widths.mapIndexed { index, width ->
                 val alignment = table.alignment[index]
-                MarkdownTableColumn(Modifier.width(width).padding(horizontal = 10.dp, vertical = 7.dp),
+                // horizontalScroll leaves each Row unbounded horizontally. Its children have
+                // fixed widths. Match width() then padding(): round both sides separately.
+                val innerPx = if (!shareWidth) null else with(density) {
+                    (width.roundToPx() - 2 * padding.roundToPx()).coerceAtLeast(0)
+                }
+                MarkdownTableColumn(Modifier.width(width).padding(horizontal = padding, vertical = 7.dp), innerPx,
                     markdownTableCellStyle(style, alignment, header = true),
                     markdownTableCellStyle(style, alignment, header = false))
             }
@@ -941,7 +952,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     }
 }
 
-private class MarkdownTableColumn(val modifier: Modifier, val header: TextStyle, val body: TextStyle)
+private class MarkdownTableColumn(val modifier: Modifier, val innerPx: Int?, val header: TextStyle, val body: TextStyle)
 
 @Composable
 private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, offsets: List<Int>, lengths: List<Int>,
@@ -984,7 +995,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
                 Box(spec.modifier) {
                     val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
                     MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
-                        visibility = budget, paintOffset = paintOffset + offsets[column])
+                        inlineWidth = spec.innerPx, visibility = budget, paintOffset = paintOffset + offsets[column])
                 }
             }
         }

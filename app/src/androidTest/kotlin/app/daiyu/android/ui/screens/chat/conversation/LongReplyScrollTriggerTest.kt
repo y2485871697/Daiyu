@@ -3,6 +3,9 @@ package app.daiyu.android.ui.screens.chat.conversation
 import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +14,9 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
@@ -171,6 +177,88 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()
             Log.i("LongReplyScrollTrigger", "phase=streamed_column leaves=${paragraphs.size} " +
                 "initial=$initial remount=$remount released=$released lines=${first.lineCount}->${narrow.lineCount} group=$group")
+        } finally { mainThread { ScrollTextTiming.active = previous } }
+    }
+
+    fun testLiveTableColumnWidthMatchesPerCellPlanOnRemount() {
+        // A detached tail can re-enter with its cursor near the end but no native layouts.
+        val probe = "Words crossing a column boundary 行内换行 example"
+        val source = (1..3).joinToString("\n\n") { table ->
+            val rows = (1..13).map { row ->
+                val cell = if (table == 1 && row == 1) probe else "表$table 行$row"
+                "|**$cell**|参考$row|`code$row`|"
+            }
+            (listOf("|甲|乙|丙|", "|:---|:---:|---:|") + rows).joinToString("\n")
+        }
+        val blocks = MarkdownParser.parse(source)
+        val ink = MarkdownInk(0).apply { restorePrefix(markdownBlocksLength(blocks)) }
+        val guard = StreamingTextClearance().apply { update(null, null, 0, 0, 0, false, false) }
+        val trial = mutableStateOf(-1)
+        val width = mutableStateOf(310.dp)
+        val scale = mutableStateOf(1.35f)
+        val firstMeasure = LongArray(14)
+        val previous = ScrollTextTiming.active
+        fun shared(index: Int) = index % 4 == 1 || index % 4 == 2
+        fun probeLayout(): TextLayoutResult {
+            val results = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(probe, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
+            return results.single()
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val i = trial.value
+                        if (i >= 0) androidx.compose.runtime.key(i) {
+                            CompositionLocalProvider(LocalDensity provides Density(scale.value, 1f),
+                                LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                                LocalShareTableInlineWidth provides shared(i)) {
+                                Box(Modifier.requiredWidth(width.value).verticalScroll(rememberScrollState()).layout { child, c ->
+                                    val start = System.nanoTime()
+                                    val size = child.measure(c)
+                                    if (firstMeasure[i] == 0L) firstMeasure[i] = System.nanoTime() - start
+                                    layout(size.width, size.height) { size.placeRelative(0, 0) }
+                                }) { ParsedMessageMarkdown(source, blocks) }
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitForIdle()
+            var reference: TextLayoutResult? = null
+            for (index in firstMeasure.indices) {
+                val timing = ScrollTextTiming()
+                val start = System.nanoTime()
+                mainThread { ScrollTextTiming.active = timing; trial.value = index }
+                ui.waitForIdle()
+                val sample = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
+                val first = checkNotNull(sample.measureCounts)[0]
+                val scopes = timing.inlineWidthCompositionCount()
+                Log.i("LiveTableWidth", "trial=$index shared=${shared(index)} first=$first scopes=$scopes ns=${firstMeasure[index]}")
+                assertEquals(0L, sample.totals.last())
+                assertTrue("Missing native layouts: $first", first >= 126)
+                assertTrue(firstMeasure[index] > 0L)
+                if (shared(index)) assertTrue("Extra width scopes: $scopes", scopes in 1..5)
+                else assertTrue("Missing reference scopes: $scopes", scopes >= 126)
+                val actual = probeLayout()
+                assertTrue(actual.lineCount > 1)
+                assertTrue(actual.layoutInput.text.paragraphStyles.isNotEmpty())
+                if (reference == null) reference = actual
+                val expected = checkNotNull(reference)
+                assertEquals(expected.layoutInput.text, actual.layoutInput.text)
+                assertEquals(expected.layoutInput.constraints.maxWidth, actual.layoutInput.constraints.maxWidth)
+                assertEquals(expected.size, actual.size)
+            }
+            // Keep the last (shared) tree alive: density can change without a new Dp column width.
+            val before = probeLayout()
+            mainThread { scale.value = 1.55f }
+            val scaled = probeLayout()
+            assertTrue(scaled.layoutInput.constraints.maxWidth > before.layoutInput.constraints.maxWidth)
+            mainThread { width.value = 500.dp }
+            val wide = probeLayout()
+            assertTrue(wide.layoutInput.constraints.maxWidth > scaled.layoutInput.constraints.maxWidth)
+            assertTrue(wide.layoutInput.text.paragraphStyles.size < scaled.layoutInput.text.paragraphStyles.size)
         } finally { mainThread { ScrollTextTiming.active = previous } }
     }
 

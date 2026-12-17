@@ -20,6 +20,22 @@ internal fun retainInitialChatPosition(pending: Boolean, followBottom: Boolean, 
 
 /** Main thread, one selection only. Either the first measurement or the nearby rows can arrive first. */
 internal class SidebarHistoryLanding(val owner: String) {
+    // The index already covers all older rows. Expanding them into live rows can
+    // change item heights again; don't compete with the first presented frame.
+    private val presented = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private var posted = false
+
+    fun onDraw(post: (() -> Unit) -> Unit) {
+        if (posted) return
+        posted = true
+        post { presented.complete(Unit) }
+    }
+
+    suspend fun beforeExpansion() {
+        // A paused or obscured window may never draw. Never gate the index itself.
+        if (!presented.isCompleted) kotlinx.coroutines.withTimeoutOrNull(420L) { presented.await() }
+    }
+
     private var waiting = false
     private var closed = false
     private var publish: (() -> Unit)? = null

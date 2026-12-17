@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.ChatHistoryIndex
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,6 +51,23 @@ class ChatInitialPositionPolicyTest {
     @Test fun navigationAwayCancelsPendingPlacementWithoutLockingTheReader() {
         assertFalse(retainInitialChatPosition(true, followBottom = false))
         assertFalse(retainInitialChatPosition(false, followBottom = true))
+    }
+
+    @Test fun onlyExpansionWaitsForPresentedFrameAndAnEarlierDrawIsNotLost() {
+        runBlocking {
+            val visit = SidebarHistoryLanding("owner")
+            val events = mutableListOf<() -> Unit>()
+            val expansion = async(start = CoroutineStart.UNDISPATCHED) { visit.beforeExpansion() }
+            visit.onDraw { events += it }
+            visit.onDraw { fail("posted twice") }
+            assertFalse(expansion.isCompleted)
+            events.single().invoke()
+            expansion.await()
+            val early = SidebarHistoryLanding("another")
+            early.onDraw { it() }
+            val immediate = async(start = CoroutineStart.UNDISPATCHED) { early.beforeExpansion() }
+            assertTrue(immediate.isCompleted)
+        }
     }
 
     @Test fun gapOnlyPublishesOnceInEitherOrderAndNeverAfterTheFullHistory() {

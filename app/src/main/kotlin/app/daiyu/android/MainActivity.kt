@@ -7740,6 +7740,10 @@ class MainActivity : ComponentActivity() {
         paneSelectionRequest != null && pendingPaneConversationId == id.value
 
     private fun reportSidebarSwitchDraw(owner: String?, generation: Long) {
+        val landing = paneSelectionRequest as? SidebarHistoryLanding
+        if (landing != null && landing.owner == owner && generation == editorGeneration) {
+            landing.onDraw { resume -> window.decorView.post { resume() } }
+        }
         val trace = sidebarSwitchTrace ?: return
         val drawerOpen = sidebarVisible
         if (trace.firstDraw(owner, generation, drawerOpen)) {
@@ -8015,7 +8019,12 @@ class MainActivity : ComponentActivity() {
                         indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
                             ?.rows?.size?.let { it <= 50 } == true &&
                         (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
-                        // The latest run is already published. Older rows cannot delay first content.
+                        // The complete archive fills the viewport. Only defer the optional
+                        // second representation, never the history needed for first draw.
+                        if (sidebarSwitch && firstWindow.deferredRows > 0) request.beforeExpansion()
+                        if (paneSelectionRequest !== request || !paneRefreshAllowed() || retainedPage != "chat" ||
+                            selected?.id != snapshot.conversation.id || editorGeneration != generation ||
+                            revision != currentPaneRevision() || displayWindow !== firstWindow || refreshHistoryLoading) break
                         val expanded = try { withContext(Dispatchers.IO) {
                             val context = coroutineContext
                             val window = paneDisplayWindowReader(snapshot.conversation.id)

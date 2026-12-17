@@ -162,7 +162,9 @@ class SidebarSelectionContractTest(unittest.TestCase):
                  'snapshot.timelineRevision != controller.timelineVersion', 'select(snapshot.conversation, snapshot)',
                  'fun attachHistory(', 'paneSelectionRequest !== request', 'historyTimeline != controller.timelineVersion',
                  'indexedHistory = history', 'request.offer { attachHistory(near) }', 'val full = try',
-                 'request.finish()', 'if (full != null) attachHistory(full)', 'val expanded =', 'paneSelectionRequest === request',
+                 'request.finish()', 'if (full != null) attachHistory(full)', 'request.beforeExpansion()',
+                 'paneSelectionRequest !== request', 'displayWindow !== firstWindow',
+                 'val expanded =', 'paneSelectionRequest === request',
                  'displayWindow === firstWindow', 'displayWindow = expanded.display']
         pos = 0
         for step in order:

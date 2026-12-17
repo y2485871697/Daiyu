@@ -135,6 +135,57 @@ class MediaCitationPathTest {
         checkReceipt(links, page("prism-8/#Output"), 11, null)
     }
 
+    @Test fun thirtyFourCitationsWithMissingHostCountRangesButNeverSelectALink() {
+        val links = JSONArray()
+        fun span(value: String, start: Any, end: Int) = link(value).put("start_index", start).put("end_index", end)
+        val first = "https://foreign.org/video/a"
+        val second = "https://foreign.org/video/b"
+        repeat(3) { links.put(span(first, 2, 9)) }
+        repeat(2) { links.put(span(second, 2, 9)) }
+        links.put(span(first, 3, 3)).put(span(first, 0, 99999)).put(span(first, "3", 4))
+        links.put(span(second, 5, 2)).put(link(second).put("end_index", 7))
+        repeat(24) { links.put(link("https://foreign.org/video/other-$it")) }
+        checkReceipt(links, page("prism-8/#Output"), 26, null, mismatch = true, pageDifference = "HOST")
+    }
+
+    @Test fun wrongHostCannotUseEvenASingleKnownGuideOrAnOpenedPage() {
+        val guide = "https://docs.x.ai/developers/model-capabilities/video/"
+        for (image in listOf(false, true)) for (generation in listOf(false, true)) {
+            val links = JSONArray().put(link(guide + "image-to-video")).put(link(guide + "image-to-video"))
+                .put(link(guide + "generation?private=secret")).put(link("https://other.org/video/generation"))
+            if (generation) links.put(link(guide + "generation"))
+            val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
+                requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
+            val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
+            val body = JSONObject().put("source", page("other-page"))
+                .put("parameters", JSONObject().put("durations", JSONArray().put(7)))
+            val part = JSONObject().put("type", "output_text").put("text", body.toString()).put("annotations", links)
+            val msg = JSONObject().put("type", "message").put("id", "msg").put("role", "assistant")
+                .put("status", "completed").put("content", JSONArray().put(part))
+            val call = JSONObject().put("type", "web_search_call").put("id", "ws").put("status", "completed")
+                .put("action", JSONObject().put("type", "open_page").put("url", guide + "overview"))
+            val response = JSONObject().put("status", "completed").put("output", JSONArray().put(call).put(msg))
+            val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", response) + "\n\n")
+            val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+                listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
+            var requests = 0
+            val session = ResponsesModel(snapshot.asModelSettings(), { requests++; wire }, null,
+                MediaCapabilityLookup.instructions(true, image)).open(listOf(user), emptyList<ToolDefinition>())
+            val error = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "relay.example.org", "grok-imagine-video-1.5",
+                    true, settings, image) {}
+            } }.exceptionOrNull()
+            assertTrue(error is MediaLookupFailure)
+            assertEquals(1, requests)
+            val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
+            assertEquals("HOST", log.getString("source_difference"))
+            assertEquals(listOf(image, generation).count { it }, log.getInt("reference_citations"))
+            assertEquals(links.length(), log.getInt("missing_ranges"))
+            assertFalse(listOf(guide, domain, title, "secret", "other-page").any { it in log.toString() })
+        }
+    }
+
     @Test fun pageMismatchDiagnosticsAreOrderIndependentAndNeverUseOtherReceipts() {
         val other = "https://foreign.example.org/models/prism-8/#Output"
         val cases = listOf(
@@ -329,7 +380,17 @@ class MediaCitationPathTest {
                     assertFalse("missing.org" in log.toString() + result.exceptionOrNull()?.message)
                 } else if (form == "DOMAIN_PAGE") {
                     assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
-                    assertEquals(distinct, log.getInt("same_host_citations"))
+                    if (pageDifference == "HOST") {
+                        assertEquals(0, log.getInt("same_host_citations"))
+                        assertEquals(0, log.getInt("other_host_page_matches"))
+                        assertEquals(5, log.getInt("citation_ranges"))
+                        assertEquals(1, log.getInt("conflicting_ranges"))
+                        assertEquals(1, log.getInt("empty_ranges"))
+                        assertEquals(4, log.getInt("invalid_ranges"))
+                        assertEquals(24, log.getInt("missing_ranges"))
+                        assertFalse(log.has("reference_citations"))
+                        assertFalse(listOf("foreign", "start_index", "end_index", "99999").any { it in log.toString() })
+                    } else assertEquals(distinct, log.getInt("same_host_citations"))
                     assertEquals(pageDifference, log.getString("source_difference"))
                 } else {
                     assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))

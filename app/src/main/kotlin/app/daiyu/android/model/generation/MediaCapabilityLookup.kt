@@ -337,6 +337,11 @@ internal object MediaCapabilityLookup {
                 root.has("options") -> LookupSearchTrace.ParameterFields.OPTIONS
                 else -> LookupSearchTrace.ParameterFields.NONE
             }
+            val upstream = GrokVideoReference.eligible(model, video)
+            if (upstream) trace?.referenceCitations = sources.countCitations { link ->
+                try { safeSource(link) && !sensitive(link, settings) && GrokVideoReference.accepts(link, hasImage) }
+                catch (_: java.net.URISyntaxException) { false }
+            }
             val match = sources.match(root.opt("source")) { sensitive(it, settings) }
             val url = match.url
             val title = match.title
@@ -345,7 +350,6 @@ internal object MediaCapabilityLookup {
                 throw MediaLookupFailure("来源链接未通过可信校验")
             // A matching API domain alone is not proof of the model's manufacturer.
             trace?.check = Check.ANSWER_SOURCE_REFERENCE
-            val upstream = GrokVideoReference.eligible(model, video)
             if (upstream && !GrokVideoReference.accepts(url, hasImage)) throw MediaLookupFailure(NO_SOURCE)
             // Reject unrelated pages even on the right domain. Never use model-written prose as a title.
             trace?.check = Check.ANSWER_SOURCE_TOPIC

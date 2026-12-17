@@ -145,6 +145,34 @@ internal object ResponsesSearchProtocol {
         lookup?.check = null
     }
 
+    // Diagnostics only. Interpret offsets within one output_text as UTF-16 bounds, not
+    // as proof of the URL selected by the model. Never retain offsets or change admission.
+    private fun countRange(citation: JSONObject, length: Int, link: String,
+        ranges: MutableMap<Pair<Int, Int>, String>, trace: LookupSearchTrace) {
+        fun index(key: String): Int? {
+            val value = citation.opt(key)
+            if (value !is Int && value !is Long) return null
+            return (value as Number).toLong().takeIf { it in 0L..length.toLong() }?.toInt()
+        }
+        val start = index("start_index")
+        val end = index("end_index")
+        when {
+            !citation.has("start_index") && !citation.has("end_index") -> trace.missingRanges++
+            start == null || end == null || start > end -> trace.invalidRanges++
+            start == end -> trace.emptyRanges++
+            else -> {
+                trace.citationRanges++
+                val key = start to end
+                val old = ranges[key]
+                if (old == null) ranges[key] = link
+                else if (old.isNotEmpty() && old != link) {
+                    trace.conflictingRanges++
+                    ranges[key] = "" // Already counted this span; a validated URL cannot be empty.
+                }
+            }
+        }
+    }
+
     /** One-shot parameter lookups consume plain JSON, not rich text or replayable chat history.
      * Keep only typed URL evidence. Provider-specific display offsets and decoration aren't evidence.
      * The caller still requires a completed native search and an exact, trusted source match. */
@@ -157,8 +185,9 @@ internal object ResponsesSearchProtocol {
             val part = content.opt(index) as? JSONObject ?: invalid()
             require(part.opt("type") == "output_text")
             lookup?.check = Check.TEXT
-            require(part.opt("text") is String)
+            val body = part.opt("text") as? String ?: invalid()
             if (!part.has("annotations")) return@repeat
+            val ranges = mutableMapOf<Pair<Int, Int>, String>()
             lookup?.check = Check.ANNOTATIONS
             val annotations = part.opt("annotations") as? JSONArray ?: invalid()
             require(annotations.length() <= MAX_CITATIONS)
@@ -173,6 +202,7 @@ internal object ResponsesSearchProtocol {
                 lookup?.check = Check.CITATION_URL
                 val link = text(citation, "url", MAX_URL)
                 url(link) // Validate, but preserve the exact URL for matching against the answer.
+                if (lookup != null) countRange(citation, body.length, link, ranges, lookup)
                 lookup?.check = Check.CITATION_TITLE
                 val title = optionalText(citation, "title", MAX_TITLE).orEmpty()
                 links.put(JSONObject().put("type", "url_citation").put("url", link).put("title", title))

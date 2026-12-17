@@ -38,6 +38,9 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         require(titles.size <= 256)
     }
 
+    // Count distinct body citations only. Do not substitute a different document on mismatch.
+    fun countCitations(predicate: (String) -> Boolean): Int = citedUrls.count(predicate)
+
     fun match(source: Any?, sensitive: (String) -> Boolean): Match {
         trace?.check = Check.ANSWER_SOURCE_MISSING
         if (source is JSONObject) return if (source.has("page")) selectedPage(source, sensitive) else citation(source, sensitive)

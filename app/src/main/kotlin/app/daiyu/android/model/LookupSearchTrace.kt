@@ -51,6 +51,12 @@ internal class LookupSearchTrace {
     var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
     var referencePresent: Boolean? = null
+    var referenceCitations: Int? = null
+    var citationRanges = 0
+    var missingRanges = 0
+    var invalidRanges = 0
+    var emptyRanges = 0
+    var conflictingRanges = 0
     var sourceDifference: LookupSourceDifference? = null
     var searchLinks = 0
     var pageLinks = 0
@@ -78,6 +84,12 @@ internal class LookupSearchTrace {
             sourceCount?.let {
                 out.put("source_count", it).put("search_links", searchLinks).put("page_links", pageLinks)
                     .put("citation_links", citationLinks).put("skipped_long_links", skippedLongLinks)
+            }
+            referenceCitations?.let { out.put("reference_citations", it) }
+            if (citationRanges + missingRanges + invalidRanges + emptyRanges > 0) {
+                out.put("citation_ranges", citationRanges).put("missing_ranges", missingRanges)
+                    .put("invalid_ranges", invalidRanges).put("empty_ranges", emptyRanges)
+                    .put("conflicting_ranges", conflictingRanges)
             }
             if (excludedPages > 0) out.put("excluded_pages", excludedPages)
             if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)

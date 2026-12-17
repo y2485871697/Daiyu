@@ -8,6 +8,12 @@ internal class PackedSqlBytes private constructor(
 ) {
     fun restore(out: ByteArray) {
         require(out.size == size)
+        restorePrefix(out)
+    }
+    // For length-bounded native binds only. A larger scratch may contain a
+    // previous column past size; never bind, compare or return that suffix.
+    internal fun restorePrefix(out: ByteArray) {
+        require(out.size >= size)
         if (pages != null) {
             var at = 0
             for (part in pages) { part.copyInto(out, at); at += part.size }

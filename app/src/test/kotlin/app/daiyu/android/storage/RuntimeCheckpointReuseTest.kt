@@ -24,6 +24,22 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun extremePrefixRestoreNeverOverwritesPreviousColumnTail() {
+        val codec = PackedSqlBytes.Encoder()
+        val slab = ByteArray(512 * 1024)
+        val rows = listOf(ByteArray(slab.size) { 12 }, ByteArray(213451) { (it % 97).toByte() },
+            ByteArray(175903) { 33 }, ByteArray(84921) { (it % 31).toByte() })
+        for (row in rows) {
+            val packed = checkNotNull(codec.pack(row, 128 * 1024))
+            val tail = slab.copyOfRange(row.size, slab.size)
+            packed.restorePrefix(slab)
+            assertArrayEquals(row, slab.copyOf(packed.size))
+            assertArrayEquals(tail, slab.copyOfRange(packed.size, slab.size))
+            assertTrue(runCatching { packed.restorePrefix(ByteArray(row.size - 1)) }.isFailure)
+            if (row.size < slab.size) assertTrue(runCatching { packed.restore(slab) }.isFailure)
+        }
+    }
+
     @Test fun extremePackedEvidenceRestoresExactBytesAcrossRotationAndDropsOnFailure() {
         val cache = RuntimeCheckpointReuse().apply { enablePacking() }
         val values = List(24) { n -> runFor("packed-$n") }

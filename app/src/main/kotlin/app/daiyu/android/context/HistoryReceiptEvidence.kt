@@ -46,6 +46,30 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         cancelled()
         val columns = entry.columns
         val total = columns.sumOf { it.size }
+        // SQLiteRawStatement binds each BLOB immediately. Use a single loan
+        // across all three columns and pass each exact logical byte count.
+        // Still charge the aggregate size against available memory, not just
+        // the shared Java scratch. No waiting with a snapshot held.
+        val largest = columns.maxOf { it.size }
+        if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null && total <= 6 * 1024 * 1024 &&
+            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= total &&
+            combined.tryAcquire(largest)) {
+            try {
+                return buffer(largest) { scratch ->
+                    db.createRawStatement(COMPARE_RECEIPT).use { query ->
+                        query.bindText(1, id.value); query.bindText(2, owner.value)
+                        columns.forEachIndexed { i, bytes ->
+                            cancelled()
+                            bytes.restorePrefix(scratch)
+                            query.bindBlob(3 + i, scratch, 0, bytes.size)
+                        }
+                        cancelled()
+                        check(query.step())
+                        query.getColumnInt(0) == 1
+                    }
+                }
+            } finally { combined.release(largest) }
+        }
         if (signal == null && total <= 6 * 1024 * 1024 &&
             app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= total &&
             combined.tryAcquire(total)) {
@@ -59,9 +83,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                         buffer(columns[2].size) { history ->
                             columns[2].restore(history)
                             cancelled()
-                            db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
-                                "AND error IS NULL AND CAST(blocks AS BLOB)=? AND CAST(protocol AS BLOB)=? " +
-                                "AND CAST(history_segments AS BLOB)=?)").use { statement ->
+                            db.compileStatement(COMPARE_RECEIPT).use { statement ->
                                 statement.bindString(1, id.value); statement.bindString(2, owner.value)
                                 statement.bindBlob(3, blocks); statement.bindBlob(4, protocol); statement.bindBlob(5, history)
                                 statement.simpleQueryForLong() == 1L
@@ -201,6 +223,9 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         var size = 0
     }
     companion object {
+        private const val COMPARE_RECEIPT = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
+            "AND CAST(blocks AS BLOB)=? AND error IS NULL AND CAST(protocol AS BLOB)=? " +
+            "AND CAST(history_segments AS BLOB)=?)"
         private val names = listOf("blocks", "protocol", "history_segments")
         private val lock = Any()
         private val stores = java.util.WeakHashMap<SQLiteDatabase, Store>()

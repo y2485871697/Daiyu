@@ -393,11 +393,19 @@ class PlatformTest:InstrumentationTestCase() {
         val context=testContext(instrumentation.targetContext,"backup-count-");context.deleteDatabase("conversations.db")
         val db=ConversationDatabase(context)
         try {
-            repeat(1000) {db.create()}
-            assertEquals(1000,JSONObject(db.exportBackup()).getInt("conversation_count"))
+            val limit = 2_000
+            repeat(limit) { db.create() }
+            val backup = db.exportBackup()
+            assertEquals(limit, JSONObject(backup).getInt("conversation_count"))
+            assertTrue(db.preflightBackup(backup).isEmpty()) // Empty conversations, no message rows.
             db.create()
-            try {db.exportBackup();fail("must not export an unimportable backup")} catch(_:IllegalArgumentException) {}
-            assertEquals(1001,db.conversations().size)
+            try {
+                db.exportBackup()
+                fail("must not export an unimportable backup")
+            } catch (error: IllegalArgumentException) {
+                assertEquals("backup_row_limit", error.message)
+            }
+            assertEquals(limit + 1, db.conversations().size)
         } finally {db.close();context.deleteDatabase("conversations.db")}
     }
     fun testControllerCallbacksKeepNewDraftsAndOtherConversation() {

@@ -673,6 +673,66 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         release(6, early = false, count = 150)
     }
 
+    fun testSidebarPreviewPromotionKeepsAlignedTailWhenIndexedRowShrinksAndRecovers() {
+        val id = app.daiyu.android.domain.ConversationId("sidebar-promotion")
+        val rows = List(150) { i ->
+            app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "old-$i", "run-$i", "assistant",
+                0L, emptyList(), "old-$i")
+        }
+        val step = WorkStepUi("file", "deliver_files", "", WorkStepState.OK, deliveryReceipt = "{}")
+        val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "已完成")
+        lateinit var near: IndexedChatHistory
+        val full = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, rows), rows.size, {},
+            onPreview = { near = it }, load = { row ->
+                val turn = ChatTurnUi.Assistant(row.id, workProcess = work)
+                IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 0L)
+            }, detail = { _, _ -> null })
+        val recent = listOf(ChatTurnUi.User("question", "Recent"),
+            ChatTurnUi.Assistant("answer", status = RunStatus.RUNNING))
+        val frames = CopyOnWriteArrayList<String>()
+        var stage by mutableStateOf(0)
+        val measured = CopyOnWriteArrayList<Pair<Int, Int>>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 380.dp)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            val current = stage
+                            ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(1L,
+                                allowPendingProjection = true, bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                                indexedHistory = if (current == 0) near else full, indexedPrefixSize = if (current == 0) 4 else 150,
+                                turnExtras = { key ->
+                                    if (key.listKey == "old-149") {
+                                        // Force a real shorter measure on promotion, then restore the same child.
+                                        Box(Modifier.fillMaxWidth().height(if (current == 1) 262.dp else 300.dp)
+                                            .onGloballyPositioned { measured += current to it.size.height })
+                                    } else Box(Modifier.fillMaxWidth().height(64.dp))
+                                }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { "total=6 " in it && "x3:" in it } && measured.isNotEmpty() }
+        ui.waitForIdle()
+        val baseline = frames.last().substringAfter("rows=").substringBefore(' ')
+        assertTrue(baseline, baseline.startsWith("x3:") && ",u4:" in baseline && ",a5:" in baseline)
+        val expected = baseline.replace("x3:", "x149:").replace(",u4:", ",u150:").replace(",a5:", ",a151:")
+        for (phase in 1..2) {
+            val before = frames.size
+            mainThread { stage = phase }
+            ui.waitUntil(5_000) { measured.any { it.first == phase } && frames.size > before }
+            ui.waitForIdle()
+            frames.drop(before).forEach { frame ->
+                assertTrue("Phase $phase displaced the running reply: $frame", "total=152 " in frame &&
+                    "rows=$expected " in frame && "tailOverflow=0 " in frame)
+            }
+        }
+        val heights = measured.toMap()
+        assertTrue(heights.toString(), heights.getValue(1) < heights.getValue(0))
+        assertEquals(heights.getValue(0), heights.getValue(2))
+    }
+
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
         val archived = 150
         val id = app.daiyu.android.domain.ConversationId("async-archive")

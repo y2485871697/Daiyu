@@ -718,6 +718,38 @@ private class ArchiveMotionWindow {
     var list: LazyListState? = null
     var pointer: ChatHandoffPointer? = null
     var shown = 0
+    var preview: IndexedChatHistory? = null
+
+    // A distant prepend can remount the same prepared item. If its first measure is
+    // shorter, LazyColumn clamps the scroll offset. Restoring its height during
+    // Compose draw then moves the whole suffix *after* the Android pre-draw check.
+    fun promotedRow(history: IndexedChatHistory, count: Int, tailKey: String?): ArchiveRowFloor? {
+        val near = preview ?: return null
+        val state = list ?: return null
+        if (tailKey == null || state.isScrollInProgress || pointer?.pressed != false) return null
+        val layout = state.layoutInfo
+        val last = layout.visibleItemsInfo.lastOrNull() ?: return null
+        if (last.index != layout.totalItemsCount - 1 || last.key != tailKey ||
+            last.offset + last.size != layout.viewportEndOffset - layout.afterContentPadding) return null
+        val first = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex } ?: return null
+        val target = relocatedArchiveIndex(shown, count, first.index, first.key, history)
+        if (target < 0 || first.size <= 0) return null
+        val content = near.content(first.index) ?: return null
+        if (history.content(target) !== content) return null
+        return ArchiveRowFloor(target, first.size)
+    }
+}
+
+// Preserve only the missing extent, not the old pixels or an input target. Measure
+// naturally on every pass and retire the floor as soon as the row catches up.
+private class ArchiveRowFloor(val index: Int, private var height: Int) {
+    fun applyTo(modifier: Modifier): Modifier = modifier.layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        if (child.height >= height) height = 0
+        layout(child.width, maxOf(child.height, height.coerceAtMost(constraints.maxHeight))) {
+            child.placeRelative(0, 0)
+        }
+    }
 }
 
 @Composable
@@ -926,6 +958,7 @@ private fun ChatMessageListContent(
         archiveMotion.list = listState
         archiveMotion.pointer = handoffPointer
         archiveMotion.shown = indexedPrefixSize
+        archiveMotion.preview = indexedHistory?.takeIf { it.preview }
     }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
@@ -1605,6 +1638,18 @@ private fun ChatMessageListContent(
             }
         }
         anchor
+    } else null
+
+    // Read the last applied preview once, before SideEffect publishes the full index.
+    // The existing sidebar gate drops this immediately on touch or explicit navigation.
+    val promotedFloor = if (historyAnchor != null && archiveMotion != null && indexedHistory != null &&
+        !indexedHistory.preview && followBottom) {
+        val tail = currentTailKey
+        remember(archiveMotion, indexedHistory, indexedPrefixSize, tail, density) {
+            Snapshot.withoutReadObservation {
+                if (canFollowBottom()) archiveMotion.promotedRow(indexedHistory, indexedPrefixSize, tail) else null
+            }
+        }
     } else null
 
     // Expanding the recent window can split a single indexed item into several live rows.
@@ -3469,9 +3514,10 @@ private fun ChatMessageListContent(
                             else if (settledPins != null) RetainSettledReply(settledPins, listState, rowKey)
                         }
                     }
+                    val edge = if (index == 0) topEdge.firstRow(indexedHistory.index.rows[index].key) else Modifier
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
-                        if (index == 0) topEdge.firstRow(indexedHistory.index.rows[index].key) else Modifier) {
+                        if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)

@@ -22,6 +22,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var foreground: (() -> Boolean)? = null
     private var lane = -1
     private var visit = -1
+    private var readyStart = 0
+    private var dispatchStart = 0
+    private var producedStart = 0
     private var roundStart = 0
     private var thoughtStart = 0
     private var bodyStart = 0
@@ -83,6 +86,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         check(conversations[lane].id == c.id)
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
+        readyStart = stream.terminalReady.get(); dispatchStart = stream.dispatched.get(); producedStart = stream.produced.get()
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
         ink.clear(); terminalParts.clear(); visibleAdvances = 0; details = 0; command = 0; output = 0
         detailDraws = 0; terminalDraws = 0; handoffSamples = 0; waitingForText = 0; waitingForReasoning = 0
@@ -168,6 +172,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("terminal_pairs", terminalParts.values.count { it == 3 })
             .put("step_draws", detailDraws).put("terminal_draws", terminalDraws)
             .put("frontiers", handoffSamples).put("waiting_text", waitingForText).put("waiting_reasoning", waitingForReasoning)
+            .put("ready_start", readyStart).put("ready_end", stream.terminalReady.get())
+            .put("dispatch_start", dispatchStart).put("dispatch_end", stream.dispatched.get())
+            .put("produced_start", producedStart).put("produced_end", stream.produced.get())
+            .put("verified_start", roundStart)
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
             .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())

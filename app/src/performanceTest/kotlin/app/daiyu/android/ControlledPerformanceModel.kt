@@ -26,6 +26,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
         override fun open(history: List<Message>, tools: Set<ReadOnlyTool>): ModelSession =
             open(history).also { it.definitions = tools.size }
     }
+    fun workflowStream(lane: Int) = synchronized(queued) { checkNotNull(sessions[lane].stream) }
     fun enqueue(parts: List<String> = emptyList()): Session = synchronized(queued) {
         Session(parts, if (workflow) WorkflowReplay.Stream(sessions.size, parts, expanded) else null).also { sessions.add(it); queued.addLast(it) }
     }

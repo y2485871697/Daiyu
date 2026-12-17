@@ -247,7 +247,6 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         .put("rich", rich).put("motion", replay?.intervals)
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
-            replay?.verify()
             owners.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
             owners.forEach { owner ->
@@ -255,6 +254,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
             }
             sample("persisted", owners.size)
+            if (workflow) sessions.forEachIndexed { lane, session ->
+                val stream = checkNotNull(session.stream)
+                android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "workflow_source").put("lane", lane)
+                    .put("ready", stream.terminalReady.get()).put("dispatch", stream.dispatched.get())
+                    .put("produced", stream.produced.get()).put("verified", stream.completed.get()).toString())
+            }
+            check(frames == null || frames.overflow == 0L && frames.droppedReports == 0L) { "frame_collection_incomplete" }
+            replay?.verify()
             probe?.verify()
         } finally {
             try { fixture?.stopController() } finally {

@@ -156,6 +156,10 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
             markdownProjectionCache.getPrepared(sources, parser)
         else markdownProjectionCache.preparedWholeWindows(sources, parser, requestedWindows)
     }
+    // A settled exact cache hit already owns every parsed part. No second collector,
+    // snapshot subscription or worker is needed for each restored cell. A miss still
+    // starts the normal worker; streaming sources keep it for their append baseline.
+    if (!streaming && cached != null && parser === defaultMarkdownParser) return cached
     val requested by rememberUpdatedState(MarkdownProjectionRequest(sources, requestedWindows))
     val completed by produceState<MarkdownProjection?>(cached, parserIdentity) {
         collectMarkdownRequests(snapshotFlow { requested }, parser) { value = it }

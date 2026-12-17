@@ -361,6 +361,9 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
 
     fun read(length: Int, trailingHiddenChars: Int): Double {
         val upper = offset.toDouble() + length + trailingHiddenChars
+        // A restored prefix cannot rewind. A strictly earlier range never participates
+        // in boundary acknowledgement; keep the exact endpoint and all live glyphs observed.
+        if (upper < ink.baselineEnd) return Double.POSITIVE_INFINITY
         if (end != upper) {
             end = upper
             cursor = ink.paintCursor(offset, upper)

@@ -32,7 +32,45 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     private val ids = metrics.values.toIntArray()
     private val thread = HandlerThread("synthetic-frame-metrics").apply { start() }
     private val lock = Any()
-    private val frames = ArrayList<Frame>()
+    // 120 Hz × 1100 seconds exceeds the original 50k limit. Keep fixed pages instead
+    // of growing/copying a flat vector while the FrameMetrics callback holds the lock.
+    private class ActivityFrames(private val ids: IntArray) {
+        private class Page(width: Int) {
+            val data = LongArray(512 * width)
+            val labels = arrayOfNulls<String>(512)
+        }
+        private val width = ids.size + 2
+        private val pages = ArrayList<Page>()
+        var size = 0
+            private set
+        fun append(frame: FrameMetrics, callbackNs: Long, label: String, dropped: Int) {
+            val slot = size % 512
+            if (slot == 0) pages.add(Page(width))
+            val page = pages.last()
+            val start = slot * width
+            page.labels[slot] = label
+            page.data[start] = callbackNs
+            page.data[start + 1] = dropped.toLong()
+            for (i in ids.indices) page.data[start + 2 + i] = frame.getMetric(ids[i])
+            size++
+        }
+        private fun value(index: Int, metric: Int) = pages[index / 512].data[index % 512 * width + 2 + metric]
+        fun countBetween(metric: Int, start: Long, end: Long): Int {
+            var n = 0
+            for (i in 0 until size) if (value(i, metric) in start until end) n++
+            return n
+        }
+        fun slice(metric: Int, start: Long, end: Long): List<Frame> = buildList {
+            for (i in 0 until this@ActivityFrames.size) if (value(i, metric) in start until end) add(this@ActivityFrames[i])
+        }
+        operator fun get(index: Int): Frame {
+            val page = pages[index / 512]
+            val start = index % 512 * width
+            return Frame(page.data[start], checkNotNull(page.labels[index % 512]), page.data[start + 1].toInt(),
+                page.data.copyOfRange(start + 2, start + width))
+        }
+    }
+    private val frames = ActivityFrames(ids)
     private val label = AtomicReference("setup")
     private var closed = false
     private var listenerDetached = false
@@ -43,10 +81,11 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     val frameCount get() = synchronized(lock) { frames.size }
     private val listener = Window.OnFrameMetricsAvailableListener { _, frame, dropped ->
         // Android reuses frame: copy every metric before returning from this callback.
-        val sample = Frame(System.nanoTime(), label.get(), dropped, LongArray(ids.size) { frame.getMetric(ids[it]) })
+        val callbackNs = System.nanoTime()
+        val hint = label.get()
         synchronized(lock) {
             droppedReports += dropped
-            if (frames.size < 50_000) frames.add(sample) else overflow++
+            if (frames.size < 160_000) frames.append(frame, callbackNs, hint, dropped) else overflow++
         }
     }
     init {
@@ -112,7 +151,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                     row.put("framework_dropped_reports", droppedCount).put("collector_overflow_count", overflowCount)
                     samples.toList()
                 }
-                val activity = synchronized(lock) { frames.filter { it.values[intended] >= start && it.values[intended] < end } }
+                val activity = synchronized(lock) { frames.slice(intended, start, end) }
                 row.put("budget_ns", budget).put("lost_kind", "sum_ceil_total_over_budget_minus_one")
                     .put("dialog", windowStats(dialog)).put("activity", windowStats(activity))
                     .put("metric_names", JSONArray(metrics.keys.toList()))
@@ -129,7 +168,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     fun framesBetween(startNs: Long, endNs: Long): Int {
         check(closed)
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")
-        return synchronized(lock) { frames.count { it.values[index] >= startNs && it.values[index] < endNs } }
+        return synchronized(lock) { frames.countBetween(index, startNs, endNs) }
     }
     fun scenario(value: String) { check(!closed); label.set(value) }
     override fun close() {
@@ -151,7 +190,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     }
     fun write(file: File, environment: JSONObject, inputs: List<JSONObject>) {
         check(closed && !thread.isAlive)
-        val copy = synchronized(lock) { frames.toList() }
+        val count = synchronized(lock) { frames.size }
         check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
         file.bufferedWriter(Charsets.UTF_8).use { output ->
             fun line(value: JSONObject) { output.write(value.toString()); output.newLine() }
@@ -159,13 +198,14 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 .put("synthetic_data", true).put("production_delivery", false).put("business_acceptance", false)
                 .put("collection_authenticated", false).put("measurement_kind", "release_instrumented_synthetic")
                 .put("clock", "System.nanoTime").put("started_ns", startedNs).put("ended_ns", endedNs)
-                .put("frame_count", copy.size).put("framework_dropped_reports", droppedReports)
+                .put("frame_count", count).put("framework_dropped_reports", droppedReports)
                 .put("collector_overflow_count", overflow).put("metric_unavailable_value", -1)
                 .put("scenario_label_kind", "hint_at_callback_delivery").put("environment", environment)
                 .put("metric_names", JSONArray(metrics.keys.toList()))
                 .put("measurement_scope", "raw_frames_and_instrumented_synthetic_workloads")
                 .put("not_measured_by_this_report", JSONArray(listOf("cold_start", "migration_ui_progress", "backend_migration", "stop_first_visible_feedback", "real_provider_streaming", "system_ime_round_trip", "anr_count", "memory_growth"))))
-            copy.forEachIndexed { index, raw ->
+            for (index in 0 until count) {
+                val raw = frames[index]
                 line(JSONObject().put("type", "frame").put("index", index).put("callback_ns", raw.callbackNs)
                     .put("scenario_hint", raw.label).put("framework_drop_count", raw.dropped)
                     .put("metrics", JSONArray(raw.values.toList())))

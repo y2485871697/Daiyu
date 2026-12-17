@@ -664,7 +664,7 @@ internal class PerformanceFixture(private val base: Context, id: String, createC
                 controller = ChatController(application, database, modelSettings, uiPreferences,
                     { controlledModel?.port ?: error("external_model_request_forbidden") }, taskSurfaceStore = surfaces, diagnostics = diagnostics,
                     isolatedReceipts = if (controlledModel?.workflow == true) { catalog ->
-                        WorkflowReplay.executor(catalog, controlledModel.expanded)
+                        WorkflowReplay.executor(catalog, controlledModel.expanded, controlledModel::workflowStream)
                     } else null,
                     providerBalanceHost = { (base.applicationContext as ChatApplication).providerBalanceHost })
             }

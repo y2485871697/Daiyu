@@ -55,7 +55,7 @@ internal object WorkflowReplay {
         val view = ToolCardPresentations.presentForChat(item.name, item.arguments, item.receipt)
         check(view.category == "terminal" && !view.targetLabel.isNullOrBlank()) { "workflow_terminal_target_missing" }
     }
-    fun executor(catalog: ReceiptBatchToolExecutor, expanded: Boolean) = object : ReceiptBatchToolExecutor {
+    fun executor(catalog: ReceiptBatchToolExecutor, expanded: Boolean, streamFor: (Int) -> Stream) = object : ReceiptBatchToolExecutor {
         private lateinit var owner: RunExecutionOwner
         override fun bindOwner(owner: RunExecutionOwner) {
             catalog.bindOwner(owner)
@@ -65,6 +65,8 @@ internal object WorkflowReplay {
             check(owner.owns(message))
             val ids = invocations.first().id.value.split('-')
             check(invocations == batch(ids[1].toInt(), ids[2].toInt(), expanded))
+            val stream = streamFor(ids[1].toInt())
+            stream.dispatched.incrementAndGet()
             repeat(32) {
                 if (cancelled()) throw InterruptedException()
                 Thread.sleep(ControlledPerformanceModel.INTERVAL_MS)
@@ -72,13 +74,17 @@ internal object WorkflowReplay {
             return invocations.mapIndexed { index, call ->
                 val row = rows(expanded)[index]
                 ToolDispatchResult(call.id, DispatchOutcome.Confirmed(row.receipt, row.error))
-            }
+            }.also { stream.produced.incrementAndGet() }
         }
     }
 
     class Stream(private val lane: Int, private val parts: List<String>, private val expanded: Boolean) {
         private var round = 0
         private var start = 0L
+        // Independent evidence, not a substitute for a visible step or glyph.
+        val terminalReady = AtomicInteger()
+        val dispatched = AtomicInteger()
+        val produced = AtomicInteger()
         val completed = AtomicInteger()
         val thinking = AtomicInteger()
         fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, cancelled: CountDownLatch, emitted: AtomicInteger) {
@@ -116,6 +122,7 @@ internal object WorkflowReplay {
             sink(ModelEvent.ReasoningFinal(id, reason))
             for (call in batch(lane, round, expanded)) {
                 sink(ModelEvent.ToolReady(call))
+                if (call.name == "terminal_exec") terminalReady.incrementAndGet()
                 if (waitTick()) return
             }
             // READY is not a dispatch. Don't force an undispatched step into the UI.

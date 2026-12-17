@@ -104,8 +104,7 @@ private val startupAttempted = AtomicBoolean()
 
 /** Once per process unless disabled. A manual check always bypasses a skipped tag. */
 @Composable
-internal fun StartupReleaseReminder(eligible: Boolean, dialogs: ReleaseDialogs) {
-    val app = LocalContext.current.applicationContext
+internal fun StartupReleaseReminder(eligible: Boolean, dialogs: ReleaseDialogs, app: android.content.Context) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var offer by dialogs.startup
     DisposableEffect(dialogs) { onDispose { offer = null } }

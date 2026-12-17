@@ -175,7 +175,7 @@ class MainActivity : ComponentActivity() {
     private val controller get() = (application as ChatApplication).controller
     private var balanceRuntime by mutableStateOf<app.daiyu.android.balance.BalanceRuntime?>(null)
     private val runningModes by lazy { app.daiyu.android.runningmode.AndroidRunningModeStore.get(this) }
-    private val onboarding by lazy { ChatOnboarding(applicationContext) }
+    private val onboarding by lazy { ChatOnboarding(controller.startupContext) }
     private var needsModeChoice = false
     private var guidePending by mutableStateOf(false)
     private var pendingSetupIntent: Intent? = null
@@ -2736,7 +2736,7 @@ class MainActivity : ComponentActivity() {
                 val transparentChatStatus = retainedPage == "chat"
                 val modeChosen by runningModes.hasSelection.collectAsState()
                 val showModeChoice = needsModeChoice && !modeChosen
-                if (!showModeChoice && !guidePending) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
+                if (!showModeChoice && !guidePending) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs, controller.startupContext)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }

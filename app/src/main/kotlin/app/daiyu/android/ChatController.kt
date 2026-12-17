@@ -203,6 +203,8 @@ class ChatController internal constructor(private val application:Application,
     private val approveOrdinaryTerminalJob: (android.content.Context, TerminalJobPlan, app.daiyu.android.domain.tools.TaskAuthorization) -> TerminalJobSession =
         { app, plan, approval -> TerminalJobSession.approve(app, plan, approval) }) {
     // Voice credentials remain independent from chat settings.
+    // Keep startup presentation preferences with this controller's application, including isolated fixtures.
+    internal val startupContext: android.content.Context get() = application
     internal val voiceAccounts by lazy { app.daiyu.android.voice.account.VoiceAccountResources.forContext(application) }
     internal val voiceRuntime by lazy {
         ControllerVoiceRuntime(application) { config ->

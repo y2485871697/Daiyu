@@ -136,6 +136,16 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         try {
             until("original_ready") { main { original.ready } }
             val f = PerformanceFixture(target, id, diagnosticsEnabled = true, controlledModel = model).also { fixture = it }
+            if (rich && motion) {
+                // Replay a returning visitor. Never select a running mode or change device permissions.
+                val history = f.context.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)
+                val visitor = ChatOnboarding(history) { true }
+                check(!visitor.needsMode(false))
+                visitor.guideShown()
+                check(!ChatOnboarding(f.context).needsGuide)
+                check(f.context.getSharedPreferences("release-reminders", 0).edit()
+                    .putBoolean("auto_check_releases", false).commit())
+            }
             val controller = f.controller
             until("controller_ready") { main { controller.ready } }
             check(main { controller.problem == null })
@@ -144,6 +154,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             screen?.let(::finish); screen = null
             main { application.controller = controller }
             val activity = if (storageOnly) null else launch().also { screen = it }
+            if (rich && motion) {
+                val host = checkNotNull(activity)
+                until("rich_window_not_ready") { main {
+                    !host.isFinishing && host.window.decorView.isAttachedToWindow && host.hasWindowFocus()
+                } }
+                sample("window_ready", lanes)
+            }
             val frames = activity?.let { SyntheticFrameCollector(instrumentation, it.window) }
             var replay: ComplexMotionReplay? = null
             val sessions = ArrayList<ControlledPerformanceModel.Session>()

@@ -43,6 +43,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private var target = 0f
     private var strokes = 0
     private var elapsed = 0L
+    private val times = mutableListOf<Long>()
+    private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
     init {
         if (rich) {
@@ -68,7 +70,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         collector.scenario(kind)
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
-        distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L
+        distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear()
         val start = System.nanoTime()
         val before = moves.get()
         action()
@@ -79,11 +81,13 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw") row.put("draw_ns", drawn.get())
         if (kind.startsWith("long_")) row.put("screens", distance.get() / (1000.0 * height))
-            .put("inertia_screens", inertia.get() / (1000.0 * height)).put("strokes", strokes).put("touch_ms", elapsed)
+            .put("inertia_screens", inertia.get() / (1000.0 * height)).put("strokes", strokes).put("touch_ms", elapsed).put("stroke_ms", JSONArray(times))
+            .put("fast_count", times.count { it <= 180L })
         if (kind == "release") {
             val result = checkNotNull(released) { "back_not_claimed" }
             row.put("target", target).put("travel", result.first).put("speed", result.second)
                 .put("commit", result.third).put("chat", main { page.invoke(host) == "chat" })
+            check(kotlin.math.abs(result.first - target) < .005f) { "back_release_position_mismatch" }
             check(row.getBoolean("chat") == result.third) { "back_outcome_mismatch" }
         }
         intervals.put(row)
@@ -94,7 +98,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val start = SystemClock.uptimeMillis()
         var active = false
         fun send(action: Int, fraction: Float) = main {
-            check(view.isAttachedToWindow && host.hasWindowFocus() && !host.isFinishing)
+            check(view.isAttachedToWindow) { "motion_detached" }
+            check(!host.isFinishing) { "motion_finishing" }
+            check(host.hasWindowFocus()) { "motion_no_focus_$action" }
             val x = if (horizontal) .055f + travel * fraction else .47f
             val y = if (horizontal) .57f else if (rich) { if (reverse) .775f - .57f * fraction else .205f + .57f * fraction } else if (reverse) .71f - .42f * fraction else .29f + .42f * fraction
             val e = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, view.width * x, view.height * y, 0)
@@ -110,11 +116,16 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 val f = ((SystemClock.uptimeMillis() - start).toFloat() / duration).coerceAtMost(if (rich) minOf(1f, ++steps / 4f) else 1f)
                 send(MotionEvent.ACTION_MOVE, f)
             } while (f < 1f)
-            if (hold > 0L) Thread.sleep(hold)
+            if (hold > 0L) {
+                // Some velocity trackers ignore ACTION_UP. Supply a stationary sample after the pause.
+                Thread.sleep(hold)
+                send(MotionEvent.ACTION_MOVE, 1f)
+            }
             active = false
             send(MotionEvent.ACTION_UP, 1f)
             strokes++
-            elapsed += SystemClock.uptimeMillis() - start
+            times.add(SystemClock.uptimeMillis() - start)
+            elapsed += times.last()
         } finally { if (active && main { host.hasWindowFocus() }) send(MotionEvent.ACTION_CANCEL, 0f) }
     }
     fun cycle(c: Conversation, round: Int) {
@@ -135,16 +146,15 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                     do {
                         drag(false, direction == 1, 105L)
                         Thread.sleep(220)
-                    } while (strokes < 4 || (strokes < 10 && kotlin.math.abs(distance.get()) < 6_000L * h))
+                    } while (strokes < 4 || (strokes < 16 && (kotlin.math.abs(distance.get()) < 6_000L * h || times.count { it <= 180L } < 2)))
                 }
             }
             segment("settings_enter", 900) { main { enter.invoke(host, "settings") } }
             check(main { page.invoke(host) == "settings" })
-            val ratios = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
             val offsets = listOf(round % 8, (round + 4) % 8)
             for (index in offsets) {
                 if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { enter.invoke(host, "settings") } }
-                target = ratios[index]
+                target = releases[index]
                 segment("release", 950) { drag(true, false, 340L, target, 150L) }
             }
             // Also release with velocity before halfway. Preserve cancellation and completion as separate outcomes.
@@ -175,9 +185,13 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (rich) {
             val rows = List(intervals.length()) { intervals.getJSONObject(it) }
             val ends = rows.filter { it.getString("kind") == "release" }
+            check(releases.all { ratio -> ends.any { kotlin.math.abs(it.getDouble("travel") - ratio) < .005 } }) { "missing_release_position" }
             check(ends.any { it.getBoolean("commit") } && ends.any { !it.getBoolean("commit") }) { "release_coverage" }
             for (key in listOf("long_older", "long_newer")) {
-                check(rows.any { it.getString("kind") == key && kotlin.math.abs(it.getDouble("screens")) >= 3.0 }) { "distance_missing_$key" }
+                val legs = rows.filter { it.getString("kind") == key }
+                val sign = if (key == "long_older") 1 else -1
+                check(legs.isNotEmpty() && legs.all { sign * it.getDouble("screens") >= 3.0 }) { "distance_missing_$key" }
+                check(legs.all { it.getInt("fast_count") >= 2 }) { "fast_flick_missing_$key" }
             }
         }
         check(moves.get() > 0) { "no_history_displacement" }

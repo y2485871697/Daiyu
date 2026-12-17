@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.settings
 
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import app.daiyu.android.ui.navigation.PageBackStack
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 
@@ -90,15 +92,26 @@ internal fun AppearanceSettingsScreen(
     scaleRange: ClosedFloatingPointRange<Float> =
         app.daiyu.android.data.model.MIN_INTERFACE_SCALE..app.daiyu.android.data.model.MAX_INTERFACE_SCALE,
 ) {
+    var iconExpanded by rememberSaveable { mutableStateOf(false) }
+    val pages = rememberSaveableStateHolder()
+    PageBackStack(if (iconExpanded) "icon-studio" else null) {
+        iconContent(iconExpanded) { iconExpanded = false }
+        if (iconExpanded) return@PageBackStack
+        pages.SaveableStateProvider("appearance-list") {
+            AppearanceList(state, onChange, onBack, modifier, scaleRange) { iconExpanded = true }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceList(state: AppearanceSettings, onChange: (AppearanceSettings) -> Unit, onBack: () -> Unit,
+    modifier: Modifier, scaleRange: ClosedFloatingPointRange<Float>, openIcons: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     var scaleDraft by remember(state.interfaceScale) { mutableStateOf(state.interfaceScale) }
-    var iconExpanded by rememberSaveable { mutableStateOf(false) }
     var messageNavigationExpanded by rememberSaveable { mutableStateOf(false) }
     val blurStyles = listOf("高斯模糊", "渐进模糊")
     val navigationSides = listOf("左侧", "右侧")
     val blurSupported = isRuntimeShaderSupported()
-    iconContent(iconExpanded) { iconExpanded = false }
-    if (iconExpanded) return
     SettingsScaffoldPage(title = "外观与主题", onBack = onBack, modifier = modifier) {
         item(key = "appearance_theme") {
             SettingsSectionTitle("主题模式")
@@ -120,7 +133,7 @@ internal fun AppearanceSettingsScreen(
         item(key = "appearance_icon") {
             SettingsSectionTitle("应用图标")
             SettingsCard {
-                SettingsRow("图标", onClick = { iconExpanded = true }, trailing = {
+                SettingsRow("图标", onClick = openIcons, trailing = {
                     DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = colors.onSurfaceVariantSummary, size = 20.dp)
                 })
             }

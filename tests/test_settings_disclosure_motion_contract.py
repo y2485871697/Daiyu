@@ -22,8 +22,8 @@ class SettingsDisclosureMotionContractTest(unittest.TestCase):
         calls = {
             'PetSettingsScreen.kt': ['SettingsExpandableContent(expanded)', 'settingsDisclosureRotation(expanded)'],
             'HapticsSettingsScreen.kt': ['SettingsExpandableContent(expanded && settings.backgroundOn)', 'settingsDisclosureRotation(expanded)'],
-            'AppearanceSettingsScreen.kt': ['iconContent(iconExpanded) { iconExpanded = false }'],
-            'IconAppearanceEditor.kt': ['PageBackHandler(previewEnabled = false', 'currentExpanded && currentOwner()'],
+            'AppearanceSettingsScreen.kt': ['PageBackStack(if (iconExpanded) "icon-studio" else null)', 'iconContent(iconExpanded) { iconExpanded = false }'],
+            'IconAppearanceEditor.kt': ['PageBackHandler(onBack = ::back)', 'MiuixBackButton(::back', 'IconDetailSheet(draft', 'currentExpanded && currentOwner()'],
             'ProviderInlineEditors.kt': ['SettingsExpandableContent(expanded)', 'settingsDisclosureRotation(expanded, expandedDegrees = 180f)'],
             'SettingsHomeScreen.kt': ['SettingsExpandableContent(relayExpanded)', 'settingsDisclosureRotation(relayExpanded)'],
         }
@@ -35,6 +35,9 @@ class SettingsDisclosureMotionContractTest(unittest.TestCase):
         editor = (UI / 'IconAppearanceEditor.kt').read_text()
         self.assertIn('if (!expanded) return', editor)
         self.assertIn('testTag("page:应用图标")', editor)
+        self.assertNotIn('page:自定义细节', editor)
+        self.assertNotIn('PageBackHandler(previewEnabled = false', editor)
+        self.assertIn('bottomSheet = true', (UI / 'IconDetailSheet.kt').read_text())
         fields = (UI / 'ProviderInlineEditors.kt').read_text()
         self.assertEqual(1, fields.count('SettingsExpandableContent(expanded)'))
         self.assertEqual(1, fields.count('SettingsExpandableContent(inSheet || expanded)'))

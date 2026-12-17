@@ -24,8 +24,8 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
 }) {
     override val requiresWindowDraw = true
 
-    private fun frame(name: String, advance: Boolean = true) {
-        val bitmap = captureScreenNode(node("terminal-screen"), advance).asAndroidBitmap()
+    private fun frame(name: String, advance: Boolean = true, tag: String = "terminal-screen") {
+        val bitmap = captureScreenNode(node(tag), advance).asAndroidBitmap()
         val dir = File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/terminal")
         check(dir.isDirectory || dir.mkdirs())
         File(dir, "$name.png").outputStream().use {
@@ -74,6 +74,19 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
             awaitUniqueTag("icon-appearance-editor")
             node("icon-appearance-confirm").assertIsDisplayed()
             frame("$id-editor")
+            node("icon-custom").scrollToVisible().performClick()
+            awaitUniqueTag("icon-detail-sheet")
+            frame("$id-detail", tag = "preview-dialog-viewport")
+            node("pick-ink").scrollToVisible().performClick()
+            awaitUniqueTag("icon-color-dialog")
+            frame("$id-picker", tag = "icon-color-dialog")
+            node("color-preset:2").scrollToVisible().performClick()
+            node("color-apply").performClick()
+            awaitVisualIdle()
+            frame("$id-adjusted", tag = "preview-dialog-viewport")
+            node("detail-cancel").performClick()
+            awaitVisualIdle()
+            node("icon-appearance-confirm").assertIsNotEnabled()
             node("icon-swatch:pair:2").scrollToVisible().performClick()
             node("icon-swatch:style:1").scrollToVisible().performClick()
             node("icon-appearance-confirm").assertIsEnabled()
@@ -91,9 +104,15 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
                 assertEquals(1, coordinator.store.load().style)
                 assertEquals(2, coordinator.store.load().darkPalette)
                 node("icon-custom").scrollToVisible().performClick()
+                awaitUniqueTag("icon-system")
+                node("icon-system").scrollToVisible().performClick()
                 awaitUniqueTag("surface:桌面入口")
                 node("surface:多项分享").scrollToVisible()
-                frame("$id-system")
+                frame("$id-system", tag = "chat-selection-sheet")
+                node("system-done").performClick()
+                awaitVisualIdle()
+                node("detail-cancel").performClick()
+                awaitVisualIdle()
                 val after = app.daiyu.android.appearance.iconSurfaceSnapshot(activity)
                 for (i in 1..4) {
                     assertEquals(after[i].label, "图像一致", after[i].result)
@@ -103,5 +122,68 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
                 mainThread { check(coordinator.saveAndApply(original).complete) }
             }
         }
+    }
+
+    fun testStudioEntryToolbarAndSwipeUseTheAppearanceStack() {
+        val coordinator = IconAppearanceCoordinator(activity, IconNotificationPort {})
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), true) {
+                    app.daiyu.android.ui.navigation.PageBackGestureHost("appearance", true, true, false,
+                        dispatchBack = { activity.onBackPressedDispatcher.onBackPressed() }, backTargetKey = "settings") {
+                        AppearanceSettingsScreen(AppearanceSettings(), onChange = {}, onBack = {},
+                            iconContent = { expanded, close -> IconAppearanceEditor(coordinator, expanded, close) })
+                    }
+                }
+            }
+        }
+        val row = reveal("settings-row:图标", "外观与主题")
+        frame("nav-0-appearance", tag = "page-back-host")
+        val top = row.fetchSemanticsNode().boundsInRoot.top
+        fun moving(tag: String) {
+            ui.waitUntil(5000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            row.performClick()
+            moving("page-enter-previous")
+            ui.mainClock.advanceTimeBy(96)
+            frame("nav-1-enter", false, "page-back-host")
+            val start = node("page-back-surface").fetchSemanticsNode().boundsInRoot.left
+            ui.mainClock.advanceTimeBy(80)
+            assertTrue(start > node("page-back-surface").fetchSemanticsNode().boundsInRoot.left)
+            ui.mainClock.advanceTimeBy(700)
+            frame("nav-2-editor", false, "page-back-host")
+            node("icon-back").performClick()
+            moving("page-back-departure")
+            ui.mainClock.advanceTimeBy(80)
+            frame("nav-3-return", false, "page-back-host")
+            val first = node("page-back-departure").fetchSemanticsNode().boundsInRoot.left
+            ui.mainClock.advanceTimeBy(80)
+            assertTrue(node("page-back-departure").fetchSemanticsNode().boundsInRoot.left > first)
+            ui.mainClock.advanceTimeBy(700)
+            node("icon-appearance-editor").assertDoesNotExist()
+            assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
+            row.performClick()
+            moving("page-enter-previous")
+            ui.mainClock.advanceTimeBy(800)
+            node("page-back-host").performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(width * .08f, height * .34f))
+                moveTo(androidx.compose.ui.geometry.Offset(width * .6f, height * .34f), 180)
+            }
+            ui.mainClock.advanceTimeByFrame()
+            node("page-back-target").assertExists()
+            frame("nav-4-swipe", false, "page-back-host")
+            node("page-back-host").performTouchInput {
+                moveTo(androidx.compose.ui.geometry.Offset(width * .93f, height * .34f), 110); up()
+            }
+            ui.mainClock.advanceTimeBy(1500)
+            node("icon-appearance-editor").assertDoesNotExist()
+            row.assertIsDisplayed()
+            frame("nav-5-restored", false, "page-back-host")
+        } finally { ui.mainClock.autoAdvance = true }
     }
 }

@@ -11,8 +11,24 @@ data class IconAppearance(
     val darkPalette: Int = 0,
     val detail: Int = 0,
     val syncWelcome: Boolean = true,
+    val design: TerminalDesign = TerminalDesign.legacy(detail),
 ) {
+    fun colors(dark: Boolean) = design.colors(dark, if (dark) darkPalette else lightPalette)
+
+    fun withColors(dark: Boolean, base: Int, ink: Int): IconAppearance {
+        val index = design.closest(dark, base, ink)
+        val custom = if (TerminalDesign.preset(dark, index) == (base to ink)) design.withColors(dark)
+            else design.withColors(dark, base, ink)
+        return if (dark) copy(darkPalette = index, design = custom) else copy(lightPalette = index, design = custom)
+    }
+
+    fun withDesign(value: TerminalDesign) = copy(design = value, detail = value.systemDetail())
+
+    fun needsDrawing(dark: Boolean) = design.hasColors(dark) ||
+        design.copy(dayBase = 0, dayInk = 0, nightBase = 0, nightInk = 0) != TerminalDesign.legacy(if (style == 0) detail else 0)
+
     fun normalized(): IconAppearance = copy(
+        design = design.normalized(),
         style = style.coerceIn(0, 2), lightPalette = lightPalette.coerceIn(0, 5),
         darkPalette = darkPalette.coerceIn(0, 5), detail = detail.coerceIn(0, 2),
         iconLightColor = iconLightColor or 0xFF000000.toInt(),

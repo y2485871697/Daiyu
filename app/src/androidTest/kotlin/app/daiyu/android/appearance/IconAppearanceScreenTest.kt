@@ -103,7 +103,26 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
     }
 
     private fun swatch(id: String, index: Int) = node("icon-swatch:$id:$index").scrollToVisible()
-    private fun custom() = node("icon-custom").scrollToVisible().performClick()
+    private fun custom() {
+        node("icon-custom").scrollToVisible().performClick()
+        awaitUniqueTag("icon-detail-sheet")
+        node("page:应用图标").assertExists()
+        node("page:自定义细节").assertDoesNotExist()
+    }
+    private fun detail(tag: String) = node(tag).scrollToVisible().performClick()
+    private fun finish(tag: String) {
+        node(tag).performClick()
+        awaitVisualIdle()
+    }
+    private fun pick(phase: String, index: Int) {
+        detail("phase-$phase")
+        for (part in listOf("base", "ink")) {
+            detail("pick-$part")
+            awaitUniqueTag("color-preset:$index")
+            detail("color-preset:$index")
+            finish("color-apply")
+        }
+    }
     private fun back() = node("icon-back").performClick()
     private fun save() = node("icon-appearance-confirm").performClick()
 
@@ -114,9 +133,9 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         assertEquals(0, components.writes)
         node("icon-appearance-confirm").assertIsNotEnabled()
         custom()
-        swatch("light", 2).performClick()
-        swatch("dark", 3).performClick()
-        back()
+        pick("light", 2)
+        pick("dark", 3)
+        finish("detail-done")
         swatch("style", 1).performClick()
         ui.waitForIdle()
         node("icon-preview:light").scrollToVisible().assertIsDisplayed()
@@ -137,8 +156,10 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         show(reopened)
         swatch("style", 1).assertIsSelected()
         custom()
-        swatch("light", 2).assertIsSelected(); swatch("dark", 3).assertIsSelected()
-        back()
+        ui.onNodeWithText("#148776").assertExists()
+        detail("phase-dark")
+        ui.onNodeWithText("#FFC273").assertExists()
+        finish("detail-cancel")
         assertEquals(saved, reopened.store.load()); assertEquals(writes, components.writes)
     }
 
@@ -217,18 +238,69 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         assertEquals(coordinator.store.load().selectedIcon(false), coordinator.store.current())
     }
 
+    fun testDetailAndColorTransactionsSaveOnlyAfterOuterConfirmation() {
+        val current = coordinator()
+        show(current)
+        custom()
+        detail("pick-ink")
+        node("color-hex").performTextReplacement("00")
+        node("color-apply").assertIsNotEnabled()
+        finish("color-cancel")
+        ui.onNodeWithText("#795BDB").assertExists()
+        detail("icon-dots")
+        node("icon-dots").assertIsOff()
+        detail("detail-reset")
+        node("icon-dots").assertIsOn()
+        detail("icon-dots")
+        finish("detail-cancel")
+        node("icon-appearance-confirm").assertIsNotEnabled()
+        custom()
+        detail("pick-ink")
+        node("color-hex").performTextReplacement("#5948AD")
+        finish("color-apply")
+        node("icon-size").scrollToVisible().performSemanticsAction(SemanticsActions.SetProgress) { it(108f) }
+        node("icon-angle").scrollToVisible().performSemanticsAction(SemanticsActions.SetProgress) { it(16f) }
+        detail("icon-dots")
+        finish("detail-done")
+        assertEquals(IconAppearance(), current.store.load())
+        assertEquals(0, components.writes)
+        save()
+        val applied = coordinator().store.load()
+        assertEquals(0xff5948ad.toInt(), applied.colors(false).second)
+        assertEquals(108, applied.design.scale)
+        assertEquals(16, applied.design.angle)
+        assertFalse(applied.design.dots)
+        assertEquals(IconAppearance().colors(true), applied.colors(true))
+        show(coordinator())
+        custom()
+        ui.onNodeWithText("#5948AD").assertExists()
+        finish("detail-cancel")
+    }
+
     fun testPaletteFitsNarrowWidthInBothThemesAndScalesWithLargeText() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(coordinator(), dark = dark, scale = scale, fontScale = 1.3f)
             val host = node("icon-test-host").fetchSemanticsNode().boundsInRoot
-            for (id in listOf("pair", "style", "light", "dark", "detail", "mode")) {
-                if (id == "light") custom()
+            for (id in listOf("pair", "style")) {
                 swatch(id, 0)
-                val bounds = (0 until (if (id in listOf("pair", "light", "dark")) 6 else 3)).map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
+                val bounds = (0 until (if (id == "pair") 6 else 3)).map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
                 bounds.forEach { assertTrue(it.width > 0 && it.left >= host.left - 1 && it.right <= host.right + 1) }
                 bounds.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left + 1) }
             }
-            back()
+            custom()
+            for (phase in listOf("phase-light", "phase-dark")) {
+                detail(phase)
+                detail("pick-base")
+                val dialog = node("icon-color-dialog").fetchSemanticsNode().boundsInRoot
+                val swatches = (0..5).map { node("color-preset:$it").scrollToVisible().fetchSemanticsNode().boundsInRoot }
+                swatches.forEach { assertTrue(it.width > 0 && it.left >= dialog.left - 1 && it.right <= dialog.right + 1) }
+                swatches.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left + 1) }
+                finish("color-cancel")
+            }
+            detail("icon-system")
+            swatch("mode", 0).assertIsDisplayed()
+            finish("system-done")
+            finish("detail-cancel")
             node("icon-appearance-confirm").assertIsDisplayed().assertIsNotEnabled()
         }
         assertEquals(0, components.writes)

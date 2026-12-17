@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.asImageBitmap
 import app.daiyu.android.R
 import app.daiyu.android.domain.appearance.IconAppearance
 
@@ -24,14 +25,17 @@ internal fun TerminalMark(modifier: Modifier = Modifier, preview: IconAppearance
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val mark = remember(context, darkSurface, revision, preview) {
-        try {
-            val settings = preview ?: IconAppearanceStore(context).load()
-            val entry = (if (settings.syncWelcome) settings else IconAppearance()).previewIcon(darkSurface)
-            DaiyuIconResources.markId(context, entry).takeIf { it != 0 } ?: R.drawable.ic_terminal_mark
-        } catch (_: Exception) {
-            R.drawable.ic_terminal_mark
-        }
+    val settings = remember(context, revision, preview) {
+        (preview ?: runCatching { IconAppearanceStore(context).load() }.getOrNull())
+            ?.takeIf { it.syncWelcome } ?: IconAppearance()
     }
-    Image(painterResource(mark), contentDescription = null, modifier = modifier)
+    if (settings.needsDrawing(darkSurface)) {
+        val bitmap = remember(settings, darkSurface) { settings.artwork(darkSurface, transparent = true).asImageBitmap() }
+        Image(bitmap, contentDescription = null, modifier = modifier)
+    } else {
+        val mark = remember(context, settings, darkSurface) {
+            DaiyuIconResources.markId(context, settings.previewIcon(darkSurface)).takeIf { it != 0 } ?: R.drawable.ic_terminal_mark
+        }
+        Image(painterResource(mark), contentDescription = null, modifier = modifier)
+    }
 }

@@ -6,6 +6,7 @@ import app.daiyu.android.domain.appearance.IconAppearance
 import app.daiyu.android.domain.appearance.IconThemeMode
 import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import java.util.WeakHashMap
+import app.daiyu.android.domain.appearance.TerminalDesign
 
 /** Stores icon appearance preferences and the current launcher icon resource. */
 class IconAppearanceStore internal constructor(
@@ -33,6 +34,12 @@ class IconAppearanceStore internal constructor(
         darkPalette = appearance.getInt("terminal_night", 0),
         detail = appearance.getInt("terminal_detail", 0),
         syncWelcome = appearance.getInt("terminal_welcome", 1) != 0,
+        design = TerminalDesign.legacy(appearance.getInt("terminal_detail", 0)).let { old ->
+            TerminalDesign(appearance.getInt("day_base", 0), appearance.getInt("day_ink", 0),
+                appearance.getInt("night_base", 0), appearance.getInt("night_ink", 0),
+                appearance.getInt("terminal_size", old.scale), appearance.getInt("terminal_angle", old.angle),
+                appearance.getInt("terminal_dots", if (old.dots) 1 else 0) != 0)
+        },
     ).normalized()
 
     fun save(value: IconAppearance): Unit = synchronized(lock) {
@@ -45,6 +52,10 @@ class IconAppearanceStore internal constructor(
             .putInt("terminal_night", settings.darkPalette)
             .putInt("terminal_detail", settings.detail)
             .putInt("terminal_welcome", if (settings.syncWelcome) 1 else 0)
+            .putInt("day_base", settings.design.dayBase).putInt("day_ink", settings.design.dayInk)
+            .putInt("night_base", settings.design.nightBase).putInt("night_ink", settings.design.nightInk)
+            .putInt("terminal_size", settings.design.scale).putInt("terminal_angle", settings.design.angle)
+            .putInt("terminal_dots", if (settings.design.dots) 1 else 0)
             .putInt("icon_light_color", settings.iconLightColor)
             .putInt("icon_dark_color", settings.iconDarkColor)
             .putInt("icon_cat_color", settings.iconCatColor).commit()) { "Icon preferences could not be persisted" }

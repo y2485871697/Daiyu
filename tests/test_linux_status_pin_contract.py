@@ -80,7 +80,12 @@ class LinuxStatusPinContractTest(unittest.TestCase):
         factory = source[source.index("commandFactory = if (RunCommandTools.CAPABILITY"):]
         factory = factory[:factory.index("authorizationFactory =")]
         self.assertIn("host?.linuxStateOnWorker()", factory)
-        self.assertIn("CommandLinuxBinding.freeze(commandLinuxState, reference)", factory)
+        self.assertIn("host?.commandRootOnWorker(reference)", factory)
+        self.assertIn("CommandLinuxBinding.freeze(commandLinuxState, reference, commandLinux?.rejection)", factory)
+        self.assertIn("commandLinux?.installation == null) null else", factory)
+        child = (ROOT / "app/src/main/kotlin/app/daiyu/android/ControllerExecutionChildTools.kt").read_text()
+        self.assertIn("CommandLinuxBinding.freeze(state, reference, linuxRoot?.rejection)", child)
+        self.assertIn("linuxRoot?.installation == null) null else", child)
         self.assertIn("linuxState = linuxBinding.state", factory)
         command = (ROOT / "app/src/main/kotlin/app/daiyu/android/integration/tools/RunCommandTools.kt").read_text()
         self.assertNotIn("未配置", command)

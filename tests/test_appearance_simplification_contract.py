@@ -19,7 +19,7 @@ class AppearanceSimplificationContractTest(unittest.TestCase):
 
     def test_theme_black_icon_scale_effect_and_navigation_options_remain(self):
         screen = source('ui/screens/settings/AppearanceSettingsScreen.kt')
-        for name in ('AppearanceThemeMode.entries', 'SettingsSwitchRow("纯黑背景"', 'iconContent(iconExpanded)',
+        for name in ('AppearanceThemeMode.entries', 'SettingsSwitchRow("纯黑背景"', 'iconContent(iconExpanded) { iconExpanded = false }',
                      'appearance-scale', '消息时间戳', '模糊效果', '顶栏模糊样式', '横移返回手势', '预测性返回手势'):
             self.assertIn(name, screen)
 

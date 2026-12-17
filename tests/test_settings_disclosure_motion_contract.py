@@ -22,8 +22,8 @@ class SettingsDisclosureMotionContractTest(unittest.TestCase):
         calls = {
             'PetSettingsScreen.kt': ['SettingsExpandableContent(expanded)', 'settingsDisclosureRotation(expanded)'],
             'HapticsSettingsScreen.kt': ['SettingsExpandableContent(expanded && settings.backgroundOn)', 'settingsDisclosureRotation(expanded)'],
-            'AppearanceSettingsScreen.kt': ['settingsDisclosureRotation(iconExpanded, expandedDegrees = 180f)'],
-            'IconAppearanceEditor.kt': ['SettingsExpandableContent(expanded)', 'currentExpanded && currentOwner()'],
+            'AppearanceSettingsScreen.kt': ['iconContent(iconExpanded) { iconExpanded = false }'],
+            'IconAppearanceEditor.kt': ['PageBackHandler(previewEnabled = false', 'currentExpanded && currentOwner()'],
             'ProviderInlineEditors.kt': ['SettingsExpandableContent(expanded)', 'settingsDisclosureRotation(expanded, expandedDegrees = 180f)'],
             'SettingsHomeScreen.kt': ['SettingsExpandableContent(relayExpanded)', 'settingsDisclosureRotation(relayExpanded)'],
         }
@@ -33,7 +33,8 @@ class SettingsDisclosureMotionContractTest(unittest.TestCase):
                 for call in expected:
                     self.assertIn(call, source)
         editor = (UI / 'IconAppearanceEditor.kt').read_text()
-        self.assertNotIn('if (!expanded) return', editor)
+        self.assertIn('if (!expanded) return', editor)
+        self.assertIn('testTag("page:应用图标")', editor)
         fields = (UI / 'ProviderInlineEditors.kt').read_text()
         self.assertEqual(1, fields.count('SettingsExpandableContent(expanded)'))
         self.assertEqual(1, fields.count('SettingsExpandableContent(inSheet || expanded)'))

@@ -86,7 +86,7 @@ internal fun AppearanceSettingsScreen(
     onChange: (AppearanceSettings) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    iconContent: @Composable (expanded: Boolean) -> Unit = {},
+    iconContent: @Composable (expanded: Boolean, close: () -> Unit) -> Unit = { _, _ -> },
     scaleRange: ClosedFloatingPointRange<Float> =
         app.daiyu.android.data.model.MIN_INTERFACE_SCALE..app.daiyu.android.data.model.MAX_INTERFACE_SCALE,
 ) {
@@ -97,6 +97,8 @@ internal fun AppearanceSettingsScreen(
     val blurStyles = listOf("高斯模糊", "渐进模糊")
     val navigationSides = listOf("左侧", "右侧")
     val blurSupported = isRuntimeShaderSupported()
+    iconContent(iconExpanded) { iconExpanded = false }
+    if (iconExpanded) return
     SettingsScaffoldPage(title = "外观与主题", onBack = onBack, modifier = modifier) {
         item(key = "appearance_theme") {
             SettingsSectionTitle("主题模式")
@@ -118,12 +120,9 @@ internal fun AppearanceSettingsScreen(
         item(key = "appearance_icon") {
             SettingsSectionTitle("应用图标")
             SettingsCard {
-                SettingsRow("图标", onClick = { iconExpanded = !iconExpanded },
-                    modifier = Modifier.semantics { stateDescription = if (iconExpanded) "已展开" else "已收起" },
-                    trailing = { DaiyuIcon(DaiyuIcons.ChevronDown, null,
-                        modifier = Modifier.settingsDisclosureRotation(iconExpanded, expandedDegrees = 180f),
-                        tint = colors.onSurfaceVariantSummary, size = 20.dp) })
-                iconContent(iconExpanded)
+                SettingsRow("图标", onClick = { iconExpanded = true }, trailing = {
+                    DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = colors.onSurfaceVariantSummary, size = 20.dp)
+                })
             }
         }
         item(key = "appearance_scale") {

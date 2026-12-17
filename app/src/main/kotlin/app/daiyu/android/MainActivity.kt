@@ -3531,8 +3531,8 @@ class MainActivity : ComponentActivity() {
                         state = appearance,
                         onChange = { saveAppearance(it) },
                         onBack = { retainedPage = "settings" },
-                        iconContent = { expanded ->
-                            IconAppearanceEditor(iconCoordinator, expanded,
+                        iconContent = { expanded, close ->
+                            IconAppearanceEditor(iconCoordinator, expanded, close,
                                 ownerCurrent = { activityUsable() && retainedPage == "appearance" })
                         },
                     )

@@ -65,21 +65,43 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
                     AgentAppTheme(theme, true) {
                         Box(Modifier.fillMaxSize().testTag("terminal-screen")) {
                             AppearanceSettingsScreen(theme, onChange = {}, onBack = {},
-                                iconContent = { expanded -> IconAppearanceEditor(coordinator, expanded) })
+                                iconContent = { expanded, close -> IconAppearanceEditor(coordinator, expanded, close) })
                         }
                     }
                 }
             }
             reveal("settings-row:图标", page).performClick()
             awaitUniqueTag("icon-appearance-editor")
-            reveal("icon-appearance-confirm", page).assertIsDisplayed()
+            node("icon-appearance-confirm").assertIsDisplayed()
             frame("$id-editor")
-            reveal("icon-swatch:light:2", page).performClick()
-            reveal("icon-swatch:dark:1", page).performClick()
-            reveal("icon-appearance-confirm", page).assertIsEnabled()
+            node("icon-swatch:pair:2").performScrollTo().performClick()
+            node("icon-swatch:style:1").performScrollTo().performClick()
+            node("icon-appearance-confirm").assertIsEnabled()
+            node("icon-preview:light").performScrollTo().assertIsDisplayed()
             frame("$id-selected")
-            reveal("icon-preview:light", page).assertIsDisplayed()
+            node("icon-chat").performScrollTo().performClick()
+            ui.onNodeWithText("你好，我是代鱼").assertIsDisplayed()
             frame("$id-preview")
+            node("icon-back").performClick()
+            val original = coordinator.store.load()
+            val before = app.daiyu.android.appearance.iconSurfaceSnapshot(activity)
+            try {
+                node("icon-appearance-confirm").performClick()
+                ui.waitForIdle()
+                assertEquals(1, coordinator.store.load().style)
+                assertEquals(2, coordinator.store.load().darkPalette)
+                node("icon-custom").performScrollTo().performClick()
+                awaitUniqueTag("surface:桌面入口")
+                node("surface:多项分享").performScrollTo()
+                frame("$id-system")
+                val after = app.daiyu.android.appearance.iconSurfaceSnapshot(activity)
+                for (i in 1..4) {
+                    assertEquals(after[i].label, "图像一致", after[i].result)
+                    assertFalse(after[i].label, checkNotNull(after[i].bitmap).sameAs(checkNotNull(before[i].bitmap)))
+                }
+            } finally {
+                mainThread { check(coordinator.saveAndApply(original).complete) }
+            }
         }
     }
 }

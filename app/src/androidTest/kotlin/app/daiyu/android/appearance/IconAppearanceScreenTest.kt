@@ -88,7 +88,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
                         key(coordinator) {
                             Box(Modifier.requiredWidth(320.dp).fillMaxHeight().testTag("icon-test-host")) {
                                 AppearanceSettingsScreen(AppearanceSettings(), onChange = {},  onBack = {},
-                                    iconContent = { expanded -> IconAppearanceEditor(coordinator, expanded) })
+                                    iconContent = { expanded, close -> IconAppearanceEditor(coordinator, expanded, close) })
                             }
                         }
                     }
@@ -99,24 +99,28 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         node("icon-appearance-editor").assertDoesNotExist()
         reveal("settings-row:图标", page).performClick()
         node("icon-appearance-editor").assertExists()
-        node("page:应用图标").assertDoesNotExist()
+        node("page:应用图标").assertExists()
     }
 
-    private fun swatch(id: String, index: Int) = reveal("icon-swatch:$id:$index", page)
-    private fun save() = reveal("icon-appearance-confirm", page).performClick()
+    private fun swatch(id: String, index: Int) = node("icon-swatch:$id:$index").performScrollTo()
+    private fun custom() = node("icon-custom").performScrollTo().performClick()
+    private fun back() = node("icon-back").performClick()
+    private fun save() = node("icon-appearance-confirm").performClick()
 
     fun testOriginalPaletteAndBothPreviewsSaveOnlyAfterConfirmationAndReopenPersistentChoice() {
         val first = coordinator()
         mainThread { first.store.save(IconAppearance(themeMode = IconThemeMode.DARK)) }
         show(first)
         assertEquals(0, components.writes)
-        reveal("icon-appearance-confirm", page).assertIsNotEnabled()
+        node("icon-appearance-confirm").assertIsNotEnabled()
+        custom()
         swatch("light", 2).performClick()
         swatch("dark", 3).performClick()
+        back()
         swatch("style", 1).performClick()
         ui.waitForIdle()
-        reveal("icon-preview:light", page).assertIsDisplayed()
-        reveal("icon-preview:dark", page).assertIsDisplayed()
+        node("icon-preview:light").performScrollTo().assertIsDisplayed()
+        node("icon-preview:dark").performScrollTo().assertIsDisplayed()
         assertEquals(IconAppearance(themeMode = IconThemeMode.DARK), first.store.load())
         assertEquals(0, components.writes)
         save()
@@ -131,7 +135,10 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         val writes = components.writes
         val reopened = coordinator()
         show(reopened)
-        swatch("light", 2).assertIsSelected(); swatch("dark", 3).assertIsSelected(); swatch("style", 1).assertIsSelected()
+        swatch("style", 1).assertIsSelected()
+        custom()
+        swatch("light", 2).assertIsSelected(); swatch("dark", 3).assertIsSelected()
+        back()
         assertEquals(saved, reopened.store.load()); assertEquals(writes, components.writes)
     }
 
@@ -139,11 +146,11 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         val first = coordinator()
         show(first)
         swatch("style", 2).performClick()
-        reveal("settings-row:图标", page).performClick()
+        back()
         node("icon-appearance-editor").assertDoesNotExist()
         reveal("settings-row:图标", page).performClick()
         swatch("style", 2).assertIsSelected()
-        val click = checkNotNull(reveal("icon-appearance-confirm", page).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val click = checkNotNull(node("icon-appearance-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             top.yukonga.miuix.kmp.basic.Text("已离开外观设置")
         } } }
@@ -153,14 +160,14 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         assertEquals(IconAppearance(), first.store.load())
         show(first)
         swatch("style", 0).assertIsSelected()
-        reveal("icon-appearance-confirm", page).assertIsNotEnabled()
+        node("icon-appearance-confirm").assertIsNotEnabled()
         swatch("style", 1).performClick()
-        reveal("icon-appearance-confirm", page).assertIsEnabled()
+        node("icon-appearance-confirm").assertIsEnabled()
         mainThread { click() }
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), first.store.load())
         swatch("style", 1).assertIsSelected()
-        reveal("icon-appearance-confirm", page).assertIsEnabled()
+        node("icon-appearance-confirm").assertIsEnabled()
         save()
         assertEquals(1, first.store.load().style)
         assertTrue(components.writes > 0)
@@ -170,7 +177,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         val coordinator = coordinator()
         show(coordinator)
         swatch("style", 2).performClick()
-        val click = checkNotNull(reveal("icon-appearance-confirm", page).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val click = checkNotNull(node("icon-appearance-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         realPauseResume(activity, atPause = { click(); Unit })
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), coordinator.store.load())
@@ -214,13 +221,15 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(coordinator(), dark = dark, scale = scale, fontScale = 1.3f)
             val host = node("icon-test-host").fetchSemanticsNode().boundsInRoot
-            for (id in listOf("light", "dark", "style", "detail", "mode")) {
+            for (id in listOf("pair", "style", "light", "dark", "detail", "mode")) {
+                if (id == "light") custom()
                 swatch(id, 0)
-                val bounds = (0 until (if (id == "light" || id == "dark") 6 else 3)).map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
+                val bounds = (0 until (if (id in listOf("pair", "light", "dark")) 6 else 3)).map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
                 bounds.forEach { assertTrue(it.width > 0 && it.left >= host.left - 1 && it.right <= host.right + 1) }
                 bounds.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left + 1) }
             }
-            reveal("icon-appearance-confirm", page).assertIsDisplayed().assertIsNotEnabled()
+            back()
+            node("icon-appearance-confirm").assertIsDisplayed().assertIsNotEnabled()
         }
         assertEquals(0, components.writes)
     }

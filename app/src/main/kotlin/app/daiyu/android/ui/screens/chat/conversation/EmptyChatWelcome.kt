@@ -35,7 +35,7 @@ internal fun ChatScreenState.showChatWelcome(): Boolean = historyReady && turns.
     composer.phase == ComposerPhase.IDLE
 
 @Composable
-internal fun EmptyChatWelcome(visible: Boolean, topInset: Dp, bottomInset: Dp) {
+internal fun EmptyChatWelcome(visible: Boolean, topInset: Dp, bottomInset: Dp, preview: app.daiyu.android.domain.appearance.IconAppearance? = null) {
     var exiting by remember { mutableStateOf(false) }
     if (!visible && !exiting) return
     val exit = remember { Animatable(0f) }
@@ -70,7 +70,7 @@ internal fun EmptyChatWelcome(visible: Boolean, topInset: Dp, bottomInset: Dp) {
                 translationY = -28.dp.toPx() * t - 3.dp.toPx() * pulse * (1f - t)
                 rotationZ = -5f * bounce
                 alpha = 1f - t * t
-            })
+            }, preview)
             Spacer(Modifier.height(4.dp))
             WelcomeText(greetings, visible, colors.text, Modifier.graphicsLayer {
                 val t = FastOutSlowInEasing.transform((exit.value / .64f).coerceIn(0f, 1f))

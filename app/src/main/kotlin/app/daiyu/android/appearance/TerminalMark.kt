@@ -12,7 +12,7 @@ import app.daiyu.android.R
 import app.daiyu.android.domain.appearance.IconAppearance
 
 @Composable
-internal fun TerminalMark(modifier: Modifier = Modifier) {
+internal fun TerminalMark(modifier: Modifier = Modifier, preview: IconAppearance? = null) {
     val context = LocalContext.current.applicationContext
     val darkSurface = LocalAppearanceDark.current
     var revision by remember(context) { mutableIntStateOf(0) }
@@ -24,9 +24,9 @@ internal fun TerminalMark(modifier: Modifier = Modifier) {
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val mark = remember(context, darkSurface, revision) {
+    val mark = remember(context, darkSurface, revision, preview) {
         try {
-            val settings = IconAppearanceStore(context).load()
+            val settings = preview ?: IconAppearanceStore(context).load()
             val entry = (if (settings.syncWelcome) settings else IconAppearance()).previewIcon(darkSurface)
             DaiyuIconResources.markId(context, entry).takeIf { it != 0 } ?: R.drawable.ic_terminal_mark
         } catch (_: Exception) {

@@ -464,6 +464,69 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
     }
 
+    // Only after recovery. Compare complete 4 KiB slabs with non-aligned
+    // starts. These costs are NOT subtracted from any stage or scored result.
+    @android.annotation.TargetApi(35)
+    private fun comparisonProbe(totals: LongArray) {
+        val slab = CheckpointJsonWriter.UTF8_CHUNK_CHARS
+        val raw = ByteArray(273 * slab + 23) { (it * 17 + (it ushr 8)).toByte() }
+        val chunks = List(273) { raw.copyOfRange(19 + it * slab, 19 + (it + 1) * slab) }
+        val buffer = ByteArray(slab)
+        val lhs = LongArray(slab / 8)
+        val rhs = LongArray(slab / 8)
+        val order = java.nio.ByteOrder.nativeOrder()
+        val input = java.nio.ByteBuffer.wrap(raw).order(order)
+        val part = java.nio.ByteBuffer.wrap(buffer).order(order).asLongBuffer()
+        fun equal(mode: Int): Boolean {
+            var pos = 19
+            for (bytes in chunks) {
+                when (mode) {
+                    0 -> {
+                        raw.copyInto(buffer, 0, pos, pos + slab)
+                        if (!buffer.contentEquals(bytes)) return false
+                    }
+                    1 -> if (!java.util.Arrays.equals(raw, pos, pos + slab, bytes, 0, slab)) return false
+                    2 -> {
+                        input.position(pos)
+                        input.asLongBuffer().get(lhs)
+                        bytes.copyInto(buffer)
+                        part.position(0)
+                        part.get(rhs)
+                        if (!lhs.contentEquals(rhs)) return false
+                    }
+                    3 -> {
+                        val src = java.nio.ByteBuffer.wrap(bytes).order(order)
+                        var i = 0
+                        while (i < slab) {
+                            if (src.getLong(i) != input.getLong(pos + i)) return false
+                            i += 8
+                        }
+                    }
+                }
+                pos += slab
+            }
+            return true
+        }
+        for (at in intArrayOf(19, 19 + slab - 1, 19 + slab, raw.size / 2, raw.size - 5)) {
+            val v = raw[at]
+            raw[at] = (v.toInt() xor 128).toByte()
+            repeat(4) { check(!equal(it)) }
+            raw[at] = v
+        }
+        val ns = LongArray(4)
+        repeat(128) { pass ->
+            repeat(4) { index ->
+                val mode = (pass + index) % 4
+                val started = System.nanoTime()
+                check(equal(mode))
+                if (pass >= 8) ns[mode] += System.nanoTime() - started
+            }
+        }
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbcompare", (totals + ns).joinToString(","))
+        })
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         fun primaryCache(): Long {
@@ -492,6 +555,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         }
         val probe = AllocationProbe()
         val intervals = LongArray(7)
+        val comparisons = LongArray(5)
         val retained = arrayOfNulls<List<Message>>(20)
         val pool = Executors.newFixedThreadPool(40)
         val sampler = Executors.newSingleThreadScheduledExecutor()
@@ -581,6 +645,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 intervals[0] = pressure.transferredBytes()
                 intervals[1] = stats.getLong("cp_encode_us_total")
                 pressure.writeIntervals().copyInto(intervals, 2)
+                pressure.comparisonSnapshot().copyInto(comparisons)
                 for (phase in phases) instrumentation.sendStatus(2, Bundle().apply {
                     putString("dbphases", phase.joinToString(","))
                 })
@@ -621,6 +686,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
         replay(db, probe) { value(it, 256) }
         pageWrites(database)
+        comparisonProbe(comparisons)
         check(primaryCache() == cacheAtOpen)
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())

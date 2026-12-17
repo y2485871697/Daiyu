@@ -131,6 +131,21 @@ class CloudMixedTest(unittest.TestCase):
         for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good[:-3]], [good[:-2]+'0']]:
             self.assertFalse(parse(lines[:-2]+bad+lines[-2:], lambda *_: None, writes=[]))
 
+    def test_comparison_windows_are_nested_and_numeric(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbcompare='
+        lines = self.sample()
+        def attempt(data):
+            record = []
+            success = parse(lines[:-2]+[prefix+v for v in data]+lines[-2:], lambda *_: None, compare=record)
+            self.assertNotIn('private', repr(record))
+            return success
+        good = '5120,70,6,7,7,1,2,3,4'
+        self.assertTrue(attempt([good]))
+        self.assertTrue(attempt(['0,23,0,0,0,1,2,3,4']))
+        for bad in [[], [good,good], ['private'], [good+',1'], [good[:-1]+'0'], [good.replace('5120','0')],
+                    [good.replace('5120','5121')], [good.replace('70','71')], [good.replace(',6,',',7,')]]:
+            self.assertFalse(attempt(bad))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

@@ -313,14 +313,19 @@ internal class CommitMessageDecodeReuse(
             part.protocolItems.isNotEmpty() || part.reportedReasoning.isNotEmpty()) return null
         val c = StoredMessageColumns(message.id.value, message.conversationId.value, message.runId.value,
             message.role, message.status.name, message.createdAt, "", null, "[]", "", history, body)
+        val probe = RuntimeDiagnostics.checkpointPressure
+        val start = probe?.mark() ?: 0L
         if (!sameRunning(db, c, body, history)) return null
+        val sqlEnd = probe?.mark() ?: 0L
         val blocks = encodeBlocks(listOf(text))
         var verifiedBody: CheckpointJsonWriter.Spelling? = null
         if (!writer.matchesColumn(blocks, body, text.text) { verifiedBody = it }) return null
+        val bodyEnd = probe?.mark() ?: 0L
         val array = MessageHistoryCodec.encode(listOf(MessageHistorySegment(part.messageId, part.role,
             listOf(text), createdAt = part.createdAt)), historyReceipts)
         var spelling: CheckpointJsonWriter.Spelling? = null
         if (!writer.matchesColumn(array, history, text.text) { spelling = it }) return null
+        probe?.verifiedPair(start, sqlEnd, bodyEnd)
         val result = read(c, {
             Message(message.id, message.conversationId, message.runId, message.role,
                 app.daiyu.android.context.ArchiveCodec.decodeBlocks(blocks), message.status,

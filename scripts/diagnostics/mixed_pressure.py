@@ -55,11 +55,23 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbcompare=') and compare is not None:
+            payload = line.split('=', 1)[1]
+            if (compare or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){4}(,[1-9][0-9]{0,15}){4}', payload)):
+                failed = 1
+                continue
+            values = list(map(int, payload.split(',')))
+            if (values[0] > 5120 or values[1] > rows[-1][6] or sum(values[2:5]) > rows[-1][-1]
+                    or (not values[0] and any(values[2:5]))):
+                failed = 1
+                continue
+            compare.extend(values)
         if line.startswith('INSTRUMENTATION_STATUS: dbwrites=') and writes is not None:
             payload = line.split('=', 1)[1]
             if writes or len(rows) != 23 or not re.fullmatch(r'[1-9][0-9]{0,15}(,[1-9][0-9]{0,15}){17}', payload):
@@ -143,6 +155,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
         failed = 1
     if writes is not None and not writes:
         failed = 1
+    if compare is not None and not compare:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -159,6 +173,7 @@ if __name__ == '__main__':
     proof = []
     pages = []
     writes = []
+    compare = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -172,11 +187,12 @@ if __name__ == '__main__':
             record['db_proof_ns_v1'] = proof
             record['db_pages_ns_v1'] = pages
             record['db_writes_ns_v1'] = writes
+            record['db_compare_v1'] = compare
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare):
         raise SystemExit(1)

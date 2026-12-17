@@ -26,6 +26,16 @@ internal class CheckpointPressure {
     // originals or change admission, wait, held, or the runner's scoring windows.
     fun timingSnapshot() = longArrayOf(waitUs.get(), heldUs.get(), encodeUs.get(), beforeRowsUs.get(),
         priorUs.get(), rowUs.get(), writeUs.get(), finishTransactionUs.get(), publishUs.get())
+    // Nested subsets of encode and verify only. No new event or user data.
+    private val comparisons = Array(5) { AtomicLong() }
+    fun comparisonSnapshot() = LongArray(5) { comparisons[it].get() }
+    fun preparedRow(start: Long) = add(comparisons[1], start)
+    fun verifiedPair(start: Long, sql: Long, body: Long) {
+        comparisons[0].incrementAndGet()
+        comparisons[2].addAndGet((sql - start).coerceAtLeast(0L) / 1000L)
+        comparisons[3].addAndGet((body - sql).coerceAtLeast(0L) / 1000L)
+        add(comparisons[4], body)
+    }
     private val proven = AtomicLong()
     private val absent = AtomicLong()
     private val mismatch = AtomicLong()

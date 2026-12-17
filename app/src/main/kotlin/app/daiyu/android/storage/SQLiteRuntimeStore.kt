@@ -177,6 +177,7 @@ internal class SQLiteRuntimeStore private constructor(
         try {
             val encodeStart = pressure?.mark() ?: 0L
             messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message)
+            pressure?.preparedRow(encodeStart)
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
                 if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,

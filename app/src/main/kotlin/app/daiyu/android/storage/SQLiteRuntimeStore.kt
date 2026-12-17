@@ -26,19 +26,9 @@ internal class SQLiteRuntimeStore private constructor(
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
-    private var checkedWriterPages = false
-
-    // On the primary connection only. A checkpoint and its two message columns
-    // can evict one another before the second read with SQLite's 2 MB default.
-    // No persistent PRAGMA, WAL/sync changes or changes to configured cache sizes.
-    private fun sizeWriterPages(db: SQLiteDatabase, bytes: Int) {
-        if (checkedWriterPages || bytes < 1024 * 1024 || !db.isWriteAheadLoggingEnabled) return
-        val heap = Runtime.getRuntime()
-        if (heap.maxMemory() < 384L * 1024 * 1024 || heap.totalMemory() - heap.freeMemory() > heap.maxMemory() / 2) return
-        checkedWriterPages = true
-        if (db.compileStatement("PRAGMA main.cache_size").use { it.simpleQueryForLong() } != -2000L) return
-        db.execSQL("PRAGMA main.cache_size=-4096")
-    }
+    // Leave the primary connection page cache at its configured size. With
+    // rotating long answers, retaining more pages slowed full write waves in
+    // the paired probe even when a repeated single-row read looked faster.
     private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }.apply { enablePacking() }
     private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
     private val messageDecodeReuse = CommitMessageDecodeReuse().apply { enablePacking() }
@@ -217,7 +207,6 @@ internal class SQLiteRuntimeStore private constructor(
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
                 committedPool = db
-                sizeWriterPages(db, output.size)
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
                 pressure?.beforeRows(enterStart)

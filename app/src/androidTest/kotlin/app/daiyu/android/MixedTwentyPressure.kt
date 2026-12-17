@@ -466,6 +466,13 @@ class MixedTwentyPressure : InstrumentationTestCase() {
 
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
+        fun primaryCache(): Long {
+            db.beginTransaction()
+            try {
+                return db.compileStatement("PRAGMA main.cache_size").use { it.simpleQueryForLong() }
+            } finally { db.endTransaction() }
+        }
+        val cacheAtOpen = primaryCache()
         val inputs = List(20) { i ->
             val id = database.create("default").id
             repeat(6) { db.insertOrThrow("messages",null,ContextService.messageValues(receipt(id,i*6+it))) }
@@ -598,6 +605,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 check(pool.awaitTermination(60,TimeUnit.SECONDS) && sampler.awaitTermination(60,TimeUnit.SECONDS))
             }
         }
+        check(primaryCache() == cacheAtOpen)
         proofCosts(db, inputs.map { it.second })
         pageCosts(db, inputs.map { it.second })
         SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
@@ -613,6 +621,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
         replay(db, probe) { value(it, 256) }
         pageWrites(database)
+        check(primaryCache() == cacheAtOpen)
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun activityUpdate(text: String) { check(main.post { progress.value = text }) }

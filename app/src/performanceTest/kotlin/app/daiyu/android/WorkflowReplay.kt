@@ -11,6 +11,7 @@ import app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.DispatchOutcome
 import app.daiyu.android.domain.tools.ToolDispatchResult
+import app.daiyu.android.ui.screens.chat.conversation.ToolCardPresentations
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
@@ -36,12 +37,19 @@ internal object WorkflowReplay {
     private val examples by lazy { listOf(
         Example("browser_read", """{"action":"get_readable"}""", """{"ok":true,"title":"离线对照页","text":"采样 20 组，正在核对各组时间。"}"""),
         Example("read_text_file", """{"uri":"content://synthetic/report.txt"}""", """{"ok":true,"text":"时间,数量\n12:00,20\n12:05,20","has_more":false}"""),
-        Example("terminal_exec", """{"environment":"linux","command":"printf 'sample'"}""", """{"ok":true,"stdout":"sample","environment":"linux","state":"exited","execution":"executed","exit_code":0,"offset":0,"next_offset":6,"total_bytes":6,"has_more":false,"output_complete":true}"""),
+        Example("terminal_exec", """{"environment":"linux","command":"printf 'sample'"}""", """{"ok":true,"stdout":"sample","environment":"linux","synthetic":true,"backend":"linux:debian","uid":1000,"guest_uid":1000,"host_root":false,"state":"exited","execution":"executed","exit_code":0,"offset":0,"next_offset":6,"total_bytes":6,"has_more":false,"output_complete":true}"""),
         Example("screen", """{"operation":"screenshot"}""", chart()),
         Example("read_text_file", """{"uri":"content://synthetic/missing.txt"}""", """{"ok":false,"error":"offline_file_missing"}""", true)
     ) }
     private fun batch(lane: Int, round: Int) = examples.mapIndexed { index, item ->
         ToolInvocation(ToolCallId("wf-$lane-$round-$index"), item.name, item.arguments)
+    }
+    // Check the actual presentation adapter, not the requested environment. A missing
+    // receipt target makes a completed terminal row ineligible for the workflow.
+    fun verifyFixture() {
+        val item = examples.single { it.name == "terminal_exec" }
+        val view = ToolCardPresentations.presentForChat(item.name, item.arguments, item.receipt)
+        check(view.category == "terminal" && !view.targetLabel.isNullOrBlank()) { "workflow_terminal_target_missing" }
     }
     fun executor(catalog: ReceiptBatchToolExecutor) = object : ReceiptBatchToolExecutor {
         private lateinit var owner: RunExecutionOwner

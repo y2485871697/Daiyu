@@ -120,6 +120,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         require(!workflow || (rich && motion && !storageOnly))
         val lanes = checkNotNull(args.getString("dbSessions")).toInt()
         require(lanes in setOf(5, 10, 15, 20))
+        if (workflow) WorkflowReplay.verifyFixture()
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val application = target.applicationContext as ChatApplication
@@ -188,7 +189,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
                 if (workflow) {
-                    sample("workflow_v1", lanes)
+                    sample("workflow_v2", lanes)
                     probe = main { WorkflowPaintProbe(conversations, sessions) }
                 }
                 val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe) else null

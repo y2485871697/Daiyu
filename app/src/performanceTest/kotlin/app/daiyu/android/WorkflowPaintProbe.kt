@@ -21,6 +21,14 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var foreground: (() -> Boolean)? = null
     private var lane = -1
     private var visit = -1
+    private var roundStart = 0
+    private var thoughtStart = 0
+    private var bodyStart = 0
+    private var detailDraws = 0
+    private var terminalDraws = 0
+    private var handoffSamples = 0
+    private var waitingForText = 0
+    private var waitingForReasoning = 0
     private var paintedCount = 0
     private var pixels = 0
     private var following = 0
@@ -40,6 +48,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var png = false
     val rows = JSONArray()
     private val observer = ChatGeometryTrace.observe { row ->
+        // Diagnostic only. A source increment or disclosure event is not a visible draw.
+        if (row.optString("event") == "workflow_progress_frontier" && foreground?.invoke() == true &&
+            row.optBoolean("active") && row.optBoolean("running") && row.optBoolean("expanded")) {
+            handoffSamples++
+            if (!row.optBoolean("text_settled")) waitingForText++
+            if (!row.optBoolean("reasoning_ready")) waitingForReasoning++
+        }
         if (row.optString("event") == "chat_list_draw" && foreground?.invoke() == true &&
             row.optBoolean("drawing") && row.optBoolean("page_active") && row.optBoolean("follow_bottom") &&
             !row.optBoolean("dragging") && cards.values.any { it.open && !it.closed }) {
@@ -57,6 +72,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         lane = round % conversations.size
         check(conversations[lane].id == c.id)
         visit = round
+        val stream = checkNotNull(sessions[lane].stream)
+        roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
+        detailDraws = 0; terminalDraws = 0; handoffSamples = 0; waitingForText = 0; waitingForReasoning = 0
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
         foreground = focused
@@ -81,6 +99,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         // Only accept an exact synthetic invocation in this lane. No tool text leaves Compose.
         for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
             if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
+            detailDraws++
+            if (index == 2) terminalDraws++
             states = states or (1 shl activity)
             if (activity == ToolActivityUi.RUNNING.ordinal) running += id
             if (activity == ToolActivityUi.SUCCESS.ordinal || activity == ToolActivityUi.FAILED.ordinal) {
@@ -107,6 +127,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)
             .put("animated_close", animated).put("following", following).put("thought_growth", advancing)
             .put("states", states).put("running_to_result", changed.size).put("receipts", received).put("png", image)
+            .put("step_draws", detailDraws).put("terminal_draws", terminalDraws)
+            .put("frontiers", handoffSamples).put("waiting_text", waitingForText).put("waiting_reasoning", waitingForReasoning)
+            .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
+            .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
         rows.put(row)
         android.util.Log.i("DaiyuDbReplay", row.toString())

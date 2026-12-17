@@ -55,11 +55,18 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbpages=') and pages is not None:
+            payload = line.split('=', 1)[1]
+            if (pages or len(rows) != 22 or not re.fullmatch(
+                    r'-?[0-9]{1,10},(512|1024|2048|4096|8192|16384|32768|65536),60(,[1-9][0-9]{0,15}){6}', payload)):
+                failed = 1
+                continue
+            pages.extend(map(int, payload.split(',')))
         if line.startswith('INSTRUMENTATION_STATUS: dbproof=') and proof is not None:
             payload = line.split('=', 1)[1]
             if proof or len(rows) != 22 or not re.fullmatch(r'120(,[1-9][0-9]{0,15}){3}', payload):
@@ -126,6 +133,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None):
         failed = 1
     if proof is not None and not proof:
         failed = 1
+    if pages is not None and not pages:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -140,6 +149,7 @@ if __name__ == '__main__':
     dst = Path('mixed20.json' if index == 1 else f'mixed20-{index}.json')
     startup = []
     proof = []
+    pages = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -151,11 +161,12 @@ if __name__ == '__main__':
             record['db_alloc_v1'] = allocations
             record['db_startup_v1'] = startup
             record['db_proof_ns_v1'] = proof
+            record['db_pages_ns_v1'] = pages
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages):
         raise SystemExit(1)

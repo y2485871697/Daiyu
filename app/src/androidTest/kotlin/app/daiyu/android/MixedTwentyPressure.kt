@@ -323,6 +323,64 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
     }
 
+    // Only the synthetic fixture, after scoring. Rotate the order of cache budgets
+    // and alternate messages. Time a read/prove/re-read cycle under the primary
+    // transaction; never change row contents, durable settings or production limits.
+    private fun pageCosts(db: android.database.sqlite.SQLiteDatabase, ids: List<Message>) {
+        fun scalar(sql: String) = db.compileStatement(sql).use { it.simpleQueryForLong() }
+        val sizes = intArrayOf(2000, 4096, 6144)
+        val times = LongArray(6)
+        val verifier = CommitMessageDecodeReuse()
+        db.beginTransaction()
+        try {
+            val original = scalar("PRAGMA main.cache_size")
+            val page = scalar("PRAGMA main.page_size")
+            try {
+                for ((group, batch) in ids.chunked(4).withIndex()) {
+                    val proofs = batch.map { m ->
+                        val id = m.id.value
+                        val fields = StoredMessageColumns(id, m.conversationId.value, m.runId.value,
+                            m.role, m.status.name, m.createdAt, "", null, "[]", "")
+                        fun blob(table: String, name: String, key: String) = checkNotNull(
+                            SQLiteText.withUtf8Bytes(db, table, name, key, id, {}) { it.readBytes() })
+                        val b = blob("messages", "blocks", "id")
+                        val h = blob("messages", "history_segments", "id")
+                        val p = blob("runtime_checkpoints", "payload", "message_id")
+                        val proof: () -> Unit = {
+                            db.compileStatement("SELECT CAST(payload AS BLOB)=? FROM runtime_checkpoints WHERE message_id=?").use {
+                                it.bindBlob(1, p); it.bindString(2, id)
+                                check(it.simpleQueryForLong() == 1L)
+                            }
+                            check(verifier.sameRunning(db, fields, b, h))
+                        }
+                        proof
+                    }
+                    repeat(3) { pass ->
+                        repeat(3) { pos ->
+                            val i = (group + pass + pos) % sizes.size
+                            db.execSQL("PRAGMA main.cache_size=-${sizes[i]}")
+                            check(scalar("PRAGMA main.cache_size") == -sizes[i].toLong())
+                            for (proof in proofs) {
+                                val first = System.nanoTime()
+                                proof()
+                                val again = System.nanoTime()
+                                proof()
+                                times[i * 2 + 1] += System.nanoTime() - again
+                                times[i * 2] += again - first
+                            }
+                        }
+                    }
+                }
+            } finally {
+                db.execSQL("PRAGMA main.cache_size=$original")
+                check(scalar("PRAGMA main.cache_size") == original)
+            }
+            instrumentation.sendStatus(2, Bundle().apply {
+                putString("dbpages", "$original,$page,${ids.size * 3}," + times.joinToString(","))
+            })
+        } finally { verifier.close(); db.endTransaction() }
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         val inputs = List(20) { i ->
@@ -458,6 +516,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             }
         }
         proofCosts(db, inputs.map { it.second })
+        pageCosts(db, inputs.map { it.second })
         SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
         inputs.indices.forEach { i ->
             val expected = value(i,256).message

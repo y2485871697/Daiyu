@@ -109,6 +109,18 @@ class CloudMixedTest(unittest.TestCase):
             self.assertFalse(parse(lines[:-3]+bad+lines[-3:], lambda *_: None, proof=[]))
         self.assertFalse(parse(lines+[good], lambda *_: None, proof=[]))
 
+    def test_pages_accept_only_one_post_score_numeric_record(self):
+        lines = self.sample()
+        prefix = 'INSTRUMENTATION_STATUS: dbpages='
+        good = prefix+'-4096,4096,60,11,22,33,44,55,66'
+        result = []
+        self.assertTrue(parse(lines[:-3]+[good]+lines[-3:], lambda *_: None, pages=result))
+        self.assertEqual(result, [-4096,4096,60,11,22,33,44,55,66])
+        for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good.replace(',60,', ',6,')],
+                    [good.replace(',4096,', ',1,')], [good.replace(',11,', ',0,')]]:
+            self.assertFalse(parse(lines[:-3]+bad+lines[-3:], lambda *_: None, pages=[]))
+        self.assertFalse(parse(lines+[good], lambda *_: None, pages=[]))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

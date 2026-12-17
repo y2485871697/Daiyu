@@ -71,10 +71,25 @@ internal class CheckpointJsonWriter(
     internal fun copiedSpan(): Spelling? = copiedSpan
     internal var appendedPrefixBytes = 0L
         private set
-    internal fun beginAppend(next: String, old: Spelling, raw: ByteArray) {
+    // Only these immutable operands can consume the result of the full scan.
+    // Do not pin an evicted spelling (or an obsolete input) while queued.
+    internal class PrefixCheck private constructor(old: Spelling, next: String) {
+        private val previous = java.lang.ref.WeakReference(old)
+        private val incoming = java.lang.ref.WeakReference(next)
+        fun covers(old: Spelling, next: String) = previous.get() === old && incoming.get() === next
+        companion object {
+            fun inspect(old: Spelling, next: String): PrefixCheck? {
+                if (old.source.length < 65536 || next.length <= old.source.length ||
+                    !next.startsWith(old.source)) return null
+                return PrefixCheck(old, next)
+            }
+        }
+    }
+    internal fun beginAppend(next: String, old: Spelling, raw: ByteArray, checked: PrefixCheck? = null) {
         check(append == null)
         if (old.start < 0 || old.bytes <= 0 || old.start > raw.size - old.bytes ||
-            next.length <= old.source.length || !next.startsWith(old.source)) return
+            next.length <= old.source.length) return
+        if (checked?.covers(old, next) != true && !next.startsWith(old.source)) return
         append = Append(next, old, raw)
     }
     internal class Accepted private constructor(val next: String, val old: Spelling) {

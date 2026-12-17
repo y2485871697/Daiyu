@@ -12,12 +12,17 @@ STORE = (APP / "storage/SQLiteRuntimeStore.kt").read_text()
 class RuntimeCheckpointReuseContract(unittest.TestCase):
     def test_pressure_observes_both_original_monitor_entries_and_only_existing_rows(self):
         diag = (APP / 'diagnostics/RuntimeDiagnostics.kt').read_text()
-        self.assertEqual(2, STORE.count('withCheckpointMonitor(this, pressure)'))
+        self.assertEqual(1, STORE.count('withCheckpointMonitor(this, pressure)'))
+        self.assertEqual(1, STORE.count('withCheckpointMonitor(this, pressure, beforeLock = {'))
+        self.assertIn('}) { commit(checkpoint, null, pressure, checked) }', STORE)
         self.assertEqual(2, diag.count('CheckpointPressure() else null'))
         self.assertIn('code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)', diag)
         self.assertLess(STORE.index('val preserved = prior.second'), STORE.index('pressure?.prior('))
         self.assertLess(STORE.index('pressure?.prior('), STORE.index('val previous = requireNotNull(read(db, m.id.value)).value'))
         metrics = (APP / 'diagnostics/CheckpointPressure.kt').read_text()
+        self.assertLess(metrics.index('pressure.entering()'), metrics.index('try { beforeLock()'))
+        self.assertLess(metrics.index('try { beforeLock()'), metrics.index('return synchronized(monitor)'))
+        self.assertLess(metrics.index('return synchronized(monitor)'), metrics.index('pressure?.acquired(System.nanoTime() - started)'))
         for forbidden in ('RuntimeDiagnostics.event', 'Thread.currentThread', 'RunCheckpoint', 'File(', 'getStackTrace'):
             self.assertNotIn(forbidden, metrics)
 

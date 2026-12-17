@@ -59,6 +59,30 @@ open class CheckpointJsonWriterTest {
         assertNull(CheckpointJsonWriter.Accepted.from(writer))
     }
 
+    @Test fun extremeQueuedPrefixCannotProveAnEvictedOrEditedOperand() {
+        val w = CheckpointJsonWriter()
+        val old = "a".repeat(65537) + "🙂Aa<"
+        val next = old + "/new"
+        val previous = CheckpointJsonWriter.Spelling(old, 0, old.length)
+        val proof = checkNotNull(CheckpointJsonWriter.PrefixCheck.inspect(previous, next))
+        assertTrue(proof.covers(previous, next))
+        val changed = old.replace("Aa", "BB")
+        val fresh = CheckpointJsonWriter.Spelling(changed, 0, old.length)
+        val raw = ByteArray(old.length)
+        assertFalse(proof.covers(fresh, next))
+        assertFalse(proof.covers(previous, next.toCharArray().concatToString()))
+        assertNull(CheckpointJsonWriter.PrefixCheck.inspect(fresh, next))
+        w.beginAppend(next, fresh, raw, proof)
+        assertNull(CheckpointJsonWriter.Accepted.from(w))
+        w.beginAppend(changed + "x", previous, raw, proof)
+        assertNull(CheckpointJsonWriter.Accepted.from(w))
+        w.beginAppend(next, previous, raw.copyOf(raw.size - 1), proof)
+        assertNull(CheckpointJsonWriter.Accepted.from(w))
+        w.beginAppend(next, previous, raw, proof)
+        assertNotNull(CheckpointJsonWriter.Accepted.from(w))
+        w.endAppend()
+    }
+
     @Test fun extremeUnalignedColumnComparesAllRangesAndNeverCapturesDamage() {
         val writer = CheckpointJsonWriter()
         val slab = CheckpointJsonWriter.UTF8_CHUNK_CHARS

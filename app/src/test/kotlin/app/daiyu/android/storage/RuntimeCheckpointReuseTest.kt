@@ -354,6 +354,30 @@ class RuntimeCheckpointReuseTest {
             runId = RunId("r-$id")), context = base.context!!.copy(compactions = if (id == "b") 2 else 1))
     }
 
+    @Test fun speculativeWorkIsChargedBeforeMonitorAndFailureLeavesNoPendingAdmission() {
+        val monitor = Any()
+        val pressure = CheckpointPressure()
+        val failure = IllegalStateException("preflight")
+        fun snapshot() = JSONObject().also { pressure.appendTo(it) }
+        val caught = runCatching {
+            withCheckpointMonitor(monitor, pressure, beforeLock = { throw failure }) { fail() }
+        }.exceptionOrNull()
+        assertSame(failure, caught)
+        assertEquals(0, snapshot().getInt("cp_pending"))
+        assertEquals(0L, snapshot().getLong("cp_admitted_total"))
+        withCheckpointMonitor(monitor, pressure, beforeLock = {
+            assertFalse(Thread.holdsLock(monitor))
+            assertEquals(1, snapshot().getInt("cp_pending"))
+            Thread.sleep(5)
+        }) {
+            assertTrue(Thread.holdsLock(monitor))
+            assertEquals(0, snapshot().getInt("cp_pending"))
+            assertTrue(snapshot().getLong("cp_wait_us_total") >= 1000L)
+        }
+        var ran = false
+        withCheckpointMonitor(monitor, null, beforeLock = { ran = true }) { assertTrue(ran) }
+    }
+
     @Test fun checkpointPressureSeparatesMonitorEntryFromCommitAndPropagatesFailures() {
         val monitor = Any()
         val pressure = CheckpointPressure()

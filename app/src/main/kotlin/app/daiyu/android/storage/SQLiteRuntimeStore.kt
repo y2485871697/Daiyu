@@ -156,7 +156,20 @@ internal class SQLiteRuntimeStore private constructor(
     }
     override fun commitCheckpoint(checkpoint: RunCheckpoint) {
         val pressure = RuntimeDiagnostics.checkpointPressure
-        withCheckpointMonitor(this, pressure) { commit(checkpoint, null, pressure) }
+        var checked: CheckpointJsonWriter.PrefixCheck? = null
+        withCheckpointMonitor(this, pressure, beforeLock = {
+            // Only read a published immutable spelling from the synchronized map.
+            // No access to working buffers, DB, transaction or lease state here.
+            // Re-read the candidate and message under the original store monitor.
+            val m = checkpoint.message
+            if (checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
+                val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
+                if (spelling != null) {
+                    val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text
+                    if (block != null) checked = CheckpointJsonWriter.PrefixCheck.inspect(spelling, block.text)
+                }
+            }
+        }) { commit(checkpoint, null, pressure, checked) }
     }
     override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
         val pressure = RuntimeDiagnostics.checkpointPressure
@@ -167,7 +180,8 @@ internal class SQLiteRuntimeStore private constructor(
             commit(checkpoint, supplement, pressure)
         }
     }
-    private fun commit(input: RunCheckpoint, supplement: Message?, pressure: CheckpointPressure?) {
+    private fun commit(input: RunCheckpoint, supplement: Message?, pressure: CheckpointPressure?,
+        checked: CheckpointJsonWriter.PrefixCheck? = null) {
         available(); check(recovered)
         val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) { CheckpointPreservation.freeze(input) }
         require(checkpoint.usage.all { it.source == UsageRequestSource.MAIN || it.source == UsageRequestSource.SUMMARY }) {
@@ -176,7 +190,7 @@ internal class SQLiteRuntimeStore private constructor(
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
-            messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message)
+            messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message, checked)
             pressure?.preparedRow(encodeStart)
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null

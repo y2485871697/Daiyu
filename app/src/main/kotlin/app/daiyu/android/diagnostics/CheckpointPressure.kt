@@ -90,6 +90,7 @@ internal class CheckpointPressure {
     fun writeIntervals() = longArrayOf(payloadUs.get(), secondUs.get(), columnsUs.get(), updateUs.get(), verifyUs.get())
 
     fun entering() { pending.incrementAndGet() }
+    fun abandoned() { pending.decrementAndGet() }
     fun acquired(elapsedNs: Long) {
         pending.decrementAndGet()
         waitUs.addAndGet(elapsedNs.coerceAtLeast(0) / 1_000L)
@@ -121,12 +122,18 @@ internal class CheckpointPressure {
 }
 
 /** Same reentrant store monitor with diagnostics on or off. Start before monitor entry,
- * outside the existing transaction timer. Do not include work or log I/O in wait time.
+ * outside the existing transaction timer. Conservatively charge any speculative
+ * prefix scan to wait as well; it must never disappear between timers.
  */
-internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: CheckpointPressure?, work: () -> T): T {
+internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: CheckpointPressure?,
+    crossinline beforeLock: () -> Unit = {}, work: () -> T): T {
     val started = if (pressure == null) 0L else {
         pressure.entering()
         System.nanoTime()
+    }
+    try { beforeLock() } catch (failure: Throwable) {
+        pressure?.abandoned()
+        throw failure
     }
     return synchronized(monitor) {
         pressure?.acquired(System.nanoTime() - started)

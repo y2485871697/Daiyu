@@ -139,7 +139,8 @@ internal class CommitMessageDecodeReuse(
     }
     // Unpack a single candidate before the first read. Both reads must still
     // pass verifiedHistory's complete SQL equality and the scalar checks.
-    internal fun prepare(id: String, writer: CheckpointJsonWriter? = null, next: Message? = null) {
+    internal fun prepare(id: String, writer: CheckpointJsonWriter? = null, next: Message? = null,
+        checked: CheckpointJsonWriter.PrefixCheck? = null) {
         prefix = null; bodySpan = null
         historyReceipts.forgetPrefix()
         // Keep the previous immutable publication visible to readers whose WAL
@@ -160,7 +161,7 @@ internal class CommitMessageDecodeReuse(
             ownedSpelling = row.spelling
             if (writer != null && next != null && next.id.value == id && row.spelling != null) {
                 val text = next.blocks.singleOrNull() as? MessageBlock.Text ?: return
-                writer.beginAppend(text.text, row.spelling, h)
+                writer.beginAppend(text.text, row.spelling, h, checked)
                 CheckpointJsonWriter.Accepted.from(writer)?.let { proof ->
                     historyReceipts.rememberPrefix(proof)
                     prefix = Prefix(id, proof, row.history)

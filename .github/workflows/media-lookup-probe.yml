@@ -55,6 +55,12 @@ jobs:
           cat > "$RUNNER_TEMP/lookup.init.gradle" <<'GRADLE'
           gradle.beforeProject { p ->
               if (p.path == ':app') {
+                  // Only this JVM probe: no Robolectric native engine or device tests.
+                  p.configurations.configureEach { c ->
+                      if (c.name == 'debugUnitTestRuntimeClasspath') {
+                          c.exclude group: 'org.robolectric', module: 'nativeruntime-dist-compat'
+                      }
+                  }
                   p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { t ->
                       if (t.name == 'testDebugUnitTest') {
                           t.doFirst {

@@ -30,7 +30,7 @@ internal class BrowserScreenshotStore(private val filesDir: File, private val ca
         require(binding.tool in setOf("browser_read", "browser_write") &&
             JSONObject(binding.arguments).optString("action") == "screenshot")
         val source = File(sourcePath)
-        val expected = File(cacheDir, "browser_screenshots").canonicalFile
+        val expected = File(appDirectory(cacheDir), "browser_screenshots")
         check(source.isAbsolute && source.parentFile == expected &&
             Regex("screenshot_[0-9]+\\.jpg").matches(source.name))
         regular(source)
@@ -86,8 +86,18 @@ internal class BrowserScreenshotStore(private val filesDir: File, private val ca
         syncDirectory(root)
     }
 
+    // Resolve only Android's trusted parent alias (e.g. /data/user/0 -> /data/data).
+    // Do this on access, not when the browser host constructs the store on the UI thread.
+    // Never canonicalize a screenshot child into an accepted path through a symlink.
+    private fun appDirectory(dir: File): File {
+        check(Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS))
+        return dir.toPath().toRealPath().toFile()
+    }
+
+    private fun screenshotRoot() = File(appDirectory(filesDir), "browser-call-screenshots")
+
     private fun deletionRoot(): File? {
-        val root = File(filesDir, "browser-call-screenshots")
+        val root = screenshotRoot()
         if (!Files.exists(root.toPath(), NOFOLLOW_LINKS)) return null
         check(Files.isDirectory(root.toPath(), NOFOLLOW_LINKS) && root.canonicalFile == root.absoluteFile)
         return root
@@ -108,7 +118,7 @@ internal class BrowserScreenshotStore(private val filesDir: File, private val ca
     }
 
     private fun directory(binding: Binding, create: Boolean): File {
-        val root = File(filesDir, "browser-call-screenshots")
+        val root = screenshotRoot()
         val conversation = File(root, digest(binding.conversation.toByteArray(Charsets.UTF_8)))
         val result = File(conversation, binding.key())
         for (dir in listOf(root, conversation, result)) {

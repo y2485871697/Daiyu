@@ -3,6 +3,7 @@ package app.daiyu.android.media
 import android.test.AndroidTestCase
 import android.graphics.Bitmap
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import org.json.JSONObject
 
@@ -10,6 +11,48 @@ class BrowserScreenshotStoreTest : AndroidTestCase() {
     fun testFrozenOriginalSurvivesSourceChangeAndReopen() = verifyFrozen()
     fun testEveryOwnerAndInvocationFieldAndReceiptAreRequired() = verifyIsolation()
     fun testForeignPathSymlinkAndInvalidJpegAreRejected() = verifyInvalid()
+
+    fun testAndroidParentAliasKeepsReceiptsAcrossReopenAndCleanup() = fixture { files, source, binding, direct ->
+        // WebView writes a real cache path; Context returns app directories under an alias.
+        val base = checkNotNull(files.parentFile)
+        val alias = Files.createSymbolicLink(base.toPath().resolveSibling("${base.name}-alias"), base.toPath())
+        try {
+            val aliasedFiles = alias.resolve("files").toFile()
+            val aliasedCache = alias.resolve("cache").toFile()
+            assertFalse(aliasedFiles.absoluteFile == files)
+            assertTrue(Files.isSameFile(aliasedFiles.toPath(), files.toPath()))
+            val bytes = source.readBytes()
+            val receipt = BrowserScreenshotStore(aliasedFiles, aliasedCache).freeze(binding, source.path)
+            check(source.delete())
+            val reopened = BrowserScreenshotStore(aliasedFiles, aliasedCache)
+            assertTrue(bytes.contentEquals(direct.read(binding, receipt)))
+            assertTrue(bytes.contentEquals(reopened.read(binding, receipt)))
+            checkNotNull(reopened.thumbnail(binding, receipt)).recycle()
+            reopened.deleteOrphanConversations(setOf(binding.conversation))
+            assertTrue(bytes.contentEquals(direct.read(binding, receipt)))
+            reopened.deleteConversation(binding.conversation)
+            assertTrue(checkNotNull(File(files, "browser-call-screenshots").listFiles()).isEmpty())
+        } finally { Files.delete(alias) }
+    }
+
+    fun testScreenshotDirectoryLinksAreNotTrustedAliases() = fixture { files, source, binding, store ->
+        val root = File(files, "browser-call-screenshots")
+        val other = File(files, "other").apply { check(mkdir()) }
+        Files.createSymbolicLink(root.toPath(), other.toPath())
+        try {
+            assertTrue(runCatching { store.freeze(binding, source.path) }.isFailure)
+            assertTrue(runCatching { store.deleteConversation(binding.conversation) }.isFailure)
+            assertTrue(checkNotNull(other.listFiles()).isEmpty())
+        } finally { Files.delete(root.toPath()) }
+        val cacheFolder = checkNotNull(source.parentFile)
+        val redirected = File(other, cacheFolder.name)
+        check(cacheFolder.renameTo(redirected))
+        Files.createSymbolicLink(cacheFolder.toPath(), redirected.toPath())
+        try {
+            assertTrue(runCatching { store.freeze(binding, source.canonicalPath) }.isFailure)
+            assertFalse(root.exists())
+        } finally { Files.delete(cacheFolder.toPath()) }
+    }
 
     fun testDirectorySyncFailureNeverPublishesSuccessfulReceipt() = verifyDirectorySyncFailure()
 
@@ -102,8 +145,26 @@ class BrowserScreenshotStoreTest : AndroidTestCase() {
         assertTrue(checkNotNull(File(files, "browser-call-screenshots").listFiles()).isEmpty())
     }
 
+    // Run the same storage cases on a physical device without installing over a live app.
+    private var offlineRoot: File? = null
+    companion object {
+        @JvmStatic fun main(args: Array<String>) {
+            val dir = File(args.single()).canonicalFile
+            check(dir.isDirectory)
+            val tests = BrowserScreenshotStoreTest::class.java.declaredMethods.filter {
+                it.name.startsWith("test") && it.parameterTypes.isEmpty() && it.returnType == Void.TYPE
+            }.sortedBy { it.name }
+            check(tests.isNotEmpty())
+            for (test in tests) {
+                test.invoke(BrowserScreenshotStoreTest().apply { offlineRoot = dir })
+                println("PASS ${test.name}")
+            }
+            println("BROWSER_SCREENSHOT_STORE_OK ${tests.size}")
+        }
+    }
+
     private fun fixture(body: (File, File, BrowserScreenshotStore.Binding, BrowserScreenshotStore) -> Unit) {
-        val root = File(context.cacheDir, "browser-sidecar-test-${UUID.randomUUID()}").canonicalFile
+        val root = File(offlineRoot ?: context.cacheDir, "browser-sidecar-test-${UUID.randomUUID()}").canonicalFile
         val files = File(root, "files").apply { mkdirs() }
         val cache = File(root, "cache").apply { mkdirs() }
         val source = File(cache, "browser_screenshots/screenshot_123.jpg").apply { parentFile!!.mkdirs() }

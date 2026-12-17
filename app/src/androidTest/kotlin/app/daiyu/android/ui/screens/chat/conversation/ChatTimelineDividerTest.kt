@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -330,6 +331,46 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         ui.onNodeWithText("主代理 · 已压缩 2 条消息").performClick()
         ui.onNodeWithText("压缩模型：未记录").assertIsDisplayed()
     }
+    fun testFirstReconnectFrameKeepsInterleavedProseAndBothWorkflowCards() {
+        val text = "重连前已显示的正文"
+        fun step(id: String) = MessageBlock.Tool(ToolInvocation(ToolCallId(id), "lookup", "{}"), "done")
+        val source = Message(MessageId(anchor.messageId), ConversationId(anchor.conversationId), RunId(anchor.runId),
+            "assistant", listOf(step("one"), MessageBlock.Text("middle", text), step("two")), RunStatus.RUNNING)
+        val entry = ChatTimelineEntry.Reconnect("first-cut", anchor, 1L, "running", 0L, "RATE_LIMIT", 1,
+            "main-model", ReconnectPosition(text.length + 2L))
+        fun mapped(events: List<ChatTimelineEntry.Reconnect>) =
+            ChatTurnMapper.map(listOf(source), reconnects = events).single() as ChatTurnUi.Assistant
+        val playback = ReplyPlayback(ReplyPresentationControl(mapped(emptyList()).listKey, initiallyLive = true),
+            runtimePaused = false)
+        var reconnecting by mutableStateOf(false)
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            val events = if (reconnecting) listOf(entry) else emptyList()
+            val turn = mapped(events)
+            CompositionLocalProvider(LocalReplyPlayback provides playback,
+                LocalWorkflowVisualScope provides playback.control.workflowScope) {
+                Box(Modifier.fillMaxWidth().statusBarsPadding()) {
+                    ReconnectedAssistantTurn(turn, reconnectParts(turn, events), ChatScreenActions())
+                }
+            }
+        } } }
+        val headers = ui.onAllNodesWithTag("work-process-header")
+        val body = ui.onNodeWithText(text, useUnmergedTree = true)
+        ui.waitUntil(5_000) { headers.fetchSemanticsNodes().size == 2 && body.isDisplayed() }
+        ui.mainClock.autoAdvance = false
+        try {
+            val before = body.fetchSemanticsNode().boundsInRoot.height
+            mainThread { reconnecting = true }
+            repeat(8) { frame ->
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithTag("timeline:first-cut").assertIsDisplayed()
+                headers.assertCountEquals(2)
+                val bounds = body.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertEquals("Body lost height on reconnect frame $frame", before, bounds.height, 1f)
+                assertTrue(headers[1].fetchSemanticsNode().boundsInRoot.top >= bounds.bottom)
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testReconnectTimerLeavesNoLayoutGapForEmptyRunningTail() {
         val source = Message(MessageId(anchor.messageId), ConversationId(anchor.conversationId), RunId(anchor.runId),
             "assistant", listOf(MessageBlock.Tool(ToolInvocation(ToolCallId("lookup"), "lookup", "{}"), "done")),

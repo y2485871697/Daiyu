@@ -3866,9 +3866,16 @@ private fun AssistantTurnContent(
     // A saved stop has no moving frontier. Never open a live or retained stop-at-visible cursor.
     val savedStop = turn.status == RunStatus.STOPPED && !turn.isStreaming && scope?.historicalBaseline == true &&
         playbackControl?.hasObservedLive() != true
+    // The parent stays live across a reconnect, but the completed part before its
+    // divider already owns a baseline. Lay out its cards and prose together, not
+    // one handoff per frame. Keep the real playback and all draw receipts intact.
+    val reconnectPrefix = workflowContent != null && !actionSlotOwner &&
+        actionTurn.reconnectSource != null && turn.status == RunStatus.COMPLETED &&
+        !turn.isStreaming && !actionTurn.stopRequested && actionTurn.status == RunStatus.RUNNING &&
+        LocalReplyPlayback.current?.paused != true && playbackControl?.stopped != true
     val historicalSections = !observedLive && (!turn.reasoningStopped || savedStop) &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
-        (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
+        (playbackControl == null || playbackControl.finished && !playbackControl.stopped || reconnectPrefix)
     LaunchedEffect(turn.listKey, sections.size) {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && sections.size > 1) {
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_workflow_grouping",

@@ -47,6 +47,24 @@ internal class MarkdownProjectionCache(
         return MarkdownProjection(sources.toList(), blocks, parser, displayText)
     }
 
+    // A cut between blocks gives previously displayed documents full source windows.
+    // Preserve those coordinates for ink and selection; only reuse an exact settled
+    // document. A genuine slice needs the original parser's source mapping.
+    fun preparedWholeWindows(sources: List<String>, parser: (String) -> List<MarkdownBlock>,
+        windows: List<MarkdownSourceWindow?>): MarkdownProjection? {
+        if (parser !== defaultMarkdownParser || windows.isEmpty() || windows.size != sources.size) return null
+        if (windows.indices.any { index ->
+                val window = windows[index]
+                window == null || window.streaming || window.displayStart != 0 ||
+                    window.displayEnd != window.source.length || window.source != sources[index]
+            }) return null
+        val prepared = get(sources, parser) ?: getPrepared(sources, parser) ?: return null
+        val whole = windows.filterNotNull()
+        return MarkdownProjection(prepared.sources, emptyMap(), parser, windows = whole,
+            windowBlocks = whole.associateWith { prepared.blocks.getValue(it.source) },
+            windowDisplayText = whole.associateWith { prepared.displayText.getValue(it.source) })
+    }
+
     fun preparationSources(sources: List<String>): List<String> {
         val selected = mutableListOf<String>()
         var chars = 0L

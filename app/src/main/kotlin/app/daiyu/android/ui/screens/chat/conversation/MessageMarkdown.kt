@@ -153,7 +153,8 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     if (prepared != null) return prepared
     val cached = remember(sources, requestedWindows, parserIdentity) {
         markdownProjectionCache.get(sources, parser, requestedWindows) ?: if (requestedWindows.isEmpty())
-            markdownProjectionCache.getPrepared(sources, parser) else null
+            markdownProjectionCache.getPrepared(sources, parser)
+        else markdownProjectionCache.preparedWholeWindows(sources, parser, requestedWindows)
     }
     val requested by rememberUpdatedState(MarkdownProjectionRequest(sources, requestedWindows))
     val completed by produceState<MarkdownProjection?>(cached, parserIdentity) {

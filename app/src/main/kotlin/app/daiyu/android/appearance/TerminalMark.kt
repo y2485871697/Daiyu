@@ -1,0 +1,37 @@
+package app.daiyu.android.appearance
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import app.daiyu.android.R
+import app.daiyu.android.domain.appearance.IconAppearance
+
+@Composable
+internal fun TerminalMark(modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    val systemNight = isSystemInDarkTheme()
+    var revision by remember(context) { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val preferences = context.getSharedPreferences("task17_icon_appearance", Context.MODE_PRIVATE)
+        // The listener can run inside commit(), before the store has verified its write.
+        // Invalidate here and read the verified settings on the next composition.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val mark = remember(context, systemNight, revision) {
+        try {
+            val settings = IconAppearanceStore(context).load()
+            val entry = (if (settings.syncWelcome) settings else IconAppearance()).selectedIcon(systemNight)
+            DaiyuIconResources.markId(context, entry).takeIf { it != 0 } ?: R.drawable.ic_terminal_mark
+        } catch (_: Exception) {
+            R.drawable.ic_terminal_mark
+        }
+    }
+    Image(painterResource(mark), contentDescription = null, modifier = modifier)
+}

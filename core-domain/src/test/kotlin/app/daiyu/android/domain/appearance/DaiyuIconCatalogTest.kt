@@ -40,6 +40,19 @@ class DaiyuIconCatalogTest {
         assertEquals(0xFF001122.toInt(), defaults.copy(iconCatColor = 0x00001122).normalized().iconCatColor)
     }
 
+    @Test fun terminalVariantsHaveMatchingStatusStylesAndDistinctPairedIcons() {
+        val choices = mutableSetOf<DaiyuIconCatalog.Entry>()
+        for (style in 0..2) for (color in 0..5) for (night in listOf(false, true)) {
+            for (detail in 0..(if (style == 0) 2 else 0)) {
+                val icon = IconAppearance(IconThemeMode.SYSTEM, style = style, lightPalette = color,
+                    darkPalette = color, detail = detail).selectedIcon(night)
+                assertEquals(style, icon.style)
+                assertTrue(choices.add(icon))
+            }
+        }
+        assertEquals(60, choices.size)
+    }
+
     @Test fun nearestIgnoresAlphaAndHasSourceOrderTieBreak() {
         assertEquals(0xFFF6F7F9.toInt(), DaiyuIconCatalog.nearest(0x00FFFFFF))
         // Check midpoint candidates against the source RGB distance and palette-order rule.
@@ -56,16 +69,21 @@ class DaiyuIconCatalogTest {
         }
     }
 
-    @Test fun manifestIsDerived64AliasesOneDefaultAndLocaleIndependent() {
+    @Test fun manifestHas64PairsOneDefaultPerFamilyAndIsLocaleIndependent() {
         val original = Locale.getDefault()
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"))
             val fragment = DaiyuIconManifest.fragment("app.daiyu.android")
-            assertEquals(64, Regex("<activity-alias ").findAll(fragment).count())
-            assertEquals(1, Regex("android:enabled=\"true\"").findAll(fragment).count())
-            assertEquals(64, Regex("android:exported=\"true\"").findAll(fragment).count())
+            assertEquals(128, Regex("<activity-alias ").findAll(fragment).count())
+            assertEquals(2, Regex("android:enabled=\"true\"").findAll(fragment).count())
+            assertEquals(128, Regex("android:exported=\"true\"").findAll(fragment).count())
+            assertEquals(64, Regex.fromLiteral("android.intent.action.SEND\"").findAll(fragment).count())
+            assertEquals(64, Regex.fromLiteral("android.intent.action.SEND_MULTIPLE\"").findAll(fragment).count())
+            assertFalse(fragment.contains("android.intent.action.VIEW"))
             DaiyuIconCatalog.entries.forEach {
                 assertTrue(fragment.contains("android:name=\"${it.componentName("app.daiyu.android")}\""))
+                val share = DaiyuIconManifest.shareComponentName("app.daiyu.android", it)
+                assertTrue(fragment.contains("android:name=\"$share\" android:targetActivity=\"app.daiyu.android.attachments.OpenAttachmentActivity\""))
                 assertTrue(fragment.contains("@drawable/${it.resourceName}"))
             }
             assertTrue(fragment.contains("app.daiyu.android.icon.L_F6F7F9_2491FF"))

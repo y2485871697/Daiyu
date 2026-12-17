@@ -1,6 +1,7 @@
 package app.daiyu.android.appearance
 
 import app.daiyu.android.domain.appearance.DaiyuIconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconManifest
 import java.io.File
 import java.security.MessageDigest
 import javax.xml.parsers.DocumentBuilderFactory
@@ -27,26 +28,44 @@ class IconAppearanceWiringTest {
 
     private fun application(): Element = readXml("app/src/main/AndroidManifest.xml").elements("application").single()
 
-    @Test fun productionManifestHasExactlyCatalogAliasesAndOneDefaultEntrance() {
+    @Test fun productionManifestHasOneLauncherAndOneShareAliasPerIcon() {
         val app = application()
         val aliases = app.elements("activity-alias")
         val pkg = "app.daiyu.android"
-        val entries = DaiyuIconCatalog.entries.associateBy { it.componentName(pkg) }
-        assertEquals(64, aliases.size)
-        assertEquals(entries.keys, aliases.map { it.attr("name") }.toSet())
-        assertEquals(listOf(DaiyuIconCatalog.defaultEntry.componentName(pkg)),
-            aliases.filter { it.attr("enabled") == "true" }.map { it.attr("name") })
+        val launchers = DaiyuIconCatalog.entries.associateBy { it.componentName(pkg) }
+        val shares = DaiyuIconCatalog.entries.associateBy { DaiyuIconManifest.shareComponentName(pkg, it) }
+        assertEquals(128, aliases.size)
+        assertEquals(launchers.keys + shares.keys, aliases.map { it.attr("name") }.toSet())
+        assertEquals(setOf("$pkg.icon.L_F6F7F9_2491FF", "$pkg.icon.S_F6F7F9_2491FF"),
+            aliases.filter { it.attr("enabled") == "true" }.map { it.attr("name") }.toSet())
+        val shareActions = setOf("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE")
+        assertTrue(app.elements("activity").none { activity ->
+            activity.elements("action").any { it.attr("name") in shareActions }
+        })
         aliases.forEach { alias ->
-            val entry = entries.getValue(alias.attr("name"))
-            assertEquals("$pkg.MainActivity", alias.attr("targetActivity"))
+            val name = alias.attr("name")
+            val share = name in shares
+            val entry = shares[name] ?: launchers.getValue(name)
+            assertEquals(if (share) "$pkg.attachments.OpenAttachmentActivity" else "$pkg.MainActivity",
+                alias.attr("targetActivity"))
             assertEquals("true", alias.attr("exported"))
             assertEquals((entry == DaiyuIconCatalog.defaultEntry).toString(), alias.attr("enabled"))
             assertEquals("@drawable/${entry.resourceName}", alias.attr("icon"))
             assertEquals(alias.attr("icon"), alias.attr("roundIcon"))
             val filters = alias.elements("intent-filter")
-            assertEquals(1, filters.size)
-            assertEquals(listOf("android.intent.action.MAIN"), filters.single().elements("action").map { it.attr("name") })
-            assertEquals(listOf("android.intent.category.LAUNCHER"), filters.single().elements("category").map { it.attr("name") })
+            val actions = if (share) shareActions else setOf("android.intent.action.MAIN")
+            assertEquals(actions.size, filters.size)
+            assertEquals(actions, filters.map { it.elements("action").single().attr("name") }.toSet())
+            filters.forEach { filter ->
+                assertTrue(filter.attr("icon").isEmpty())
+                assertEquals(if (share) "android.intent.category.DEFAULT" else "android.intent.category.LAUNCHER",
+                    filter.elements("category").single().attr("name"))
+                if (share) {
+                    val data = filter.elements("data").single()
+                    assertEquals("*/*", data.attr("mimeType"))
+                    assertTrue(data.attr("scheme").isEmpty())
+                } else assertTrue(filter.elements("data").isEmpty())
+            }
         }
     }
 
@@ -91,13 +110,12 @@ class IconAppearanceWiringTest {
         assertTrue(receiver.attr("icon").isEmpty())
         assertTrue(receiver.attr("roundIcon").isEmpty())
         val filters = receiver.elements("intent-filter")
-        assertEquals(3, filters.size)
+        assertEquals(2, filters.size)
         assertTrue(filters.all { it.attr("icon").isEmpty() })
         assertEquals(
             setOf(
                 Triple(setOf("android.intent.action.VIEW"), "content", "*/*"),
                 Triple(setOf("android.intent.action.VIEW"), "content", ""),
-                Triple(setOf("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"), "", "*/*"),
             ),
             filters.map { filter ->
                 assertEquals(listOf("android.intent.category.DEFAULT"),
@@ -111,24 +129,21 @@ class IconAppearanceWiringTest {
         assertEquals("false", app.attr("usesCleartextTraffic"))
     }
 
-    @Test fun all66ProductionAssetsArePngAndOriginalCatMarksRetainKnownDigests() {
+    @Test fun terminalArtHasUniqueLauncherAndTransparentVariantsAndStatusVectors() {
         val resources = File(root, "app/src/main/res")
-        val files = DaiyuIconCatalog.entries.map { File(resources, "drawable-nodpi/${it.resourceName}.png") } +
-            listOf(File(resources, "drawable-nodpi/ic_daiyu_cat_mark.png"), File(resources, "drawable/ic_daiyu_stat_cat.png"))
-        assertEquals(66, files.size)
-        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-        files.forEach { file ->
-            assertTrue(file.path, file.isFile)
-            val bytes = file.readBytes()
-            assertTrue(file.path, bytes.size > 24)
-            assertArrayEquals(file.path, png, bytes.copyOfRange(0, png.size))
+        for (prefix in listOf("ic_daiyu_launcher_", "ic_terminal_mark_")) {
+            val hashes = DaiyuIconCatalog.entries.map { entry ->
+                val name = entry.resourceName.replace("ic_daiyu_launcher_", prefix)
+                val image = checkNotNull(javax.imageio.ImageIO.read(File(resources, "drawable-nodpi/$name.png")))
+                assertEquals(image.width, image.height)
+                assertEquals(0, image.getRGB(0, 0) ushr 24)
+                assertTrue(image.width >= 256)
+                MessageDigest.getInstance("SHA-256").digest(File(resources, "drawable-nodpi/$name.png").readBytes()).toList()
+            }
+            assertEquals(64, hashes.toSet().size)
         }
-        fun digest(path: String): String = MessageDigest.getInstance("SHA-256")
-            .digest(File(resources, path).readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
-        // Digests recorded by the retained 5ac9b270 source's integration notes; no redrawn marks.
-        assertEquals("b8099ee06dcbdc52a78bc9c746d4d358a0bb324c796ae2e3b96d5252932f08b5",
-            digest("drawable-nodpi/ic_daiyu_cat_mark.png"))
-        assertEquals("7d435ba5e900bc6bbb41906145e22e1ea89f76d69101173c5731f076c1914970",
-            digest("drawable/ic_daiyu_stat_cat.png"))
+        (0..2).forEach { style ->
+            assertEquals("vector", readXml("app/src/main/res/drawable/ic_terminal_stat_$style.xml").tagName)
+        }
     }
 }

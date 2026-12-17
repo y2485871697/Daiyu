@@ -26,7 +26,10 @@ class GestureWelcomeTest : WiredActivityTestCase(object : MotionDurationScale {
         }
         node("chat-welcome").assertDoesNotExist()
         mainThread { state = empty }
-        ui.onNodeWithText("你好，我是代鱼").assertIsDisplayed()
+        ui.onNodeWithText("你好，我是代鱼").assertIsDisplayed().assertHasClickAction().performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("你好，我是代鱼").assertDoesNotExist()
+        node("chat-welcome").assertIsDisplayed()
         mainThread { state = empty.copy(composer = ComposerUi(text = "输入中")) }
         node("chat-welcome").assertIsDisplayed()
         ui.mainClock.autoAdvance = false

@@ -14,7 +14,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import app.daiyu.android.ChatApplication
-import app.daiyu.android.R
+import app.daiyu.android.appearance.DaiyuIconResources
 import app.daiyu.android.storage.ConversationCompletionMarkers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -124,8 +124,7 @@ internal class UserExecutionService : Service() {
         val stop = PendingIntent.getService(this, 1,
             Intent(this, UserExecutionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_daiyu_stat_cat)
+        return DaiyuIconResources.decorate(this, Notification.Builder(this, CHANNEL))
             .setContentTitle("代鱼")
             .setContentText("${counts.running}个进行中•${counts.completed}个已完成")
             .setContentIntent(open)
@@ -144,8 +143,8 @@ internal class UserExecutionService : Service() {
     }
 
     companion object {
-        private const val CHANNEL = "daiyu_user_execution"
-        private const val NOTIFICATION_ID = 1107
+        internal const val CHANNEL = "daiyu_user_execution"
+        internal const val NOTIFICATION_ID = 1107
         internal const val ACTION_STOP = "app.daiyu.android.STOP_USER_EXECUTION"
         private val leases = UserExecutionLeases()
         private val main = Handler(Looper.getMainLooper())

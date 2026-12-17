@@ -23,7 +23,14 @@ import java.util.concurrent.atomic.AtomicReference
 /** 检查图标外观和协调器行为，启动器使用测试适配器。 */
 @Suppress("DEPRECATION")
 class DaiyuIconAppearanceTest : InstrumentationTestCase() {
-    fun testAll64OriginalResourcesLoadAndHavePixels() {
+    fun testOneMatchingShareAndLauncherEntry() {
+        val port = PackageManagerIconAdapter(instrumentation.targetContext)
+        val active = port.validatedEnabledAliases()
+        val launcher = active.single { ".icon.L_" in it }
+        assertEquals(setOf(launcher, launcher.replace(".icon.L_", ".icon.S_")), active)
+    }
+
+    fun testAll64TerminalResourcesLoadAndHavePixels() {
         val context = instrumentation.targetContext
         DaiyuIconCatalog.entries.forEach { entry ->
             assertTrue(entry.resourceName, DaiyuIconResources.drawableId(context, entry) != 0)
@@ -59,11 +66,11 @@ class DaiyuIconAppearanceTest : InstrumentationTestCase() {
         }
     }
 
-    fun testOriginalCatViewRetainsRoundedTransparentCorners() {
+    fun testTerminalPreviewRetainsRoundedTransparentCorners() {
         instrumentation.runOnMainSync {
             val context = instrumentation.targetContext
-            val preview = AppCatIconView(context)
-            preview.layout(0, 0, 144, 144)
+            val preview = checkNotNull(context.getDrawable(DaiyuIconResources.drawableId(context, DaiyuIconCatalog.defaultEntry)))
+            preview.setBounds(0, 0, 144, 144)
             val bitmap = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888)
             preview.draw(Canvas(bitmap))
             assertEquals(0, bitmap.getPixel(0, 0)) // 22% rounded transparent corner.

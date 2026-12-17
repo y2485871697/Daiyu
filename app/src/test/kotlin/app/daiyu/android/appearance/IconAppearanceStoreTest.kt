@@ -9,7 +9,8 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class IconAppearanceStoreTest {
-    private val desired = IconAppearance(IconThemeMode.DARK, 0x00F27A1A, 0x001C1C1E, 0x007B61FF)
+    private val desired = IconAppearance(IconThemeMode.DARK, 0x00F27A1A, 0x001C1C1E, 0x007B61FF,
+        style = 2, lightPalette = 3, darkPalette = 1, detail = 2, syncWelcome = false)
 
     @Test fun defaultsAndSuccessfulSaveAreSharedWithoutTouchingCurrentLauncher() {
         val appearance = Preferences(); val launcher = Preferences()

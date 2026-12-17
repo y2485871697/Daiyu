@@ -28,6 +28,11 @@ class IconAppearanceStore internal constructor(
         iconLightColor = appearance.getInt("icon_light_color", IconAppearance.DEFAULT_ICON_LIGHT),
         iconDarkColor = appearance.getInt("icon_dark_color", IconAppearance.DEFAULT_ICON_DARK),
         iconCatColor = appearance.getInt("icon_cat_color", IconAppearance.DEFAULT_ICON_CAT),
+        style = appearance.getInt("terminal_style", 0),
+        lightPalette = appearance.getInt("terminal_day", 0),
+        darkPalette = appearance.getInt("terminal_night", 0),
+        detail = appearance.getInt("terminal_detail", 0),
+        syncWelcome = appearance.getInt("terminal_welcome", 1) != 0,
     ).normalized()
 
     fun save(value: IconAppearance): Unit = synchronized(lock) {
@@ -35,6 +40,11 @@ class IconAppearanceStore internal constructor(
         // commit(false) may already update the process map. New store instances share this fence.
         fenced[appearance] = true
         check(appearance.edit().putString("theme_mode", settings.themeMode.persistedValue)
+            .putInt("terminal_style", settings.style)
+            .putInt("terminal_day", settings.lightPalette)
+            .putInt("terminal_night", settings.darkPalette)
+            .putInt("terminal_detail", settings.detail)
+            .putInt("terminal_welcome", if (settings.syncWelcome) 1 else 0)
             .putInt("icon_light_color", settings.iconLightColor)
             .putInt("icon_dark_color", settings.iconDarkColor)
             .putInt("icon_cat_color", settings.iconCatColor).commit()) { "Icon preferences could not be persisted" }

@@ -2,8 +2,6 @@ package app.daiyu.android.appearance
 
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -104,9 +102,6 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         node("page:应用图标").assertDoesNotExist()
     }
 
-    private fun descendants(view: View): List<View> = listOf(view) +
-        if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
-
     private fun swatch(id: String, index: Int) = reveal("icon-swatch:$id:$index", page)
     private fun save() = reveal("icon-appearance-confirm", page).performClick()
 
@@ -116,49 +111,38 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         show(first)
         assertEquals(0, components.writes)
         reveal("icon-appearance-confirm", page).assertIsNotEnabled()
-        for (id in listOf("light", "dark", "cat")) for (index in DaiyuIconCatalog.swatches.indices) {
-            node("icon-swatch:$id:$index").assertExists()
-        }
-        swatch("light", 0).performClick()
+        swatch("light", 2).performClick()
         swatch("dark", 3).performClick()
-        swatch("cat", 1).performClick()
-        ui.mainClock.advanceTimeByFrame()
+        swatch("style", 1).performClick()
         ui.waitForIdle()
-        mainThread {
-            val previews = descendants(activity.window.decorView).filterIsInstance<AppCatIconView>()
-            assertEquals(2, previews.size)
-            assertEquals(DaiyuIconCatalog.swatches[0], previews.single { it.contentDescription == "浅色图标预览" }.backgroundColorValue)
-            assertEquals(DaiyuIconCatalog.swatches[3], previews.single { it.contentDescription == "暗色图标预览" }.backgroundColorValue)
-            previews.forEach { preview ->
-                assertEquals("${preview.contentDescription} catColor", DaiyuIconCatalog.swatches[1], preview.catColor)
-            }
-        }
+        reveal("icon-preview:light", page).assertIsDisplayed()
+        reveal("icon-preview:dark", page).assertIsDisplayed()
         assertEquals(IconAppearance(themeMode = IconThemeMode.DARK), first.store.load())
         assertEquals(0, components.writes)
         save()
         val saved = first.store.load()
         assertEquals(IconThemeMode.DARK, saved.themeMode)
-        assertEquals(DaiyuIconCatalog.swatches[0], saved.iconLightColor)
-        assertEquals(DaiyuIconCatalog.swatches[3], saved.iconDarkColor)
-        assertEquals(DaiyuIconCatalog.swatches[1], saved.iconCatColor)
+        assertEquals(2, saved.lightPalette)
+        assertEquals(3, saved.darkPalette)
+        assertEquals(1, saved.style)
         assertEquals(saved.selectedIcon(false), first.store.current())
         assertTrue(components.writes > 0)
         node("icon-appearance-confirm").assertIsNotEnabled()
         val writes = components.writes
         val reopened = coordinator()
         show(reopened)
-        swatch("light", 0).assertIsSelected(); swatch("dark", 3).assertIsSelected(); swatch("cat", 1).assertIsSelected()
+        swatch("light", 2).assertIsSelected(); swatch("dark", 3).assertIsSelected(); swatch("style", 1).assertIsSelected()
         assertEquals(saved, reopened.store.load()); assertEquals(writes, components.writes)
     }
 
     fun testCollapseKeepsDraftWithoutSavingAndLeavingInvalidatesOldConfirmation() {
         val first = coordinator()
         show(first)
-        swatch("cat", 0).performClick()
+        swatch("style", 2).performClick()
         reveal("settings-row:图标", page).performClick()
         node("icon-appearance-editor").assertDoesNotExist()
         reveal("settings-row:图标", page).performClick()
-        swatch("cat", 0).assertIsSelected()
+        swatch("style", 2).assertIsSelected()
         val click = checkNotNull(reveal("icon-appearance-confirm", page).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             top.yukonga.miuix.kmp.basic.Text("已离开外观设置")
@@ -168,30 +152,30 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), first.store.load())
         show(first)
-        swatch("cat", 5).assertIsSelected()
+        swatch("style", 0).assertIsSelected()
         reveal("icon-appearance-confirm", page).assertIsNotEnabled()
-        swatch("cat", 1).performClick()
+        swatch("style", 1).performClick()
         reveal("icon-appearance-confirm", page).assertIsEnabled()
         mainThread { click() }
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), first.store.load())
-        swatch("cat", 1).assertIsSelected()
+        swatch("style", 1).assertIsSelected()
         reveal("icon-appearance-confirm", page).assertIsEnabled()
         save()
-        assertEquals(DaiyuIconCatalog.swatches[1], first.store.load().iconCatColor)
+        assertEquals(1, first.store.load().style)
         assertTrue(components.writes > 0)
     }
 
     fun testPausedEditorRejectsRetainedConfirmationAndResumedEditorCanSave() {
         val coordinator = coordinator()
         show(coordinator)
-        swatch("cat", 0).performClick()
+        swatch("style", 2).performClick()
         val click = checkNotNull(reveal("icon-appearance-confirm", page).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         realPauseResume(activity, atPause = { click(); Unit })
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), coordinator.store.load())
         save()
-        assertEquals(DaiyuIconCatalog.swatches[0], coordinator.store.load().iconCatColor)
+        assertEquals(2, coordinator.store.load().style)
         assertTrue(components.writes > 0)
     }
 
@@ -212,13 +196,13 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
     fun testLauncherFailureKeepsChosenColorsAndAllowsExplicitRetry() {
         val coordinator = coordinator()
         show(coordinator)
-        swatch("cat", 1).performClick()
+        swatch("style", 1).performClick()
         mainThread { components.fail = true }
         save()
         node("icon-appearance-error").assertExists()
         node("icon-appearance-confirm").assertIsEnabled()
-        swatch("cat", 1).assertIsSelected()
-        assertEquals(DaiyuIconCatalog.swatches[1], coordinator.store.load().iconCatColor)
+        swatch("style", 1).assertIsSelected()
+        assertEquals(1, coordinator.store.load().style)
         mainThread { components.fail = false }
         save()
         node("icon-appearance-error").assertDoesNotExist()
@@ -230,9 +214,9 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(coordinator(), dark = dark, scale = scale, fontScale = 1.3f)
             val host = node("icon-test-host").fetchSemanticsNode().boundsInRoot
-            for (id in listOf("light", "dark", "cat")) {
+            for (id in listOf("light", "dark", "style", "detail", "mode")) {
                 swatch(id, 0)
-                val bounds = DaiyuIconCatalog.swatches.indices.map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
+                val bounds = (0 until (if (id == "light" || id == "dark") 6 else 3)).map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
                 bounds.forEach { assertTrue(it.width > 0 && it.left >= host.left - 1 && it.right <= host.right + 1) }
                 bounds.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left + 1) }
             }

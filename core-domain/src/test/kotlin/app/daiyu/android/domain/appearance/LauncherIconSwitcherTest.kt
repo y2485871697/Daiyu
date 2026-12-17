@@ -28,6 +28,82 @@ class LauncherIconSwitcherTest {
         fun enabled() = states.keys.filter { snapshot(it).enabled }
     }
 
+    private fun share(entry: DaiyuIconCatalog.Entry) = DaiyuIconManifest.shareComponentName(pkg, entry)
+
+    private fun paired(fake: Fake): PairedIconComponentPort {
+        DaiyuIconCatalog.entries.forEach { fake.states[share(it)] = IconComponentState.DEFAULT }
+        return object : PairedIconComponentPort {
+            override val aliasNamespace = pkg
+            override fun validate(componentName: String) = fake.validate(componentName)
+            override fun setState(componentName: String, state: IconComponentState) = fake.setState(componentName, state)
+            override fun snapshot(componentName: String): IconComponentSnapshot {
+                val snapshot = fake.snapshot(componentName)
+                return if (componentName == share(old) && snapshot.state == IconComponentState.DEFAULT)
+                    snapshot.copy(enabled = true) else snapshot
+            }
+            override fun validatedEnabledAliases() = fake.states.keys.filterTo(linkedSetOf()) { snapshot(it).enabled }
+        }
+    }
+
+    @Test fun upgradeKeepsExplicitLauncherAndRepairsShareOnStartupAndResume() {
+        val fake = Fake()
+        fake.states[name(old)] = IconComponentState.DISABLED
+        fake.states[name(target)] = IconComponentState.ENABLED
+        val port = paired(fake)
+        val sync = LauncherIconSwitcher(pkg, port, IconNotificationPort {}, {})
+        assertTrue(sync.apply(target).complete)
+        assertEquals(listOf(share(target) to IconComponentState.ENABLED, share(old) to IconComponentState.DISABLED), fake.calls)
+        fake.calls.clear()
+        assertTrue(sync.apply(target).complete)
+        assertTrue(fake.calls.isEmpty())
+        fake.states[share(old)] = IconComponentState.ENABLED
+        assertTrue(sync.apply(target).complete)
+        assertEquals(setOf(name(target), share(target)), port.validatedEnabledAliases())
+    }
+
+    @Test fun autoSyncRespectsUserDisabledShareBeforeChangingLauncher() {
+        val fake = Fake()
+        val port = paired(fake)
+        fake.states[share(target)] = IconComponentState.DISABLED_USER
+        val sync = LauncherIconSwitcher(pkg, port, IconNotificationPort {}, {})
+        assertEquals("user-disabled", sync.apply(target).failures.single().stage)
+        assertTrue(fake.calls.isEmpty())
+        assertTrue(sync.apply(target, userInitiated = true).complete)
+        assertEquals(setOf(name(target), share(target)), port.validatedEnabledAliases())
+    }
+
+    @Test fun shareDisableFailureAfterMutationRollsBackBothFamiliesBeforeRecording() {
+        val fake = Fake()
+        val port = paired(fake)
+        val before = fake.states.toMap()
+        fake.fail = { component, state ->
+            val failAfterWrite = component == share(old) && state == IconComponentState.DISABLED
+            if (failAfterWrite) fake.states[component] = state
+            failAfterWrite
+        }
+        val result = LauncherIconSwitcher(pkg, port, IconNotificationPort { fail("must not notify") },
+            { fail("must not persist") }).apply(target)
+        assertFalse(result.launcherApplied)
+        assertEquals(listOf(name(target) to IconComponentState.ENABLED, share(target) to IconComponentState.ENABLED),
+            fake.calls.take(2))
+        assertEquals(before, fake.states)
+        assertEquals(setOf(name(old), share(old)), result.retainedComponents.toSet())
+    }
+
+    @Test fun launcherRecoveryCannotJustifyDroppingLastShareReceiver() {
+        val fake = Fake()
+        val port = paired(fake)
+        fake.fail = { component, state ->
+            if (component == share(old)) {
+                if (state == IconComponentState.DISABLED) fake.states[component] = state
+                true
+            } else false
+        }
+        val result = LauncherIconSwitcher(pkg, port, IconNotificationPort {}, {}).apply(target)
+        assertFalse(result.launcherApplied)
+        assertEquals(setOf(name(old), share(target)), port.validatedEnabledAliases())
+    }
+
     @Test fun repeatedForegroundSyncDoesNotRewriteAlreadySelectedAlias() {
         val fake = Fake()
         var notifications = 0

@@ -123,7 +123,8 @@ import app.daiyu.android.data.model.AppearanceSettingsStore
 import app.daiyu.android.delegation.ConversationSubAgentPreferences
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.domain.*
-import app.daiyu.android.domain.appearance.IconNotificationPort
+import app.daiyu.android.appearance.DaiyuIconResources
+import app.daiyu.android.appearance.MainThreadIconNotifications
 import app.daiyu.android.domain.appearance.IconSyncResult
 import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.SupplementAdmission
@@ -2616,8 +2617,9 @@ class MainActivity : ComponentActivity() {
     private var thinkingPicker by mutableStateOf(false)
     private val appearanceStore by lazy { AppearanceSettingsStore(this) }
     private var appearance by mutableStateOf(AppearanceSettings())
-    // There are no application-owned notifications to refresh in the current host.
-    private val iconNotifications = IconNotificationPort { }
+    private val iconNotifications = MainThreadIconNotifications { entry ->
+        DaiyuIconResources.refreshActive(applicationContext, entry)
+    }
 
     private fun reportAutomaticIconSync(result: Result<IconSyncResult>) {
         val failure = app.daiyu.android.appearance.iconSyncFailureMessage(result)

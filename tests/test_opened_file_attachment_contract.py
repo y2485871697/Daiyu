@@ -5,20 +5,41 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 A = "{http://schemas.android.com/apk/res/android}"
 class OpenedFileAttachmentContract(unittest.TestCase):
-    def test_open_with_and_shares_are_on_one_attachment_receiver(self):
+    def test_open_with_stays_on_receiver_and_shares_use_paired_aliases(self):
         tree = ET.parse(ROOT / "app/src/main/AndroidManifest.xml")
         activity = next(a for a in tree.findall("application/activity") if a.get(A+"name") == ".attachments.OpenAttachmentActivity")
         filters = activity.findall("intent-filter")
-        self.assertEqual(3, len(filters))
-        view, untyped, share = filters
+        self.assertEqual(2, len(filters))
+        view, untyped = filters
+        self.assertEqual(["android.intent.action.VIEW"], [v.get(A+"name") for v in untyped.findall("action")])
         self.assertEqual("content", untyped.find("data").get(A+"scheme"))
         self.assertIsNone(untyped.find("data").get(A+"mimeType"))
         self.assertEqual(["android.intent.action.VIEW"], [v.get(A+"name") for v in view.findall("action")])
         self.assertEqual("content", view.find("data").get(A+"scheme"))
         self.assertEqual("*/*", view.find("data").get(A+"mimeType"))
-        self.assertEqual({"android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"}, {v.get(A+"name") for v in share.findall("action")})
-        self.assertIsNone(share.find("data").get(A+"scheme"))
         self.assertFalse(any(c.get(A+"name") == "android.intent.category.BROWSABLE" for c in activity.iter("category")))
+        actions = {"android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"}
+        self.assertFalse(any(a.get(A+"name") in actions for a in tree.findall("application/activity/intent-filter/action")))
+        aliases = tree.findall("application/activity-alias")
+        self.assertEqual(128, len(aliases))
+        by_name = {a.get(A+"name"): a for a in aliases}
+        shares = [a for a in aliases if a.get(A+"targetActivity") == "app.daiyu.android.attachments.OpenAttachmentActivity"]
+        self.assertEqual(64, len(shares))
+        self.assertEqual(1, sum(a.get(A+"enabled") == "true" for a in shares))
+        for alias in shares:
+            name = alias.get(A+"name")
+            self.assertTrue(name.startswith("app.daiyu.android.icon.S_"))
+            launcher = by_name[name.replace(".icon.S_", ".icon.L_")]
+            for key in ("icon", "roundIcon", "enabled"):
+                self.assertEqual(launcher.get(A+key), alias.get(A+key))
+            filters = alias.findall("intent-filter")
+            self.assertEqual(2, len(filters))
+            self.assertEqual(actions, {f.find("action").get(A+"name") for f in filters})
+            for f in filters:
+                self.assertEqual(1, len(f.findall("action")))
+                self.assertEqual(["android.intent.category.DEFAULT"], [c.get(A+"name") for c in f.findall("category")])
+                self.assertEqual("*/*", f.find("data").get(A+"mimeType"))
+                self.assertIsNone(f.find("data").get(A+"scheme"))
     def test_owned_provider_is_not_exported_or_grantable(self):
         tree = ET.parse(ROOT / "app/src/main/AndroidManifest.xml")
         provider = next(p for p in tree.findall("application/provider") if p.get(A+"name") == ".attachments.OpenedFileProvider")

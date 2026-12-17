@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import app.daiyu.android.MainActivity
-import app.daiyu.android.R
+import app.daiyu.android.appearance.DaiyuIconResources
 
 /** One explicit foreground call; task removal ends it, never sticky-redials it. */
 internal class VoiceCallService : Service() {
@@ -53,7 +53,7 @@ internal class VoiceCallService : Service() {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, (activeOwner?.id ?: 0).toInt(), Intent(this, VoiceCallService::class.java).setAction(STOP).putExtra("owner", activeOwner?.id ?: -1),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_daiyu_stat_cat)
+        return DaiyuIconResources.decorate(this, Notification.Builder(this, CHANNEL))
             .setContentTitle("代鱼语音通话中").setContentText("点击返回通话")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "挂断", stop).build()).build()
@@ -72,8 +72,8 @@ internal class VoiceCallService : Service() {
     override fun onDestroy() { end(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
     companion object {
-        private const val CHANNEL = "daiyu_voice_call"
-        private const val ID = 1110
+        internal const val CHANNEL = "daiyu_voice_call"
+        internal const val ID = 1110
         private const val STOP = "app.daiyu.android.HANG_UP_VOICE_CALL"
         private class Owner(val id: Long, val stop: () -> Unit, val started: (Boolean) -> Unit) { var ready = false }
         private var serial = 0L

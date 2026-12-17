@@ -2,7 +2,6 @@ package app.daiyu.android.ui.screens.chat
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,16 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.R
+import app.daiyu.android.appearance.TerminalMark
 import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.ui.components.ChatThinkingSpeedIcon
 import app.daiyu.android.ui.haptics.clickable
@@ -80,8 +77,7 @@ internal fun PracticeComposer(demo: GuidePractice, modifier: Modifier) {
             Row(Modifier.align(Alignment.CenterStart), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(ChatPreviewIcons.Attach, null, tools.padding(8.dp), tint = GuideInk)
                 ChatThinkingSpeedIcon(speedModes[demo.speed], GuideAccent, tools.target(GuideStep.SPEED).padding(7.dp))
-                Image(painterResource(R.drawable.ic_daiyu_cat_mark), null,
-                    tools.padding(8.dp).background(GuideSoft, CircleShape).padding(2.dp), colorFilter = ColorFilter.tint(GuideAccent))
+                TerminalMark(tools.padding(8.dp))
             }
             Box(tools.target(GuideStep.VOICE).padding(9.dp).background(Color(0xffe5e0ee), CircleShape)
                 .padding(3.dp).background(Color(0xff4b4357), CircleShape))

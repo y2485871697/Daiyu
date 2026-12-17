@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -29,7 +28,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -37,7 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.daiyu.android.R
+import app.daiyu.android.appearance.TerminalMark
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.components.PreviewDialog
@@ -235,8 +233,7 @@ private fun ReleaseSky(dark: Boolean, stage: DownloadStage?) {
             }
         }
         Box(Modifier.size(74.dp)) {
-            Image(painterResource(R.drawable.ic_daiyu_cat_mark), null,
-                Modifier.fillMaxSize().clip(RoundedCornerShape(23.dp)).background(Brush.linearGradient(listOf(Color(0xffae9ec3),Color(0xff716082)))))
+            TerminalMark(Modifier.fillMaxSize())
             Box(Modifier.align(Alignment.BottomEnd).offset(5.dp, 3.dp).size(28.dp).background(if (dark) Color(0xffded3f4) else Color.White, CircleShape),
                 contentAlignment = Alignment.Center) {
                 Text(when (stage) { DownloadStage.READY -> "✓"; DownloadStage.RUNNING -> "↓"; DownloadStage.PAUSED -> "Ⅱ"; else -> "↑" },

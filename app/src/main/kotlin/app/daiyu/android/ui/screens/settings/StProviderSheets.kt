@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.R
 import app.daiyu.android.stapi.StAccountInfo
+import app.daiyu.android.stapi.StPickerAccounts
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.daiyu.android.stapi.StAccountService
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import kotlinx.coroutines.CancellationException
@@ -198,21 +200,25 @@ private val scenes = listOf(
 )
 
 @Composable
-internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, endpoint: String) {
+internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, endpoint: String,
+    balanceFlow: kotlinx.coroutines.flow.StateFlow<app.daiyu.android.balance.BalanceState>?) {
+    val saved = balanceFlow?.collectAsStateWithLifecycle()?.value
+    val independent = StPickerAccounts.independent(saved)
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
     var account by remember(identity, apiKey) { mutableStateOf<StAccountInfo?>(null) }
     var showBalance by remember(identity) { mutableStateOf(prefs.getBoolean("show:$identity", true)) }
     var show by remember(identity, apiKey) { mutableStateOf(false) }
     var unavailable by remember(identity, apiKey) { mutableStateOf(false) }
-    LaunchedEffect(identity, apiKey, enabled, show, showBalance) {
+    LaunchedEffect(identity, apiKey, enabled, show, showBalance, independent) {
         if (enabled) try {
-            account = StAccountService.refresh(apiKey, showBalance)
+            account = StAccountService.refresh(apiKey, showBalance && !independent)
             unavailable = false
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { unavailable = true }
     }
     val info = account
+    val amount = StPickerAccounts.amount(info, saved)
     val caption = info?.group ?: if (unavailable) "分组暂不可用" else "ST API"
     Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
         .background(Brush.horizontalGradient(listOf(Color(0xffe4edff), Color(0xffeee8f8))))
@@ -229,7 +235,7 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
         }
         if (showBalance) Column(horizontalAlignment = Alignment.End) {
             Text("账户余额", fontSize = 11.sp, color = Color(0xff696b83))
-            Text(info?.balance ?: "—", color = Color(0xff35374d), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(amount ?: "—", color = Color(0xff35374d), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Text("›", color = Color(0xff696b83), fontSize = 20.sp)
     }
@@ -237,12 +243,12 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
         onBalanceChange = { value ->
             showBalance = value
             prefs.edit().putBoolean("show:$identity", value).apply()
-        }, onDismiss = { show = false })
+        }, onDismiss = { show = false }, amount = amount)
 }
 
 @Composable
 internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String, showBalance: Boolean,
-    onBalanceChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    onBalanceChange: (Boolean) -> Unit, onDismiss: () -> Unit, amount: String? = info?.balance) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
     val scope = rememberCoroutineScope()
@@ -257,8 +263,8 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
                     Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.54f).padding(start = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("账户余额（元）", color = scene.ink.copy(alpha = .84f), fontSize = 13.sp)
-                        Text(if (showBalance) info?.balance ?: "—" else "—", color = scene.ink, fontSize = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (showBalance && info?.balance == null) "余额暂不可用" else "ST API · $host", color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (showBalance) amount ?: "—" else "—", color = scene.ink, fontSize = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (showBalance && amount == null) "余额暂不可用" else "ST API · $host", color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

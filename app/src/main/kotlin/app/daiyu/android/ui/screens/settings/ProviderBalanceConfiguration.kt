@@ -5,6 +5,14 @@ import app.daiyu.android.balance.BalanceConfiguration
 /** Resolve against the current provider draft at query/save time, never a second credential form. */
 internal fun ModelSettingsDraftUi.providerBalanceConfiguration(slotId: String = "balance-preview"): BalanceConfiguration? {
     if (!balanceOption.enabled && balanceConfiguration == null && balanceOption == app.daiyu.android.balance.BalanceOption()) return null
+    val previousBinding = balanceConfiguration
+    if (previousBinding != null && isStApi(previousBinding.endpoint) && !isStApi(endpoint.trim()) &&
+        balanceOption.accessToken.isNotBlank() && previousBinding.option?.accessToken == balanceOption.accessToken) {
+        error("更换提供商地址前请先清除 ST 余额令牌")
+    }
+    if (isStApi(endpoint) && balanceOption.stNewApi) {
+        require(balanceOption.accessToken.isNotBlank()) { "请输入 NewAPI 访问令牌" }
+    }
     val legacy = balanceConfiguration?.takeIf {
         it.option == null && balanceOption == app.daiyu.android.balance.BalanceOption(enabled = true)
     }

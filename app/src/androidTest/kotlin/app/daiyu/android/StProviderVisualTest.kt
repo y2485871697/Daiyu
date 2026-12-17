@@ -1,6 +1,14 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
+import app.daiyu.android.balance.*
+import app.daiyu.android.stapi.StPickerAccounts
+import app.daiyu.android.ui.screens.settings.ModelSettingsDraftUi
+import app.daiyu.android.ui.screens.settings.ModelSettingsScreen
+import app.daiyu.android.ui.screens.settings.providerBalanceConfiguration
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
@@ -45,7 +53,9 @@ class StProviderVisualTest : WiredActivityTestCase() {
         awaitUniqueTag("st-api-key")
         capture("connect-empty")
         node("st-connect").assertIsNotEnabled()
-        node("st-api-key").performTextReplacement("PREVIEW-FORMAT")
+        node("st-api-key").performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("PREVIEW-FORMAT")) }
+        dismissIme()
+        awaitDialogImeFrame(node("st-api-key"), visible = false)
         awaitVisualIdle()
         node("st-connect").assertIsEnabled()
         capture("connect")
@@ -120,7 +130,74 @@ class StProviderVisualTest : WiredActivityTestCase() {
         awaitUniqueTag("chat-selection-sheet")
         capture("picker")
         ui.onNodeWithTag("chat-model-provider-name:st-visual", useUnmergedTree = true).assertTextEquals("ST API")
-        ui.onNodeWithTag("st-group:st-visual", useUnmergedTree = true).assertTextEquals("pro · 1.25×")
+        fun field(tag: String) = ui.onNodeWithTag("$tag:st-visual", useUnmergedTree = true)
+        val count = field("chat-model-count").fetchSemanticsNode().boundsInRoot
+        val group = field("st-group").assertTextEquals(" · pro").fetchSemanticsNode().boundsInRoot
+        val ratio = field("st-ratio").assertTextEquals(" · 1.25×").fetchSemanticsNode().boundsInRoot
+        assertTrue(count.top >= field("chat-model-provider-name").fetchSemanticsNode().boundsInRoot.bottom)
+        assertTrue(count.top == group.top && group.top == ratio.top && count.right <= group.left && group.right <= ratio.left)
         ui.onNodeWithTag("st-group:other", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    fun testStBalanceTabsAndIndependentTokenRoundTrip() {
+        val draft = mutableStateOf(ModelSettingsDraftUi(endpoint = "https://api.123336.xyz/v1", apiKey = "model-fixture",
+            providerName = "ST API"))
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    ModelSettingsScreen(draft.value, { draft.value = it }, {}, {}, {}, providerName = "ST API",
+                        showCatalog = false, listState = androidx.compose.foundation.lazy.rememberLazyListState(50))
+                }
+            }
+        }
+        fun open() {
+            awaitUniqueTag("provider-balance-open")
+            node("provider-balance-open").scrollToVisible().performClick()
+            awaitUniqueTag("provider-balance-preset:auto")
+            awaitVisualIdle()
+        }
+        fun applyMode() {
+            node("provider-advanced-apply").assertIsEnabled().performClick()
+            awaitVisualIdle()
+        }
+        open()
+        node("provider-balance-preset:auto").assertIsSelected()
+        node("provider-balance-token").assertDoesNotExist()
+        node("provider-balance-test").assertDoesNotExist()
+        capture("balance-auto")
+        node("provider-balance-preset:new_api").performClick()
+        awaitUniqueTag("provider-balance-token")
+        node("provider-advanced-apply").assertIsNotEnabled()
+        node("provider-balance-token").performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("independent-fixture")) }
+        dismissIme()
+        awaitDialogImeFrame(node("provider-balance-token"), visible = false)
+        capture("balance-newapi")
+        applyMode()
+        val config = checkNotNull(draft.value.providerBalanceConfiguration("fixture"))
+        assertTrue(config.queryEnabled && config.resolvedToken() == "independent-fixture" && config.apiKey == "model-fixture")
+        assertEquals("https://api.123336.xyz/api/user/self", config.resolvedEndpoint())
+        assertTrue(runCatching { draft.value.copy(balanceConfiguration = config, endpoint = "https://example.test/v1")
+            .providerBalanceConfiguration("fixture") }.isFailure)
+        open()
+        node("provider-balance-preset:new_api").assertIsSelected()
+        node("provider-balance-preset:auto").performClick()
+        awaitVisualIdle()
+        applyMode()
+        val saved = checkNotNull(draft.value.providerBalanceConfiguration("fixture"))
+        assertFalse(saved.queryEnabled)
+        val memory = object : BalancePersistence {
+            private var bytes: ByteArray? = null
+            override fun read() = bytes?.clone()
+            override fun write(record: ByteArray?) { bytes = record?.clone() }
+        }
+        ProviderBalanceStore(memory).save(saved)
+        val store = ProviderBalanceStore(memory).also { it.reload() }
+        assertTrue(store.configurationForEditing()?.option?.accessToken == "independent-fixture")
+        assertEquals(sample.balance, StPickerAccounts.amount(sample, store.state.value))
+        store.save(config)
+        assertNull(StPickerAccounts.amount(sample, store.state.value))
+        val money = BalanceMoney("7.32".toBigDecimal(), "USD")
+        val available = BalanceResult.Available(money, 1L)
+        assertEquals("¥" + formatBalanceDisplay("7.32"), StPickerAccounts.amount(sample, store.state.value.copy(result = available)))
     }
 }

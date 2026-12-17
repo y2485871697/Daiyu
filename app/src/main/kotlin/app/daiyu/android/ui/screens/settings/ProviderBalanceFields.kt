@@ -32,6 +32,26 @@ internal typealias ProviderBalanceTester = (ModelSettingsDraftUi, () -> Boolean,
 internal data class ProviderBalanceTestUi(val running: Boolean, val status: String?,
     val money: BalanceMoney?, val start: () -> Unit, val cancel: () -> Unit)
 
+internal val BalanceOption.stNewApi: Boolean get() = enabled && preset == BalanceOption.PRESET_NEW_API
+
+/** Disable only the independent poller on Auto. Keep its token in the encrypted slot for switching back. */
+@Composable
+private fun StBalanceFields(options: BalanceOption, enabled: Boolean, change: (BalanceOption) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        ProviderSegments(listOf("自动", "NewAPI"), listOf("provider-balance-preset:auto", "provider-balance-preset:new_api"),
+            if (options.stNewApi) 1 else 0, enabled,
+            Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("provider-balance-preset"), textOnly = true) { index ->
+            change(if (index == 0) options.copy(enabled = false)
+                else BalanceOption.applyPreset(BalanceOption.PRESET_NEW_API, options).copy(enabled = true))
+        }
+        if (options.stNewApi) {
+            SettingsTextField("访问令牌", options.accessToken, { change(options.copy(accessToken = it.trim())) },
+                hint = "输入独立访问令牌", password = true, enabled = enabled, embedded = true, inlineLabel = true,
+                compact = true, tag = "provider-balance-token")
+        } else SettingsNote("自动使用当前 API Key 查询余额。")
+    }
+}
+
 /** Provider-bound balance options; test receipts never replace saved configuration. */
 @Composable
 internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean,
@@ -53,6 +73,10 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
             test.cancel()
             latestChange(draft.copy(balanceOption = value))
         }
+    }
+    if (isStApi(draft.endpoint)) {
+        StBalanceFields(options, enabled, ::change)
+        return
     }
     Column(Modifier.fillMaxWidth()) {
         SettingsSwitchRow("启用余额查询", options.enabled, enabled = enabled, tag = "settings-switch:余额",

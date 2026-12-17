@@ -70,7 +70,9 @@ class ModelPickerBalanceContract(unittest.TestCase):
         name_column = picker.split('Column(Modifier.weight(1f), verticalArrangement', 1)[1]
         name_column, trailing = name_column.split('modelPickerProviderBalance(provider)?.let { balance ->', 1)
         self.assertIn('chat-model-count:${provider.id}', name_column)
-        self.assertRegex(name_column, r'chat-model-count:\$\{provider.id\}.*?\)\)\s*}')
+        self.assertLess(name_column.index('chat-model-count:${provider.id}'), name_column.index('st-group:${provider.id}'))
+        self.assertIn('st-ratio:${provider.id}', name_column)
+        self.assertRegex(name_column, r'chat-model-count:\$\{provider.id\}.*?\)\)\s*if \(st != null\)')
         self.assertNotIn('ProviderBalanceIndicator', name_column)
         self.assertLess(trailing.index('ProviderBalanceIndicator'), trailing.index('Icon(DaiyuIcons.ChevronRight'))
         self.assertIn('verticalAlignment = Alignment.CenterVertically', picker.split('item(key = "heading:${provider.id}")', 1)[1].split('Column(Modifier.weight(1f)', 1)[0])

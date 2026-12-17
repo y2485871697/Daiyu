@@ -65,9 +65,9 @@ internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, count: In
 
 @Composable
 internal fun ProviderSegments(labels: List<String>, tags: List<String>, selectedIndex: Int, enabled: Boolean,
-    modifier: Modifier = Modifier, count: Int? = null, onSelect: (Int) -> Unit) {
+    modifier: Modifier = Modifier, count: Int? = null, textOnly: Boolean = false, onSelect: (Int) -> Unit) {
     val dark = LocalAppearanceDark.current
-    val compact = labels.size > 2
+    val compact = textOnly || labels.size > 2
     val base = if (dark) providerTabColors(false).color else Color(0xffeaeaf0)
     val fill = if (dark) providerTabColors(true).color else Color.White
     val shape = RoundedCornerShape(13.dp)

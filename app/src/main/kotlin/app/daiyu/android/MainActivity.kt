@@ -2659,7 +2659,7 @@ class MainActivity : ComponentActivity() {
             else -> ChatMenuAction.VOICE_INPUT
         }
         refreshAutomaticCompression()
-        app.daiyu.android.stapi.StPickerAccounts.start(applicationContext, this, controller.providers)
+        app.daiyu.android.stapi.StPickerAccounts.start(applicationContext, this, controller.providers, controller.providerBalances)
         controller.providerBalances.start(lifecycleScope, controller.providers::providerIdsFlow,
             { controller.providers.snapshot().providers.map { it.slotId } })
         refreshConfirmedModelLabel()

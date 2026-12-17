@@ -308,7 +308,7 @@ internal fun ModelSettingsScreen(
                     SettingsTextField("模型名", draft.model, { changeDraft(draft.copy(model = it)) }, enabled = enabled, compact = true)
                 }
             }
-            val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly && !isStApi(draft.endpoint)
+            val groupBalance = providerName != null && onOAuthLogin == null && !speechOnly
             if (!speechOnly) item(key = "provider_headers") {
                 if (providerName == null) SettingsSectionTitle("自定义请求头") else Spacer(Modifier.height(10.dp))
                 ProviderGroupItem(first = true, last = !groupBalance) {
@@ -328,12 +328,13 @@ internal fun ModelSettingsScreen(
                 }
             }
             if (providerName != null) {
-                if (!isStApi(draft.endpoint))
                 if (!speechOnly && onOAuthLogin == null) item(key = "provider_balance") {
                     ProviderGroupItem(first = !groupBalance, last = true) {
                         SettingsRow("余额查询", if (enabled) ({ advanced = "余额查询" }) else null,
                             leading = { ProviderOptionIcon(MoneyBag02) }, tag = "provider-balance-open",
-                            trailing = { ProviderValue(if (!draft.balanceOption.enabled) "已关闭" else when (draft.balanceOption.preset) {
+                            trailing = { ProviderValue(if (isStApi(draft.endpoint)) {
+                                if (draft.balanceOption.stNewApi) "NewAPI" else "自动"
+                            } else if (!draft.balanceOption.enabled) "已关闭" else when (draft.balanceOption.preset) {
                                 app.daiyu.android.balance.BalanceOption.PRESET_NEW_API -> "NewAPI"
                                 app.daiyu.android.balance.BalanceOption.PRESET_SUB2API -> "Sub2API"
                                 app.daiyu.android.balance.BalanceOption.PRESET_DEEPSEEK -> "DeepSeek"

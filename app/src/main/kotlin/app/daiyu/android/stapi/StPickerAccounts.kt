@@ -6,6 +6,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.daiyu.android.balance.EncryptedBalancePersistence
+import app.daiyu.android.balance.BalanceState
+import app.daiyu.android.balance.ProviderBalanceRuntimeHost
+import app.daiyu.android.balance.formatBalanceDisplay
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ProviderEditorSlot
 import app.daiyu.android.storage.ProviderRepository
@@ -22,6 +25,12 @@ import kotlinx.coroutines.launch
 internal object StPickerAccounts {
     private val endpoint = Regex("""(?i:https://(?:api|v1)\.123336\.xyz)(?:/v1)?/?""")
 
+    fun independent(state: BalanceState?): Boolean = state?.configured == true && state.queryEnabled
+
+    fun amount(info: StAccountInfo?, state: BalanceState?): String? = if (independent(state)) {
+        state?.amountValue?.let { "¥" + formatBalanceDisplay(it.toPlainString()) }
+    } else info?.balance
+
     fun showBalance(context: Context, slot: String): Boolean =
         context.getSharedPreferences("st_account_ui", 0).getBoolean("show:$slot", true)
 
@@ -31,13 +40,13 @@ internal object StPickerAccounts {
     }
 
     /** Foreground and saved-provider changes drive refresh, never opening or scrolling the picker. */
-    fun start(context: Context, owner: LifecycleOwner, providers: ProviderRepository) {
+    fun start(context: Context, owner: LifecycleOwner, providers: ProviderRepository, balances: ProviderBalanceRuntimeHost) {
         StAccountService.attach(EncryptedBalancePersistence(context.applicationContext, "st-accounts-v1"))
         owner.lifecycleScope.launch(Dispatchers.IO) {
             owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 providers.changesFlow.collectLatest {
                     while (isActive) {
-                        refreshEnabled(providers, context)
+                        refreshEnabled(providers, context, balances)
                         delay(10 * 60_000L)
                     }
                 }
@@ -45,7 +54,7 @@ internal object StPickerAccounts {
         }
     }
 
-    private suspend fun refreshEnabled(providers: ProviderRepository, context: Context) = coroutineScope {
+    private suspend fun refreshEnabled(providers: ProviderRepository, context: Context, balances: ProviderBalanceRuntimeHost) = coroutineScope {
         val snapshot = try { providers.snapshot() } catch (_: Exception) { return@coroutineScope }
         for (provider in snapshot.providers) {
             if (!provider.enabled) continue
@@ -58,7 +67,8 @@ internal object StPickerAccounts {
                         else store.load().takeIf { endpoint.matches(it.endpoint) }?.apiKey
                     } ?: return@launch
                     // Neither network nor encrypted cache I/O runs under the provider registry lock.
-                    StAccountService.refresh(key, showBalance(context, provider.slotId))
+                    val auto = !independent(balances.get(provider.slotId).state.value)
+                    StAccountService.refresh(key, auto && showBalance(context, provider.slotId))
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { /* A single unavailable account cannot prevent local selection. */ }
             }

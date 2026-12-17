@@ -44,6 +44,7 @@ import app.daiyu.android.balance.BalanceState
 import app.daiyu.android.balance.ui.ProviderBalanceAmount
 import app.daiyu.android.balance.ui.ProviderBalanceIndicator
 import app.daiyu.android.stapi.StAccountInfo
+import app.daiyu.android.stapi.StPickerAccounts
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
@@ -227,22 +228,27 @@ private fun ChatModelPickerContent(
                                     key(flow) { flow.collectAsStateWithLifecycle().value }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("chat-model-provider-name:${provider.id}"))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
-                                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false).testTag("chat-model-provider-name:${provider.id}"))
-                                        if (st != null) Text("${st.group} · ${st.ratio}", color = colors.muted,
-                                            fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(start = 7.dp).widthIn(max = 110.dp).testTag("st-group:${provider.id}"))
+                                        Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
+                                            lineHeight = 18.sp, maxLines = 1,
+                                            modifier = Modifier.testTag("chat-model-count:${provider.id}"))
+                                        if (st != null) {
+                                            Text(" · ${st.group}", color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false).testTag("st-group:${provider.id}"))
+                                            Text(" · ${st.ratio}", color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                                                maxLines = 1, modifier = Modifier.testTag("st-ratio:${provider.id}"))
+                                        }
                                     }
-                                    Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
-                                        lineHeight = 18.sp, maxLines = 1,
-                                        modifier = Modifier.testTag("chat-model-count:${provider.id}"))
                                 }
                                 if (provider.stAccount != null) {
                                     val context = androidx.compose.ui.platform.LocalContext.current
-                                    if (st?.balance != null && app.daiyu.android.stapi.StPickerAccounts.showBalance(context, provider.id)) {
-                                        ProviderBalanceAmount(st.balance.removePrefix("¥"),
+                                    val amount = StPickerAccounts.amount(st, modelPickerProviderBalance(provider))
+                                    if (amount != null && StPickerAccounts.showBalance(context, provider.id)) {
+                                        ProviderBalanceAmount(amount.removePrefix("¥"),
                                             modifier = Modifier.testTag("chat-model-provider-balance:${provider.id}"),
                                             textStyle = TextStyle(fontSize = 12.sp, lineHeight = 18.sp))
                                     }

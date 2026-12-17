@@ -804,6 +804,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }, modifier = connectionModifier, pageTitle = detailTitle, providerName = d.name,
                 // A normal list visit uses the configuration/model split for every provider.
                 twoTabs = true, ownerCurrent = live, stSlotId = d.editor.slotId,
+                stBalance = controller.providerBalances.cached(d.editor.slotId)?.state,
                 beforeModels = if (dirty) ({ requestSave(draft, true) }) else null,
                 enabled = configurationEnabled, providerDeleteEnabled = enabled, canPruneCatalog = controller::providerMaintenanceAvailable,
                 modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },

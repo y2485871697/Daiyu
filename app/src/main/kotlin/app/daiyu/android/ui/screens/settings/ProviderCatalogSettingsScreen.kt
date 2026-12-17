@@ -85,6 +85,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     providerDeleteEnabled: Boolean = enabled,
     canPruneCatalog: () -> Boolean = { true },
     stSlotId: String? = null,
+    stBalance: kotlinx.coroutines.flow.StateFlow<app.daiyu.android.balance.BalanceState>? = null,
     beforeModels: (() -> Unit)? = null,
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
@@ -196,7 +197,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
         }
         if (stSlotId != null && isStApi(draft.endpoint) && catalogConnectionSaved && !credentialUnavailable &&
             draft.apiKey.isNotBlank() && draft.oauth == null) {
-            item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled, draft.endpoint) }
+            item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled, draft.endpoint, stBalance) }
         }
     }
     var managingLocal by remember(providerIdentity, persistence) { mutableStateOf(false) }

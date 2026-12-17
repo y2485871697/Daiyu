@@ -44,10 +44,15 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private var strokes = 0
     private var elapsed = 0L
     private val times = mutableListOf<Long>()
+    private val mainQueue = android.os.Handler(android.os.Looper.getMainLooper())
+    private val dispatchTimes = mutableListOf<Long>()
+    private val queueDelays = mutableListOf<Long>()
+    @Volatile private var settingsReady = false
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
     init {
         if (rich) {
+            ChatGeometryTrace.replaySettingsReady = { settingsReady = it }
             ChatGeometryTrace.replayScroll = { y, fromFinger ->
                 distance.addAndGet((y * 1000).toLong())
                 if (!fromFinger) inertia.addAndGet((y * 1000).toLong())
@@ -57,6 +62,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     }
     override fun close() {
         if (rich) {
+            ChatGeometryTrace.replaySettingsReady = null
             ChatGeometryTrace.replayScroll = null
             ChatGeometryTrace.replayRelease = null
         }
@@ -70,19 +76,24 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         collector.scenario(kind)
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
-        distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear()
+        distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
         val start = System.nanoTime()
         val before = moves.get()
         action()
         val returned = System.nanoTime()
         Thread.sleep(settle)
+        if (rich && kind == "settings_enter") await("settings_not_ready") { settingsReady }
+        if (kind == "release" && released?.third == false) await("cancel_not_settled") { settingsReady }
         val end = System.nanoTime()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw") row.put("draw_ns", drawn.get())
+        if (rich && strokes > 0) row.put("dispatch_ms", JSONArray(dispatchTimes))
+            .put("max_queue_ms", JSONArray(queueDelays)).put("producer_ms", JSONArray(times))
         if (kind.startsWith("long_")) row.put("screens", distance.get() / (1000.0 * height))
             .put("inertia_screens", inertia.get() / (1000.0 * height)).put("strokes", strokes).put("touch_ms", elapsed).put("stroke_ms", JSONArray(times))
             .put("fast_count", times.count { it <= 180L })
+            .put("fast_dispatch_count", times.indices.count { times[it] <= 180L && dispatchTimes[it] <= 180L })
         if (kind == "release") {
             row.put("touch_ms", elapsed)
             val result = checkNotNull(released) { "back_not_claimed" }
@@ -100,42 +111,76 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             check(view.isAttachedToWindow && !host.isFinishing) { "motion_window_closed" }
             host.hasWindowFocus()
         } }
-        var start = 0L
-        var up = 0L
+        if (rich && horizontal) await("release_before_settings_ready") { settingsReady }
+        // The instrumentation thread samples input in real time even if the UI is blocked.
+        // A single gesture is in flight; drain before the next. Never backdate a sample or
+        // count its producer interval as the UI service time.
+        val start = SystemClock.uptimeMillis()
+        var downReceived = 0L
+        var upReceived = 0L
+        var delayMax = 0L
         var active = false
-        fun send(action: Int, fraction: Float) = main {
-            check(view.isAttachedToWindow) { "motion_detached" }
-            check(!host.isFinishing) { "motion_finishing" }
-            check(host.hasWindowFocus()) { "motion_no_focus_$action" }
-            val now = SystemClock.uptimeMillis()
-            if (action == MotionEvent.ACTION_DOWN) start = now
-            if (action == MotionEvent.ACTION_UP) up = now
-            val x = if (horizontal) .055f + travel * fraction else .47f
-            val y = if (horizontal) .57f else if (rich) { if (reverse) .775f - .57f * fraction else .205f + .57f * fraction } else if (reverse) .71f - .42f * fraction else .29f + .42f * fraction
-            val e = MotionEvent.obtain(start, now, action, view.width * x, view.height * y, 0)
-            e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            try { host.dispatchTouchEvent(e) } finally { e.recycle() }
+        var failure: Throwable? = null
+        fun send(action: Int, fraction: Float): Long {
+            val whenMs = SystemClock.uptimeMillis()
+            val task = Runnable {
+                if (failure != null) return@Runnable
+                try {
+                    check(view.isAttachedToWindow && !host.isFinishing) { "motion_window_closed" }
+                    check(host.hasWindowFocus()) { "motion_no_focus_$action" }
+                    val received = SystemClock.uptimeMillis()
+                    delayMax = maxOf(delayMax, received - whenMs)
+                    if (action == MotionEvent.ACTION_DOWN) downReceived = received
+                    if (action == MotionEvent.ACTION_UP) upReceived = received
+                    val x = if (horizontal) .055f + travel * fraction else .47f
+                    val y = when {
+                        horizontal -> .57f
+                        rich && reverse -> .775f - .57f * fraction
+                        rich -> .205f + .57f * fraction
+                        reverse -> .71f - .42f * fraction
+                        else -> .29f + .42f * fraction
+                    }
+                    val e = MotionEvent.obtain(start, whenMs, action, view.width * x, view.height * y, 0)
+                    e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    val consumed = try { host.dispatchTouchEvent(e) } finally { e.recycle() }
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        check(consumed) { "motion_down_not_consumed" }
+                        active = true
+                    }
+                    if (action == MotionEvent.ACTION_UP) active = false
+                } catch (t: Throwable) { failure = t }
+            }
+            if (rich) check(mainQueue.post(task)) else main { task.run(); failure?.let { throw it } }
+            return whenMs
         }
         try {
-            active = send(MotionEvent.ACTION_DOWN, 0f)
-            check(active) { "motion_down_not_consumed" }
+            val down = send(MotionEvent.ACTION_DOWN, 0f)
             var steps = 0
             do {
                 Thread.sleep(9)
-                val f = ((SystemClock.uptimeMillis() - start).toFloat() / duration).coerceAtMost(if (rich) minOf(1f, ++steps / (if (horizontal) 4f else 3f)) else 1f)
+                val f = ((SystemClock.uptimeMillis() - down).toFloat() / duration)
+                    .coerceAtMost(if (rich) minOf(1f, ++steps / (if (horizontal) 4f else 3f)) else 1f)
                 send(MotionEvent.ACTION_MOVE, f)
             } while (f < 1f)
-            if (hold > 0L) {
-                // Some velocity trackers ignore ACTION_UP. Supply a stationary sample after the pause.
-                Thread.sleep(hold)
-                send(MotionEvent.ACTION_MOVE, 1f)
+            if (hold > 0L) { Thread.sleep(hold); send(MotionEvent.ACTION_MOVE, 1f) }
+            val up = send(MotionEvent.ACTION_UP, 1f)
+            main {
+                failure?.let { throw it }
+                check(upReceived >= downReceived && downReceived > 0L && !active) { "motion_not_drained" }
+                dispatchTimes.add(upReceived - downReceived)
+                queueDelays.add(delayMax)
             }
-            active = false
-            send(MotionEvent.ACTION_UP, 1f)
             strokes++
-            times.add(up - start)
+            times.add(up - down)
             elapsed += times.last()
-        } finally { if (active && main { host.hasWindowFocus() }) send(MotionEvent.ACTION_CANCEL, 0f) }
+        } finally {
+            main {
+                if (active && host.hasWindowFocus() && view.isAttachedToWindow && !host.isFinishing) {
+                    val cancel = MotionEvent.obtain(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                    try { host.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+                }
+            }
+        }
     }
     fun cycle(c: Conversation, round: Int) {
         check(main { page.invoke(host) == "chat" })
@@ -158,16 +203,16 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                     } while (strokes < 4 || (strokes < 16 && (kotlin.math.abs(distance.get()) < 6_000L * h || times.count { it <= 180L } < 2)))
                 }
             }
-            segment("settings_enter", 900) { main { enter.invoke(host, "settings") } }
+            segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
             check(main { page.invoke(host) == "settings" })
             val offsets = listOf(round % 8, (round + 4) % 8)
             for (index in offsets) {
-                if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { enter.invoke(host, "settings") } }
+                if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
                 target = releases[index]
                 segment("release", 950) { drag(true, false, 340L, target, 150L) }
             }
             // Also release with velocity before halfway. Preserve cancellation and completion as separate outcomes.
-            if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { enter.invoke(host, "settings") } }
+            if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
             target = .32f
             segment("release", 950) { drag(true, false, 115L, target) }
             if (main { page.invoke(host) == "settings" }) {

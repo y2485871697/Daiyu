@@ -651,6 +651,12 @@ internal fun PageBackGestureHost(
     state.transitionBlocked = (activeDeparture && departure?.forward != true) ||
         (state.previewAllowed && !state.active && state.gestureVisualActive)
     SideEffect {
+        if (retainedRootKey == "chat") {
+            app.daiyu.android.diagnostics.ChatGeometryTrace.replaySettingsReady?.invoke(
+                routeKey == "settings" && canNavigateBack && swipeDismissEnabled && resumed && !imeVisible &&
+                    !transitionRunning && !state.active && !state.gestureVisualActive && !state.committing &&
+                    !state.dispatching && !state.toolbarPending)
+        }
         if (!state.active && !transitionRunning && !state.gestureVisualActive) {
             layers.resume(frame)
             state.restorePreview()

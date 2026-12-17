@@ -157,15 +157,37 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         checkPress("cold-restored-cell", "版本三（当前安装）", segmented = true, afterTable = false)
     }
 
+    fun testColdRestoredStyledCellKeepsSpansAndFirstPress() {
+        val label = "版本三（当前安装）"
+        mount(segmented = true, assistant = false, restored = true,
+            source = body.replace(label, "**$label**"))
+        val styled = textLeaf(label).fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        assertTrue(styled.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
+        checkPress("cold-restored-styled", label, segmented = true, afterTable = false)
+    }
+
     fun testRestoredTableBurstMeasuresEveryColdCellWithAndWithoutWarmup() {
-        // Same three table shapes and native selection path, fresh values on each mount.
+        checkTableBurst(listOf(9 to 5, 5 to 4, 10 to 2), styled = false)
+    }
+
+    fun testFourRestoredTablesWithMixedSpansMeasureEveryCell() {
+        checkTableBurst(listOf(9 to 2, 5 to 2, 11 to 4, 14 to 2), styled = true)
+    }
+
+    private fun checkTableBurst(dimensions: List<Pair<Int, Int>>, styled: Boolean) {
         // Log timing rather than asserting emulator speed; either arm must still lay out all cells.
-        val dimensions = listOf(9 to 5, 5 to 4, 10 to 2)
         val expected = dimensions.sumOf { (rows, columns) -> (rows + 1) * columns }
         val sources = List(10) { trial ->
             dimensions.mapIndexed { tableIndex, (rows, columns) ->
                 fun line(row: Int) = (1..columns).joinToString("|", "|", "|") { col ->
-                    if (row < 0) "---" else "内容$trial$tableIndex-$row-$col 排版示例"
+                    val label = "内容$trial$tableIndex-$row-$col 排版示例"
+                    when {
+                        row < 0 -> "---"
+                        !styled -> label
+                        col == 1 -> "**$label**"
+                        row % 4 == 0 -> "`$label`"
+                        else -> label
+                    }
                 }
                 (listOf(line(0), line(-1)) + (1..rows).map(::line)).joinToString("\n")
             }.joinToString("\n\n")

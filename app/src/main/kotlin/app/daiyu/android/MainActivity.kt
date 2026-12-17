@@ -1689,11 +1689,14 @@ class MainActivity : ComponentActivity() {
         val indexedHistory: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null,
         val scrollTarget: ChatScrollRequest? = null,
         val sidebarSwitch: Boolean = false,
+        val readTiming: app.daiyu.android.storage.RecentReadTiming? = null,
     )
     internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
-        controller.database.visibleConversation(ConversationId(id))?.let { conversation ->
+        val timing = if (ChatGeometryTrace.active) app.daiyu.android.storage.RecentReadTiming() else null
+        controller.database.visibleConversation(ConversationId(id), timing)?.let { conversation ->
+            timing?.apply { conversationUs = lap() }
             PaneConversationSnapshot(conversation, emptyList(),
-                controller.database.initialChatDisplay(conversation.id))
+                controller.database.initialChatDisplay(conversation.id, timing), readTiming = timing)
         }
     }
     internal var paneHistoryIndexReader: (ConversationId, Long?, Boolean) -> IndexedChatHistory = ::createHistoryIndex
@@ -7924,6 +7927,9 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     phase = "publish"
+                    val readTiming = snapshot.readTiming.takeIf { switchTrace?.captureGeometry == true }
+                    val imagesBefore = if (readTiming != null) imageHost.journalWrites else 0L
+                    val videosBefore = if (readTiming != null) videoHost.journalWrites else 0L
                     switchTrace?.stage("publish_begin", attempt)
                     dataRevision = revision.data
                     titleRevision = revision.title
@@ -7940,6 +7946,8 @@ class MainActivity : ComponentActivity() {
                     switchTrace?.let {
                         it.published(editorGeneration, attempt)
                         sidebarInputSample("selection", "published")
+                        if (readTiming != null) it.readPublished(readTiming, attempt,
+                            imageHost.journalWrites - imagesBefore, videoHost.journalWrites - videosBefore)
                     }
                     if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())

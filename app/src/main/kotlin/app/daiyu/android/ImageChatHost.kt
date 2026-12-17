@@ -143,14 +143,23 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     val busy: Boolean get() = sending || fenced
     val fenced: Boolean get() = session.uncertain || storageFailed || mixedFenced
 
-    private fun persist(): Boolean {
+    // Only a visit may reuse the last successful journal. Compare the exact durable
+    // projection: hiding the drawer's editor may already have cancelled an import.
+    private var committedDrafts: List<ImageHostDraftStore.Draft>? = null
+    internal var journalWrites = 0L
+        private set
+    private fun persist(visitOnly: Boolean = false): Boolean {
         if (storageFailed) return false // Never overwrite unreadable state with fresh identities.
-        val saved = store.write(sessions.map { (conversation, target) ->
-            ImageHostDraftStore.Draft(conversation, target.owner, target.attachments.state.value.draft.revision,
-                target.attachments.state.value.ready.map { it.attachment }, target.uncertain || target.attempt != null,
+        val drafts = sessions.map { (conversation, target) ->
+            val state = target.attachments.state.value
+            ImageHostDraftStore.Draft(conversation, target.owner, state.draft.revision,
+                state.ready.map { it.attachment }, target.uncertain || target.attempt != null,
                 target.frozen, target.editorReplaced, target.generation, target.retired, target.mixedAcceptedKey)
-        })
-        if (!saved) storageFailed = true
+        }
+        if (visitOnly && drafts == committedDrafts) return true
+        journalWrites++
+        val saved = store.write(drafts)
+        if (saved) committedDrafts = drafts else storageFailed = true
         return saved
     }
     val sending: Boolean get() = outstanding > 0
@@ -160,7 +169,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         abandon(session, ImageSendCancellationSource.EDITOR_ENTER)
         session = sessions.getOrPut(conversation) { Session(conversation) }
         session.abandoned = false
-        persist()
+        // Commit departure and arrival together, before exposing any new previews.
+        persist(visitOnly = true)
         renewPreviews(conversation, prepared)
     }
 
@@ -541,7 +551,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         cancelTransient(target)
         target.attempt?.cancel(source)
         // Ready references (especially UNKNOWN) belong to this stable draft, not this visit.
-        persist()
+        // EDITOR_ENTER persists both sessions together. Close has no arrival.
+        if (source == ImageSendCancellationSource.HOST_CLOSED) persist()
     }
 
     private fun delete(images: List<ImageAttachment>) {

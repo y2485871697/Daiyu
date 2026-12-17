@@ -202,13 +202,22 @@ class VideoChatHostAndroidTest : InstrumentationTestCase() {
     }
 
     fun testBlockedProviderCannotPublishIntoRevisitedConversation() {
-        main { host.enter("A") }
+        // Both destinations must already exist: only import cancellation requires a write.
+        main { host.enter("B"); host.enter("A") }
         val owner = main { host.state.owner }
         documents.entered = CountDownLatch(1)
         documents.release = CountDownLatch(1)
         assertTrue(pick())
         assertTrue(documents.entered!!.await(15, TimeUnit.SECONDS))
-        main { host.enter("B"); host.enter("A") }
+        main {
+            val before = host.journalWrites
+            val revision = host.state.revision
+            host.enter("B"); host.enter("A")
+            assertEquals(before + 1, host.journalWrites)
+            val cancelled = VideoHostDraftStore(preferences).read().single { it.owner == owner }
+            assertEquals(revision + 1, cancelled.revision)
+            assertEquals(1, cancelled.blockedSlots)
+        }
         assertTrue(main { host.state.items.single() is VideoChatHost.Item.Failed })
         assertEquals(3, main { host.state.remaining })
         val beforeCompletion = publications.get()

@@ -23,7 +23,8 @@ internal object MessageDisplayStore {
     }
 
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
-        latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false): MessageDisplayWindow {
+        latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false,
+        timing: RecentReadTiming? = null): MessageDisplayWindow {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
@@ -68,6 +69,7 @@ internal object MessageDisplayStore {
         val nearest = if (newer) inScope else inScope.asReversed()
         val ids = nearest.takeWhile { remaining -= it.bytes; remaining >= 0 }.let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
+        timing?.apply { metadataUs += lap() }
         val rows = ids.map { row ->
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             fun decodePayload(value: JSONObject): MessageDisplayRow {
@@ -151,12 +153,15 @@ internal object MessageDisplayStore {
             // the bounded page and in the same read transaction, without hydrating full messages.
             val identity = if (projection.role == Message.ASSISTANT_ROLE)
                 AssistantReplyIdentities.read(db, conversation, projection.runId, projection.id) else null
+            timing?.row(hit != null)
             row.seq to if (identity == null) projection else projection.copy(assistantIdentity = identity)
         }
         return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size) } catch (invalid: IllegalArgumentException) {
             if (!rebuildWindow) throw invalid
             ids.forEach { db.delete("message_display", "message_id=?", arrayOf(it.id)) }
-            read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer)
+            timing?.apply { finishUs += lap() }
+            read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly,
+                minimumTailRows = minimumTailRows, newer = newer, timing = timing)
         }
     }
 

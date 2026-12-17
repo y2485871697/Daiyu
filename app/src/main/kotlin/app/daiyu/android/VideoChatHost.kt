@@ -167,6 +167,8 @@ internal class VideoChatHost internal constructor(
     private val deletingOwners = mutableSetOf<VideoAttachmentOwner>()
     private val reconcilingOwners = mutableSetOf<VideoAttachmentOwner>()
     private var selected: Session
+    internal var journalWrites = 0L
+        private set
     var state by mutableStateOf(Snapshot(null, VideoAttachmentOwner("initial", "initial"), 0, 0,
         emptyList(), false, false, false)); private set
 
@@ -203,6 +205,7 @@ internal class VideoChatHost internal constructor(
         target.pendingDeletes.toList(), target.mixedImageKey)
     private fun persist(rows: List<VideoHostDraftStore.Draft> = sessions.values.map(::row)): Boolean {
         if (storageFailed) return false
+        journalWrites++
         val saved = try { persistence.write(rows) } catch (_: Exception) { false }
         if (!saved) storageFailed = true
         return saved
@@ -312,9 +315,12 @@ internal class VideoChatHost internal constructor(
     fun enter(conversation: String?) {
         checkThread()
         require(conversation == null || conversation.isNotBlank() && conversation.length <= 200)
-        invalidateVisit()
-        selected = sessions.getOrPut(conversation) { fresh(conversation) }
-        persist(); publish()
+        val cancelledImports = invalidateVisit()
+        val existing = sessions[conversation]
+        selected = existing ?: fresh(conversation).also { sessions[conversation] = it }
+        // Revisiting an existing draft changes the visit but not the journal.
+        if (existing == null || cancelledImports) persist()
+        publish()
     }
 
     // Visit, picker and preview state are transient. Only cancelled imports change the

@@ -392,8 +392,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
             arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
 
-    internal fun visibleConversation(id: ConversationId): Conversation? {
+    internal fun visibleConversation(id: ConversationId, timing: RecentReadTiming? = null): Conversation? {
         awaitDraftWrites()
+        timing?.apply { draftUs = lap() }
         return readableDatabase.rawQuery(
             "SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=? AND id NOT GLOB 'voice-call-*'",
             arrayOf(id.value),
@@ -1327,8 +1328,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         transaction(block)
     }
     private fun transaction(block:(SQLiteDatabase)->Unit) { val db=writableDatabase;db.beginTransaction();try {block(db);db.setTransactionSuccessful()} finally {db.endTransaction()} }
-    internal fun initialChatDisplay(id: ConversationId) =
-        displayMessages(id, latestRunOnly = true, minimumTailRows = 12)
+    internal fun initialChatDisplay(id: ConversationId, timing: RecentReadTiming? = null) =
+        readDisplayMessages(id, Long.MAX_VALUE, 50, latestRunOnly = true, minimumTailRows = 12, timing = timing)
 
     internal fun chatHistoryIndex(id: ConversationId): ChatHistoryIndex = ChatHistoryIndex.read(readableDatabase, id)
 
@@ -1403,23 +1404,31 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readDisplayMessages(id, after, limit, latestRunOnly = false, minimumTailRows = 0, newer = true)
 
     private fun readDisplayMessages(id: ConversationId, before: Long, limit: Int,
-        latestRunOnly: Boolean, minimumTailRows: Int, newer: Boolean = false): MessageDisplayWindow {
+        latestRunOnly: Boolean, minimumTailRows: Int, newer: Boolean = false,
+        timing: RecentReadTiming? = null): MessageDisplayWindow {
         require(limit in 1..200)
         val db = writableDatabase
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
             .takeIf { latestRunOnly && before == Long.MAX_VALUE && !db.inTransaction() }
+        timing?.apply { openUs = lap() }
         db.beginTransaction()
         try {
+            timing?.apply { beginUs = lap() }
             val revision = key?.let { RetainedDisplayWindow.revision(db) }
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
+            timing?.apply { lookupUs = lap(); memoryHit = cached != null }
             val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
-                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer)
+                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer, timing = timing)
             if (cached != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
             db.setTransactionSuccessful()
+            timing?.apply { finishUs += lap() }
             return result
-        } finally { db.endTransaction() }
+        } finally {
+            db.endTransaction()
+            timing?.apply { endUs = lap() }
+        }
     }
     internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
         ChatHistoryPayload.readOne { readMessages(id, before, limit, bounded = true) }

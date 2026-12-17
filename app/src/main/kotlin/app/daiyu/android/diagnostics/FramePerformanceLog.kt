@@ -621,7 +621,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
                                         writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
                                     if (row.optString("kind") == "chat_geometry" &&
-                                        (row.optString("event") == "sidebar_switch_draw" || row.optString("event") == "sidebar_switch_history"))
+                                        (row.optString("event") == "sidebar_switch_read" || row.optString("event") == "sidebar_switch_first_draw" ||
+                                            row.optString("event") == "sidebar_switch_draw" || row.optString("event") == "sidebar_switch_history"))
                                         writeRow(bytes, "sidebar-switch", sidebarSwitchFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
                                         writeRow(bytes, "draft-delete", draftDeleteFileBytes)
@@ -824,6 +825,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
                 .put("sidebar_switch_draws", exportRows("sidebar-switch", sidebarSwitchFileBytes))
+                .put("sidebar_read_note", "Accepted recent read, not preparation or UI wait. Worker wall microseconds; hit/rebuild include row validation. Attempts count synchronous journal calls during selection. First draw is not presentation.")
                 .put("sidebar_switch_note", "Changed list draws while drawer open, up to 96 in 1200ms per selection. rows: kind (u user, a other live, x archive/unmatched), index:offset:size in px. Draws are not display presentation.")
                 .put("memory_samples_note", "[frame index, evidence]; process_delta spans since_ns..sample_ns, not main-thread wait. Observed frame overlaps [count, sized count, sum of reported sizes, open count] may nest. SQL_TEXT_LARGE_READ suffix = numeric field category (1 blocks, 2 protocol, 3 history, 5 checkpoint).")
                 .put("sidebar_motion_note", "drawer/sidebar-list: start_ns..at_ns on main; process_delta sampled on worker at sample_start_ns..sample_end_ns. Process-wide GC, allocation and traced completions, not UI wait or attribution. scroll includes non-drag scrolling. See navigation_frames.")

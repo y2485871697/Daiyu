@@ -298,8 +298,10 @@ class MarkdownTypingContract(unittest.TestCase):
             self.assertIn(token, self.reveal)
 
     def test_full_annotation_is_remembered_independently_of_visible_prefix(self):
-        inline = self.ui.split("private fun MarkdownInlineText(", 1)[1].split("private fun MarkdownBlocks", 1)[0]
+        inline = self.ui.split("private fun rememberInlineBody(", 1)[1].split("private fun MarkdownBlocks", 1)[0]
         self.assertIn("remember(content, linkColor, openLink)", inline)
+        self.assertIn("val body = rememberInlineBody(content, openLink)", inline)
+        self.assertIn("MarkdownInlinePrefix(rememberInlineBody(cell, openLink), null, lengths[column]", self.ui)
         self.assertIn("boundaries.end(limit)", inline)
         self.assertIn("val visible = remember(body, end)", inline)
         self.assertIn("body.subSequence(0, end)", inline)

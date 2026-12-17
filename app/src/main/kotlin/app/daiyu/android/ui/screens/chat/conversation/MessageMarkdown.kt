@@ -655,6 +655,16 @@ private fun messageBodyStyle(): TextStyle = MiuixTheme.textStyles.body1.copy(
 )
 
 @Composable
+private fun rememberInlineBody(content: List<MarkdownInline>, openLink: (String) -> Unit): AnnotatedString {
+    val linkColor = conversationColors().accent
+    return remember(content, linkColor, openLink) {
+        val plain = content.singleOrNull() as? MarkdownInline.Text
+        if (plain != null) AnnotatedString(plain.text)
+        else annotateMarkdownSpans(MarkdownText.renderInline(content), linkColor, openLink)
+    }
+}
+
+@Composable
 private fun MarkdownInlineText(
     content: List<MarkdownInline>,
     openLink: (String) -> Unit,
@@ -668,12 +678,7 @@ private fun MarkdownInlineText(
     val shown = if (visibility == null) visibleCharacters > 0 else
         remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
     if (!shown) { Box(modifier); return }
-    val linkColor = conversationColors().accent
-    val body = remember(content, linkColor, openLink) {
-        val plain = content.singleOrNull() as? MarkdownInline.Text
-        if (plain != null) AnnotatedString(plain.text)
-        else annotateMarkdownSpans(MarkdownText.renderInline(content), linkColor, openLink)
-    }
+    val body = rememberInlineBody(content, openLink)
     val ink = LocalMarkdownInk.current
     val needsWordLayout = remember(ink, paintOffset, body) {
         ink != null && paintOffset + body.length > ink.baselineEnd
@@ -966,8 +971,16 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
                 // Box or fillMaxWidth node per fully restored plain cell on a cold mount.
                 ClearanceText(remember(plain.text) { AnnotatedString(plain.text) }, paintOffset + offsets[column],
                     spec.modifier, cellStyle)
+            } else if (restored && plain == null && cell.isNotEmpty() &&
+                visibility.value - offsets[column] >= lengths[column] &&
+                (LocalRestoredBodyInk.current?.baselineEnd ?: 0) - paintOffset - offsets[column] >= lengths[column]) {
+                // Cold history can mount several tables in one measure. The entire styled
+                // cell is already admitted: no per-cell reveal state or nested layout Boxes.
+                // Keep native spans and the same precise link touch targets as normal prose.
+                MarkdownInlinePrefix(rememberInlineBody(cell, openLink), null, lengths[column],
+                    paintOffset + offsets[column], spec.modifier, cellStyle)
             } else {
-                // Keep the container for partial prefixes, links, empty cells and live ink.
+                // Keep the container for partial prefixes, empty cells and live ink.
                 Box(spec.modifier) {
                     val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
                     MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,

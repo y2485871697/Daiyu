@@ -138,6 +138,56 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testRevisitingDraftOwnersSkipsJournalWritesButKeepsNewVisitsAndReadEvidence() {
+        val (first, second) = prepareConversations()
+        seedToolHistory(second)
+        val reads = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val draws = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            when (row.optString("event")) {
+                "sidebar_switch_read" -> reads.add(row)
+                "sidebar_switch_first_draw" -> draws.add(row)
+            }
+        }.use {
+            fun visit(target: Conversation, draft: String, expectedWrites: Long) {
+                val before = reads.size
+                click(target)
+                assertSelected(target, draft)
+                awaitControl("published read and selection finished") { reads.size > before && pendingSelection() == null }
+                val read = reads[before]
+                assertEquals(expectedWrites, read.getLong("image_write_attempts"))
+                assertEquals(expectedWrites, read.getLong("video_write_attempts"))
+                assertTrue(read.getLong("read_us") >= read.getLong("begin_us"))
+                assertFalse(read.toString().contains(target.id.value))
+                assertFalse(read.toString().contains(draft))
+                if (target == second) {
+                    assertTrue(read.getBoolean("memory_hit") || read.getInt("hit_rows") + read.getInt("rebuild_rows") > 0)
+                    awaitControl("first draw matched to switch") { draws.any { it.getLong("switch") == read.getLong("switch") } }
+                }
+            }
+            visit(second, "draft-1", 1L)
+            lateinit var savedOwner: app.daiyu.android.media.ImageAttachmentOwner
+            var oldVisit = 0L
+            mainThread {
+                savedOwner = (hostValue("getImageHost") as ImageChatHost).session.owner
+                oldVisit = fixture.controller.videoHost.state.visit
+            }
+            visit(first, "draft-0", 0L)
+            visit(second, "draft-1", 0L)
+            mainThread {
+                val images = hostValue("getImageHost") as ImageChatHost
+                assertEquals(savedOwner, images.session.owner)
+                assertTrue(fixture.controller.videoHost.state.visit > oldVisit)
+                // A changed durable field must still be written when revisiting a known slot.
+                images.session.generation++
+                images.enter(first.id.value)
+                val stored = ImageHostDraftStore(fixture.controller.preferences).read().single { it.owner == savedOwner }
+                assertTrue(stored.generation > 0L)
+                images.enter(second.id.value)
+            }
+        }
+    }
+
     fun testRepeatedDrawerClickKeepsVisibleReplyAndCurrentVisit() {
         val (_, second) = prepareConversations()
         seedToolHistory(second)

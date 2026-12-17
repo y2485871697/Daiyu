@@ -70,6 +70,22 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         stage("published", attempt)
     }
 
+    // The drawer may already be closed. Keep the accepted read and first draw
+    // on the selection's clock independently of the open-drawer geometry probe.
+    fun readPublished(timing: app.daiyu.android.storage.RecentReadTiming, attempt: Int,
+        imageWrites: Long, videoWrites: Long) {
+        if (!ChatGeometryTrace.active || closed.get()) return
+        ChatGeometryTrace.sample("sidebar_switch_read", "switch" to token, "attempt" to attempt,
+            "since_click_ms" to SystemClock.uptimeMillis() - started, "read_us" to timing.totalUs,
+            "draft_wait_us" to timing.draftUs, "conversation_us" to timing.conversationUs,
+            "open_us" to timing.openUs, "begin_us" to timing.beginUs, "lookup_us" to timing.lookupUs,
+            "memory_hit" to timing.memoryHit, "metadata_us" to timing.metadataUs,
+            "hit_rows" to timing.hits, "hit_us" to timing.hitUs,
+            "rebuild_rows" to timing.rebuilds, "rebuild_us" to timing.rebuildUs,
+            "finish_us" to timing.finishUs, "end_us" to timing.endUs,
+            "image_write_attempts" to imageWrites, "video_write_attempts" to videoWrites)
+    }
+
     // Index and expanded-window commits can follow firstDraw (which stops the watchdog),
     // or coalesce before a single draw. Keep these sparse main-thread events separate.
     internal fun historyPublished(drawnOwner: String?, generation: Long, stage: String,
@@ -160,6 +176,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (closed.get()) return false
         if (sidebarOpen && motionUntil == 0L) motionUntil = SystemClock.uptimeMillis() + MOTION_WINDOW_MS
         firstDrawObserved = finish("first_draw", "drawerOpen=$sidebarOpen")
+        if (firstDrawObserved && ChatGeometryTrace.active) ChatGeometryTrace.sample("sidebar_switch_first_draw",
+            "switch" to token, "since_click_ms" to SystemClock.uptimeMillis() - started, "drawer_open" to sidebarOpen)
         return firstDrawObserved
     }
 

@@ -267,12 +267,25 @@ internal class CommitMessageDecodeReuse(
         return entry.message
     }
 
-    private fun sameRunning(db: SQLiteDatabase, c: StoredMessageColumns, body: ByteArray, history: ByteArray): Boolean {
+    internal fun sameRunning(db: SQLiteDatabase, c: StoredMessageColumns, body: ByteArray, history: ByteArray): Boolean {
+        check(!closed && db.inTransaction())
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
                 "AND role='assistant' AND CAST(blocks AS BLOB)=?5 AND status='RUNNING' AND error IS NULL " +
-                "AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(history_segments AS BLOB)=?6 " +
-                "AND created_at IS ?4 AND typeof(created_at) IN ('integer','null'))"
+                "AND CAST(protocol AS BLOB)=x'5b5d' AND created_at IS ?4 AND typeof(created_at) IN ('integer','null') " +
+                "AND CAST(history_segments AS BLOB)=?6)"
+            // One scoped binding per proof, not a reset across writes. A trigger
+            // between reads must be visible even on the same writer connection.
+            if (android.os.Build.VERSION.SDK_INT >= 35 && body.size >= SQLiteText.CHUNK_BYTES &&
+                history.size >= SQLiteText.CHUNK_BYTES) {
+                return@measure db.createRawStatement(sql).use { q ->
+                    q.bindText(1, c.messageId); q.bindText(2, c.conversationId); q.bindText(3, c.runId)
+                    if (c.createdAt == null) q.bindNull(4) else q.bindLong(4, c.createdAt)
+                    q.bindBlob(5, body); q.bindBlob(6, history)
+                    check(q.step())
+                    q.getColumnInt(0) == 1
+                }
+            }
             db.compileStatement(sql).use {
                 it.bindString(1, c.messageId); it.bindString(2, c.conversationId); it.bindString(3, c.runId)
                 if (c.createdAt == null) it.bindNull(4) else it.bindLong(4, c.createdAt)

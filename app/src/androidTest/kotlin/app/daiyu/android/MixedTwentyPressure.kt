@@ -22,6 +22,8 @@ import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.PackedSqlBytes
 import app.daiyu.android.storage.RunCheckpointCodec
 import app.daiyu.android.storage.SQLiteText
+import app.daiyu.android.storage.CommitMessageDecodeReuse
+import app.daiyu.android.storage.StoredMessageColumns
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.SQLiteRuntimeStore
 import java.io.File
@@ -245,6 +247,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
     @android.annotation.TargetApi(35)
     private fun proofCosts(db: android.database.sqlite.SQLiteDatabase, ids: List<Message>) {
         val times = LongArray(3)
+        val verifier = CommitMessageDecodeReuse()
         val scratch = ByteArray(65536)
         val expected = ByteArray(scratch.size)
         val where = " FROM messages WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' "
@@ -277,6 +280,8 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 fun blob(key: String) = checkNotNull(SQLiteText.withUtf8Bytes(db, "messages", key, "id", id, {}) { it.readBytes() })
                 val b = blob("blocks")
                 val h = blob("history_segments")
+                check(b.size >= SQLiteText.CHUNK_BYTES && h.size >= SQLiteText.CHUNK_BYTES)
+                val fields = StoredMessageColumns(id, owner, run, m.role, m.status.name, time, "", null, "[]", "")
                 fun checkPair(which: Int): Boolean {
                     if (which == 0) return db.compileStatement(bound).use { q ->
                         q.bindString(1, id); q.bindString(2, owner); q.bindString(3, run)
@@ -284,15 +289,16 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         q.bindBlob(5, b); q.bindBlob(6, h)
                         q.simpleQueryForLong() == 1L
                     }
-                    return db.createRawStatement(if (which == 1) bound else pull).use { q ->
+                    if (which == 1) return verifier.sameRunning(db, fields, b, h)
+                    return db.createRawStatement(pull).use { q ->
                         q.bindText(1, id); q.bindText(2, owner); q.bindText(3, run)
                         if (time == null) q.bindNull(4) else q.bindLong(4, time)
-                        if (which == 1) {
-                            q.bindBlob(5, b); q.bindBlob(6, h)
-                            q.step() && q.getColumnInt(0) == 1
-                        } else q.step() && same(q, 0, b) && same(q, 1, h)
+                        q.step() && same(q, 0, b) && same(q, 1, h)
                     }
                 }
+                check(!verifier.sameRunning(db, fields.copy(runId = run + "-other"), b, h))
+                check(!verifier.sameRunning(db, fields.copy(createdAt = if (time == null) 0L else null), b, h))
+                check(!verifier.sameRunning(db, fields.copy(conversationId = owner + "-other"), b, h))
                 repeat(3) { check(checkPair(it)) }
                 repeat(6) { pass ->
                     repeat(3) { offset ->
@@ -311,7 +317,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 }
             }
             db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        } finally { verifier.close(); db.endTransaction() }
         instrumentation.sendStatus(2, Bundle().apply {
             putString("dbproof", "${ids.size * 6}," + times.joinToString(","))
         })

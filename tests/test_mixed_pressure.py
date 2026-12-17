@@ -131,6 +131,26 @@ class CloudMixedTest(unittest.TestCase):
         for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good[:-3]], [good[:-2]+'0']]:
             self.assertFalse(parse(lines[:-2]+bad+lines[-2:], lambda *_: None, writes=[]))
 
+    def test_history_windows_cover_all_rows_and_reject_extra_data(self):
+        lines = self.sample()
+        def check(seq):
+            out = []
+            result = parse(lines[:-2]+seq+lines[-2:], lambda *_:None,history=out)
+            self.assertNotIn('private', repr(out))
+            return result
+        prefix = 'INSTRUMENTATION_STATUS: dbhistory='
+        data = []
+        reads = 20
+        for w in range(1,17):
+            data.append(prefix+f'{w},{w},0,{reads*6},{reads},{reads},350,10,5')
+            reads += 2 if w%7 == 0 else 3
+        self.assertTrue(check(data))
+        for bad in [[],data[:-1],data[::-1],data+[data[0]],data+[prefix+'private']]:
+            self.assertFalse(check(bad))
+        for bad in ['1,1,0,120,20,19,350,10,5','1,1,0,120,20,20,9,10,5',
+                    '1,1,0,120,20,20,10,10,11','1,1,0,121,20,19,350,10,5']:
+            self.assertFalse(check([prefix+bad]+data[1:]))
+
     def test_paired_prefix_control_has_six_complete_passes(self):
         lines = self.sample()
         prefix = 'INSTRUMENTATION_STATUS: dbpaired='

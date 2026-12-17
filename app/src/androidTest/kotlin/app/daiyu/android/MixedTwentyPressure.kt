@@ -65,6 +65,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
     // Same sampler and same score. Only the sampler writes these rows; consume
     // after termination. Counts near a sample describe overlap, not attribution.
     private val startup = Array(16) { LongArray(9) }
+    private val historyWindows = Array(16) { LongArray(9) }
     private val currentWave = AtomicInteger(-1)
     private val built = AtomicInteger()
     private val active = AtomicInteger()
@@ -590,6 +591,11 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             RuntimeDiagnostics.enabled = false
             RuntimeDiagnostics.enabled = true
             val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+            val history = app.daiyu.android.diagnostics.CheckpointPressure.HistoryWindow()
+            pressure.historyWindow = history
+            fun art(name: String) = checkNotNull(Debug.getRuntimeStat(name)?.toLongOrNull())
+            val initialAlloc = art("art.gc.bytes-allocated")
+            val initialFreed = art("art.gc.bytes-freed")
             val startGc = gc()
             val startBlocking = blocking()
             val initialDraws = draws.get()
@@ -655,6 +661,14 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         row[6] = used()
                         row[7] = gc() - startGc
                         row[8] = blocking() - startBlocking
+                        // Workers are joined. These cumulative process-wide deltas
+                        // are not attributed to a caller, nor subtracted from scores.
+                        val detail = historyWindows[w]
+                        detail[0] = row[0]
+                        detail[1] = art("art.gc.bytes-allocated") - initialAlloc
+                        detail[2] = art("art.gc.bytes-freed") - initialFreed
+                        history.snapshot().copyInto(detail, 3)
+                        if (w == historyWindows.lastIndex) pressure.historyWindow = null
                     }
                     if (w < 3 || (w+1)%16 == 0) window(w+1)
                 }
@@ -704,6 +718,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         emit(4,20,used(),accepted.get(),invalid.get(),*intervals)
         for (early in startup) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbstartup", early.joinToString(","))
+        })
+        for (detail in historyWindows) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbhistory", detail.joinToString(","))
         })
         replay(db, probe) { value(it, 256) }
         pageWrites(database)

@@ -8,6 +8,18 @@ import java.util.concurrent.atomic.AtomicLong
  * Counts are observations, not lock ownership, successful commits or physical disk writes.
  */
 internal class CheckpointPressure {
+    // Opt-in cloud aggregate only; never attach row IDs, payloads or callers.
+    internal class HistoryWindow {
+        val receiptHits = AtomicLong()
+        val runningHits = AtomicLong()
+        val cold = AtomicLong()
+        val requested = AtomicLong()
+        val allocated = AtomicLong()
+        val restored = AtomicLong()
+        fun snapshot() = longArrayOf(receiptHits.get(), runningHits.get(), cold.get(), requested.get(),
+            allocated.get(), restored.get())
+    }
+    @Volatile internal var historyWindow: HistoryWindow? = null
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()

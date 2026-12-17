@@ -55,11 +55,26 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbhistory=') and history is not None:
+            payload = line.split('=', 1)[1]
+            if (len(history) >= 16 or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){8}', payload)):
+                failed = 1
+                continue
+            v = list(map(int, payload.split(',')))
+            w, allocated, freed, receipts, running, cold, requested, fresh, restored = v
+            reads = 20 + sum(1 for j in range(len(history)) for k in range(20) if j%7 == k%7)
+            if (w != len(history)+1 or (history and any(x<y for x,y in zip(v, history[-1])))
+                    or receipts > reads*6 or running > reads or receipts+running+cold != reads*8
+                    or fresh > requested or restored > requested):
+                failed = 1
+                continue
+            history.append(v)
         if line.startswith('INSTRUMENTATION_STATUS: dbpaired=') and paired is not None:
             payload = line.split('=', 1)[1]
             if (paired or len(rows) != 23 or not validated(rows)
@@ -166,6 +181,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
         failed = 1
     if paired is not None and not paired:
         failed = 1
+    if history is not None and len(history) != 16:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -184,6 +201,7 @@ if __name__ == '__main__':
     writes = []
     compare = []
     paired = []
+    history = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -199,11 +217,12 @@ if __name__ == '__main__':
             record['db_writes_ns_v1'] = writes
             record['db_compare_v1'] = compare
             record['db_paired_ns_v1'] = paired
+            record['db_history_v1'] = history
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history):
         raise SystemExit(1)

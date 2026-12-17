@@ -3,6 +3,7 @@ package app.daiyu.android.context
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.CommitMessageDecodeReuse
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -37,6 +38,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val receipts = entry.proofs.compactCopy(row.historySegments.single()) ?: return null
         MessageHistoryCodec.validate(row, receipts)
         cancelled()
+        RuntimeDiagnostics.checkpointPressure?.historyWindow?.receiptHits?.incrementAndGet()
         return row
     }
 
@@ -164,10 +166,12 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         if (!same) return null
         MessageHistoryCodec.validate(row)
         MessageImages.validate(row)
+        RuntimeDiagnostics.checkpointPressure?.historyWindow?.runningHits?.incrementAndGet()
         return row
     }
 
     fun retain(row: Message, proof: ScreenHistoryReceiptReuse): Message {
+        RuntimeDiagnostics.checkpointPressure?.historyWindow?.cold?.incrementAndGet()
         if (row.status != RunStatus.COMPLETED || row.error != null || !db.inTransaction()) return row
         if (pendingCost >= 4 * 1024 * 1024 || pending.size >= 48) return row
         val protocol = row.protocolItems as? SharedReceiptProtocol ?: return row
@@ -278,10 +282,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         // Only the temporary byte array is shared. The returned immutable
         // String never aliases the buffer, which is wiped on every exit.
         internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size) { bytes ->
+            RuntimeDiagnostics.checkpointPressure?.historyWindow?.restored?.addAndGet(packed.size.toLong())
             packed.restore(bytes)
             String(bytes, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
         }
         private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
+            val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
+            observation?.requested?.addAndGet(size.toLong())
             val raw = synchronized(lock) {
                 var i = scratch.indexOfLast { it.size == size }
                 if (i < 0 && allowLarger) {
@@ -290,7 +297,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                         (i < 0 || scratch[k].size < scratch[i].size)) i = k
                 }
                 if (i < 0) null else scratch.removeAt(i)
-            } ?: ByteArray(size)
+            } ?: ByteArray(size).also { observation?.allocated?.addAndGet(size.toLong()) }
             try { return work(raw) } finally {
                 raw.fill(0)
                 synchronized(lock) {

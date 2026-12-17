@@ -106,7 +106,9 @@ internal object MediaCapabilityLookup {
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
             val code = (failure as? MediaLookupFailure)?.code ?: phase
-            RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure, settings.protocol, evidence)
+            RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure, settings.protocol, evidence,
+                if (RuntimeDiagnostics.enabled) evidence?.rawFailureEvidence(
+                    listOf(settings.apiKey, settings.oauth?.id.orEmpty())) else null)
             if (failure is MediaLookupFailure) throw failure
             val rejected = evidence?.check
             val hint = when {
@@ -164,7 +166,8 @@ internal object MediaCapabilityLookup {
             requestOptions = ProviderRequestOptions(customBody = budget, voiceTextOnly = true, lookupSources = true,
                 codex = options.codex, anthropicVersion = options.anthropicVersion,
                 openAiWebSearchEnabled = options.openAiWebSearchEnabled, preferNativeSearch = options.preferNativeSearch,
-                promptCacheRetention = options.promptCacheRetention)).requestSnapshot()
+                promptCacheRetention = options.promptCacheRetention,
+                captureLookupEvidence = RuntimeDiagnostics.enabled)).requestSnapshot()
         // Add only the lookup's explicit choice, after discarding the provider's custom body.
         return if (effort == ReasoningEffort.DEFAULT) isolated else ReasoningRequestPolicy.freeze(isolated, effort)
     }
@@ -252,6 +255,7 @@ internal object MediaCapabilityLookup {
             val value = part.get("text") as String
             require(value.length <= MAX_JSON - text.length)
             text.append(value)
+            trace?.captureAnswer(value)
         }
 
         fun read(protocol: ProviderProtocol, receipt: Receipt) {

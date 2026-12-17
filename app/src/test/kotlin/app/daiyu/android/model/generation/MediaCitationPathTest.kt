@@ -17,6 +17,36 @@ import java.security.cert.Certificate
 import javax.net.ssl.HttpsURLConnection
 
 class MediaCitationPathTest {
+    @Test fun failedLookupEvidenceKeepsBodyLinksAndOffsetsButRedactsSecretsAndStaysBounded() {
+        val disabled = LookupSearchTrace()
+        disabled.captureAnswer("not retained")
+        disabled.captureLink("CITATION", "https://private.example/doc", "private", JSONObject())
+        assertEquals("", disabled.rawFailureEvidence(emptyList()).getString("answer"))
+        assertEquals(0, disabled.rawFailureEvidence(emptyList()).getJSONArray("links").length())
+
+        val trace = LookupSearchTrace(captureRawEvidence = true)
+        val secret = "sk-lookup-secret-canary-123456"
+        trace.captureAnswer("""{"source":"https://docs.example.org/a","note":"$secret"}""")
+        trace.captureLink("CITATION", "https://docs.example.org/a?token=$secret", "guide $secret",
+            JSONObject().put("start_index", 3).put("end_index", 8))
+        val raw = trace.rawFailureEvidence(listOf(secret))
+        val json = raw.toString()
+        assertTrue(json.contains("https://docs.example.org/a"))
+        assertTrue(json.contains("start_index")); assertTrue(json.contains("end_index"))
+        assertTrue(json.contains("[REDACTED]")); assertFalse(json.contains(secret))
+        assertFalse(trace.json().toString().contains("docs.example.org"))
+        assertTrue(json.toByteArray(Charsets.UTF_8).size <= 56 * 1024)
+
+        val oversized = LookupSearchTrace()
+        oversized.captureAnswer("x".repeat(40 * 1024))
+        repeat(300) { oversized.captureLink("CITATION", "https://docs.example.org/" + "x".repeat(256) + it,
+            "title", JSONObject()) }
+        val limited = oversized.rawFailureEvidence(emptyList())
+        assertTrue(limited.getBoolean("truncated"))
+        assertTrue(limited.toString().toByteArray(Charsets.UTF_8).size <= 56 * 1024)
+        assertFalse(limited.getString("answer").contains("sk-"))
+    }
+
     private val domain = "docs.example.org"
     private val title = "Prism API — Guide"
     private val path = "/models/prism-8/#Output"

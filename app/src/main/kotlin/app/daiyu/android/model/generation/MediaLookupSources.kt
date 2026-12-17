@@ -22,6 +22,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         val url = item.opt(key) as? String ?: return
         val title = (item.opt("title") as? String).orEmpty()
         // Keep all distinct typed links for ambiguity checks, even those too long to accept.
+        trace?.captureLink(origin.name, url, title, item)
         if (origin == Origin.CITATION) {
             citedUrls.add(url)
             if (title.isNotBlank()) citations.add(url to title)

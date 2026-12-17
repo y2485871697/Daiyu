@@ -42,6 +42,23 @@ class ResponsesWebSearchTest {
             .put("type", "output_text").put("text", "😀 facts").put("annotations", JSONArray().put(annotation))))
     private fun wire(vararg output: JSONObject) = "data: " + JSONObject().put("type", "response.completed")
         .put("response", JSONObject().put("status", "completed").put("output", JSONArray(output.toList()))) + "\n\n"
+    @Test fun lookupProjectionPreservesOnlyNumericCitationOffsetsForFailureDiagnostics() {
+        val body = message(citation().put("extension_canary", "discard-me"))
+        val trace = LookupSearchTrace(captureRawEvidence = true)
+        ResponsesSearchProtocol.projectLookupMessage(body, trace)
+        val annotation = body.getJSONArray("content").getJSONObject(0)
+            .getJSONArray("annotations").getJSONObject(0)
+        assertEquals(0, annotation.getInt("start_index"))
+        assertEquals(2, annotation.getInt("end_index"))
+        assertFalse(annotation.has("extension_canary"))
+        trace.captureAnswer(body.getJSONArray("content").getJSONObject(0).getString("text"))
+        trace.captureLink("CITATION", annotation.getString("url"), annotation.getString("title"), annotation)
+        val evidence = trace.rawFailureEvidence(listOf("synthetic-key"))
+        assertTrue(evidence.toString().contains("start_index"))
+        assertTrue(evidence.toString().contains("https://example.org/source"))
+        assertFalse(trace.json().toString().contains("example.org"))
+    }
+
     private fun user() = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
         listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
     private class Connection(body: String) : HttpsURLConnection(URL("https://api.openai.com/v1/responses")) {

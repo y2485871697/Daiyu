@@ -200,7 +200,7 @@ internal fun SettingsDiagnosticRow(entry: SettingsEntry, ui: SettingsDiagnostics
     }
     when (entry.id) {
         "logging" -> SettingsSwitchRow(entry.title, ui.state.enabled, enabled = available,
-            tag = "settings-row:${entry.title}", summary = status ?: "记录页面帧率、帧耗时与故障",
+            tag = "settings-row:${entry.title}", summary = status ?: "记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中，分享前请检查敏感内容",
             leading = { SettingsIcon(entry.icon) }, onCheckedChange = ui.toggle)
         "export_logs" -> SettingsRow(entry.title, leading = { SettingsIcon(entry.icon) }, showChevron = true, onClick = if (available) ui.export else null,
             summary = "导出页面性能与诊断事件JSON")

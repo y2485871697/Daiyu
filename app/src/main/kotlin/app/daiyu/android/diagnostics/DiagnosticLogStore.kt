@@ -144,7 +144,7 @@ internal class DiagnosticLogStore(
             .put("child_task_trace", RuntimeDiagnostics.exportChildTasks())
             .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())
             .put("reply_body_draw_transitions", RuntimeDiagnostics.exportReplyBodyDraws())
-            .put("privacy", "Fixed stages, outcomes, numeric timings/sizes/memory, code stack locations and child request routing identities; no chat, keys, endpoint, headers, tool arguments, paths or device identifiers.")
+            .put("privacy", "Includes bounded answers and web source URLs/titles from recent failed media-parameter lookups when diagnostic logging is enabled. Configured API keys and common credential fields are redacted; review before sharing. No request headers, prompts, tool arguments or device identifiers.")
             .toString().toByteArray(Charsets.UTF_8)
     }
 

@@ -595,11 +595,29 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
-    // Fixed lookup stage and existing closed transport diagnostics only. No model output or URLs.
+    // Ordinary diagnostics remain categorical. The separate evidence file is local-only,
+    // failure-only, credential-redacted and bounded; it never contains request headers or prompts.
     internal fun mediaLookupFailed(code: Code, epoch: Long, startedNs: Long, failure: Exception,
-        protocol: app.daiyu.android.model.ProviderProtocol, evidence: app.daiyu.android.model.LookupSearchTrace?) =
+        protocol: app.daiyu.android.model.ProviderProtocol, evidence: app.daiyu.android.model.LookupSearchTrace?,
+        rawEvidence: JSONObject? = null) {
         emit(Stage.MEDIA_LOOKUP, code, 0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs),
             -1, -1, failure, sourceEpoch = epoch, critical = true, lookupProtocol = protocol, lookup = evidence)
+        if (rawEvidence != null) retainMediaLookupEvidence(epoch, rawEvidence)
+    }
+
+    private fun retainMediaLookupEvidence(epoch: Long, evidence: JSONObject) {
+        if (!enabled || directory == null || epoch != generation.get()) return
+        try {
+            val row = JSONObject(evidence.toString()).put("code", "RAW_FAILURE_EVIDENCE")
+                .put("time_ms", System.currentTimeMillis()).toString()
+            if (row.toByteArray(Charsets.UTF_8).size > MEDIA_LOOKUP_EVIDENCE_ROW_BYTES) return
+            executor.execute {
+                try { lock.withLock {
+                    if (enabled && epoch == generation.get()) appendRetainedRow(MEDIA_LOOKUP_EVIDENCE, row, limit = 2)
+                } } catch (_: Throwable) { dropped.incrementAndGet() }
+            }
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
 
     // Only bounded metrics and categorical reasons; no display, call, user or asset identifiers.
     internal enum class CleanupStep { SKIPPED, OK, LEASE_REQUIRED, REJECTED, TIMEOUT, UNREACHABLE, IO, RESPONSE }
@@ -1384,6 +1402,8 @@ internal object RuntimeDiagnostics {
     }
 
     private const val MEDIA_LOOKUP_FAILURES = "media-lookup-failures.jsonl"
+    private const val MEDIA_LOOKUP_EVIDENCE = "media-lookup-evidence.jsonl"
+    private const val MEDIA_LOOKUP_EVIDENCE_ROW_BYTES = 60 * 1024
     private const val TLS_FAILURES = "model-tls-failures.jsonl"
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     private const val RUN_CLEANUP_FAILURES = "run-cleanup-failures.jsonl"
@@ -1418,6 +1438,6 @@ internal object RuntimeDiagnostics {
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         CHILD_PREVIEWS, WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES)
+        COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES, MEDIA_LOOKUP_EVIDENCE)
     internal const val FILE_BYTES = 512 * 1024
 }

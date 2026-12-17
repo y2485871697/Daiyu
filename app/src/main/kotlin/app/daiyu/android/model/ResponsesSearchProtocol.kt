@@ -174,8 +174,8 @@ internal object ResponsesSearchProtocol {
     }
 
     /** One-shot parameter lookups consume plain JSON, not rich text or replayable chat history.
-     * Keep only typed URL evidence. Provider-specific display offsets and decoration aren't evidence.
-     * The caller still requires a completed native search and an exact, trusted source match. */
+     * Keep typed URLs and numeric citation offsets for failure-only diagnostics; neither changes
+     * matching or source admission. The caller still requires completed native search evidence. */
     fun projectLookupMessage(item: JSONObject, lookup: LookupSearchTrace?) {
         lookup?.check = Check.CONTENT
         require(item.opt("type") == "message")
@@ -205,7 +205,12 @@ internal object ResponsesSearchProtocol {
                 if (lookup != null) countRange(citation, body.length, link, ranges, lookup)
                 lookup?.check = Check.CITATION_TITLE
                 val title = optionalText(citation, "title", MAX_TITLE).orEmpty()
-                links.put(JSONObject().put("type", "url_citation").put("url", link).put("title", title))
+                links.put(JSONObject().put("type", "url_citation").put("url", link).put("title", title).apply {
+                    listOf("start_index", "end_index").forEach { key ->
+                        val value = citation.opt(key)
+                        if (value is Int || value is Long) put(key, value)
+                    }
+                })
             }
             part.put("annotations", links)
         }

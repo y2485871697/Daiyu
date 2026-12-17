@@ -1,9 +1,10 @@
 package app.daiyu.android.model
 
+import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only counters and closed categories survive a failed lookup. Never hold a wire object or item ID. */
-internal class LookupSearchTrace {
+/** Request-local counters and bounded, failure-only answer/source evidence. Never hold a wire object or item ID. */
+internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false) {
     enum class Check {
         CALL_FIELDS, KIND, PAGE_FIELDS, PAGE_URL, PAGE_METADATA, SIGNATURE, ERROR, ID, STATUS,
         ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
@@ -51,6 +52,79 @@ internal class LookupSearchTrace {
     var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
     var referencePresent: Boolean? = null
+
+    private val rawAnswer = StringBuilder()
+    private val rawLinks = mutableListOf<JSONObject>()
+    private var rawAnswerTruncated = false
+    private var rawLinksTruncated = false
+
+    internal fun captureAnswer(text: String) {
+        if (!captureRawEvidence) return
+        val room = MAX_RAW_ANSWER_CHARS - rawAnswer.length
+        if (room <= 0) { rawAnswerTruncated = true; return }
+        rawAnswer.append(text.take(room))
+        if (text.length > room) rawAnswerTruncated = true
+    }
+
+    internal fun captureLink(origin: String, url: String, title: String, item: JSONObject) {
+        if (!captureRawEvidence) return
+        if (rawLinks.size >= MAX_RAW_LINKS) { rawLinksTruncated = true; return }
+        val row = JSONObject().put("origin", origin).put("url", url).put("title", title)
+        listOf("start_index", "end_index").forEach { key ->
+            val value = item.opt(key)
+            if (value is Int || value is Long) row.put(key, value)
+        }
+        rawLinks += row
+    }
+
+    /** Called only on lookup failure. Redact credentials and cap the separate local evidence row. */
+    internal fun rawFailureEvidence(secrets: List<String>): JSONObject {
+        if (!captureRawEvidence) return JSONObject().put("stage", "MEDIA_LOOKUP_EVIDENCE")
+            .put("answer", "").put("links", JSONArray()).put("truncated", true)
+        fun scrub(value: String): String {
+            var result = value
+            secrets.filter { it.length >= 4 }.forEach { secret -> result = result.replace(secret, "[REDACTED]") }
+            result = Regex("(?i)(bearer\\s+)[a-z0-9._~+/-]+=*").replace(result) { it.groupValues[1] + "[REDACTED]" }
+            result = Regex("(?i)([\"']?(?:api[_-]?key|access[_-]?token|token|authorization|secret|password|signature|sig)[\"']?\\s*[:=]\\s*)[\"']?([^\"'\\s,}]+)[\"']?")
+                .replace(result) { it.groupValues[1] + "\"[REDACTED]\"" }
+            result = Regex("(?i)\\b(?:sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})\\b").replace(result, "[REDACTED]")
+            return result
+        }
+        val out = JSONObject().put("stage", "MEDIA_LOOKUP_EVIDENCE")
+            .put("answer", scrub(rawAnswer.toString())).put("links", JSONArray())
+        var accepted = 0
+        for (link in rawLinks) {
+            val safe = JSONObject().put("origin", link.getString("origin"))
+                .put("url", scrub(link.getString("url"))).put("title", scrub(link.getString("title")))
+            listOf("start_index", "end_index").forEach { key -> if (link.has(key)) safe.put(key, link.get(key)) }
+            out.getJSONArray("links").put(safe)
+            if (out.toString().toByteArray(Charsets.UTF_8).size > MAX_RAW_EVIDENCE_BYTES) {
+                out.getJSONArray("links").remove(out.getJSONArray("links").length() - 1)
+                rawLinksTruncated = true
+                break
+            }
+            accepted++
+        }
+        var answer = out.getString("answer")
+        while (out.toString().toByteArray(Charsets.UTF_8).size > MAX_RAW_EVIDENCE_BYTES && answer.isNotEmpty()) {
+            answer = answer.dropLast(minOf(answer.length, 512))
+            out.put("answer", answer)
+            rawAnswerTruncated = true
+        }
+        out.put("truncated", rawAnswerTruncated || rawLinksTruncated || accepted < rawLinks.size)
+        var json = out.toString()
+        if (json.toByteArray(Charsets.UTF_8).size > MAX_RAW_EVIDENCE_BYTES) {
+            val links = out.getJSONArray("links")
+            while (links.length() > 0 && json.toByteArray(Charsets.UTF_8).size > MAX_RAW_EVIDENCE_BYTES - 128) {
+                links.remove(links.length() - 1)
+                out.put("truncated", true)
+                json = out.toString()
+            }
+        }
+        check(json.toByteArray(Charsets.UTF_8).size <= MAX_RAW_EVIDENCE_BYTES)
+        return out
+    }
+
     var referenceCitations: Int? = null
     var citationRanges = 0
     var missingRanges = 0
@@ -66,6 +140,12 @@ internal class LookupSearchTrace {
     var skippedAnnotations = 0
     private var searchTool: Boolean? = null
     private var includeSources: Boolean? = null
+
+    private companion object {
+        const val MAX_RAW_ANSWER_CHARS = 24 * 1024
+        const val MAX_RAW_LINKS = 256
+        const val MAX_RAW_EVIDENCE_BYTES = 56 * 1024
+    }
 
     fun wire(body: JSONObject) {
         val tools = body.optJSONArray("tools")

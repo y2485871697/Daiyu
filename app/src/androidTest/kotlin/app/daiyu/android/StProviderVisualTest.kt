@@ -93,7 +93,7 @@ class StProviderVisualTest : WiredActivityTestCase() {
             }
         }
         awaitUniqueTag("catalog-model-upstream-format")
-        node("catalog-model-upstream-format").performScrollTo()
+        node("catalog-model-upstream-format").scrollToVisible()
         capture("editor", "catalog-model-dialog")
         ui.onNodeWithText("ST API 专属设置").assertIsDisplayed()
     }

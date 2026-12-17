@@ -717,6 +717,16 @@ PROVIDER_SAVE_MODULES = (
 )
 
 
+ST_PROVIDER_PLATFORM_CLASS = "app.daiyu.android.StProviderVisualTest"
+ST_PROVIDER_MODULES = (
+    "test_st_provider_contract", "test_st_provider_smoke_scope",
+    "test_option_selection_sheet_contract", "test_page_back_gesture_contract", "test_provider_brand_cards",
+    "test_provider_catalog_tabs_contract", "test_provider_save_position_contract", "test_provider_visual_contract",
+    "test_model_picker_balance_contract", "test_model_picker_caption_contract", "test_rikkahub_protocol_port_contract",
+    "test_model_editor_defaults_contract", "test_acceptance_tool_receipt",
+    "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
+)
+
 CATALOG_MODEL_EDITOR_PLATFORM_CLASS = "app.daiyu.android.ui.screens.settings.CatalogModelEditorLayoutTest"
 CATALOG_MODEL_EDITOR_MODULES = (
     "test_model_editor_defaults_contract", "test_catalog_model_editor_smoke_scope",
@@ -1285,6 +1295,9 @@ def command_for(python, env):
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(PET_MODEL_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *PET_MODEL_MODULES, "-v"], "pet-model-targeted"
+    if (env.get("SMOKE_MODE") == "smoke"
+            and env.get("SMOKE_TEST_CLASSES") == ST_PROVIDER_PLATFORM_CLASS):
+        return [python, "-B", "-m", "unittest", *ST_PROVIDER_MODULES, "-v"], "st-provider-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and env.get("SMOKE_TEST_CLASSES") == CATALOG_MODEL_EDITOR_PLATFORM_CLASS):
         return [python, "-B", "-m", "unittest", *CATALOG_MODEL_EDITOR_MODULES, "-v"], "catalog-model-editor-targeted"

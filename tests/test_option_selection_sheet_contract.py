@@ -68,9 +68,14 @@ class OptionSelectionSheetContractTest(unittest.TestCase):
         self.assertEqual({name: text.count('ProviderChoiceRow("') for name, text in calls.items()}, {
             'ProviderSettingsComponents.kt': 1, 'ModelSettingsScreen.kt': 1,
             'CompressionSettingsForm.kt': 1, 'DaiyuPromptCacheFields.kt': 1, 'AppearanceSettingsScreen.kt': 2,
+            'CatalogModelEditorDialog.kt': 1,
         })
         for name, text in calls.items():
-            if name != 'AppearanceSettingsScreen.kt':
+            if name == 'CatalogModelEditorDialog.kt':
+                self.assertIn('if (showUpstreamFormat)', text)
+                self.assertIn('value = value.copy(upstreamProtocol = formats[it])', text)
+                self.assertIn('selectedIndex = selected, dismissOnSelection = true', text)
+            elif name != 'AppearanceSettingsScreen.kt':
                 self.assertNotIn('dismissOnSelection = true', text, name)
         self.assertIn('draft.selectProtocol(protocols[choice])', calls['ProviderSettingsComponents.kt'])
         balance = sources['ProviderBalanceFields.kt']

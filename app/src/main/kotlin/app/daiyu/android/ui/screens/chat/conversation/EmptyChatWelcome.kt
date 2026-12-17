@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -61,7 +63,11 @@ internal fun EmptyChatWelcome(visible: Boolean, topInset: Dp, bottomInset: Dp, p
         if (maxHeight < 136.dp) return@BoxWithConstraints
         val emblem = (maxWidth * .29f).coerceIn(86.dp, 122.dp).coerceAtMost(maxHeight - 50.dp)
         Column(Modifier.testTag("chat-welcome"), horizontalAlignment = Alignment.CenterHorizontally) {
-            TerminalMark(Modifier.size(emblem).graphicsLayer {
+            val iconTarget = if (visible) Modifier.testTag("chat-welcome-icon")
+                .semantics { contentDescription = "代鱼图标" }
+                .conversationClickable(onClickLabel = "换一句", onClick = greetings::next)
+            else Modifier
+            TerminalMark(Modifier.size(emblem).then(iconTarget).graphicsLayer {
                 val t = FastOutSlowInEasing.transform(((exit.value - .12f) / .88f).coerceIn(0f, 1f))
                 val bounce = 4f * t * (1f - t)
                 scaleX = 1f + .085f * bounce - .25f * t
@@ -152,7 +158,7 @@ private fun WelcomeText(greetings: WelcomeGreetings, visible: Boolean, color: Co
                     scaleY = scaleX
                 })
         }
-        // Only the current text is a target. Drop the pointer handler entirely during send exit.
+        // The outgoing line is never a target. Drop both handlers during send exit.
         val target = if (visible) Modifier.conversationClickable(onClickLabel = "换一句", onClick = greetings::next)
             else Modifier
         FlowRow(target.clearAndSetSemantics {

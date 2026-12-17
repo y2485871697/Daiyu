@@ -4,6 +4,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -30,6 +31,14 @@ class GestureWelcomeTest : WiredActivityTestCase(object : MotionDurationScale {
         ui.waitForIdle()
         ui.onNodeWithText("你好，我是代鱼").assertDoesNotExist()
         node("chat-welcome").assertIsDisplayed()
+        val line = ui.onNode(hasAnyAncestor(hasTestTag("chat-welcome")) and hasClickAction() and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        val afterText = line.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        node("chat-welcome-icon").assertIsDisplayed().assertHasClickAction().performTouchInput { click() }
+        ui.waitForIdle()
+        line.assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithText(afterText).assertDoesNotExist()
+        ui.onNodeWithText("你好，我是代鱼").assertDoesNotExist()
         mainThread { state = empty.copy(composer = ComposerUi(text = "输入中")) }
         node("chat-welcome").assertIsDisplayed()
         ui.mainClock.autoAdvance = false
@@ -37,6 +46,8 @@ class GestureWelcomeTest : WiredActivityTestCase(object : MotionDurationScale {
             ui.runOnUiThread { state = empty.copy(submissionPreview = ChatSubmissionPreview("pending", "第一条")) }
             ui.mainClock.advanceTimeBy(90)
             node("chat-welcome").assertExists()
+            node("chat-welcome-icon").assertDoesNotExist()
+            ui.onAllNodes(hasAnyAncestor(hasTestTag("chat-welcome")) and hasClickAction()).assertCountEquals(0)
             ui.mainClock.advanceTimeBy(420)
             node("chat-welcome").assertDoesNotExist()
         } finally { ui.mainClock.autoAdvance = true }

@@ -53,7 +53,7 @@ class TerminalVisualTest : WiredActivityTestCase(object : MotionDurationScale {
             frame("$id-chat")
             ui.mainClock.autoAdvance = false
             try {
-                greeting.performClick()
+                node("chat-welcome-icon").assertIsDisplayed().assertHasClickAction().performTouchInput { click() }
                 ui.mainClock.advanceTimeBy(160)
                 frame("$id-motion", false)
                 ui.mainClock.advanceTimeBy(560)

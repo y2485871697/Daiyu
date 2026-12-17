@@ -41,10 +41,12 @@ internal class RuntimeCheckpointReuse(
     private fun releasePacked() {
         packed.clear(); scratch = null; spare = null; restored = null; encoder = null
     }
-    private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray): Boolean {
+    private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
+        frame: PackedSqlBytes?): Boolean {
         if (!compact || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return false
         val codec = encoder ?: PackedSqlBytes.Encoder()
-        val data = codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
+        val data = frame ?: codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
+        check(data.size == encoded.size)
         val size = encoded.size
         val reserve = retainedBytes + 544 * 1024 + 2 * size + data.charge
         if (reserve > maxBytes) return false
@@ -177,7 +179,8 @@ internal class RuntimeCheckpointReuse(
             ?: restored?.takeIf { exactPayload && it.stamp == stamp && packed[stamp.message] === it }?.facts
 
     /** Called only after the complete transaction has returned successfully. */
-    fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray) {
+    fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
+        frame: PackedSqlBytes? = null) {
         val id = checkpoint.message.id.value
         restored = null
         packed.remove(id)
@@ -189,7 +192,7 @@ internal class RuntimeCheckpointReuse(
             retired.clear()
             return
         }
-        if (pack(checkpoint, process, encoded)) return
+        if (pack(checkpoint, process, encoded, frame)) return
         if (retainedBytes + reserved > maxBytes - encoded.size) releasePacked()
         // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
         // At capacity a cold insertion can displace an equally sized proof even

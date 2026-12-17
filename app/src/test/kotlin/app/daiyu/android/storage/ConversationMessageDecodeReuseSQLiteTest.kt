@@ -984,7 +984,16 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 val before = writer.appendedPrefixBytes
                 val root = org.json.JSONObject().put("text", text)
                 val bytes = writer.writeRunningUtf8(root, RunCheckpointCodec.MAX_BYTES)
+                val copied = writer.copiedSpan()
                 writer.endAppend()
+                assertNull(writer.copiedSpan())
+                if (text != first) {
+                    val packed = checkNotNull(reuse.packPayload(row.id.value, bytes, copied))
+                    assertNull(reuse.packPayload("other", bytes, copied))
+                    val restored = ByteArray(bytes.size)
+                    packed.restore(restored)
+                    assertArrayEquals(bytes, restored)
+                }
                 assertArrayEquals(CheckpointJsonWriter().writeRunningUtf8(root, RunCheckpointCodec.MAX_BYTES), bytes)
                 if (text != first) assertTrue(writer.appendedPrefixBytes > before)
                 db.beginTransaction()

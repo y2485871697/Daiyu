@@ -194,6 +194,7 @@ internal class SQLiteRuntimeStore private constructor(
                 else CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                     historyReceipts = messageDecodeReuse.historyReceipts))
             }
+            val copied = checkpointJsonWriter.copiedSpan()
             checkpointJsonWriter.endAppend()
             messageDecodeReuse.historyReceipts.forgetPrefix()
             lateinit var encoded: ByteArray
@@ -298,7 +299,9 @@ internal class SQLiteRuntimeStore private constructor(
             }
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
-            checkpointReuse.committed(checkpoint, processOwner, encoded)
+            val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
+            if (frame == null) checkpointReuse.committed(checkpoint, processOwner, encoded)
+            else checkpointReuse.committed(checkpoint, processOwner, encoded, frame)
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
             if (checkpoint.phase != ExecutionPhase.TERMINAL) {

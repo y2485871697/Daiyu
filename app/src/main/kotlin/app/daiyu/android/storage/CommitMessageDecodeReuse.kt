@@ -83,6 +83,14 @@ internal class CommitMessageDecodeReuse(
             recycleHistory = null; recycleBody = null; packer = null
         }
     }
+    // A successful commit must still provide the exact checkpoint buffer. Only
+    // its physically emitted prefix may share pages; the surrounding envelope,
+    // current suffix and every padding byte are copied from that buffer.
+    internal fun packPayload(id: String, encoded: ByteArray, copied: CheckpointJsonWriter.Spelling?): PackedSqlBytes? {
+        val prior = prefix ?: return null
+        if (id != prior.id || copied == null || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return null
+        return prior.pages.reframe(prior.proof, copied, encoded, minOf(encoded.size / 3, 512 * 1024))
+    }
     // Called only by the private store AFTER its database transaction succeeded.
     internal fun committed(id: String) {
         if (!packing) return

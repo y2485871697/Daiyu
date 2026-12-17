@@ -66,6 +66,9 @@ internal class CheckpointJsonWriter(
     internal class Spelling(val source: String, val start: Int, val bytes: Int)
     private class Append(val next: String, val old: Spelling, val raw: ByteArray)
     private var append: Append? = null
+    private var prefixStart = false
+    private var copiedSpan: Spelling? = null
+    internal fun copiedSpan(): Spelling? = copiedSpan
     internal var appendedPrefixBytes = 0L
         private set
     internal fun beginAppend(next: String, old: Spelling, raw: ByteArray) {
@@ -79,7 +82,7 @@ internal class CheckpointJsonWriter(
             fun from(writer: CheckpointJsonWriter): Accepted? = writer.append?.let { Accepted(it.next, it.old) }
         }
     }
-    internal fun endAppend() { append = null }
+    internal fun endAppend() { append = null; prefixStart = false; copiedSpan = null }
 
     private var firstColumn: ByteArray? = null
     private var secondColumn: ByteArray? = null
@@ -171,6 +174,7 @@ internal class CheckpointJsonWriter(
     }
 
     private fun resetOutput() {
+        copiedSpan = null; prefixStart = false
         reusedPayload = false
         paddingBytes = 0
         utf8FragmentBytes = 0
@@ -206,6 +210,17 @@ internal class CheckpointJsonWriter(
         appendUtf8(root, stable = stable) { bytes, start, length ->
             utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
             check(length <= size - offset)
+            if (prefixStart) {
+                // Offset is in the actual output, not a second serialization.
+                // Only a full slab emitted directly from the checked lossless
+                // history span starts a reusable range. Never infer from length.
+                prefixStart = false
+                val active = checkNotNull(append)
+                if (stable && bytes === utf8Scratch && start == 0 && length == utf8Scratch.size &&
+                    active.old.bytes >= length && active.old.bytes <= size - offset) {
+                    copiedSpan = Spelling(active.next, offset, active.old.bytes)
+                }
+            }
             bytes.copyInto(result, offset, start, start + length)
             offset += length
         }
@@ -527,11 +542,13 @@ internal class CheckpointJsonWriter(
             if (emit != null) {
                 var at = old.start
                 val end = at + old.bytes
+                prefixStart = old.bytes >= utf8Scratch.size
                 while (end - at >= utf8Scratch.size) {
                     previous.raw.copyInto(utf8Scratch, 0, at, at + utf8Scratch.size)
                     emit(utf8Scratch, 0, utf8Scratch.size)
                     at += utf8Scratch.size
                 }
+                prefixStart = false
                 used = end - at
                 if (used > 0) previous.raw.copyInto(utf8Scratch, 0, at, end)
                 appendedPrefixBytes += old.bytes

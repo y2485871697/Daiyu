@@ -520,6 +520,12 @@ jobs:
           if-no-files-found: error
   database-replay:
     needs: synthetic
+    strategy:
+      fail-fast: false
+      matrix:
+        storage_only: ['false', 'true']
+    env:
+      DB_STORAGE_ONLY: ${{ matrix.storage_only }}
     if: inputs.mode == 'performance' && inputs.database_replay && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -568,7 +574,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: database-sessions-api34
+          name: database-sessions-api34-storage-only-${{ matrix.storage_only }}
           path: db-replay/*.jsonl
           if-no-files-found: warn
   candidate:

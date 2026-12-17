@@ -128,6 +128,10 @@ internal object ProviderHttpFailure {
                 val marker = scalar(error, key)?.takeIf { it.length == 3 }?.toIntOrNull() ?: return@any false
                 marker in 400..499 && marker != 408 && marker != 429
             } -> ModelFailure.REQUEST
+            // An explicit SSE failure type is not an invitation to negotiate a different
+            // reasoning level. Some providers attach a conflicting parameter code as detail.
+            error?.opt("type") == "rate_limit_error" && error.opt("code") == "unsupported_value" -> ModelFailure.RATE_LIMIT
+            error?.opt("type") == "api_error" && error.opt("code") == "unsupported_value" -> ModelFailure.SERVER
             kinds.any { it in permanentStreamRejections } -> ModelFailure.REQUEST
             status == 429 || kinds.any { it in setOf("rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED") } -> ModelFailure.RATE_LIMIT
             status != null && status in 500..599 || kinds.any { it in setOf("api_error", "server_error", "overloaded_error", "UNAVAILABLE", "INTERNAL") } -> ModelFailure.SERVER

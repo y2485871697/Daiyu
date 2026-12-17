@@ -84,6 +84,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             .put("inertia_screens", inertia.get() / (1000.0 * height)).put("strokes", strokes).put("touch_ms", elapsed).put("stroke_ms", JSONArray(times))
             .put("fast_count", times.count { it <= 180L })
         if (kind == "release") {
+            row.put("touch_ms", elapsed)
             val result = checkNotNull(released) { "back_not_claimed" }
             row.put("target", target).put("travel", result.first).put("speed", result.second)
                 .put("commit", result.third).put("chat", main { page.invoke(host) == "chat" })
@@ -95,15 +96,23 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     }
     private fun drag(horizontal: Boolean, reverse: Boolean, duration: Long, travel: Float = .84f, hold: Long = 0L) {
         val view = main { host.window.decorView }
-        val start = SystemClock.uptimeMillis()
+        if (rich) await("motion_focus_not_restored") { main {
+            check(view.isAttachedToWindow && !host.isFinishing) { "motion_window_closed" }
+            host.hasWindowFocus()
+        } }
+        var start = 0L
+        var up = 0L
         var active = false
         fun send(action: Int, fraction: Float) = main {
             check(view.isAttachedToWindow) { "motion_detached" }
             check(!host.isFinishing) { "motion_finishing" }
             check(host.hasWindowFocus()) { "motion_no_focus_$action" }
+            val now = SystemClock.uptimeMillis()
+            if (action == MotionEvent.ACTION_DOWN) start = now
+            if (action == MotionEvent.ACTION_UP) up = now
             val x = if (horizontal) .055f + travel * fraction else .47f
             val y = if (horizontal) .57f else if (rich) { if (reverse) .775f - .57f * fraction else .205f + .57f * fraction } else if (reverse) .71f - .42f * fraction else .29f + .42f * fraction
-            val e = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, view.width * x, view.height * y, 0)
+            val e = MotionEvent.obtain(start, now, action, view.width * x, view.height * y, 0)
             e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             try { host.dispatchTouchEvent(e) } finally { e.recycle() }
         }
@@ -113,7 +122,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             var steps = 0
             do {
                 Thread.sleep(9)
-                val f = ((SystemClock.uptimeMillis() - start).toFloat() / duration).coerceAtMost(if (rich) minOf(1f, ++steps / 4f) else 1f)
+                val f = ((SystemClock.uptimeMillis() - start).toFloat() / duration).coerceAtMost(if (rich) minOf(1f, ++steps / (if (horizontal) 4f else 3f)) else 1f)
                 send(MotionEvent.ACTION_MOVE, f)
             } while (f < 1f)
             if (hold > 0L) {
@@ -124,7 +133,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             active = false
             send(MotionEvent.ACTION_UP, 1f)
             strokes++
-            times.add(SystemClock.uptimeMillis() - start)
+            times.add(up - start)
             elapsed += times.last()
         } finally { if (active && main { host.hasWindowFocus() }) send(MotionEvent.ACTION_CANCEL, 0f) }
     }
@@ -144,7 +153,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             repeat(2) { direction ->
                 segment(if (direction == 0) "long_older" else "long_newer", 850) {
                     do {
-                        drag(false, direction == 1, 105L)
+                        drag(false, direction == 1, 85L)
                         Thread.sleep(220)
                     } while (strokes < 4 || (strokes < 16 && (kotlin.math.abs(distance.get()) < 6_000L * h || times.count { it <= 180L } < 2)))
                 }

@@ -156,6 +156,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val activity = if (storageOnly) null else launch().also { screen = it }
             if (rich && motion) {
                 val host = checkNotNull(activity)
+                // In-process MotionEvents do not signal user activity to the system. This flag
+                // lasts only for this foreground test window; it cannot unlock or acquire focus.
+                main { host.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                 until("rich_window_not_ready") { main {
                     !host.isFinishing && host.window.decorView.isAttachedToWindow && host.hasWindowFocus()
                 } }

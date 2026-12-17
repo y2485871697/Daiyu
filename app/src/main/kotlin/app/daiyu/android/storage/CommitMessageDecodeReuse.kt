@@ -262,53 +262,12 @@ internal class CommitMessageDecodeReuse(
         return entry.message
     }
 
-    // Only for one synchronous commit on the owning connection. RESET keeps
-    // the parameter bytes but not the result. Each read steps the SELECT anew,
-    // so even a checkpoint trigger between reads cannot hide a changed row.
-    private var repeatable: StoredMessageColumns? = null
-    private var repeatQuery: Recheck? = null
-    internal fun beginRecheck(id: String) {
-        check(repeatable == null && repeatQuery == null)
-        if (android.os.Build.VERSION.SDK_INT >= 35 && packing && ownedHistory != null && ownedBody != null) {
-            repeatable = entries.firstOrNull { it.columns.messageId == id &&
-                it.columns.historyWitness === ownedHistory && it.columns.blocksWitness === ownedBody }?.columns
-        }
-    }
-    internal fun endRecheck() {
-        val query = repeatQuery
-        repeatable = null; repeatQuery = null
-        query?.close()
-    }
-    private interface Recheck : Closeable { fun matches(): Boolean }
-    @android.annotation.TargetApi(35)
-    private class Bound(private val query: android.database.sqlite.SQLiteRawStatement) : Recheck {
-        fun bind(c: StoredMessageColumns, body: ByteArray, history: ByteArray) {
-            query.bindText(1, c.messageId); query.bindText(2, c.conversationId); query.bindText(3, c.runId)
-            if (c.createdAt == null) query.bindNull(4) else query.bindLong(4, c.createdAt)
-            query.bindBlob(5, body); query.bindBlob(6, history)
-        }
-        override fun matches(): Boolean = try {
-            check(query.step())
-            query.getColumnInt(0) == 1
-        } finally { query.reset() }
-        override fun close() = query.close()
-    }
-
     private fun sameRunning(db: SQLiteDatabase, c: StoredMessageColumns, body: ByteArray, history: ByteArray): Boolean {
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
                 "AND role='assistant' AND CAST(blocks AS BLOB)=?5 AND status='RUNNING' AND error IS NULL " +
                 "AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(history_segments AS BLOB)=?6 " +
                 "AND created_at IS ?4 AND typeof(created_at) IN ('integer','null'))"
-            if (android.os.Build.VERSION.SDK_INT >= 35 && c === repeatable &&
-                body === c.blocksWitness && history === c.historyWitness) {
-                val query = repeatQuery
-                if (query != null) return@measure try { query.matches() } finally { endRecheck() }
-                val bound = Bound(db.createRawStatement(sql))
-                repeatQuery = bound
-                bound.bind(c, body, history)
-                return@measure bound.matches().also { if (!it) endRecheck() }
-            }
             db.compileStatement(sql).use {
                 it.bindString(1, c.messageId); it.bindString(2, c.conversationId); it.bindString(3, c.runId)
                 if (c.createdAt == null) it.bindNull(4) else it.bindLong(4, c.createdAt)

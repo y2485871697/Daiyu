@@ -48,12 +48,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val total = columns.sumOf { it.size }
         // SQLiteRawStatement binds each BLOB immediately. Use a single loan
         // across all three columns and pass each exact logical byte count.
-        // Still charge the aggregate size against available memory, not just
-        // the shared Java scratch. No waiting with a snapshot held.
+        // Limit native binding to the low Java headroom case. Reserve all
+        // three native copies, not just the largest temporary array. In the
+        // ordinary case prefer the pooled statement and its exact-size loans.
         val largest = columns.maxOf { it.size }
         if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null && total <= 6 * 1024 * 1024 &&
-            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= total &&
-            combined.tryAcquire(largest)) {
+            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes in largest.toLong() until total.toLong() &&
+            combined.tryAcquire(total)) {
             try {
                 return buffer(largest) { scratch ->
                     db.createRawStatement(COMPARE_RECEIPT).use { query ->
@@ -68,7 +69,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                         query.getColumnInt(0) == 1
                     }
                 }
-            } finally { combined.release(largest) }
+            } finally { combined.release(total) }
         }
         if (signal == null && total <= 6 * 1024 * 1024 &&
             app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= total &&

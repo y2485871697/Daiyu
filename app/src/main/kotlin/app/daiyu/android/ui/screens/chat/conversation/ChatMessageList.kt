@@ -1100,7 +1100,10 @@ private fun ChatMessageListContent(
             val target = if (archived >= 0) archived else anchor?.let { row ->
                 turns.indexOfFirst { it.listKey == row.key }.takeIf { it >= 0 }?.plus(indexedPrefixSize)
             } ?: -1
-            if (target >= 0 && target != firstIndex) {
+            // Explicit relocation stops a fling. Keep ordinary prepends within LazyColumn's
+            // local stable-key lookup; the measured row keeps both its offset and velocity.
+            val movingByKey = listState.isScrollInProgress && target - firstIndex in 1..64
+            if (target >= 0 && target != firstIndex && !movingByKey) {
                 // A large prefix can move the existing key beyond the lazy list's local lookup.
                 // Relocate that measured row before the next measure can interpret its old index as archive history.
                 if (sendScroll.active()) sendScroll.emit("history_attach", "gesture" to touchEpoch,
@@ -2702,7 +2705,7 @@ private fun ChatMessageListContent(
         }
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
-    // Keep sampling briefly after drawer closure (listDraw stops there). Bind to this
+    // Keep sampling the mounted reply independently of the short list-motion budget. Bind to this
     // mounted running reply, but read the latest source and cuts on every sample.
     val switchVisit = remember(runningReply?.listKey, reopenedControl, resumeFollowEpoch) { Any() }
     val switchProbe by rememberUpdatedState<(Any, Long, Long) -> Boolean> { visit, selection, started ->

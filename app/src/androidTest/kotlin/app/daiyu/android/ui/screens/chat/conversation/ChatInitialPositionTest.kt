@@ -516,7 +516,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                             ChatScreenActions(), scrollRequest = ChatScrollRequest(page.toLong() + 1L,
                                 allowPendingProjection = page != 0, bottomAlignRecentWindow = page != 0),
                             indexedHistory = history, indexedPrefixSize = history?.index?.rows?.size ?: 0,
-                            turnExtras = { Box(Modifier.fillMaxWidth().height(84.dp)) }, onPresentationReady = ready)
+                            turnExtras = { Box(Modifier.fillMaxWidth().height(106.dp)) }, onPresentationReady = ready)
                     }
                 }
             }
@@ -534,7 +534,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") } }
             val start = read()
             val height = list.fetchSemanticsNode().boundsInRoot.height
-            assertTrue("Expected short scrollable tail: $start ${frames.last()}", start.index in 0..1 && (start.index > 0 || start.offset > 0))
+            assertTrue("Expected short scrollable tail: $start ${frames.last()}", start.index == 0 && start.offset > 0 && start.offset < height * .4f)
             mainThread {
                 if (control) archive = near else landing.offer { archive = near }
             }
@@ -622,7 +622,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                     "end=$end travel=$moved scrolling=${"scrolling=true" in during}"
                 android.util.Log.i("DaiyuFirstDrag", summary)
                 assertTrue(summary, splice.index == count + 1 && abs(held.offset - splice.offset) <= 1)
-                if (early) assertTrue(summary, end.index == splice.index && moved > height * .24f)
+                assertTrue(summary, end.index == splice.index && moved > height * .24f)
             } finally {
                 list.performTouchInput { advanceEventTime(180L); up() }
                 ui.waitForIdle()
@@ -633,8 +633,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         trial(3, 150, early = false)
 
         // Move the splice to the other side of UP and drive both flings the same number of frames.
-        fun release(page: Int, early: Boolean) {
-            mainThread { published = if (early) 48 else 0; visit = page }
+        fun release(page: Int, early: Boolean, count: Int = 48) {
+            mainThread { published = if (early) count else 0; visit = page }
             ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") } }
             val position = list.fetchSemanticsNode().config[ChatListMeasurePosition]
             val height = list.fetchSemanticsNode().boundsInRoot.height
@@ -649,15 +649,17 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 step(3)
                 val from = ui.runOnUiThread { position() }
                 val moving = frames.last()
-                if (!early) ui.runOnUiThread { published = 48 }
+                if (!early) ui.runOnUiThread { published = count }
                 step(2)
                 val splice = ui.runOnUiThread { position() }
                 step(6)
                 val end = ui.runOnUiThread { position() }
-                val summary = "fling early=$early height=$height from=$from splice=$splice end=$end " +
+                val summary = "fling early=$early count=$count height=$height from=$from splice=$splice end=$end " +
                     "travel=${splice.offset - end.offset} before=${"scrolling=true" in moving}"
                 android.util.Log.i("DaiyuFirstDrag", summary)
-                assertTrue(summary, frames.any { it.startsWith("$page ") && "total=50 " in it })
+                assertTrue(summary, frames.any { it.startsWith("$page ") && "total=${count + 2} " in it })
+                assertTrue(summary, "scrolling=true" in moving && splice.index == count + 1 && end.index == splice.index)
+                if (count == 48) assertTrue(summary, splice.offset - end.offset > height * .08f)
             } finally {
                 ui.mainClock.autoAdvance = true
                 ui.waitForIdle()
@@ -665,6 +667,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
         release(4, early = true)
         release(5, early = false)
+        release(6, early = false, count = 150)
     }
 
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {

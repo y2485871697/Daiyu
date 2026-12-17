@@ -190,6 +190,7 @@ class ChatInitialPositionContract(unittest.TestCase):
                       'it.index == firstIndex', 'it.listKey == row.key',
                       'relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)',
                       'plus(indexedPrefixSize)', 'target >= 0 && target != firstIndex',
+                      'listState.isScrollInProgress && target - firstIndex in 1..64', '!movingByKey',
                       'requestScrollToItem(target, listState.firstVisibleItemScrollOffset)'):
             self.assertIn(token, attach)
         self.assertNotIn('LaunchedEffect', attach)

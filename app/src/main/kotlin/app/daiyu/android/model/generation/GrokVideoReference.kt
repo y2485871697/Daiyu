@@ -6,7 +6,9 @@ import java.net.URI
 internal object GrokVideoReference {
     private const val MODEL = "grok-imagine-video-1.5"
     private const val GUIDE = "/developers/model-capabilities/video/"
-    private val docs = setOf("docs.x.ai", "docs.grok.com")
+    private val docs = setOf("docs.grok.com", "docs.x.ai")
+    // Search hints only: no page path, parameters or URL can be inferred from these.
+    val searchSites = docs.joinToString(" 或 ") { "site:$it" }
     private val ratios = setOf("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2")
     private val resolutions = setOf("480p", "720p", "1080p")
 

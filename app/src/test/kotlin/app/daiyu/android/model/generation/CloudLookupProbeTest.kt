@@ -55,7 +55,7 @@ internal object CloudLookupProbe {
         val input = lookup.lookupInput(settings, TARGET, HOST, true, false, "responses")
         val question = Message(MessageId("u"), ConversationId("c"), RunId("r"), Message.USER_ROLE,
             listOf(MessageBlock.Text("q", input)), RunStatus.COMPLETED)
-        val prompt = lookup.instructions(true, false)
+        val prompt = lookup.instructions(true, false, TARGET)
         var gates = 0
         val connector: ((URL) -> HttpsURLConnection)? = if (mock == null) null else { url ->
             check(url.toString() == URL_PATH); mock
@@ -116,6 +116,7 @@ internal object CloudLookupProbe {
             val body = JSONObject(wire.sent.toString("UTF-8"))
             check(body.getString("model") == AGENT && body.getBoolean("stream") && !body.getBoolean("store"))
             check(body.getInt("max_output_tokens") == 8192 && !body.toString().contains(FAKE))
+            check("site:docs.grok.com" in body.getString("instructions"))
             val tools = body.getJSONArray("tools")
             check(tools.length() == 1 && tools.getJSONObject(0).getString("type") == "web_search")
             check(report.getJSONObject("search").getBoolean("wire_sources_include"))

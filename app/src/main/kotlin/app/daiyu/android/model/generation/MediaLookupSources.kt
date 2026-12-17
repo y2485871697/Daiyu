@@ -42,9 +42,9 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
     // Count distinct body citations only. Do not substitute a different document on mismatch.
     fun countCitations(predicate: (String) -> Boolean): Int = citedUrls.count(predicate)
 
-    fun match(source: Any?, sensitive: (String) -> Boolean): Match {
+    fun match(source: Any?, referenceCount: Int? = null, sensitive: (String) -> Boolean): Match {
         trace?.check = Check.ANSWER_SOURCE_MISSING
-        if (source is JSONObject) return if (source.has("page")) selectedPage(source, sensitive) else citation(source, sensitive)
+        if (source is JSONObject) return if (source.has("page")) selectedPage(source, referenceCount, sensitive) else citation(source, sensitive)
         val url = (source as? String)?.takeIf { it.isNotBlank() }
             ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
         trace?.sourceForm = SourceForm.URL
@@ -61,7 +61,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
 
     // The model names its page, not a position in a provider-specific list. Compare complete
     // trailing path segments on the exact cited host. Never construct a URL or rank candidates.
-    private fun selectedPage(source: JSONObject, sensitive: (String) -> Boolean): Match {
+    private fun selectedPage(source: JSONObject, referenceCount: Int?, sensitive: (String) -> Boolean): Match {
         trace?.sourceForm = SourceForm.DOMAIN_PAGE
         trace?.check = Check.ANSWER_PAGE_INVALID
         val domain = source.opt("domain") as? String
@@ -85,7 +85,10 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
             trace?.check = Check.ANSWER_PAGE_MISSING
             val difference = LookupSourceDifference.diagnosePage(domain, suffix, fragment, citedUrls, trace)
             trace?.sourceDifference = difference
-            throw MediaLookupFailure("选定页未匹配：${difference.hint}（${citedUrls.size} 个不同的正文引用链接），未采用", Code.LOOKUP_SOURCE)
+            val reason = if (referenceCount == 0 && difference == LookupSourceDifference.HOST)
+                "正文引用中没有可核验的原厂文档，模型填写的域名也未出现"
+            else difference.hint
+            throw MediaLookupFailure("选定页未匹配：$reason（${citedUrls.size} 个不同的正文引用链接），未采用", Code.LOOKUP_SOURCE)
         }
         if (matches.size != 1) {
             trace?.check = Check.ANSWER_PAGE_AMBIGUOUS

@@ -95,6 +95,7 @@ class MediaCitationPathTest {
     private class Wire(body: String) : HttpsURLConnection(URL("https://api.openai.com/v1/responses")) {
         private val input = body.byteInputStream()
         private val sent = ByteArrayOutputStream()
+        fun request() = JSONObject(sent.toString("UTF-8"))
         override fun connect() = Unit
         override fun disconnect() = Unit
         override fun usingProxy() = false
@@ -176,6 +177,71 @@ class MediaCitationPathTest {
         links.put(span(second, 5, 2)).put(link(second).put("end_index", 7))
         repeat(24) { links.put(link("https://foreign.org/video/other-$it")) }
         checkReceipt(links, page("prism-8/#Output"), 26, null, mismatch = true, pageDifference = "HOST")
+    }
+
+    @Test fun searchScopeUsesOnlyKnownVideoSitesAndNeverAnAnswerOrRoute() {
+        val model = "grok-imagine-video-1.5"
+        for (image in listOf(false, true)) {
+            for (name in listOf(model, "xai/$model", model.uppercase())) {
+                val prompt = MediaCapabilityLookup.instructions(true, image, name)
+                assertTrue("site:docs.grok.com" in prompt && "site:docs.x.ai" in prompt)
+                assertTrue("站点提示不是来源" in prompt && "示例值不是默认值" in prompt)
+                assertFalse(listOf("/video/", "https://", "720p", "480p", "16:9", name).any { it in prompt })
+            }
+            for (name in listOf("vendor/$model", "$model-lite", "unknown"))
+                assertEquals(MediaCapabilityLookup.instructions(true, image), MediaCapabilityLookup.instructions(true, image, name))
+            assertEquals(MediaCapabilityLookup.instructions(false, image), MediaCapabilityLookup.instructions(false, image, model))
+        }
+    }
+
+    @Test fun foreignOnlyReceiptNeedsRealOfficialCitationEvenWithValidParameters() {
+        val model = "grok-imagine-video-1.5"
+        val guide = "https://docs.x.ai/developers/model-capabilities/video/generation"
+        for (official in listOf(false, true)) {
+            val links = JSONArray()
+            repeat(21) { links.put(link("https://third.example.org/video/model-$it")) }
+            repeat(2) { links.put(link("https://third.example.org/video/model-0")) }
+            links.put(link(if (official) guide else "https://docs.x.ai.example.org/video/other"))
+            val settings = ModelSettings("https://ark.cn-beijing.volces.com/api/v3/responses", "fixture", "synthetic-key", false,
+                requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
+            val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
+            val body = JSONObject().put("source", page("video/generation").put("domain", "docs.x.ai"))
+                .put("parameters", JSONObject().put("ratios", JSONArray().put("9:16")))
+            val part = JSONObject().put("type", "output_text").put("text", body.toString()).put("annotations", links)
+            val msg = JSONObject().put("type", "message").put("id", "msg").put("role", "assistant")
+                .put("status", "completed").put("content", JSONArray().put(part))
+            val call = JSONObject().put("type", "web_search_call").put("id", "ws").put("status", "completed")
+                .put("action", JSONObject().put("type", "search").put("queries", JSONArray().put("fixture")))
+            val response = JSONObject().put("status", "completed").put("output", JSONArray().put(call).put(msg))
+            val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", response) + "\n\n")
+            val input = MediaCapabilityLookup.lookupInput(settings, model, "relay.example.org", true, false, "responses")
+            val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+                listOf(MessageBlock.Text("input", input)), RunStatus.COMPLETED)
+            var requests = 0
+            val session = ResponsesModel(snapshot.asModelSettings(), { requests++; wire }, null,
+                MediaCapabilityLookup.instructions(true, false, model)).open(listOf(user), emptyList<ToolDefinition>())
+            val result = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "relay.example.org", model, true, settings) {}
+            } }
+            assertEquals(1, requests)
+            val request = wire.request()
+            assertTrue("site:docs.grok.com" in request.getString("instructions"))
+            assertFalse("relay.example.org" in request.toString() || request.has("include"))
+            assertEquals(1, request.getJSONArray("tools").getJSONObject(0).length())
+            val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals(24, log.getInt("citation_links")); assertEquals(22, log.getInt("source_count"))
+            assertEquals(24, log.getInt("missing_ranges"))
+            if (official) {
+                assertEquals(guide, result.getOrThrow().source)
+                assertNull(result.getOrThrow().verifiedOnly())
+            } else {
+                val failure = result.exceptionOrNull()
+                assertTrue(failure is MediaLookupFailure && "没有可核验的原厂文档" in failure.message.orEmpty())
+                assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
+                assertEquals("HOST", log.getString("source_difference"))
+                assertEquals(0, log.getInt("reference_citations"))
+            }
+        }
     }
 
     @Test fun wrongHostCannotUseEvenASingleKnownGuideOrAnOpenedPage() {

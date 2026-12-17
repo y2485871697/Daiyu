@@ -23,6 +23,8 @@ import app.daiyu.android.stapi.StUsageApi
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.model.catalog.CatalogModelEdit
 import app.daiyu.android.stapi.StAccountInfo
+import app.daiyu.android.stapi.StAccountService
+import app.daiyu.android.stapi.StBalanceIssue
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPicker
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState
@@ -220,10 +222,68 @@ class StProviderVisualTest : WiredActivityTestCase() {
         val tokenOnly = parse("""{"success":true,"data":{"total_available":500000}}""")
         assertNull(tokenOnly.first.balance)
         assertEquals(StBalanceEvent.NO_USER_QUOTA, tokenOnly.second)
+        assertEquals(StBalanceIssue.MISSING, tokenOnly.first.balanceIssue)
+        assertEquals(60_000L, StAccountService.tokenInterval(tokenOnly.first.balanceIssue))
+        assertEquals(600_000L, StAccountService.tokenInterval(result.first.balanceIssue))
+        assertEquals(StBalanceEvent.NULL_USER_QUOTA, parse("""{"code":true,"data":{"user_quota":null}}""").second)
+        assertEquals(StBalanceEvent.MISSING_QUOTA_ALLOWED, parse("""{"code":true,"data":{"allow_user_quota_query":true}}""").second)
+        val other = parse("""{"code":true,"data":{"unlimited_quota":true},"user_quota":{"total_available":100}}""")
+        assertEquals(StBalanceEvent.ROOT_USER_QUOTA, other.second)
+        assertNull(other.first.balance)
+        assertEquals("无限额", other.first.quota)
+        val next = StUsageApi.parseToken(BalanceJsonSyntax("""{"code":true,"data":{"user_quota":{"total_available":1250000}}}"""), tokenOnly.first)
+        assertNull(next.first.balanceIssue)
+        assertEquals("¥2.50", next.first.balance)
         assertEquals(StBalanceEvent.NO_ACCOUNT_AMOUNT, parse("""{"success":true,"data":{"user_quota":{}}}""").second)
         assertEquals(StBalanceEvent.INVALID_AMOUNT, parse("""{"success":true,"data":{"user_quota":{"total_available":"bad"}}}""").second)
         assertEquals("¥0.00", parse("""{"success":true,"data":{"user_quota":{"total_available":"0"}}}""").first.balance)
         assertTrue(runCatching { parse("""{"success":false}""") }.exceptionOrNull() is StUsageApi.Denied)
+    }
+
+    fun testStQuotaCacheReadsLegacyAndKeepsMissingReasonSeparate() {
+        val memory = object : BalancePersistence {
+            var bytes: ByteArray? = """[["legacy",1,2,3,4,"group","1×","","¥2.50","—"]]""".toByteArray()
+            override fun read() = bytes?.clone()
+            override fun write(record: ByteArray?) { bytes = record?.clone() }
+        }
+        fun cache() = app.daiyu.android.stapi.StAccountCache().also { it.attach(memory) }
+        kotlinx.coroutines.runBlocking {
+            cache().restore { records ->
+                val info = checkNotNull(records["legacy"]?.info)
+                assertEquals("¥2.50", info.balance)
+                assertNull(info.balanceIssue)
+            }
+            val missing = sample.copy(balance = null, balanceIssue = StBalanceIssue.MISSING)
+            val records = mapOf("missing" to app.daiyu.android.stapi.StCacheRecord(info = missing, tokenDueAt = 123),
+                "available" to app.daiyu.android.stapi.StCacheRecord(info = sample))
+            cache().save { records }
+            var restored = false
+            cache().restore { actual -> assertEquals(records, actual); restored = true }
+            assertTrue(restored)
+        }
+    }
+
+    fun testStMissingBalanceReasonIsOnlyForVisibleAutomaticAccount() {
+        val independent = mutableStateOf(false)
+        val show = mutableStateOf(true)
+        val account = mutableStateOf(sample.copy(balance = null, balanceIssue = StBalanceIssue.MISSING))
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    StAccountSheet(account.value, sample.group, "api.123336.xyz", show.value, {}, {}, independent = independent.value)
+                }
+            }
+        }
+        val tag = "st-account-balance-reason"
+        awaitUniqueTag(tag)
+        node(tag).assertTextContains("ST 未返回账户余额", substring = true)
+        mainThread { independent.value = true }
+        node(tag).assertDoesNotExist()
+        mainThread { independent.value = false; show.value = false }
+        node(tag).assertDoesNotExist()
+        mainThread { show.value = true; account.value = sample }
+        node(tag).assertDoesNotExist()
+        ui.onNodeWithContentDescription("刷新余额").assertDoesNotExist()
     }
 
     fun testStBalanceTabsAndIndependentTokenRoundTrip() {

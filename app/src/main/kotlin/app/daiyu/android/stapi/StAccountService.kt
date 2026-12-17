@@ -18,6 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+enum class StBalanceIssue { MISSING, EMPTY, BAD_FORMAT, DENIED, LIMITED, UNAVAILABLE }
+
 /** Display values only; neither credentials nor raw HTTP diagnostics enter the UI. */
 data class StAccountInfo(
     val group: String,
@@ -25,12 +27,20 @@ data class StAccountInfo(
     val desc: String,
     val balance: String?,
     val quota: String,
+    val balanceIssue: StBalanceIssue? = null,
 )
 
 object StAccountService {
     private const val GROUP_TTL = 24 * 60 * 60_000L
     private const val BALANCE_TTL = 10 * 60_000L
     private const val RETRY = 60_000L
+    // An authenticated response missing the account field is not a successful balance sample.
+    // Retry only on demand (including the visible card); never shorten a transport cooldown.
+    internal fun tokenInterval(issue: StBalanceIssue?): Long = when (issue) {
+        StBalanceIssue.MISSING, StBalanceIssue.EMPTY -> RETRY
+        else -> BALANCE_TTL
+    }
+
     private const val INVALID = "无法确认 ST API 分组，请检查密钥和分组配置"
     private const val LIMITED = "ST API 查询过于频繁，请稍后再试"
     private const val UNAVAILABLE = "ST API 分组暂不可用，请稍后再试"
@@ -115,7 +125,7 @@ object StAccountService {
                 if (checkGroup) {
                     try {
                         val group = network.withPermit { StUsageApi.group(key) }
-                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota) } ?: group
+                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota, balanceIssue = it.balanceIssue) } ?: group
                         next = previous.copy(info = info, groupAt = System.currentTimeMillis(), retryAt = 0, limitedUntil = 0)
                     } catch (e: CancellationException) { throw e }
                     catch (e: StUsageApi.Limited) {
@@ -140,22 +150,23 @@ object StAccountService {
                     val updated = try {
                         val (result, event) = network.withPermit { StUsageApi.token(key, info) }
                         trace(event)
+                        delayMs = tokenInterval(result.balanceIssue)
                         result
                     } catch (e: CancellationException) { throw e }
                     catch (e: StUsageApi.Limited) {
                         trace(StBalanceEvent.RATE_LIMITED)
                         delayMs = e.delayMs
-                        info
+                        info.copy(balanceIssue = StBalanceIssue.LIMITED)
                     } catch (e: StUsageApi.Denied) {
                         trace(e.event)
-                        info.copy(balance = null, quota = "—")
+                        info.copy(balance = null, quota = "—", balanceIssue = StBalanceIssue.DENIED)
                     } catch (e: Exception) {
                         trace(when (e) {
                             is StUsageApi.HttpError -> StBalanceEvent.HTTP_ERROR
                             is java.io.IOException -> StBalanceEvent.NETWORK_ERROR
                             else -> StBalanceEvent.INVALID_RESPONSE
                         })
-                        info
+                        info.copy(balanceIssue = StBalanceIssue.UNAVAILABLE)
                     }
                     next = next.copy(info = updated, tokenDueAt = System.currentTimeMillis() + delayMs)
                 }

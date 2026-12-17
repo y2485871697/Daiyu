@@ -37,7 +37,8 @@ internal class StAccountCache {
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONArray(i)
                 val info = if (row.length() == 5) null else StAccountInfo(row.getString(5), row.getString(6),
-                    row.getString(7), row.getString(8).ifEmpty { null }, row.getString(9))
+                    row.getString(7), row.getString(8).ifEmpty { null }, row.getString(9),
+                    StBalanceIssue.entries.firstOrNull { it.name == row.optString(10, "") })
                 saved[row.getString(0)] = StCacheRecord(info, row.getLong(1), row.getLong(2), row.getLong(3), row.getLong(4))
             }
             accept(saved)
@@ -53,7 +54,10 @@ internal class StAccountCache {
             for ((id, record) in snapshot().entries.toList().asReversed()) {
                 val row = JSONArray().put(id).put(record.groupAt).put(record.tokenDueAt)
                     .put(record.retryAt).put(record.limitedUntil)
-                record.info?.let { row.put(it.group).put(it.ratio).put(it.desc).put(it.balance.orEmpty()).put(it.quota) }
+                record.info?.let {
+                    row.put(it.group).put(it.ratio).put(it.desc).put(it.balance.orEmpty()).put(it.quota)
+                    it.balanceIssue?.let { issue -> row.put(issue.name) }
+                }
                 val encoded = row.toString()
                 remaining -= encoded.toByteArray().size + 1
                 if (remaining < 0) break

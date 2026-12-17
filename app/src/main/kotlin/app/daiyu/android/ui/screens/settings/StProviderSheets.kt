@@ -46,6 +46,11 @@ import app.daiyu.android.R
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
 import app.daiyu.android.stapi.StAccountInfo
+import app.daiyu.android.stapi.StBalanceIssue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import app.daiyu.android.stapi.StPickerAccounts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.daiyu.android.stapi.StAccountService
@@ -212,12 +217,29 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
     var showBalance by remember(identity) { mutableStateOf(prefs.getBoolean("show:$identity", true)) }
     var show by remember(identity, apiKey) { mutableStateOf(false) }
     var unavailable by remember(identity, apiKey) { mutableStateOf(false) }
-    LaunchedEffect(identity, apiKey, enabled, show, showBalance, independent) {
-        if (enabled) try {
-            account = StAccountService.refresh(apiKey, showBalance && !independent)
-            unavailable = false
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { unavailable = true }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, identity, apiKey, enabled, showBalance, independent) {
+        if (!enabled) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val updates = StAccountService.observe(apiKey)
+            if (updates == null) {
+                unavailable = true
+                return@repeatOnLifecycle
+            }
+            // The foreground worker and this card share the same key-scoped state and request lock.
+            launch { updates.collect { account = it } }
+            val automatic = showBalance && !independent
+            try {
+                val first = StAccountService.refresh(apiKey, automatic)
+                unavailable = false
+                // A single automatic recheck per visible session, still gated by the service (including 429).
+                if (automatic && first.balanceIssue in setOf(StBalanceIssue.MISSING, StBalanceIssue.EMPTY)) {
+                    delay(StAccountService.tokenInterval(first.balanceIssue))
+                    StAccountService.refresh(apiKey)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { unavailable = true }
+        }
     }
     val info = account
     val amount = StPickerAccounts.amount(info, saved)
@@ -226,7 +248,14 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
             !showBalance -> StBalanceEvent.CARD_HIDDEN
             independent && amount == null -> StBalanceEvent.CARD_INDEPENDENT_EMPTY
             independent -> StBalanceEvent.CARD_INDEPENDENT_AVAILABLE
-            amount == null -> StBalanceEvent.CARD_AUTO_EMPTY
+            amount == null -> when (info.balanceIssue) {
+                StBalanceIssue.MISSING -> StBalanceEvent.CARD_AUTO_MISSING
+                StBalanceIssue.EMPTY -> StBalanceEvent.CARD_AUTO_NULL_QUOTA
+                StBalanceIssue.BAD_FORMAT -> StBalanceEvent.CARD_AUTO_FORMAT
+                StBalanceIssue.DENIED -> StBalanceEvent.CARD_AUTO_DENIED
+                StBalanceIssue.LIMITED -> StBalanceEvent.CARD_AUTO_LIMITED
+                else -> StBalanceEvent.CARD_AUTO_EMPTY
+            }
             else -> StBalanceEvent.CARD_AUTO_AVAILABLE
         })
     }
@@ -246,7 +275,9 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
         }
         if (showBalance) Column(horizontalAlignment = Alignment.End) {
             Text("账户余额", fontSize = 11.sp, color = Color(0xff696b83))
-            Text(amount ?: "—", color = Color(0xff35374d), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            val missing = !independent && amount == null && info?.balanceIssue != null
+            Text(amount ?: if (missing) "查看原因" else "—", color = Color(0xff35374d),
+                fontSize = if (missing) 12.sp else 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Text("›", color = Color(0xff696b83), fontSize = 20.sp)
     }
@@ -254,12 +285,13 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
         onBalanceChange = { value ->
             showBalance = value
             prefs.edit().putBoolean("show:$identity", value).apply()
-        }, onDismiss = { show = false }, amount = amount)
+        }, onDismiss = { show = false }, amount = amount, independent = independent)
 }
 
 @Composable
 internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String, showBalance: Boolean,
-    onBalanceChange: (Boolean) -> Unit, onDismiss: () -> Unit, amount: String? = info?.balance) {
+    onBalanceChange: (Boolean) -> Unit, onDismiss: () -> Unit, amount: String? = info?.balance,
+    independent: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
     val scope = rememberCoroutineScope()
@@ -298,6 +330,18 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
                 StAccountRow("分组倍率", info?.ratio)
                 StAccountRow("分组介绍", info?.desc)
                 StAccountRow("令牌额度", info?.quota)
+                if (showBalance && !independent && amount == null && info?.balanceIssue != null) {
+                    val detail = when (info.balanceIssue) {
+                        StBalanceIssue.MISSING -> "ST 未返回账户余额。可在「余额查询」中切换到 NewAPI，使用独立访问令牌。"
+                        StBalanceIssue.EMPTY -> "ST 返回的账户额度为空。可切换到 NewAPI 查询。"
+                        StBalanceIssue.BAD_FORMAT -> "ST 返回的账户余额格式无法识别。"
+                        StBalanceIssue.DENIED -> "ST 拒绝了本次余额查询。"
+                        StBalanceIssue.LIMITED -> "ST 已限制查询频率，稍后会自动重试。"
+                        else -> "暂时无法读取 ST 账户余额。"
+                    }
+                    Text(detail, Modifier.testTag("st-account-balance-reason").padding(horizontal = 16.dp, vertical = 8.dp),
+                        color = MiuixTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 19.sp)
+                }
                 SettingsSwitchRow("显示账户余额", showBalance, onCheckedChange = onBalanceChange)
             }
             ProviderActionButton("完成", onDismiss, Modifier.fillMaxWidth())

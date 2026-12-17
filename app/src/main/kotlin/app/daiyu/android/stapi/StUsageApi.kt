@@ -78,11 +78,24 @@ internal object StUsageApi {
             else json.money("/data/total_available") ?: "—"
         val event = when {
             balance != null -> StBalanceEvent.TOKEN_OK
-            json.select("/data/user_quota").let { it == null || it == "null" } -> StBalanceEvent.NO_USER_QUOTA
+            json.select("/data/user_quota") == "null" -> StBalanceEvent.NULL_USER_QUOTA
+            json.select("/data/user_quota") == null -> when {
+                // Shape diagnostics only. Never use a token limit or an unverified field as account money.
+                json.select("/user_quota/total_available") != null -> StBalanceEvent.ROOT_USER_QUOTA
+                json.select("/data/allow_user_quota_query") == "true" -> StBalanceEvent.MISSING_QUOTA_ALLOWED
+                json.select("/data/allow_user_quota_query") == "false" -> StBalanceEvent.MISSING_QUOTA_DISABLED
+                else -> StBalanceEvent.NO_USER_QUOTA
+            }
             json.select("/data/user_quota/total_available").let { it == null || it == "null" } -> StBalanceEvent.NO_ACCOUNT_AMOUNT
             else -> StBalanceEvent.INVALID_AMOUNT
         }
-        return info.copy(balance = balance, quota = quota) to event
+        val issue = when (event) {
+            StBalanceEvent.TOKEN_OK -> null
+            StBalanceEvent.NULL_USER_QUOTA, StBalanceEvent.NO_ACCOUNT_AMOUNT -> StBalanceIssue.EMPTY
+            StBalanceEvent.INVALID_AMOUNT, StBalanceEvent.ROOT_USER_QUOTA -> StBalanceIssue.BAD_FORMAT
+            else -> StBalanceIssue.MISSING
+        }
+        return info.copy(balance = balance, quota = quota, balanceIssue = issue) to event
     }
 
     // Use the strict, duplicate-rejecting balance parser; never coerce null/missing to zero.

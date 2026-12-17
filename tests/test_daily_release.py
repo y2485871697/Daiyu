@@ -64,6 +64,18 @@ class DailyReleaseTests(unittest.TestCase):
             'testZeroAndDoubleDurationScale',
         ])
 
+    def test_database_probe_is_cloud_only_and_does_not_hide_additional_entries(self):
+        relative = 'app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt'
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        source = (ROOT / relative).read_text()
+        path.write_text(source)
+        self.assertNotIn('app.daiyu.android.MixedTwentyPressure', daily.discover(self.root))
+        for invalid in (source.replace('cloud-only', 'ordinary'), source + '\nfun testUnexpected() {}'):
+            path.write_text(invalid)
+            with self.assertRaisesRegex(ValueError, 'ambiguous_daily_test_inventory'):
+                daily.discover(self.root)
+
     def test_private_multiline_constructor_is_discovered_without_losing_ambiguity_guards(self):
         path = self.root / 'app/src/androidTest/kotlin/PrivateConstructorTest.kt'
         source = ('package app.daiyu.android\n'

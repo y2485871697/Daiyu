@@ -32,6 +32,13 @@ def discover(root):
             names = re.findall(r'^public\s+(?:final\s+)?class\s+(\w+Test)\s+extends\b', text, re.M)
         if not methods:
             continue
+        # The standalone database stress probe is explicitly run by cloud-pressure,
+        # not a daily smoke class. Reject unexpected classes or additional tests.
+        if (path.relative_to(root).as_posix() == 'app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt'
+                and packages == ['app.daiyu.android'] and not names and methods == ['testTwentyMixed']
+                and re.findall(r'^class\s+(\w+)', text, re.M) == ['MixedTwentyPressure']
+                and 'getString("mixed20") != "cloud-only"' in text):
+            continue
         if len(packages) != 1 or len(names) != 1 or len(set(methods)) != len(methods):
             raise ValueError('ambiguous_daily_test_inventory')
         name = packages[0] + '.' + names[0]

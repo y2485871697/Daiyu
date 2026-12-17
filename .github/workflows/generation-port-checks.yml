@@ -64,17 +64,34 @@ jobs:
         shell: bash
         run: |
           mkdir -p generation-port-checks
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'MIRROR'
+          gradle.settingsEvaluated { settings ->
+              settings.dependencyResolutionManagement.repositories.withType(
+                  org.gradle.api.artifacts.repositories.MavenArtifactRepository
+              ).configureEach { repo ->
+                  if (repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2')
+                  }
+              }
+          }
+          MIRROR
           set -o pipefail
-          ./gradlew --no-daemon --parallel --build-cache --console=plain \
-            -I scripts/cooperation/checks_only.init.gradle \
-            -PdaiyuCheckGraph=generation-port-checks/task-graph.json \
-            :app:compileDebugKotlin :app:testDebugUnitTest \
-            --tests '*SseReaderTest' --tests '*ResponsesDeltaBatchTest' --tests '*ResponsesBackgroundResumeTest' \
-            --tests '*ChatTurnMapperTest' --tests 'app.daiyu.android.model.generation.*' \
-            --tests '*RunGenerationToolsTest' --tests '*RunOrdinaryGenerationToolsTest' \
-            --tests '*ControllerGenerationPreparationTest' --tests '*GenerationInputHostTest' \
-            --tests '*SavedCatalogSubAgentModelSourceTest' --tests '*SavedSubAgentRuntimeBindingsTest' \
-            --tests '*GenerationAttemptCodecTest' --tests '*BackupGenerationCodecTest' 2>&1 | tee generation-port-checks/gradle.log
+          run_checks() {
+            ./gradlew --no-daemon --parallel --build-cache --console=plain "$@" \
+              -PdaiyuCheckGraph=generation-port-checks/task-graph.json \
+              :app:compileDebugKotlin :app:testDebugUnitTest \
+              --tests '*SseReaderTest' --tests '*ResponsesDeltaBatchTest' --tests '*ResponsesBackgroundResumeTest' \
+              --tests '*ChatTurnMapperTest' --tests 'app.daiyu.android.model.generation.*' \
+              --tests '*RunGenerationToolsTest' --tests '*RunOrdinaryGenerationToolsTest' \
+              --tests '*ControllerGenerationPreparationTest' --tests '*GenerationInputHostTest' \
+              --tests '*SavedCatalogSubAgentModelSourceTest' --tests '*SavedSubAgentRuntimeBindingsTest' \
+              --tests '*GenerationAttemptCodecTest' --tests '*BackupGenerationCodecTest'
+          }
+          if ! run_checks -I scripts/cooperation/checks_only.init.gradle 2>&1 | tee generation-port-checks/gradle.log; then
+            grep -Fq 'https://repo.maven.apache.org/maven2/' generation-port-checks/gradle.log || exit 1
+            grep -Fq 'Received status code 429' generation-port-checks/gradle.log || exit 1
+            run_checks -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/central.init.gradle" 2>&1 | tee generation-port-checks/gradle.log
+          fi
       - name: 核对测试终态和零安装包
         run: |
           python3 - <<'PY'

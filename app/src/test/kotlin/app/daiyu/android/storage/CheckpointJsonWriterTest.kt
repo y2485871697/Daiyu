@@ -59,6 +59,30 @@ open class CheckpointJsonWriterTest {
         assertNull(CheckpointJsonWriter.Accepted.from(writer))
     }
 
+    @Test fun extremeUnalignedColumnComparesAllRangesAndNeverCapturesDamage() {
+        val writer = CheckpointJsonWriter()
+        val slab = CheckpointJsonWriter.UTF8_CHUNK_CHARS
+        for (tail in listOf(0, 1, 63, 64, 65, slab - 1)) {
+            val text = "a".repeat(17 * slab + tail)
+            val column = JSONArray().put("unaligned").put(text).put("end")
+            val bytes = writer.writeRunningColumnUtf8(column, 200000)
+            var span: CheckpointJsonWriter.Spelling? = null
+            assertTrue(writer.matchesColumn(column, bytes, text) { span = it })
+            val s = checkNotNull(span)
+            assertEquals(text.length, s.bytes)
+            assertNotEquals(0, s.start % 8)
+            for (index in listOf(s.start - 1, s.start, s.start + slab - 1, s.start + slab,
+                    s.start + 17 * slab, s.start + s.bytes - 1, s.start + s.bytes, bytes.lastIndex)) {
+                val keep = bytes[index]
+                bytes[index] = (keep.toInt() xor 128).toByte()
+                assertFalse(writer.matchesColumn(column, bytes, text) { fail("captured damage") })
+                bytes[index] = keep
+            }
+            assertFalse(writer.matchesColumn(column, bytes.copyOf(s.start + s.bytes - 1), text) { fail() })
+            assertTrue(writer.matchesColumn(column, bytes, text) { span = it })
+        }
+    }
+
     @Test fun extremePrefixBulkComparisonChecksEverySlabAndPartialTail() {
         val writer = CheckpointJsonWriter()
         val text = "ab中".repeat(24001) + "🙂<"

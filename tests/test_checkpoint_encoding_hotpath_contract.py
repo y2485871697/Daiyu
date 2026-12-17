@@ -184,6 +184,7 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         self.assertIn('scanStringUtf8(source, exact, onReplacement = { lossless = false }) { bytes, start, length ->', utf8)
         self.assertIn('if (exact && !cached.lossless) throw UnequalUtf8()', utf8)
         self.assertIn('if (!compare.contentEquals(bytes)) throw UnequalUtf8()', utf8)
+        self.assertIn('if (!java.util.Arrays.equals(raw, offset, offset + count, bytes, start, start + count))', utf8)
         self.assertIn('private val utf8Scratch = ByteArray(UTF8_CHUNK_CHARS)', utf8)
         self.assertIn('UTF8_CHUNK_CHARS = 4096', utf8)
         self.assertIn('Character.isHighSurrogate(char)', utf8)

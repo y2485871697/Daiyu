@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
@@ -232,9 +233,19 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
     fun testSegmentedListAfterHorizontalScroll() {
         mount(segmented = true, assistant = false)
         val grid = ui.onNodeWithTag("markdown-table", useUnmergedTree = true)
-        grid.performTouchInput { swipeLeft() }
-        ui.waitForIdle()
-        assertTrue(grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() > 0f)
+        awaitNodeTouchReady(grid)
+        val axis = grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertEquals(0f, axis.value(), .01f)
+        // The tag covers the outer border, but only the inset viewport scrolls. Start inside it,
+        // then pause before lifting so that the next long press isn't stopping a fling.
+        grid.performTouchInput {
+            down(Offset(width * .85f, center.y))
+            repeat(5) { moveBy(Offset(-width * .09f, 0f), delayMillis = 32L) }
+            moveTo(Offset(width * .4f, center.y), delayMillis = 180L)
+            up()
+        }
+        awaitVisualIdle()
+        assertTrue("table did not move: ${axis.value()} of ${axis.maxValue()}", axis.value() > 0f)
         checkPress("scrolled-list", item, true)
     }
 

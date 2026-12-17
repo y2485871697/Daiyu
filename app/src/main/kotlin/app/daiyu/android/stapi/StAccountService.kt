@@ -18,6 +18,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+/** Transient, closed classifications of the current response. Never store the response or a key identifier. */
+enum class StQuotaEvidence { TOKEN_ONLY, CACHE_HINT, ALLOWED, DISABLED, OTHER_SHAPE, PARSER_MISMATCH, UNVERIFIED }
+
 enum class StBalanceIssue { MISSING, EMPTY, BAD_FORMAT, DENIED, LIMITED, UNAVAILABLE }
 
 /** Display values only; neither credentials nor raw HTTP diagnostics enter the UI. */
@@ -28,6 +31,7 @@ data class StAccountInfo(
     val balance: String?,
     val quota: String,
     val balanceIssue: StBalanceIssue? = null,
+    val quotaEvidence: StQuotaEvidence? = null,
 )
 
 object StAccountService {
@@ -39,6 +43,16 @@ object StAccountService {
     internal fun tokenInterval(issue: StBalanceIssue?): Long = when (issue) {
         StBalanceIssue.MISSING, StBalanceIssue.EMPTY -> RETRY
         else -> BALANCE_TTL
+    }
+
+    // Coming back from the console must not restart a full minute on a cached miss.
+    internal fun remainingRecheck(record: StCacheRecord, now: Long): Long? {
+        if (record.info?.balanceIssue !in setOf(StBalanceIssue.MISSING, StBalanceIssue.EMPTY)) return null
+        return (maxOf(record.tokenDueAt, record.limitedUntil) - now).coerceAtLeast(0L)
+    }
+
+    internal suspend fun recheckDelay(key: String): Long? = withAccount(key) {
+        remainingRecheck(it.record, System.currentTimeMillis())
     }
 
     private const val INVALID = "无法确认 ST API 分组，请检查密钥和分组配置"
@@ -125,7 +139,8 @@ object StAccountService {
                 if (checkGroup) {
                     try {
                         val group = network.withPermit { StUsageApi.group(key) }
-                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota, balanceIssue = it.balanceIssue) } ?: group
+                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota,
+                            balanceIssue = it.balanceIssue, quotaEvidence = it.quotaEvidence) } ?: group
                         next = previous.copy(info = info, groupAt = System.currentTimeMillis(), retryAt = 0, limitedUntil = 0)
                     } catch (e: CancellationException) { throw e }
                     catch (e: StUsageApi.Limited) {
@@ -156,17 +171,17 @@ object StAccountService {
                     catch (e: StUsageApi.Limited) {
                         trace(StBalanceEvent.RATE_LIMITED)
                         delayMs = e.delayMs
-                        info.copy(balanceIssue = StBalanceIssue.LIMITED)
+                        info.copy(quotaEvidence = null, balanceIssue = StBalanceIssue.LIMITED)
                     } catch (e: StUsageApi.Denied) {
                         trace(e.event)
-                        info.copy(balance = null, quota = "—", balanceIssue = StBalanceIssue.DENIED)
+                        info.copy(balance = null, quota = "—", quotaEvidence = null, balanceIssue = StBalanceIssue.DENIED)
                     } catch (e: Exception) {
                         trace(when (e) {
                             is StUsageApi.HttpError -> StBalanceEvent.HTTP_ERROR
                             is java.io.IOException -> StBalanceEvent.NETWORK_ERROR
                             else -> StBalanceEvent.INVALID_RESPONSE
                         })
-                        info.copy(balanceIssue = StBalanceIssue.UNAVAILABLE)
+                        info.copy(quotaEvidence = null, balanceIssue = StBalanceIssue.UNAVAILABLE)
                     }
                     next = next.copy(info = updated, tokenDueAt = System.currentTimeMillis() + delayMs)
                 }

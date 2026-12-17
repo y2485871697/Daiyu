@@ -25,6 +25,8 @@ import app.daiyu.android.model.catalog.CatalogModelEdit
 import app.daiyu.android.stapi.StAccountInfo
 import app.daiyu.android.stapi.StAccountService
 import app.daiyu.android.stapi.StBalanceIssue
+import app.daiyu.android.stapi.StQuotaEvidence
+import app.daiyu.android.stapi.StCacheRecord
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPicker
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState
@@ -240,6 +242,40 @@ class StProviderVisualTest : WiredActivityTestCase() {
         assertTrue(runCatching { parse("""{"success":false}""") }.exceptionOrNull() is StUsageApi.Denied)
     }
 
+    fun testStTokenOnlyResponseIsCrossCheckedWithoutReadingTokenAsMoney() {
+        val body = """{"code":true,"message":"ok","data":{"object":"token_usage","total_available":0,"unlimited_quota":true}}"""
+        val missing = StUsageApi.parseTokenResponse(body, sample).first
+        assertNull(missing.balance)
+        assertEquals("无限额", missing.quota)
+        assertEquals(StQuotaEvidence.TOKEN_ONLY, missing.quotaEvidence)
+        assertEquals(StQuotaEvidence.CACHE_HINT, StUsageApi.parseTokenResponse(body, sample, true).first.quotaEvidence)
+        fun withFields(fields: String) = body.dropLast(2) + "," + fields + "}}"
+        for ((value, evidence) in listOf(true to StQuotaEvidence.ALLOWED, false to StQuotaEvidence.DISABLED)) {
+            val flagged = StUsageApi.parseTokenResponse(withFields("\"allow_user_quota_query\":$value"), missing).first
+            assertEquals(evidence, flagged.quotaEvidence)
+            assertNull(flagged.balance)
+        }
+        val success = StUsageApi.parseTokenResponse(withFields(""""user_quota":{"total_available":3750000}"""), missing).first
+        assertEquals("¥7.50", success.balance)
+        assertEquals("无限额", success.quota)
+        assertNull(success.quotaEvidence)
+        assertNull(success.balanceIssue)
+        val unexpected = StUsageApi.parseTokenResponse("""{"code":true,"data":{"quota":1234}}""", missing).first
+        assertEquals(StQuotaEvidence.OTHER_SHAPE, unexpected.quotaEvidence)
+        assertNull(unexpected.balance)
+        assertTrue(runCatching { StUsageApi.parseTokenResponse(withFields(""""total_available":99"""), sample) }.isFailure)
+    }
+
+    fun testStVisibleRecheckUsesRemainingCooldownOnReturn() {
+        val miss = StCacheRecord(info = sample.copy(balance = null, balanceIssue = StBalanceIssue.MISSING), tokenDueAt = 61_000L)
+        assertEquals(60_000L, StAccountService.remainingRecheck(miss, 1_000L))
+        assertEquals(1_000L, StAccountService.remainingRecheck(miss, 60_000L))
+        assertEquals(0L, StAccountService.remainingRecheck(miss, 62_000L))
+        assertEquals(540_000L, StAccountService.remainingRecheck(miss.copy(limitedUntil = 600_000L), 60_000L))
+        assertNull(StAccountService.remainingRecheck(miss.copy(info = sample), 1_000L))
+        assertNull(StAccountService.remainingRecheck(miss.copy(info = sample.copy(balanceIssue = StBalanceIssue.LIMITED)), 1_000L))
+    }
+
     fun testStQuotaCacheReadsLegacyAndKeepsMissingReasonSeparate() {
         val memory = object : BalancePersistence {
             var bytes: ByteArray? = """[["legacy",1,2,3,4,"group","1×","","¥2.50","—"]]""".toByteArray()
@@ -277,6 +313,10 @@ class StProviderVisualTest : WiredActivityTestCase() {
         val tag = "st-account-balance-reason"
         awaitUniqueTag(tag)
         node(tag).assertTextContains("ST 未返回账户余额", substring = true)
+        mainThread { account.value = account.value.copy(quotaEvidence = StQuotaEvidence.TOKEN_ONLY) }
+        node(tag).assertTextContains("token_usage 缺少 user_quota", substring = true)
+        mainThread { account.value = account.value.copy(quotaEvidence = StQuotaEvidence.ALLOWED) }
+        node(tag).assertTextContains("已标记允许查询", substring = true)
         mainThread { independent.value = true }
         node(tag).assertDoesNotExist()
         mainThread { independent.value = false; show.value = false }

@@ -47,6 +47,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
 import app.daiyu.android.stapi.StAccountInfo
 import app.daiyu.android.stapi.StBalanceIssue
+import app.daiyu.android.stapi.StQuotaEvidence
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -234,8 +235,10 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
                 unavailable = false
                 // A single automatic recheck per visible session, still gated by the service (including 429).
                 if (automatic && first.balanceIssue in setOf(StBalanceIssue.MISSING, StBalanceIssue.EMPTY)) {
-                    delay(StAccountService.tokenInterval(first.balanceIssue))
-                    StAccountService.refresh(apiKey)
+                    StAccountService.recheckDelay(apiKey)?.let { remaining ->
+                        delay(remaining)
+                        StAccountService.refresh(apiKey)
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { unavailable = true }
@@ -332,12 +335,26 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
                 StAccountRow("令牌额度", info?.quota)
                 if (showBalance && !independent && amount == null && info?.balanceIssue != null) {
                     val detail = when (info.balanceIssue) {
-                        StBalanceIssue.MISSING -> "ST 未返回账户余额。可在「余额查询」中切换到 NewAPI，使用独立访问令牌。"
+                        StBalanceIssue.MISSING -> stMissingQuotaDetail(info.quotaEvidence)
                         StBalanceIssue.EMPTY -> "ST 返回的账户额度为空。可切换到 NewAPI 查询。"
                         StBalanceIssue.BAD_FORMAT -> "ST 返回的账户余额格式无法识别。"
                         StBalanceIssue.DENIED -> "ST 拒绝了本次余额查询。"
                         StBalanceIssue.LIMITED -> "ST 已限制查询频率，稍后会自动重试。"
                         else -> "暂时无法读取 ST 账户余额。"
+                    }
+                    if (info.balanceIssue == StBalanceIssue.MISSING) {
+                        LaunchedEffect(info.quotaEvidence) {
+                            RuntimeDiagnostics.stBalance(RuntimeDiagnostics.currentEpoch(), when (info.quotaEvidence) {
+                                StQuotaEvidence.TOKEN_ONLY -> StBalanceEvent.SHEET_TOKEN_ONLY
+                                StQuotaEvidence.CACHE_HINT -> StBalanceEvent.SHEET_CACHE_HINT
+                                StQuotaEvidence.ALLOWED -> StBalanceEvent.SHEET_QUOTA_ALLOWED
+                                StQuotaEvidence.DISABLED -> StBalanceEvent.SHEET_QUOTA_DISABLED
+                                StQuotaEvidence.OTHER_SHAPE -> StBalanceEvent.SHEET_OTHER_SHAPE
+                                StQuotaEvidence.PARSER_MISMATCH -> StBalanceEvent.SHEET_PARSER_MISMATCH
+                                StQuotaEvidence.UNVERIFIED -> StBalanceEvent.SHEET_UNVERIFIED
+                                null -> StBalanceEvent.SHEET_NO_SAMPLE
+                            })
+                        }
                     }
                     Text(detail, Modifier.testTag("st-account-balance-reason").padding(horizontal = 16.dp, vertical = 8.dp),
                         color = MiuixTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 19.sp)
@@ -347,6 +364,17 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
             ProviderActionButton("完成", onDismiss, Modifier.fillMaxWidth())
         }
     }
+}
+
+private fun stMissingQuotaDetail(evidence: StQuotaEvidence?): String = when (evidence) {
+    StQuotaEvidence.TOKEN_ONLY -> "ST 只返回了令牌额度，未返回账户余额。若当前密钥已开启「允许查询用户额度」，请向 ST 反馈 token_usage 缺少 user_quota。"
+    StQuotaEvidence.CACHE_HINT -> "ST 返回的令牌信息带有缓存标记，缺少账户余额。"
+    StQuotaEvidence.ALLOWED -> "ST 已标记允许查询，但响应中缺少账户余额（user_quota）。"
+    StQuotaEvidence.DISABLED -> "ST 返回的查询权限为关闭。请核对当前密钥的「允许查询用户额度」。"
+    StQuotaEvidence.OTHER_SHAPE -> "ST 响应不符合预期的令牌格式，未找到账户余额。"
+    StQuotaEvidence.PARSER_MISMATCH -> "代鱼对账户余额字段的两次解析结果不一致。"
+    StQuotaEvidence.UNVERIFIED -> "未能核对 ST 返回的账户余额字段。"
+    null -> "ST 未返回账户余额。等待自动复查。"
 }
 
 @Composable

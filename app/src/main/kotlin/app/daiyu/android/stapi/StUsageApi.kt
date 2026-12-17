@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import org.json.JSONTokener
 
 /** Only the two fixed usage routes receive the complete ST credential. */
@@ -30,7 +31,7 @@ internal object StUsageApi {
     class HttpError : Exception()
     class InvalidGroup : Exception()
 
-    private fun get(url: String, key: String): BalanceJsonSyntax {
+    private fun <T> get(url: String, key: String, parse: (String, Boolean) -> T): T {
         val request = Request.Builder().url(url).get()
             .header("Authorization", "Bearer $key")
             .header("Cache-Control", "no-store").header("Accept", "application/json").build()
@@ -42,7 +43,9 @@ internal object StUsageApi {
             if (!response.isSuccessful) throw HttpError()
             val source = checkNotNull(response.body).source()
             check(!source.request(LIMIT + 1))
-            BalanceJsonSyntax(source.readByteArray().decodeToString(throwOnInvalidSequence = true))
+            val cacheHint = (response.header("Age")?.toLongOrNull() ?: 0L) > 0 ||
+                response.header("CF-Cache-Status").equals("HIT", ignoreCase = true)
+            parse(source.readByteArray().decodeToString(throwOnInvalidSequence = true), cacheHint)
         }
     }
 
@@ -56,7 +59,7 @@ internal object StUsageApi {
     }
 
     fun group(key: String): StAccountInfo {
-        val json = get(GROUP, key)
+        val json = get(GROUP, key) { text, _ -> BalanceJsonSyntax(text) }
         if (json.select("/success") != "true") throw InvalidGroup()
         val group = json.label("/data/group", 64) ?: throw InvalidGroup()
         val ratio = when (val raw = json.select("/data/ratio")) {
@@ -69,7 +72,30 @@ internal object StUsageApi {
         return StAccountInfo(group.ifEmpty { "继承" }, ratio, json.label("/data/desc", 256).orEmpty(), null, "—")
     }
 
-    fun token(key: String, info: StAccountInfo) = parseToken(get(TOKEN, key), info)
+    fun token(key: String, info: StAccountInfo) = get(TOKEN, key) { text, cacheHint ->
+        parseTokenResponse(text, info, cacheHint)
+    }
+
+    internal fun parseTokenResponse(text: String, info: StAccountInfo, cacheHint: Boolean = false): Pair<StAccountInfo, StBalanceEvent> {
+        // Strict parsing must finish first (including depth and duplicate checks). The second reader
+        // only checks shape on a miss; it never supplies a monetary value or overrides rejection.
+        val result = parseToken(BalanceJsonSyntax(text), info)
+        if (result.first.balanceIssue != StBalanceIssue.MISSING) return result
+        val evidence = try {
+            val data = JSONObject(text).optJSONObject("data")
+            when {
+                data == null -> StQuotaEvidence.OTHER_SHAPE
+                data.has("user_quota") -> StQuotaEvidence.PARSER_MISMATCH
+                result.second == StBalanceEvent.MISSING_QUOTA_ALLOWED -> StQuotaEvidence.ALLOWED
+                result.second == StBalanceEvent.MISSING_QUOTA_DISABLED -> StQuotaEvidence.DISABLED
+                data.opt("object") != "token_usage" || data.opt("unlimited_quota") !is Boolean ||
+                    !data.has("total_available") -> StQuotaEvidence.OTHER_SHAPE
+                cacheHint -> StQuotaEvidence.CACHE_HINT
+                else -> StQuotaEvidence.TOKEN_ONLY
+            }
+        } catch (_: Exception) { StQuotaEvidence.UNVERIFIED }
+        return result.first.copy(quotaEvidence = evidence) to result.second
+    }
 
     internal fun parseToken(json: BalanceJsonSyntax, info: StAccountInfo): Pair<StAccountInfo, StBalanceEvent> {
         if (json.select("/code") != "true" && json.select("/success") != "true") throw Denied(StBalanceEvent.API_DENIED)
@@ -95,7 +121,7 @@ internal object StUsageApi {
             StBalanceEvent.INVALID_AMOUNT, StBalanceEvent.ROOT_USER_QUOTA -> StBalanceIssue.BAD_FORMAT
             else -> StBalanceIssue.MISSING
         }
-        return info.copy(balance = balance, quota = quota, balanceIssue = issue) to event
+        return info.copy(balance = balance, quota = quota, balanceIssue = issue, quotaEvidence = null) to event
     }
 
     // Use the strict, duplicate-rejecting balance parser; never coerce null/missing to zero.

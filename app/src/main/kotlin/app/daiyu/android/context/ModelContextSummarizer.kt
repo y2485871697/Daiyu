@@ -88,6 +88,7 @@ data class BoundSummaryModel(
     internal val requireCheckpointFormat: Boolean = false,
     val reasoningLevels: List<app.daiyu.android.model.SummaryReasoningLevel> = listOf(app.daiyu.android.model.SummaryReasoningLevel.OFF),
 ) {
+    internal var fallback: SummaryFallback? = null
     internal var rebind: ((BoundSummaryUsagePort) -> BoundSummaryModel)? = null
     internal val outputPolicy get() = transport as? DaiyuSummaryOutputPolicy
 
@@ -169,6 +170,7 @@ class ModelContextSummarizer(
             if (!bound.requireCheckpointFormat) return candidate
             val diagnostics = CheckpointDiagnostics(worker)
             SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return it }
+            if (bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
             worker.part = part?.copy(repair = true)
             val repairDeadline = worker.startRequest()

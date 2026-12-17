@@ -81,17 +81,42 @@ class SelectionStaysOpenContractTest(unittest.TestCase):
             self.assertIn('voice != null && enabled && !busy && current()', select)
             self.assertIn(f'{candidates}.any {{ it.account == account?.fingerprint && it.id == voice.id && it.{permission} }}', select)
             self.assertLess(select.index(f'{target} = voice.id'), select.index(f'confirmation = null; {picker} = false'))
-    def test_title_and_conversation_compression_models_retain_picker_after_selection(self):
-        title = (SRC / "title/TitleModelSettingsScreen.kt").read_text().split('if (picker) SettingsModelPicker("标题模型"', 1)[1]
-        selected, dismiss = title.split("onDismiss =", 1)
-        self.assertNotIn("picker = false", selected)
-        self.assertIn("ownerCurrent() && !busy", selected)
-        self.assertIn("owner.prepareSelectProfile", selected)
-        self.assertIn("picker = false", dismiss)
+    def test_priority_picker_retains_batch_checks_until_add_but_replaces_one_immediately(self):
+        ui = SRC / "ui/screens/settings"
+        picker = (ui / "SettingsModelPicker.kt").read_text().split('internal fun PriorityModelPicker(', 1)[1]
+        batch, sheet = picker.split('private fun SettingsModelPickerSheet(', 1)
+        self.assertIn('val batch = multiple && selectedKey == null', batch)
+        self.assertIn('remember(source, protocols, selectedKey, batch) { mutableStateListOf<SettingsModelChoice>() }', batch)
+        self.assertIn('val pending = checked.filterNot { it.key in excludedKeys }', batch)
+        self.assertIn('checkedIds = pending.mapTo(mutableSetOf()) { it.key }', batch)
+        self.assertIn('onAdd = if (batch) ({ if (pending.isNotEmpty()) onApply(pending) }) else null', batch)
+        select = batch.split('onSelect = { choice ->', 1)[1].split('}, onDismiss = onDismiss', 1)[0]
+        self.assertIn('if (choice.key !in excludedKeys)', select)
+        self.assertIn('if (!batch) onApply(listOf(choice))', select)
+        self.assertIn('else if (!checked.remove(choice)) checked.add(choice)', select)
+        self.assertEqual(select.count('onApply('), 1)
+        self.assertNotIn('onDismiss', select)
+        self.assertIn('if (priority) choice.key else choice.selection.record.id', sheet)
+        self.assertIn('it.provider.slotId == slot && pickerId(it) == id', sheet)
+        chat = (SRC / "ui/screens/chat/conversation/ChatModelPicker.kt").read_text()
+        self.assertIn('AddModelsButton(selection.checkedIds.size, selection.onAdd)', chat)
+        self.assertIn('val enabled = count > 0', chat)
+        page = (ui / "ModelPriorityPage.kt").read_text()
+        self.assertIn('onApply = { choices -> picker = null', ' '.join(page.split()))
+        self.assertIn('else if (selected != null && added.size == 1)', page)
+        self.assertIn('this[index] = if (replacement.key == selected && replacement.endpoint != null)', page)
+        self.assertIn('replacement.copy(endpoint = entries[index].endpoint ?: replacement.endpoint) else replacement', page)
+        title = (SRC / "title/TitleModelSettingsScreen.kt").read_text()
+        self.assertIn('if (!ownerCurrent() || busy || displayed == null || settings !== displayed) return', title)
+        self.assertIn('save { owner.prepareApply(it, source, entries) }', title)
+
+    def test_conversation_compression_keeps_the_independent_picker_after_selection(self):
         context = (SRC / "ui/screens/chat/context/ContextManagementPanel.kt").read_text().split('SettingsModelPicker("压缩模型"', 1)[1]
         selected, dismiss = context.split("onDismiss =", 1)
         self.assertNotIn("presentation.choosingModel = false", selected)
-        self.assertIn("presentation.retain", selected)
+        self.assertIn("presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key, priorities = emptyList())", selected)
+        self.assertNotIn("submitCompression(", selected)
+        self.assertNotIn("onConfirmed(", selected)
         self.assertIn("if (!isCurrent() || adapter == null) return@select", selected)
         self.assertIn("presentation.choosingModel = false", dismiss)
 

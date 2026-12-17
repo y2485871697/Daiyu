@@ -82,6 +82,12 @@ internal class DaiyuSummaryRequest(
                     }
                     checkLive()
                     return text.values.joinToString("\n").trim().also { require(it.isNotBlank()) { "摘要为空；原文保留" } }
+                } catch (failure: Exception) {
+                    val fallback = bound.fallback ?: throw failure
+                    fallback.check()
+                    failure.checkSummaryFailure()
+                    if (failure is ModelRequestException) throw failure
+                    throw SummaryResponseFailure(failure)
                 } finally {
                     registration?.close()
                     session?.let { runCatching { it.cancel() } }
@@ -97,7 +103,7 @@ internal class DaiyuSummaryRequest(
             } catch (failure: ModelRequestException) {
                 outcome = failure
                 checkLive()
-                if (nextModel == null) throw failure
+                if (nextModel == null || bound.fallback != null) throw failure
                 when {
                     batch != null && failure.confirmedSummaryThrottle() -> Unit
                     failure.failure == ModelFailure.INCOMPLETE && failure.diagnostic?.confirmedOutputLimit == true && !increased -> {

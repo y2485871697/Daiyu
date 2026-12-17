@@ -46,7 +46,10 @@ internal object ManualSummaryTargets {
         return repo.withEditor(editor) { store ->
             store.modelCatalog.readConfiguration { revision ->
                 val model = target?.apiModel ?: store.summaryRequestMetadata().model
-                descriptor(repo, encode(Ticket(editor, revision, model, selection.protocol, selectedBinding)))
+                // A null binding follows the conversation, including a model-specific native protocol.
+                val protocol = if (selection.binding == null) store.summaryRequestMetadata(target?.apiModel).protocol
+                    else selection.protocol
+                descriptor(repo, encode(Ticket(editor, revision, model, protocol, selectedBinding)))
             }
         }
     }
@@ -124,7 +127,7 @@ internal object ManualSummaryTargets {
         val model = json.configurationString("apiModel")
         require(revision >= -1 && model.isNotBlank() && model.length <= 200)
         val protocol = ProviderProtocol.entries.single { it.wireName == json.configurationString("protocol") }
-        require(protocol in selectable)
+        require(protocol in selectable || protocol == ProviderProtocol.MESSAGES)
         val catalog = if (json.isNull("catalog")) null else decodeBinding(json.getJSONObject("catalog"))
         return Ticket(editor, revision, model, protocol, catalog).also { ticket ->
             val target = ticket.target

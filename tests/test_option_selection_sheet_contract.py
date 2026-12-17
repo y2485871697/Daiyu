@@ -151,7 +151,7 @@ class OptionSelectionSheetContractTest(unittest.TestCase):
 
     def test_existing_models_actions_and_confirmations_are_not_migrated(self):
         model = source('ui/screens/chat/conversation/ChatModelPicker.kt')
-        self.assertIn('ChatSelectionSheet(height = 500.dp', model)
+        self.assertIn('ChatSelectionSheet(height = if (selection?.onAdd != null) 560.dp else 500.dp', model)
         skills = source('ui/screens/settings/SkillManagementScreen.kt')
         self.assertIn('DaiyuDropdownMenu(expanded', skills)
         linux = source('ui/screens/settings/LinuxSettingsScreen.kt')

@@ -50,7 +50,7 @@ class CompressionPresentationResumeContractTest(unittest.TestCase):
             self.assertNotIn(forbidden,holder)
         self.assertIn('else presentation.binding',self.panel)
         self.assertIn('state.operation == null && !state.requiresRefresh',self.panel)
-        self.assertIn('ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)',self.panel)
+        self.assertIn('ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,\n                    priorities = if (draft.customModel) draft.priorities else emptyList())',self.panel)
         self.assertIn('if (!isCurrent() || !canEdit || adapter == null || draft == null) return@confirm',self.panel)
         self.assertNotIn('LaunchedEffect(adapter) { adapter?.refresh() }',self.panel)
 

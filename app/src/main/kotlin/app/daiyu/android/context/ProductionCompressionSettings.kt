@@ -16,10 +16,14 @@ data class ProductionCompressionSettings(
     val triggerPercent: Int = 80,
     val summaryModel: SummaryModelBinding? = null,
     val summaryProtocol: ProviderProtocol = ProviderProtocol.CHAT_COMPLETIONS,
+    val priorities: List<SummaryPriority> = emptyList(),
 ) {
     init {
         require(summaryProtocol in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES))
         require(triggerPercent == 80)
+        require(priorities.isEmpty() || summaryModel == null || summaryModel == priorities.first().binding)
+        require(priorities.distinctBy { it.key }.size == priorities.size)
+        require(priorities.distinctBy { it.binding }.size == priorities.size)
         CompressionPolicy(automatic && contextWindowTokens != null, contextWindowTokens,
             triggerPercent, reserveTokens, tokenTail = true)
     }
@@ -27,7 +31,8 @@ data class ProductionCompressionSettings(
     internal fun coordinatorSettings() = CompressionSettings(
         automatic = automatic, contextWindowTokens = contextWindowTokens,
         reserveTokens = reserveTokens, triggerPercent = triggerPercent,
-        summaryModel = summaryModel, tokenTail = true, summaryProtocol = summaryProtocol)
+        summaryModel = summaryModel, tokenTail = true, summaryProtocol = summaryProtocol,
+        priorities = priorities.toList())
 
     internal fun childSettings(snapshot: app.daiyu.android.model.ProviderSnapshot) = coordinatorSettings().copy(
         automatic = true, contextWindowTokens = snapshot.contextWindowOverride?.toLong())
@@ -59,7 +64,11 @@ class ProductionCompressionSettingsStore(private val preferences: SharedPreferen
         val legacy = key != KEY
         val retention = if (key == CompressionSettingsStore.KEY) "keepRecent" else "keepTurns"
         val fields = setOf("version", "automatic", "window", "reserve", "trigger", "summaryModel")
-        json.requireFields(if (legacy) fields + retention else fields)
+        json.requireFields(when {
+            legacy -> fields + retention
+            json.has("priorities") -> fields + "priorities"
+            else -> fields
+        })
         require(json.configurationLong("version") == when (key) {
             KEY -> 3L; V2_KEY -> 2L; else -> 1L
         }) { "压缩配置版本无效" }
@@ -72,7 +81,7 @@ class ProductionCompressionSettingsStore(private val preferences: SharedPreferen
             contextWindowTokens = if (json.isNull("window")) null else json.configurationLong("window"),
             reserveTokens = json.configurationLong("reserve"),
             summaryModel = if (json.isNull("summaryModel")) null else decodeBinding(json.getJSONObject("summaryModel")),
-            summaryProtocol = protocol)
+            summaryProtocol = protocol, priorities = json.readPriorities())
         if (legacy) save(settings)
         settings
     }
@@ -89,7 +98,8 @@ class ProductionCompressionSettingsStore(private val preferences: SharedPreferen
         val raw = JSONObject().put("version", 3).put("automatic", settings.automatic)
             .put("window", settings.contextWindowTokens ?: JSONObject.NULL)
             .put("reserve", settings.reserveTokens).put("trigger", 80)
-            .put("summaryModel", settings.summaryModel?.let(::encodeBinding) ?: JSONObject.NULL).toString()
+            .put("summaryModel", settings.summaryModel?.let(::encodeBinding) ?: JSONObject.NULL)
+            .putPriorities(settings.priorities).toString()
         fenced[preferences] = true
         val confirmed = preferences.edit().putString(KEY, raw).putString(PROTOCOL_KEY, settings.summaryProtocol.wireName).remove(V2_KEY)
             .remove(CompressionSettingsStore.KEY).commit()

@@ -15,7 +15,9 @@ class ModelSwitchFeedbackContractTest(unittest.TestCase):
         self.assertIn("val visuallyEnabled = (state.enabled || state.switching) && !state.loading", text)
         self.assertIn("!state.enabled && !state.switching ->", text)
         self.assertIn(".alpha(if (visuallyEnabled) 1f else .45f)", text)
-        self.assertIn(".selectable(selected = selected, enabled = canSelect", text)
+        self.assertIn("val canSelectRow = canSelect && open && !excluded", text)
+        self.assertIn(".selectable(selected = selected, enabled = canSelectRow", text)
+        self.assertIn(".toggleable(value = selected, enabled = canSelectRow", text)
 
     def test_wrapper_forwards_switching_and_fences_both_provider_callbacks(self):
         text = (UI / "LocalCatalogChatModelPicker.kt").read_text().split("internal fun LocalCatalogChatModelPicker(", 1)[1]

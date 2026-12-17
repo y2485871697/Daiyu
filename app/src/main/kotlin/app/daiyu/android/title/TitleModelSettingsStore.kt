@@ -2,10 +2,15 @@ package app.daiyu.android.title
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.ProviderSnapshot
+import app.daiyu.android.storage.ConversationModelBinding
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
+import app.daiyu.android.storage.ProviderRepository
+import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -13,24 +18,34 @@ import org.json.JSONTokener
 data class TitleModelBinding(val providerId: String, val modelId: String) {
     init { require(providerId.isNotBlank() && modelId.isNotBlank()) }
 }
-data class TitleModelSettings(val enabled: Boolean = false, val binding: TitleModelBinding? = null, val revision: String? = null)
+data class TitleModelSettings(
+    val enabled: Boolean = false,
+    val binding: TitleModelBinding? = null,
+    val revision: String? = null,
+    val automatic: Boolean = true,
+    val entries: List<TitleModelEntry> = emptyList(),
+)
 data class TitleModelProfile(val binding: TitleModelBinding, val provider: ModelSettings)
 
 class TitleModelUnavailableException : IllegalStateException("独立标题模型配置不可用，请检查模型绑定")
 
-/** A dedicated encrypted ModelSettingsStore plus a fail-closed metadata gate. No main-store reads.
- * All operations are worker-only. Changing a profile requires a NEW opaque binding; an old frozen
- * job cannot resolve a newly edited profile. Save is local and never creates a model session. */
+/** Worker-only. v2 stores directory references and protocol choices, never credentials,
+ * headers or request bodies. A v1 profile stays bound to its own encrypted store. */
 class TitleModelSettingsStore internal constructor(
     private val preferences: SharedPreferences,
     private val loadModel: () -> ModelSettings,
     private val saveModel: (ModelSettings, Boolean, Boolean) -> Unit,
     private val namespace: String = NAMESPACE,
+    private val providers: ProviderRepository? = null,
+    private val legacyLabels: SharedPreferences? = null,
 ) {
-    private constructor(preferences: SharedPreferences, model: ModelSettingsStore) :
-        this(preferences, model::load, { p, protocol, options -> model.save(p, protocol, options) })
-    constructor(context: Context) : this(context.getSharedPreferences(NAMESPACE, Context.MODE_PRIVATE),
+    private constructor(context: Context, providers: ProviderRepository, model: ModelSettingsStore) : this(
+        context.getSharedPreferences(NAMESPACE, Context.MODE_PRIVATE), model::load,
+        { p, protocol, options -> model.save(p, protocol, options) }, providers = providers,
+        legacyLabels = context.getSharedPreferences("settings-model-selection", Context.MODE_PRIVATE))
+    internal constructor(context: Context, providers: ProviderRepository) : this(context, providers,
         ModelSettingsStore(context, "title-model-api-key", "title-model-provider"))
+    constructor(context: Context) : this(context, ProviderRepository(context))
 
     // Settings mutation, job admission and session publication share ONE monitor. Callbacks
     // only fence in-memory capabilities; transport cancellation always runs outside it.
@@ -39,10 +54,11 @@ class TitleModelSettingsStore internal constructor(
         revocations.getOrPut(namespace) { mutableMapOf() }[owner] = revoke
     }
     internal fun removeRevocation(owner: Any) = synchronized(lock) { revocations[namespace]?.remove(owner); Unit }
-    private fun change(write: () -> Unit) {
+    private fun <T> change(checkCurrent: () -> Unit = {}, write: () -> T): T {
         var sessions: List<app.daiyu.android.domain.ModelSession> = emptyList()
         try {
-            synchronized(lock) {
+            return synchronized(lock) {
+                checkCurrent()
                 sessions = revocations[namespace]?.values?.flatMap { it() }.orEmpty()
                 write()
             }
@@ -51,30 +67,95 @@ class TitleModelSettingsStore internal constructor(
         }
     }
 
-    fun snapshot(): TitleModelSettings = synchronized(lock) { read().first }
+    fun snapshot(): TitleModelSettings = synchronized(lock) { read() }
 
     fun resolve(binding: TitleModelBinding): ProviderSnapshot = synchronized(lock) {
-        val (settings, savedIdentity) = read()
-        if (!settings.enabled || settings.binding != binding) unavailable()
-        val provider = try { loadModel() } catch (_: Exception) { unavailable() }
-        if (savedIdentity != identity(provider)) unavailable()
-        try { validate(provider); provider.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(binding.providerId, "标题模型")).requestSnapshot() } catch (_: Exception) { unavailable() }
+        withResolved(read(), binding) { it }
     }
 
-    /** Serialize the final DB CAS with local disable/rebind; never silently use a new profile. */
+    internal fun freezeQueue(revision: String?): List<TitleAttempt> = synchronized(lock) {
+        val config = read()
+        if (!config.automatic || !config.enabled || config.revision != revision) unavailable()
+        config.entries.mapNotNull { entry ->
+            try { withResolved(entry) { TitleAttempt(entry.binding, it) } }
+            catch (_: TitleModelUnavailableException) { null }
+        }
+    }
+
+    // Keep the directory witness through the admission/commit callback. Only resolution
+    // failures are translated; a failed SQLite transaction must never trigger a retry.
+    private fun <T> withResolved(config: TitleModelSettings, binding: TitleModelBinding,
+        block: (ProviderSnapshot) -> T): T {
+        if (!config.automatic || !config.enabled) unavailable()
+        val entry = config.entries.singleOrNull { it.binding == binding } ?: unavailable()
+        return withResolved(entry, block)
+    }
+    private fun <T> withResolved(entry: TitleModelEntry, block: (ProviderSnapshot) -> T): T {
+        val binding = entry.binding
+        var resolved = false
+        fun deliver(value: ModelSettings): T {
+            val snapshot = value.forTitle(entry).requestSnapshot()
+            resolved = true
+            return block(snapshot)
+        }
+        try {
+            if (entry.legacy) {
+                val provider = loadModel()
+                validate(provider)
+                check(entry.identity == titleDigest(identity(provider)))
+                return deliver(provider)
+            }
+            val target = ConversationModelBinding(binding.providerId, binding.modelId)
+            return checkNotNull(providers).withConversationModel(target) { _, store, record, _ ->
+                val catalog = checkNotNull(store.localModelCatalogSnapshot())
+                val value = record.settings.applyTo(store.load(), record.id)
+                check(value.titleIdentity(catalog.providerIdentity) == entry.identity)
+                deliver(value)
+            }
+        } catch (failure: Exception) {
+            if (resolved || failure is java.util.concurrent.CancellationException || failure is InterruptedException) throw failure
+            unavailable()
+        }
+    }
+
+    /** Serialize the final DB CAS with disable/rebind, including a credential change. */
     fun <T> whileCurrent(binding: TitleModelBinding?, frozen: ProviderSnapshot, revision: String?, commit: () -> T): T = synchronized(lock) {
-        val current = read().first
-        if (current.revision != revision) unavailable()
+        val current = read()
+        if (!current.automatic || current.revision != revision) unavailable()
         if (binding == null) {
             if (current.enabled) unavailable()
-        } else if (resolve(binding) != frozen) unavailable()
-        commit()
+            commit()
+        } else withResolved(current, binding) {
+            if (it != frozen) unavailable()
+            commit()
+        }
     }
 
-    /** Explicit disable also fences previously prepared jobs. It never erases/rebinds a key. */
-    fun disable() = change {
-        persist(JSONObject().put("version", 1).put("state", "ready").put("enabled", false)
-            .put("binding", JSONObject.NULL).put("identity", JSONObject.NULL).put("revision", java.util.UUID.randomUUID().toString()).toString())
+    /** Only a complete list replacement can erase the queue. */
+    fun disable() { change { update(read(), enabled = false) } }
+
+    internal fun setAutomatic(expected: String?, automatic: Boolean) = edit(expected) {
+        update(it, automatic = automatic)
+    }
+    internal fun setCustom(expected: String?, enabled: Boolean) = edit(expected) {
+        update(it, enabled = enabled)
+    }
+    internal fun replace(expected: String?, entries: List<TitleModelEntry>) = edit(expected) {
+        update(it, enabled = entries.isNotEmpty(), entries = entries)
+    }
+    private fun edit(expected: String?, write: (TitleModelSettings) -> TitleModelSettings): TitleModelSettings {
+        lateinit var current: TitleModelSettings
+        return change(checkCurrent = {
+            current = read()
+            check(current.revision == expected)
+        }) { write(current) }
+    }
+    private fun update(current: TitleModelSettings, automatic: Boolean = current.automatic,
+        enabled: Boolean = current.enabled, entries: List<TitleModelEntry> = current.entries): TitleModelSettings {
+        val next = TitleModelSettings(enabled, entries.firstOrNull()?.binding.takeIf { enabled },
+            UUID.randomUUID().toString(), automatic, entries.toList())
+        persist(encode(next))
+        return next
     }
 
     fun save(profile: TitleModelProfile, enabled: Boolean = true,
@@ -82,12 +163,14 @@ class TitleModelSettingsStore internal constructor(
         validate(profile.provider)
         // Do not allow a changed endpoint/protocol/model to steal an existing opaque binding.
         val previous = try { read() } catch (_: Exception) { null }
-        require(previous == null || previous.first.binding != profile.binding || previous.second == identity(profile.provider)) {
+        val existing = previous?.entries?.singleOrNull { it.binding == profile.binding }
+        require(existing == null || (existing.legacy && existing.identity == titleDigest(identity(profile.provider)))) {
             "修改标题模型配置必须使用新的固定绑定"
         }
-        val raw = JSONObject().put("version", 1).put("state", "ready").put("enabled", enabled)
+        val legacy = JSONObject().put("version", 1).put("state", "ready").put("enabled", enabled)
             .put("binding", JSONObject().put("provider", profile.binding.providerId).put("model", profile.binding.modelId))
-            .put("identity", identity(profile.provider)).put("revision", java.util.UUID.randomUUID().toString()).toString()
+            .put("identity", identity(profile.provider)).put("revision", UUID.randomUUID().toString())
+        val raw = if (previous?.automatic == false) encode(readLegacy(legacy).copy(automatic = false)) else legacy.toString()
         fenced.add(namespace)
         try {
             write(SAVING)
@@ -114,27 +197,73 @@ class TitleModelSettingsStore internal constructor(
         check(preferences.edit().putString(KEY, raw).commit())
         check(preferences.getString(KEY, null) == raw)
     }
-    private fun read(): Pair<TitleModelSettings, String?> {
+    private fun read(): TitleModelSettings {
         if (namespace in fenced) unavailable()
         try {
-            val raw = preferences.getString(KEY, null) ?: return TitleModelSettings() to null
+            val raw = preferences.getString(KEY, null) ?: return TitleModelSettings()
             val parser = JSONTokener(raw)
             val json = parser.nextValue()
             require(json is JSONObject && parser.nextClean() == '\u0000')
-            require(json.keys().asSequence().toSet() == setOf("version", "state", "enabled", "binding", "identity", "revision"))
-            require(json.get("version") == 1 && json.get("state") == "ready" && json.get("enabled") is Boolean)
-            val binding = if (json.isNull("binding")) null else json.getJSONObject("binding").let {
-                require(it.keys().asSequence().toSet() == setOf("provider", "model"))
-                TitleModelBinding(it.get("provider") as String, it.get("model") as String)
+            require(json.get("state") == "ready" && json.get("enabled") is Boolean)
+            require((json.get("revision") as String).isNotBlank())
+            if (json.get("version") == 1) return readLegacy(json)
+            require(json.get("version") == 2)
+            json.fields("version", "state", "enabled", "automatic", "revision", "entries")
+            val array = json.getJSONArray("entries")
+            val entries = List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                item.fields("key", "provider", "name", "endpoint", "slot", "model", "identity", "legacy")
+                TitleModelEntry(item.get("key") as String, item.get("provider") as String, item.get("name") as String,
+                    if (item.isNull("endpoint")) null else protocol(item.get("endpoint") as String),
+                    TitleModelBinding(item.get("slot") as String, item.get("model") as String),
+                    item.get("identity") as String, item.get("legacy") as Boolean)
             }
             val enabled = json.getBoolean("enabled")
-            val identity = if (json.isNull("identity")) null else json.get("identity") as String
-            require(binding != null || !enabled)
-            require((binding == null) == (identity == null))
-            val revision = json.get("revision") as String
-            require(revision.isNotBlank())
-            return TitleModelSettings(enabled, binding, revision) to identity
+            return TitleModelSettings(enabled, entries.firstOrNull()?.binding.takeIf { enabled },
+                json.getString("revision"), json.get("automatic") as Boolean, entries).also { validateList(it) }
         } catch (_: Exception) { unavailable() }
+    }
+
+    private fun readLegacy(json: JSONObject): TitleModelSettings {
+        json.fields("version", "state", "enabled", "binding", "identity", "revision")
+        val binding = if (json.isNull("binding")) null else json.getJSONObject("binding").let {
+            it.fields("provider", "model")
+            TitleModelBinding(it.get("provider") as String, it.get("model") as String)
+        }
+        val enabled = json.getBoolean("enabled")
+        require(binding != null || !enabled)
+        require((binding == null) == json.isNull("identity"))
+        val entries = if (binding == null) emptyList() else {
+            val raw = json.get("identity") as String
+            val info = JSONObject(raw)
+            val metadata = ModelSettings(info.get("endpoint") as String, info.get("model") as String, "", false,
+                protocol = protocol(info.get("protocol") as String))
+            val label = legacyLabels?.getString("title.label", null)?.takeIf { " / " in it }
+            val key = legacyLabels?.getString("title.key", null)?.takeIf { it.isNotBlank() } ?: "legacy/${binding.modelId}"
+            listOf(TitleModelEntry(key, label?.substringBefore(" / ") ?: "标题模型",
+                label?.substringAfter(" / ")?.ifBlank { metadata.model } ?: metadata.model, metadata.titleEndpoint(), binding, titleDigest(raw), legacy = true))
+        }
+        return TitleModelSettings(enabled, binding, json.getString("revision"), entries = entries)
+    }
+
+    private fun JSONObject.fields(vararg names: String) = require(keys().asSequence().toSet() == names.toSet())
+    private fun protocol(value: String) = ProviderProtocol.entries.single { it.wireName == value && it != ProviderProtocol.UNKNOWN }
+    private fun validateList(settings: TitleModelSettings) {
+        val entries = settings.entries
+        require(!settings.enabled || entries.isNotEmpty())
+        require(entries.distinctBy { it.key }.size == entries.size && entries.distinctBy { it.binding }.size == entries.size)
+        require(entries.count { it.legacy } <= 1)
+    }
+    private fun encode(settings: TitleModelSettings): String {
+        validateList(settings)
+        val entries = JSONArray()
+        settings.entries.forEach { entry ->
+            entries.put(JSONObject().put("key", entry.key).put("provider", entry.provider).put("name", entry.name)
+                .put("endpoint", entry.endpoint?.wireName ?: JSONObject.NULL).put("slot", entry.binding.providerId)
+                .put("model", entry.binding.modelId).put("identity", entry.identity).put("legacy", entry.legacy))
+        }
+        return JSONObject().put("version", 2).put("state", "ready").put("enabled", settings.enabled)
+            .put("automatic", settings.automatic).put("revision", settings.revision).put("entries", entries).toString()
     }
 
     companion object {

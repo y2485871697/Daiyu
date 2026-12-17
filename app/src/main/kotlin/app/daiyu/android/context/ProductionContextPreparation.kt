@@ -51,14 +51,25 @@ internal object ProductionContextPreparation {
         val policy = ProductionCompressionPolicyResolver.resolve(settings).copy(
             routedOutputTokens = HarnessRequestPolicy.outputReservation(snapshot))
         if (policy.contextTokens == null) return null
-        val configuration = CatalogSummaryExecutionPolicy.childConfiguration(snapshot,
-            checkNotNull(policy.contextTokens), settings.summaryModel, settings.summaryProtocol) { binding ->
-            if (CatalogSummaryBindings.decode(binding) == null) SummaryProfileStore(app).configuration(binding)
-            else catalogSummaryConfiguration(app, binding)
+        fun resolve(current: CompressionSettings, usage: BoundSummaryUsagePort): BoundSummaryModel {
+            fun candidate(binding: SummaryModelBinding?, protocol: app.daiyu.android.model.ProviderProtocol?,
+                port: BoundSummaryUsagePort): BoundSummaryModel {
+                val configuration = CatalogSummaryExecutionPolicy.childConfiguration(snapshot,
+                    checkNotNull(policy.contextTokens), binding, protocol) { selected ->
+                    if (CatalogSummaryBindings.decode(selected) == null) SummaryProfileStore(app).configuration(selected)
+                    else catalogSummaryConfiguration(app, selected)
+                }
+                return requireNotNull(ProviderSummaryModelResolver { configuration }.resolve(configuration.binding, port))
+            }
+            if (current.summaryModel == null) return candidate(null, null, usage)
+            if (current.priorities.isEmpty()) return candidate(current.summaryModel, current.summaryProtocol, usage)
+            return resolveSummaryQueue(current.priorities, usage, ::requireWorker) { item, port ->
+                candidate(item.binding, item.endpoint, checkNotNull(port))
+            }
         }
         val archiveService by lazy { ContextService(app) }
         return ProductionRunContext(policy, parent, { usage ->
-            requireNotNull(ProviderSummaryModelResolver { configuration }.resolve(configuration.binding, usage)) { "子代理摘要模型不可用" }
+            resolve(settings, usage)
         }, automatic = true, agentLabel = agentLabel, taskId = parent.runId.value,
             systemPrompt = systemPrompt, requestHeader = HarnessRequestPolicy.header(snapshot, systemPrompt),
             replayProtocol = snapshot.protocol,
@@ -66,14 +77,7 @@ internal object ProductionContextPreparation {
             runtimeSnapshot = {
                 requireWorker()
                 val current = ProductionCompressionSettingsStore(app).snapshot().childSettings(snapshot)
-                RuntimeCompressionConfiguration(automatic = true) { usage ->
-                    val latest = CatalogSummaryExecutionPolicy.childConfiguration(snapshot,
-                        checkNotNull(policy.contextTokens), current.summaryModel, current.summaryProtocol) { binding ->
-                        if (CatalogSummaryBindings.decode(binding) == null) SummaryProfileStore(app).configuration(binding)
-                        else catalogSummaryConfiguration(app, binding)
-                    }
-                    requireNotNull(ProviderSummaryModelResolver { latest }.resolve(latest.binding, usage)) { "子代理摘要模型不可用" }
-                }
+                RuntimeCompressionConfiguration(automatic = true) { usage -> resolve(current, usage) }
             }, progress = progress)
     }
 

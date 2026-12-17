@@ -216,7 +216,7 @@ class ChatController internal constructor(private val application:Application,
     // The Activity editor and run preparation share this exact independent store instance.
     internal val reconnectSettings = app.daiyu.android.model.reconnect.ReconnectSettingsStore(application)
     internal val reasoningPreference = app.daiyu.android.ui.model.ConversationReasoningPreference(preferences)
-    internal val titleSettings by lazy { titleSettingsOverride ?: app.daiyu.android.title.TitleModelSettingsStore(application) }
+    internal val titleSettings by lazy { titleSettingsOverride ?: app.daiyu.android.title.TitleModelSettingsStore(application, providers) }
     private val titleCoordinatorDelegate = lazy {
         app.daiyu.android.title.TitleModelCoordinator(titleSettings,
             app.daiyu.android.title.SqliteTitleCommitAdapter({ database.writableDatabase },

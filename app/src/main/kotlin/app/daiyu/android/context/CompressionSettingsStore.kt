@@ -28,6 +28,7 @@ data class CompressionSettings(
     val keepTurns: Int? = null,
     val tokenTail: Boolean = false,
     val summaryProtocol: ProviderProtocol? = null,
+    val priorities: List<SummaryPriority> = emptyList(),
 ) {
     init {
         require(summaryProtocol == null || summaryProtocol in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES))
@@ -63,6 +64,7 @@ class CompressionSettingsStore(private val preferences: SharedPreferences) {
     }
 
     fun save(settings: CompressionSettings) = synchronized(lock) {
+        require(settings.priorities.isEmpty()) { "压缩队列请使用 ProductionCompressionSettingsStore" }
         require(settings.keepTurns == null) { "轮数配置请使用 ProductionCompressionSettingsStore" }
         val raw = encode(settings)
         fenced[preferences] = true

@@ -133,37 +133,38 @@ class ContextPreparationCoordinator(
         // A resolver cannot enable unknown capacity or substitute the main model's window.
         require(policy.enabled == settings.automaticWithKnownWindow)
         require(policy.contextTokens == settings.contextWindowTokens && policy.reserveTokens == settings.reserveTokens)
-        val binding = settings.summaryModel
+        fun resolve(current: CompressionSettings, usage: BoundSummaryUsagePort?): BoundSummaryModel? {
+            val binding = current.summaryModel ?: return checkNotNull(chatModel) { "当前聊天摘要解析器不可用" }.invoke(
+                checkNotNull(chatProvider) { "需要本次冻结的聊天模型" }, checkNotNull(policy.contextTokens), usage, null)
+            if (current.priorities.isEmpty()) return models.resolve(binding, usage, current.summaryProtocol)?.also {
+                require(it.binding == binding) { "摘要模型配置已变化" }
+            }
+            return resolveSummaryQueue(current.priorities, usage, cancellation::check) { item, port ->
+                val model = requireNotNull(models.resolve(item.binding, port, item.endpoint)) { "压缩模型不可用" }
+                require(model.binding == item.binding) { "摘要模型配置已变化" }
+                model
+            }
+        }
         val bound = when {
             !policy.enabled -> null
-            policy.tokenTail && liveSettingsSnapshot != null -> null // Runner resolves only when it actually needs an automatic summary.
-            binding != null -> models.resolve(binding, summaryUsage, settings.summaryProtocol)
-            else -> checkNotNull(chatModel) { "当前聊天摘要解析器不可用" }.invoke(
-                checkNotNull(chatProvider) { "需要本次冻结的聊天模型" },
-                checkNotNull(settings.contextWindowTokens), summaryUsage, settings.summaryProtocol)
+            policy.tokenTail && liveSettingsSnapshot != null -> null // Resolve only on actual pressure.
+            else -> resolve(settings, summaryUsage)
         }
-        require(binding == null || bound == null || bound.binding == binding) { "摘要模型配置已变化" }
         cancellation.check()
         val runtimeSnapshot = liveSettingsSnapshot?.let { readSettings ->
             {
                 val current = readSettings()
                 RuntimeCompressionConfiguration(current.automatic && policy.contextTokens != null) { usage ->
-                    val currentBinding = current.summaryModel
-                    val model = if (currentBinding != null) models.resolve(currentBinding, usage, current.summaryProtocol)
-                    else checkNotNull(chatModel) { "当前聊天摘要解析器不可用" }.invoke(
-                        checkNotNull(chatProvider) { "需要本次冻结的聊天模型" },
-                        checkNotNull(policy.contextTokens), usage, current.summaryProtocol)
-                    require(currentBinding == null || model == null || model.binding == currentBinding) { "摘要模型配置已变化" }
-                    requireNotNull(model) { "压缩模型不可用" }
+                    requireNotNull(resolve(current, usage)) { "压缩模型不可用" }
                 }
             }
         }
         val runtimeModel: ((BoundSummaryUsagePort) -> BoundSummaryModel)? = if (policy.enabled && runtimeSnapshot != null)
             { usage -> runtimeSnapshot().resolve(usage) } else bound?.rebind
         return FrozenContextPreparation(this, conversationId, settings, policy, pending,
-            bound?.let { first -> ModelContextSummarizer(first, cancellation, nextModel = nextSummaryUsage?.let { next ->
-                { checkNotNull(first.rebind) { "摘要模型不支持分块用量绑定" }.invoke(next()) }
-            }) }, cancellation, runtimeModel, bound?.displayIdentity, runtimeSnapshot)
+            bound?.let { first -> OrderedSummary(first, cancellation::check, nextSummaryUsage) { model, next ->
+                ModelContextSummarizer(model, cancellation, nextModel = next)
+            } }, cancellation, runtimeModel, bound?.displayIdentity, runtimeSnapshot)
     }
 
     fun prepare(frozen: FrozenContextPreparation): PreparedSendContext =

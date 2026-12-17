@@ -361,6 +361,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val archive = activity.id
             val input = CompressionInput(MessageHistory.expand(summaryInput), revision, checkpointTargetTokens = target)
             val summary = SummaryCheckpoint.body(summarizer.summarize(input), archive)
+            terminal = terminal.copy(model = summarizer.displayIdentity)
             checkCancellation(cancelled)
             val replacement = summaryMessage(id, archive, summary)
             val candidateTokens = if (policy.tokenTail) DaiyuCompaction.history(listOf(replacement), includeScreen = false)

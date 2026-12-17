@@ -29,7 +29,7 @@ class PickerEmptyStateContractTest(unittest.TestCase):
         self.assertIn('showStatusMessages && status != null -> status', text)
         self.assertIn('!state.loading && search.isNotEmpty() -> "没有找到匹配的模型"', text)
         self.assertIn('if (showStatusMessages && status != null && hasListContent) Text(status', text)
-        self.assertIn('Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content"))', text)
+        self.assertIn('Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content")\n                .pickerPaintProbe(assistant = false, ready = !state.loading, populated = hasListContent))', text)
         self.assertIn('GroupedPickerEmptyState(it, Modifier.matchParentSize().testTag("chat-model-empty"),', text)
         self.assertIn('item(key = "clear-selection")', text)
         self.assertIn('onClick = onClearSelection', text)

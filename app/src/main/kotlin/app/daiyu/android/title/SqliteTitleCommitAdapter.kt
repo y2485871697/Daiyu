@@ -36,7 +36,7 @@ data class ParentTitleUsage(
  * requests in a usage-only transaction (legacy method name retained). No network/UI work. */
 fun interface ParentTitleUsagePort {
     fun recordAfterTitleSaved(db: SQLiteDatabase, receipt: ParentTitleUsage)
-    /** Durable admission before the only actual next(); compatibility ports may opt out. */
+    /** Durable admission before each actual next(); compatibility ports may opt out. */
     fun beginRequest(db: SQLiteDatabase, receipt: ParentTitleUsage) {}
     fun observeRequest(db: SQLiteDatabase, receipt: ParentTitleUsage) {}
 }
@@ -96,7 +96,17 @@ class SqliteTitleCommitAdapter(
      * parent ledger, preserving null when no usage was reported; never fabricate zero. */
     fun recordRequestUsage(receipt: ParentTitleUsage) = transaction { db -> recordUsage(db, receipt) }
 
-    fun beginRequestUsage(receipt: ParentTitleUsage) = transaction { db ->
+    fun beginRequestUsage(receipt: ParentTitleUsage) = transaction { db -> begin(db, receipt) }
+
+    // A slow open or preceding failed provider must not admit a stale follow-up request.
+    internal fun beginIfCurrent(expected: TitleRevision, receipt: ParentTitleUsage): Boolean = transaction { db ->
+        if (expected.conversationId != receipt.conversationId || expected.firstRunId != receipt.parentRunId.value ||
+            !mayApply(read(db, expected.conversationId), expected)) return@transaction false
+        begin(db, receipt)
+        true
+    }
+
+    private fun begin(db: SQLiteDatabase, receipt: ParentTitleUsage) {
         try { usage.beginRequest(db, receipt) }
         catch (failure: Exception) { throw TitleUsagePersistenceException(failure) }
     }

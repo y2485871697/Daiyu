@@ -64,6 +64,7 @@ class ModelNameAlignmentContract(unittest.TestCase):
             'ui/screens/chat/conversation/ChatModelPicker.kt',
             'ui/components/SubAgentProfileRow.kt',
             'ui/screens/settings/ModelSettingsScreen.kt',
+            'ui/screens/settings/ModelPriorityPage.kt',
             'ui/screens/settings/ProviderBrandCards.kt',
             'ui/screens/settings/LocalCatalogModelsScreen.kt',
             'ui/screens/settings/ProviderModelSelectionDialog.kt',

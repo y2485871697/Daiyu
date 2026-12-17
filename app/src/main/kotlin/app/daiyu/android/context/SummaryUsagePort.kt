@@ -50,6 +50,9 @@ class BoundSummaryUsagePort private constructor(
     internal constructor(conversationId: String, beforeClaim: () -> Unit,
         record: (ModelEvent.Usage) -> Unit) : this(conversationId, null, beforeClaim, record)
 
+    internal fun guarded(fence: SummaryFallback) = BoundSummaryUsagePort(conversationId, parentIdentity,
+        beforeClaim = { fence.accounting { claim() } }, record = { event -> fence.accounting { observe(event) } })
+
     private var claimed = false
 
     @Synchronized internal fun claim() {

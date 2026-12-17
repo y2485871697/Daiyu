@@ -53,3 +53,28 @@ fun TitleModelSettingsPanel(
         }
     }
 }
+
+@Composable
+internal fun TitleModelSettingsPanel(
+    settings: TitleModelSettings,
+    source: SettingsModelSource,
+    enabled: Boolean,
+    saving: Boolean,
+    notice: String?,
+    onBack: () -> Unit,
+    onAutomatic: (Boolean) -> Unit,
+    onCustom: (Boolean) -> Unit,
+    onApply: (List<PriorityEntry>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val entries = remember(settings.entries) {
+        settings.entries.map { PriorityEntry(it.key, it.provider, it.name, it.endpoint) }
+    }
+    ModelPriorityPage(
+        title = "标题模型", automaticLabel = "自动生成标题", automatic = settings.automatic,
+        customLabel = "自定义标题模型", custom = settings.enabled,
+        entries = entries, source = source, enabled = enabled, saving = saving, notice = notice,
+        onBack = onBack, onAutomatic = onAutomatic, onCustom = onCustom,
+        onApply = onApply, modifier = modifier,
+    )
+}

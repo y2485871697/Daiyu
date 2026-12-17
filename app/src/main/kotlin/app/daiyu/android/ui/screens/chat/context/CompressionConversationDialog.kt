@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.context.ContextManagementOperation
+import app.daiyu.android.context.SummaryPriority
 import app.daiyu.android.ui.components.UsageBody as Text
 import app.daiyu.android.ui.components.UsageGlassDialog
 import app.daiyu.android.ui.components.CompressionProtocolHelp
@@ -47,6 +48,7 @@ internal data class CompressionDialogDraft(
     val modelLabel: String?,
     val modelKey: String?,
     val protocol: ProviderProtocol,
+    val priorities: List<SummaryPriority> = emptyList(),
 )
 
 @Composable
@@ -61,6 +63,7 @@ internal fun CompressionConversationDialog(
     requiresRefresh: Boolean = false,
     onRefresh: () -> Unit = {},
     operation: ContextManagementOperation? = null,
+    onImportQueue: (() -> Unit)? = null,
 ) {
     val colors = assistantPreviewPalette()
     var showHelp by remember { mutableStateOf(false) }
@@ -88,10 +91,25 @@ internal fun CompressionConversationDialog(
                         Icon(DaiyuIcons.ChevronRight, null, Modifier.size(18.dp), tint = colors.muted)
                     }
                 }
-                item("protocol-title") {
+                if (draft.customModel && onImportQueue != null) item("import-queue") {
+                    AssistantPreviewButton("从设置导入模型优先级", onImportQueue,
+                        Modifier.fillMaxWidth().testTag("compression-dialog-import"), enabled = enabled)
+                }
+                if (draft.customModel && draft.priorities.isNotEmpty()) {
+                    items(draft.priorities.size) { index ->
+                        val model = draft.priorities[index]
+                        val protocol = when (model.endpoint) {
+                            ProviderProtocol.CHAT_COMPLETIONS -> " · Chat Completions"
+                            ProviderProtocol.RESPONSES -> " · Responses"
+                            else -> ""
+                        }
+                        Text("${index + 1}. ${model.provider} / ${model.name}$protocol", fontSize = 13.sp)
+                    }
+                }
+                if (draft.customModel && draft.priorities.isEmpty()) item("protocol-title") {
                     Text("请求接口", modifier = Modifier.padding(top = 6.dp), fontSize = 14.sp)
                 }
-                item("protocols") {
+                if (draft.customModel && draft.priorities.isEmpty()) item("protocols") {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.soft)) {
                         listOf(ProviderProtocol.CHAT_COMPLETIONS to "Chat Completions API",
                             ProviderProtocol.RESPONSES to "Responses API").forEach { (protocol, label) ->
@@ -119,7 +137,7 @@ internal fun CompressionConversationDialog(
                 AssistantPreviewButton("刷新后重新选择", onRefresh,
                     Modifier.fillMaxWidth().testTag("compression-dialog-refresh"), enabled = operation == null)
             }
-            if (draft != null) item("help") {
+            if (draft != null && draft.customModel && draft.priorities.isEmpty()) item("help") {
                 CompressionProtocolHelp(expanded = showHelp, onToggle = { showHelp = !showHelp },
                     tag = "compression-dialog-help")
             }

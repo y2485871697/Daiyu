@@ -2,15 +2,46 @@ import unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "app/src/main/kotlin/app/daiyu/android"
 
+UI = ROOT / "ui/screens/settings"
+
 class SummaryProtocolPreferenceContract(unittest.TestCase):
     def test_ui_is_derived_from_the_saved_preference_and_uses_the_existing_save_owner(self):
-        form = (ROOT / "ui/screens/settings/CompressionSettingsForm.kt").read_text()
-        screen = (ROOT / "ui/screens/settings/CompressionSettingsScreen.kt").read_text()
-        self.assertIn("protocols.indexOf(draft.summaryProtocol)", form)
-        self.assertIn("onSave(draft.copy(summaryProtocol = protocols[index]))", form)
-        self.assertNotIn("onSelect = {}", form)
-        self.assertIn("summaryProtocol = settings.summaryProtocol", screen)
-        self.assertIn("requested.compression()", screen)
+        page = (UI / "ModelPriorityPage.kt").read_text()
+        self.assertIn("priorityProtocols = listOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES)", page)
+        self.assertIn('record.settings.requestOptions.codex || host == "chatgpt.com" || host.endsWith(".chatgpt.com")', page)
+        self.assertIn("(record.settings.upstreamProtocol ?: protocol).takeIf { !codex && it in priorityProtocols }", page)
+        self.assertIn("protocol = { apiIndex = index }", page)
+        menu = page.split("apiIndex?.let { index ->", 1)[1].split("\n}", 1)[0]
+        self.assertIn("val entry = entries.getOrNull(index) ?: return@let", menu)
+        self.assertIn("priorityProtocols.forEach { protocol ->", menu)
+        self.assertIn("selected = protocol == entry.endpoint, enabled = canAct", menu)
+        self.assertIn("if (protocol != entry.endpoint && canAct) onApply(entries.toMutableList().apply { this[index] = entry.copy(endpoint = protocol) })", menu)
+        self.assertNotIn("onSelect = {}", menu)
+        screen = (UI / "CompressionSettingsScreen.kt").read_text()
+        self.assertIn("settings.summaryProtocol.takeIf { compatible }", screen)
+        self.assertIn("value.priorities.map { PriorityEntry(it.key, it.provider, it.name, it.endpoint) }", screen)
+        self.assertIn("choice ?: return existing.getValue(key).copy(endpoint = endpoint)", screen)
+        self.assertIn("return SummaryPriority(binding, key, provider, name, endpoint)", screen)
+        self.assertIn("val queue = requested.map { it.summary(existing) }", screen)
+        self.assertIn("if (added.isEmpty()) save(settings) else editor.prepareSelection(settings)", screen)
+        self.assertIn("if (current()) editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings))", screen)
+
+    def test_each_settings_list_round_trips_its_own_nullable_endpoints(self):
+        priority = (ROOT / "context/SummaryPriority.kt").read_text()
+        self.assertIn('.put("endpoint", item.endpoint?.wireName ?: JSONObject.NULL)', priority)
+        self.assertIn('val endpoint = if (item.isNull("endpoint")) null else', priority)
+        self.assertIn('it.wireName == item.configurationString("endpoint")', priority)
+        store = (ROOT / "title/TitleModelSettingsStore.kt").read_text()
+        self.assertIn('.put("endpoint", entry.endpoint?.wireName ?: JSONObject.NULL)', store)
+        self.assertIn('if (item.isNull("endpoint")) null else protocol(item.get("endpoint") as String)', store)
+        self.assertIn("value.forTitle(entry).requestSnapshot()", store)
+        editor = (ROOT / "title/TitleModelSettingsEditor.kt").read_text()
+        self.assertIn("original.copy(endpoint = item.endpoint)", editor)
+        self.assertIn("value.titleEndpoint()?.let { item.endpoint ?: it }", editor)
+        entry = (ROOT / "title/TitleModelEntry.kt").read_text()
+        self.assertIn("if (!protocol.isOpenAi() || oauth != null || requestOptions.codex) return null", entry)
+        self.assertIn("val target = entry.endpoint ?: protocol", entry)
+        self.assertIn("protocol = target, endpoint = switched", entry)
 
     def test_busy_locks_the_choices_without_disposing_the_open_sheet(self):
         text = (ROOT / "ui/screens/settings/ProviderSettingsComponents.kt").read_text()
@@ -21,24 +52,39 @@ class SummaryProtocolPreferenceContract(unittest.TestCase):
 
     def test_automatic_main_and_custom_paths_receive_the_frozen_protocol(self):
         text = (ROOT / "context/ContextPreparationCoordinator.kt").read_text()
-        self.assertIn("models.resolve(binding, summaryUsage, settings.summaryProtocol)", text)
-        self.assertIn("summaryUsage, settings.summaryProtocol)", text)
+        self.assertIn("current.summaryModel ?: return checkNotNull(chatModel)", text)
+        self.assertIn('checkNotNull(chatProvider) { "需要本次冻结的聊天模型" }, checkNotNull(policy.contextTokens), usage, null)', text)
+        self.assertIn("if (current.priorities.isEmpty()) return models.resolve(binding, usage, current.summaryProtocol)", text)
+        self.assertIn("resolveSummaryQueue(current.priorities, usage, cancellation::check)", text)
+        self.assertIn("requireNotNull(models.resolve(item.binding, port, item.endpoint))", text)
+        self.assertIn("require(model.binding == item.binding)", text)
+        self.assertIn("resolve(settings, summaryUsage)", text)
+        self.assertIn("requireNotNull(resolve(current, usage))", text)
         prep = (ROOT / "context/ProductionContextPreparation.kt").read_text()
         self.assertIn("chatConfiguration(snapshot, window, protocol)", prep)
         self.assertIn("provider.resolve(binding, usage, protocol)", prep)
-        self.assertIn("settings.summaryModel, settings.summaryProtocol", prep)
+        self.assertIn("if (current.summaryModel == null) return candidate(null, null, usage)", prep)
+        self.assertIn("candidate(current.summaryModel, current.summaryProtocol, usage)", prep)
+        self.assertIn("candidate(item.binding, item.endpoint, checkNotNull(port))", prep)
 
     def test_manual_dialog_takes_only_the_independently_saved_default(self):
         text = (ROOT / "ui/screens/chat/context/ContextManagementPanel.kt").read_text()
         self.assertIn("fun from(saved: ManualCompressionSettings)", text)
         self.assertIn("saved.protocol", text)
-        self.assertIn("ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)", text)
+        self.assertIn("ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,\n                    priorities = if (draft.customModel) draft.priorities else emptyList())", text)
+        self.assertIn("ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol, draft.priorities)", text)
+        self.assertIn("if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))", text)
         self.assertNotIn("ProductionCompressionSettingsStore", text)
+        self.assertNotIn("ModelPriorityPage", text)
+        self.assertNotIn("PriorityModelPicker", text)
 
     def test_summary_transformation_is_opt_in_and_reuses_the_existing_protocol_rules(self):
         text = (ROOT / "context/CatalogSummaryExecutionPolicy.kt").read_text()
         self.assertIn("if (protocol == null) this else", text)
         self.assertIn("ManualSummaryTargets.forSummary(provider.asModelSettings(), protocol)", text)
+        targets = (ROOT / "context/ManualSummaryTargets.kt").read_text()
+        self.assertIn("settings.protocol == ProviderProtocol.MESSAGES || settings.requestOptions.codex || settings.oauth != null", targets)
+        self.assertIn("settings.protocol else requested", targets)
         resolver = (ROOT / "context/ProviderSummaryModel.kt").read_text()
         self.assertIn("(lookup(binding) ?: return null).withSummaryProtocol(protocol)", resolver)
 

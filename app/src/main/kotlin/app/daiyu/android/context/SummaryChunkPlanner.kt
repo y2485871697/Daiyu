@@ -2,6 +2,8 @@ package app.daiyu.android.context
 
 import app.daiyu.android.domain.context.DaiyuContextEstimate
 
+internal class SummaryCapacityFailure(message: String) : IllegalArgumentException(message)
+
 /** Price ranges without assembling probe prompts. Only materialize admitted request bodies. */
 internal class SummaryChunkPlanner(
     private val daiyu: Boolean,
@@ -59,7 +61,7 @@ internal class SummaryChunkPlanner(
         private var pendingUnits = 0L
         private fun fits(bodyUnits: Long) = tokens(prefix + bodyUnits) + 16 <= budget
         private fun emit(body: String) {
-            require(chunks.size < maxChunks) { "摘要分块超过 ${maxChunks} 块" }
+            if (chunks.size >= maxChunks) throw SummaryCapacityFailure("摘要分块超过 ${maxChunks} 块")
             chunks += body
         }
         private fun flush() {
@@ -94,7 +96,7 @@ internal class SummaryChunkPlanner(
                         else high = mid - 1
                     }
                     if (end < row.length && end > from && Character.isHighSurrogate(row[end - 1])) end--
-                    require(end > from) { "摘要模型窗口不足以容纳摘要指令" }
+                    if (end <= from) throw SummaryCapacityFailure("摘要模型窗口不足以容纳摘要指令")
                     emit(header(end) + row.substring(from, end))
                     from = end
                 }

@@ -169,9 +169,19 @@ internal class ProductionRunContext(
             val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false, videoTokens = videoTokens)
             val input = CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
                 checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))
-            val text = HarnessContextSummarizer(model, cancellation, definitions, systemPrompt,
-                nextModel = model.rebind?.let { rebind -> { rebind(usage()) } }, archiveToolResult = archiveToolResult)
-                .summarize(input).trim()
+            fun checkCurrent() {
+                if (cancelled()) cancellation.cancel()
+                cancellation.check()
+            }
+            val archive = if (model.fallback == null) archiveToolResult else summaryArchiveOnce(archiveToolResult)
+            val text = OrderedSummary(model, ::checkCurrent, ::usage, onModel = { selected ->
+                val updated = activity.copy(model = selected.displayIdentity)
+                activityState.lastActivity = updated
+                progress(updated)
+            }) { selected, next ->
+                HarnessContextSummarizer(selected, cancellation, definitions, systemPrompt,
+                    nextModel = next, archiveToolResult = archive)
+            }.summarize(input).trim()
             if (cancelled()) return null
             require(text.isNotEmpty()) { "摘要为空" }
             val id = "summary-${activity.id}"

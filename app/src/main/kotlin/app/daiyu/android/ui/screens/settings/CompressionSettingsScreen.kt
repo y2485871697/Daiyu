@@ -2,14 +2,48 @@ package app.daiyu.android.ui.screens.settings
 
 import android.os.Handler
 import android.os.Looper
-import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import app.daiyu.android.context.CatalogSummaryBindings
 import app.daiyu.android.context.CompressionSettingsEditor
+import app.daiyu.android.context.ProductionCompressionSettings
 import app.daiyu.android.context.SummaryModelBinding
-import java.util.UUID
+import app.daiyu.android.context.SummaryPriority
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.storage.ProviderCatalogRunTarget
+import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+
+private val summaryProtocols = priorityProtocols.toSet() + ProviderProtocol.MESSAGES
+
+/** Old bindings remain authoritative. Never reconstruct a binding from a visible label. */
+private fun CompressionSettingsEditor.Snapshot.displaySettings(source: SettingsModelSource): ProductionCompressionSettings {
+    val binding = settings.summaryModel ?: return settings
+    if (settings.priorities.isNotEmpty()) return settings
+    val target = runCatching { CatalogSummaryBindings.decode(binding) }.getOrNull()
+    val key = target?.let { "${it.editor.slotId}/${it.localIdentity}" } ?: "legacy/${binding.modelId}"
+    val choice = target?.let { runCatching { source.choices(summaryProtocols).singleOrNull { it.key == key } }.getOrNull() }
+    val saved = profile?.provider
+    val compatible = when {
+        choice != null -> choice.priorityEntry().endpoint != null
+        saved != null -> saved.protocol in priorityProtocols && saved.oauth == null && !saved.requestOptions.codex
+        else -> target?.protocol in priorityProtocols
+    }
+    val label = source.label("compression").takeIf { source.key("compression") == key }
+    val item = SummaryPriority(binding, key, choice?.providerName ?: label?.substringBefore(" / ") ?: "已保存的模型",
+        choice?.selection?.record?.displayName ?: target?.apiModel ?: saved?.model ?: "压缩模型",
+        settings.summaryProtocol.takeIf { compatible })
+    return settings.copy(priorities = listOf(item))
+}
+
+private fun PriorityEntry.summary(existing: Map<String, SummaryPriority>): SummaryPriority {
+    val ticket = choice ?: return existing.getValue(key).copy(endpoint = endpoint)
+    val selected = ticket.selection
+    val binding = CatalogSummaryBindings.encode(ProviderCatalogRunTarget(ticket.provider, selected.providerIdentity,
+        selected.expectedRevision, selected.record.settings.localIdentity, selected.record.id, ticket.protocol))
+    return SummaryPriority(binding, key, provider, name, endpoint)
+}
 
 @Composable
 internal fun CompressionSettingsScreen(
@@ -21,61 +55,47 @@ internal fun CompressionSettingsScreen(
 ) {
     val worker = remember(editor) { Executors.newSingleThreadExecutor() }
     val main = remember { Handler(Looper.getMainLooper()) }
-    val binding = remember(editor) { SummaryModelBinding(UUID.randomUUID().toString(), UUID.randomUUID().toString()) }
-    var draft by remember(editor) { mutableStateOf(CompressionSettingsDraftUi(binding)) }
-    var retainedSummaryBinding by remember(editor) { mutableStateOf<SummaryModelBinding?>(null) }
+    var confirmed by remember(editor) { mutableStateOf<ProductionCompressionSettings?>(null) }
     var busy by remember(editor) { mutableStateOf(true) }
     var saving by remember(editor) { mutableStateOf(false) }
     var notice by remember(editor) { mutableStateOf<String?>(null) }
-    var error by remember(editor) { mutableStateOf(false) }
-    var choosingModel by remember(editor) { mutableStateOf(false) }
-    var enableSummarySelection by remember(editor) { mutableStateOf(false) }
-    var modelLabel by remember(editor) { mutableStateOf(source.label("compression")) }
-    var selectedKey by remember(editor) { mutableStateOf(source.key("compression")) }
     val page = remember(editor) { CompressionPage() }
     val currentOwner by rememberUpdatedState(ownerCurrent)
 
-    fun submit(work: CompressionSettingsEditor.Work, save: Boolean, selectedBinding: SummaryModelBinding? = null) {
+    fun submit(work: CompressionSettingsEditor.Work, save: Boolean) {
         busy = true
         saving = save
         try {
             worker.execute {
-                val result = runCatching { work.runWorker() }
+                val result = runCatching {
+                    val completed = work.runWorker()
+                    val snapshot = when (val outcome = completed.outcome) {
+                        is CompressionSettingsEditor.Outcome.Loaded -> outcome.snapshot
+                        is CompressionSettingsEditor.Outcome.Saved -> outcome.snapshot
+                        else -> null
+                    }
+                    completed to snapshot?.displaySettings(source)
+                }
                 main.post {
                     if (!page.active || !currentOwner()) return@post
-                    result.onSuccess { completed ->
+                    result.onSuccess { (completed, settings) ->
                         if (!editor.isCurrent(completed)) return@onSuccess
                         when (val outcome = completed.outcome) {
-                            is CompressionSettingsEditor.Outcome.Loaded -> {
-                                outcome.snapshot.settings.summaryModel?.let { retainedSummaryBinding = it }
-                                draft = outcome.snapshot.toDraft(retainedSummaryBinding ?: binding).let {
-                                    it.copy(provider = it.provider.copy(protocol = source.protocol("compression") ?: it.provider.protocol))
-                                }
-                                error = outcome.snapshot.profileUnavailableReason != null
-                                notice = if (error) "已选压缩模型暂不可用。" else null
-                            }
-                            is CompressionSettingsEditor.Outcome.Saved -> {
-                                (outcome.snapshot.settings.summaryModel ?: selectedBinding)?.let { retainedSummaryBinding = it }
-                                draft = outcome.snapshot.toDraft(retainedSummaryBinding ?: binding).let {
-                                    it.copy(provider = it.provider.copy(protocol = source.protocol("compression") ?: it.provider.protocol))
-                                }
-                                modelLabel = source.label("compression")
-                                selectedKey = source.key("compression")
-                                error = outcome.snapshot.profileUnavailableReason != null
-                                notice = if (error) "所选模型暂不可用于压缩。" else null
+                            is CompressionSettingsEditor.Outcome.Loaded, is CompressionSettingsEditor.Outcome.Saved -> {
+                                confirmed = settings
+                                notice = null
                             }
                             is CompressionSettingsEditor.Outcome.Failed -> {
-                                error = true
-                                notice = if (outcome.writesMayHaveOccurred)
-                                    "无法确认设置是否已保存，请核对后重新保存。"
-                                else "设置读取或保存失败，请重新操作。"
+                                if (outcome.writesMayHaveOccurred) confirmed = null
+                                notice = if (outcome.writesMayHaveOccurred) "无法确认设置是否已保存，请核对后重新保存。"
+                                    else "设置读取或保存失败，请重新操作。"
                             }
                             CompressionSettingsEditor.Outcome.Revoked -> return@onSuccess
                         }
                         busy = false
                         saving = false
                     }.onFailure {
-                        error = true
+                        confirmed = null
                         notice = "设置操作未确认，请核对后重新操作。"
                         busy = false
                         saving = false
@@ -87,16 +107,13 @@ internal fun CompressionSettingsScreen(
             page.active = false
             busy = false
             saving = false
-            error = true
             notice = "设置页面已结束，请重新进入。"
         }
     }
-
     DisposableEffect(editor) {
         onDispose {
             editor.revoke()
             page.active = false
-            // Admitted writes finish; queued work sees the permanently revoked owner.
             worker.shutdown()
         }
     }
@@ -107,45 +124,33 @@ internal fun CompressionSettingsScreen(
         onBack()
     }
     BackHandler(onBack = leave)
-    CompressionSettingsForm(draft = draft,
-        onChange = { if (page.active && currentOwner() && !busy) { draft = it; notice = null; error = false } },
-        onSave = { requested ->
-            if (page.active && currentOwner() && !busy) {
-                val request = runCatching { CompressionSettingsEditor.SaveRequest(
-                    requested.compression()) }
-                request.onSuccess { editor.prepareSave(it)?.let { work -> submit(work, save = true) } }.onFailure {
-                    error = true
-                    notice = "设置保存失败，请重新操作。"
-                }
-            }
-        }, onBack = leave, enabled = !busy || saving, saving = busy && saving,
-        notice = notice, error = error, modifier = modifier,
-        modelLabel = modelLabel, hasSummarySelection = retainedSummaryBinding != null, onChooseModel = {
-            if (!busy && page.active && currentOwner()) {
-                enableSummarySelection = false
-                choosingModel = true
-            }
-        }, onEnableSummary = {
-            if (!busy && page.active && currentOwner()) {
-                enableSummarySelection = true
-                choosingModel = true
+    val value = confirmed ?: ProductionCompressionSettings()
+    val entries = remember(value) { value.priorities.map { PriorityEntry(it.key, it.provider, it.name, it.endpoint) } }
+    fun current() = page.active && currentOwner() && !busy && confirmed === value
+    fun save(settings: ProductionCompressionSettings) {
+        if (current()) editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings))?.let { submit(it, save = true) }
+    }
+    ModelPriorityPage(title = "上下文压缩", automaticLabel = "自动压缩上下文", automatic = value.automatic,
+        customLabel = "自定义压缩模型", custom = value.summaryModel != null, entries = entries, source = source,
+        enabled = confirmed != null && !busy, saving = busy && saving, notice = notice,
+        modifier = modifier, protocols = summaryProtocols, onBack = leave,
+        onAutomatic = { save(value.copy(automatic = it)) },
+        onCustom = { use -> save(value.copy(summaryModel = value.priorities.firstOrNull()?.binding?.takeIf { use })) },
+        onApply = { requested ->
+            if (current()) {
+                val existing = value.priorities.associateBy { it.key }
+                val queue = requested.map { it.summary(existing) }
+                val settings = value.copy(summaryModel = queue.firstOrNull()?.binding,
+                    summaryProtocol = queue.firstOrNull()?.endpoint ?: ProviderProtocol.CHAT_COMPLETIONS,
+                    priorities = queue)
+                val added = requested.mapNotNull { it.choice }
+                if (added.isEmpty()) save(settings) else editor.prepareSelection(settings) {
+                    added.forEach { choice -> source.withModel(choice) { provider ->
+                        check(provider.protocol in summaryProtocols)
+                    } }
+                }?.let { submit(it, save = true) }
             }
         })
-    if (choosingModel) SettingsModelPicker("压缩模型", source, selectedKey,
-        protocols = setOf(app.daiyu.android.model.ProviderProtocol.RESPONSES, app.daiyu.android.model.ProviderProtocol.MESSAGES, app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS),
-        onSelect = { choice ->
-            if (!busy && page.active && currentOwner()) {
-                val selectedBinding = app.daiyu.android.context.CatalogSummaryBindings.encode(
-                    app.daiyu.android.storage.ProviderCatalogRunTarget(choice.provider,
-                        choice.selection.providerIdentity, choice.selection.expectedRevision,
-                        choice.selection.record.settings.localIdentity, choice.selection.record.id, choice.protocol))
-                val settings = draft.copy(binding = selectedBinding, configureSummary = draft.configureSummary || enableSummarySelection).compression()
-                editor.prepareSelection(settings) {
-                    source.withModel(choice) { /* Validate the explicitly selected provider on the admitted worker. */ }
-                    source.remember("compression", choice)
-                }?.let { submit(it, save = true, selectedBinding = selectedBinding) }
-            }
-        }, onDismiss = { choosingModel = false })
 }
 
 private class CompressionPage { var active = true }

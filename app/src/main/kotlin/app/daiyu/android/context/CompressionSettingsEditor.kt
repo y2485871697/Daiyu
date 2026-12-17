@@ -86,12 +86,13 @@ class CompressionSettingsEditor internal constructor(
         prepare(SaveRequest(settings), selected)
 
     private fun prepare(request: SaveRequest?, selected: (() -> Unit)? = null): Work? {
+        val frozen = request?.let { it.copy(settings = it.settings.copy(priorities = it.settings.priorities.toList())) }
         while (true) {
             val before = state.get()
             if (before !is Ready) return null
             val queued = Queued(Identity(ownerIdentity))
             if (state.compareAndSet(before, queued)) {
-                return Work(queued.identity) { runWorker(queued, request, selected) }
+                return Work(queued.identity) { runWorker(queued, frozen, selected) }
             }
         }
     }
@@ -153,6 +154,8 @@ class CompressionSettingsEditor internal constructor(
         val settings = try { compressionStore().snapshot() }
         catch (failure: Exception) { return Outcome.Failed(Stage.LOAD_SETTINGS,
             failure is CompressionSettingsWriteUnconfirmed) }
+        // Queue management must not depend on opening the first model or its credentials.
+        if (settings.priorities.isNotEmpty()) return Outcome.Loaded(Snapshot(settings, null))
         val binding = settings.summaryModel ?: return Outcome.Loaded(Snapshot(settings, null))
         return try {
             Outcome.Loaded(Snapshot(settings, loadSelectedProfile(binding)))
@@ -186,6 +189,7 @@ class CompressionSettingsEditor internal constructor(
         return try {
             val settings = compressionStore().snapshot()
             check(settings == request.settings)
+            if (request.profile == null && settings.priorities.isNotEmpty()) return Outcome.Saved(Snapshot(settings, null))
             val profile = try { settings.summaryModel?.let { loadSelectedProfile(it) } }
             catch (failure: SummaryProfileUnavailableException) {
                 val directoryOnly = request.profile == null &&

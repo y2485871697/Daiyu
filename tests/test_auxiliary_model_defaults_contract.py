@@ -9,16 +9,31 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         controller = (MAIN / 'ChatController.kt').read_text()
         self.assertIn('coordinator.prepare(saved.id, run, requestProvider)', controller)
         coordinator = (MAIN / 'title/TitleModelCoordinator.kt').read_text()
-        self.assertIn('val provider = if (selected == null) currentProvider', coordinator)
-        self.assertNotIn('TitlePreparation(TitleOutcome.DISABLED)', coordinator)
+        self.assertIn('if (!config.automatic) return@synchronized TitlePreparation(TitleOutcome.DISABLED)', coordinator)
+        self.assertEqual(coordinator.count('TitlePreparation(TitleOutcome.DISABLED)'), 1)
+        self.assertIn('if (!config.enabled && currentProvider == null) return@synchronized TitlePreparation(TitleOutcome.BINDING_UNAVAILABLE)', coordinator)
+        self.assertIn('if (!config.enabled) listOf(TitleAttempt(null, checkNotNull(currentProvider))) '
+                      'else settings.freezeQueue(config.revision)', ' '.join(coordinator.split()))
+        self.assertIn('if (attempts.isEmpty()) return@synchronized TitlePreparation(TitleOutcome.BINDING_UNAVAILABLE)', coordinator)
         self.assertNotIn('freezeActive', coordinator)
         self.assertNotIn('loadModel', coordinator)
 
-    def test_both_settings_show_current_model_when_custom_is_off(self):
-        self.assertIn('if (settings.enabled) modelLabel ?: "选择模型" else "当前使用的模型"',
-            (MAIN / 'title/TitleModelSettingsPanel.kt').read_text())
-        self.assertIn('if (draft.configureSummary) modelLabel ?: "选择模型" else "当前使用的模型"',
-            (MAIN / 'ui/screens/settings/CompressionSettingsForm.kt').read_text())
+    def test_both_settings_follow_chat_and_hide_model_rows_when_custom_is_off(self):
+        ui = MAIN / 'ui/screens/settings'
+        title = (MAIN / 'title/TitleModelSettingsPanel.kt').read_text().split('internal fun TitleModelSettingsPanel(', 1)[1]
+        compression = (ui / 'CompressionSettingsScreen.kt').read_text()
+        self.assertIn('custom = settings.enabled', title.split('ModelPriorityPage(', 1)[1])
+        self.assertIn('custom = value.summaryModel != null', compression.split('ModelPriorityPage(', 1)[1])
+        page = (ui / 'ModelPriorityPage.kt').read_text()
+        self.assertIn('summary = "关闭时沿用对话模型。"', page)
+        self.assertIn('var apiIndex by remember(entries, custom) { mutableStateOf<Int?>(null) }', page)
+        listing = page.split('if (custom) item("priority-list") {', 1)[1].split('\n            }', 1)[0]
+        self.assertIn('rows.forEachIndexed { index, entry -> key(entry.key)', listing)
+        self.assertIn('PriorityRow(entry, index,', listing)
+        self.assertIn('testTag("priority-add")', listing)
+        row = page.split('private fun PriorityRow(', 1)[1].split('private fun DirectionButton(', 1)[0]
+        self.assertIn('entry.endpoint?.let { api ->', row)
+        self.assertIn('testTag("priority-protocol:$index")', row)
 
     def test_running_manual_summary_receives_the_original_run_model(self):
         controller = (MAIN / 'ChatController.kt').read_text()
@@ -28,16 +43,27 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         worker = (MAIN / 'context/ContextManagementWorker.kt').read_text()
         self.assertIn('else selection.binding == null', worker)
         self.assertIn('if (frozenCurrent != null) chatModel(frozenCurrent, windowTokens, usage)', worker)
-        self.assertIn('else requireNotNull(profiles.freeze(checkNotNull(target), usage, selection?.protocol))', worker)
+        self.assertIn('val frozenCurrent = if (useCurrent) requireNotNull(currentProvider)', worker)
+        self.assertIn('else describeSelection(lease, selection)', worker)
+        self.assertIn('profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null }', worker)
+        self.assertIn('else freezeCandidates(lease, saved, candidates, usage)', worker)
+        self.assertIn('requireNotNull(profiles.freeze(candidate.descriptor, checkNotNull(port), candidate.endpoint))', worker)
+        self.assertIn('require(model.binding == candidate.descriptor.binding)', worker)
 
     def test_default_title_retains_the_configuration_revision_and_revocation_checks(self):
         store = (MAIN / 'title/TitleModelSettingsStore.kt').read_text()
-        self.assertIn('if (current.revision != revision) unavailable()', store)
-        self.assertIn('if (current.enabled) unavailable()', store)
-        self.assertIn('else if (resolve(binding) != frozen) unavailable()', store)
+        current = store.split('fun <T> whileCurrent(', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('if (!current.automatic || current.revision != revision) unavailable()', current)
+        default, custom = current.split('else withResolved(current, binding)', 1)
+        self.assertIn('if (binding == null)', default)
+        self.assertLess(default.index('if (current.enabled) unavailable()'), default.index('commit()'))
+        self.assertLess(custom.index('if (it != frozen) unavailable()'), custom.index('commit()'))
         coordinator = (MAIN / 'title/TitleModelCoordinator.kt').read_text()
-        self.assertIn('settings.whileCurrent(job.binding, job.provider, job.configurationRevision)', coordinator)
-        self.assertIn('if (closed || job.revoked)', coordinator)
+        self.assertIn('settings.whileCurrent(attempt.binding, attempt.provider, job.configurationRevision)', coordinator)
+        self.assertIn('closed || job.revoked || Thread.currentThread().isInterrupted', coordinator)
+        self.assertIn('if (cancelled(job)) return@synchronized TitleOutcome.OWNER_REVOKED', coordinator)
+        self.assertIn('settings.whileCurrent(attempt.binding, provider, job.configurationRevision) { '
+                      'saved = commits.commit(job.original, title, receipt())', ' '.join(coordinator.split()))
 
     def test_auxiliary_vision_only_freezes_for_pictures_when_native_is_explicitly_off(self):
         controller = (MAIN / 'ChatController.kt').read_text()

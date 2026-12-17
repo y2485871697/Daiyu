@@ -1,5 +1,7 @@
 package app.daiyu.android.title
 
+import app.daiyu.android.ui.screens.settings.PriorityEntry
+import app.daiyu.android.ui.screens.settings.SettingsModelSource
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -20,6 +22,41 @@ class TitleModelSettingsEditor(private val store: () -> TitleModelSettingsStore)
         fun runWorker(): Result { check(used.compareAndSet(false, true)); return execute() }
     }
     fun prepareLoad(): Work? = prepare { it.snapshot() }
+    internal fun prepareAutomatic(settings: TitleModelSettings, value: Boolean) = prepare {
+        it.setAutomatic(settings.revision, value)
+    }
+    internal fun prepareCustom(settings: TitleModelSettings, value: Boolean) = prepare {
+        it.setCustom(settings.revision, value)
+    }
+    internal fun prepareApply(settings: TitleModelSettings, source: SettingsModelSource, items: List<PriorityEntry>): Work? {
+        val requested = items.toList()
+        return prepare { store ->
+            val current = store.snapshot()
+            check(current.revision == settings.revision)
+            val saved = current.entries.associateBy { it.key }
+            require(requested.distinctBy { it.key }.size == requested.size)
+            val entries = requested.map { item ->
+                val choice = item.choice
+                if (choice == null) {
+                    // Reordering and endpoint edits never need to open credentials. In
+                    // particular, never rebind a deleted model by its display name.
+                    val original = checkNotNull(saved[item.key])
+                    require((original.endpoint == null) == (item.endpoint == null))
+                    original.copy(endpoint = item.endpoint)
+                } else {
+                    require(item.key == choice.key)
+                    source.withModel(choice) { value ->
+                        val record = choice.selection.record
+                        val binding = TitleModelBinding(choice.provider.slotId, record.settings.localIdentity)
+                        val endpoint = value.titleEndpoint()?.let { item.endpoint ?: it }
+                        TitleModelEntry(choice.key, choice.providerName, record.displayName.ifBlank { record.id }, endpoint,
+                            binding, value.titleIdentity(choice.selection.providerIdentity)).also { value.forTitle(it) }
+                    }
+                }
+            }
+            store.replace(current.revision, entries)
+        }
+    }
     fun prepareDisable(): Work? = prepare { it.disable(); it.snapshot() }
     fun prepareSave(draft: TitleModelDraft): Work? = prepare {
         it.save(draft.profile(), protocolChangeAuthorized = draft.protocolChangeAuthorized,

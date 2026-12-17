@@ -53,6 +53,7 @@ internal class HarnessContextSummarizer(
             if (!bound.requireCheckpointFormat) return candidate
             val diagnostics = CheckpointDiagnostics(requests)
             SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return finish(it) }
+            if (bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
             requests.part = requests.part?.copy(repair = true)
             val repairDeadline = requests.startRequest()
             trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }

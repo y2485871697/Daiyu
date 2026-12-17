@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -11,6 +12,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
@@ -122,6 +128,81 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
                 worstStep < listHeightPx * .27)
         } finally {
             trace.close()
+        }
+    }
+
+    // Start on the preceding turn, then reverse on the partially visible running reply.
+    // A test starting on the reply both times only exercises its normal top-edge relay.
+    fun testSwipeOnPartlyVisibleReplyKeepsEarlierMessageAndFirstLineTogether() {
+        val turns = List(8) { ChatTurnUi.User("previous-$it", "Previous question $it") } +
+            ChatTurnUi.Assistant("partial-reply", status = RunStatus.RUNNING, isStreaming = true)
+        var bodyHeight by mutableStateOf(202.dp)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 420.dp).background(Color.White).testTag("partial-host")) {
+                        ChatMessageList(turns, ChatScreenActions(),
+                            scrollRequest = ChatScrollRequest(1, allowPendingProjection = true, bottomAlignRecentWindow = true),
+                            composerBottomInset = 84.dp,
+                            turnExtras = {
+                                Box(Modifier.fillMaxWidth().height(bodyHeight).background(Color.Cyan).testTag("partial-body")) {
+                                    Box(Modifier.fillMaxWidth().height(16.dp).background(Color.Magenta))
+                                }
+                            })
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        val host = ui.onNodeWithTag("partial-host")
+        val list = ui.onNodeWithTag("chat-messages")
+        fun tag(name: String) = ui.onNodeWithTag(name, useUnmergedTree = true)
+        val bounds = list.fetchSemanticsNode().boundsInRoot
+        val scale = bounds.height / 420f
+        fun y(name: String) = tag(name).fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y - bounds.top
+        data class Draw(val above: Float, val row: Float, val body: Float, val offset: Float, val stripe: Boolean)
+        fun sample(step: String): Draw {
+            val above = y("chat-turn:previous-7")
+            val row = y("chat-turn:partial-reply")
+            val body = y("partial-body")
+            val inner = tag("chat-stream-viewport:partial-reply").fetchSemanticsNode()
+                .config[SemanticsProperties.VerticalScrollAxisRange].value()
+            // Sample where the first line belongs in the list, not where its shifted body claims it is.
+            val pixels = host.captureToImage().toPixelMap()
+            val pixel = pixels[pixels.width / 2, (row + 8f * scale).toInt()]
+            val draw = Draw(above, row, body, inner, pixel.red > .9f && pixel.blue > .9f && pixel.green < .1f)
+            android.util.Log.i("DaiyuReplyClip", "$step scale=$scale $draw")
+            return draw
+        }
+        val start = sample("start")
+        assertTrue("Missing initial marker: $start", start.stripe && start.row > 70f * scale)
+        list.performTouchInput {
+            down(Offset(center.x, start.row - 52f * scale))
+            repeat(9) { moveBy(Offset(0f, 16f * scale), delayMillis = 24L) }
+            moveBy(Offset.Zero, delayMillis = 200L)
+            up()
+        }
+        ui.waitForIdle()
+        val half = sample("half")
+        assertTrue("Need a partially visible running row: $half", half.row > bounds.height * .5f &&
+            half.row < bounds.height * .72f && half.stripe && abs(half.offset) < 1f)
+        list.performTouchInput {
+            down(Offset(center.x, half.row + 38f * scale))
+            repeat(4) { moveBy(Offset(0f, -10f * scale), delayMillis = 20L) }
+        }
+        try {
+            val first = sample("up")
+            mainThread { bodyHeight = 420.dp }
+            val grown = sample("grown")
+            list.performTouchInput { repeat(4) { moveBy(Offset(0f, -10f * scale), delayMillis = 20L) } }
+            val next = sample("continued")
+            list.performTouchInput { repeat(3) { moveBy(Offset(0f, 10f * scale), delayMillis = 20L) } }
+            val reverse = sample("reverse")
+            assertTrue("Gesture was not delivered: $half -> $first / $grown / $next / $reverse",
+                first.body < half.body - 10f * scale && next.body < grown.body - 20f * scale &&
+                    reverse.body > next.body + 15f * scale)
+        } finally {
+            list.performTouchInput { moveBy(Offset.Zero, delayMillis = 200L); up() }
         }
     }
 

@@ -30,6 +30,9 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     @Volatile private var phase = "click"
     @Volatile private var pendingPulse = NO_PULSE
     private var shownGeneration: Long? = null // main thread only
+    // Test-only one shot, bound to this exact selection. Independent of the watchdog's
+    // deadline and rate-limited geometry sink. Never acknowledges a timed-out selection.
+    internal var replayDraw: ((Long, Boolean) -> Unit)? = null
     private var firstDrawObserved = false
     private var projectionReadyObserved = false
     private var lastPageFlags: Long? = null // main thread only
@@ -178,6 +181,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
 
     fun firstDraw(drawnOwner: String?, generation: Long, sidebarOpen: Boolean): Boolean {
         if (drawnOwner != owner || shownGeneration != generation) return false
+        replayDraw?.let { report ->
+            replayDraw = null
+            report(System.nanoTime(), closed.get())
+        }
         if (closed.get()) return false
         if (sidebarOpen && motionUntil == 0L) motionUntil = SystemClock.uptimeMillis() + MOTION_WINDOW_MS
         firstDrawObserved = finish("first_draw", "drawerOpen=$sidebarOpen")

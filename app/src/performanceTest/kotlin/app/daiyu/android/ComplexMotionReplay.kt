@@ -24,6 +24,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val drawer = method("getSidebarVisible")
     private val choose = method("selectPaneConversation", String::class.java)
     private val selected = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }
+    private val traceField = MainActivity::class.java.getDeclaredField("sidebarSwitchTrace").apply { isAccessible = true }
     private val drawn = AtomicLong()
     private val moves = AtomicLong()
     private var previous: Pair<Int, Int>? = null
@@ -70,7 +71,22 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     }
     private fun await(label: String, ready: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!ready()) { check(System.nanoTime() < deadline) { label }; Thread.sleep(16) }
+        while (!ready()) {
+            if (System.nanoTime() >= deadline) {
+                if (label == "motion_focus_not_restored") main {
+                    val roots = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                    val power = host.getSystemService(android.os.PowerManager::class.java)
+                    android.util.Log.i("DaiyuMotion", JSONObject().put("kind", "focus_timeout")
+                        .put("interactive", power?.isInteractive == true)
+                        .put("resumed", host.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED)
+                        .put("attached", host.window.decorView.isAttachedToWindow)
+                        .put("focused", host.hasWindowFocus()).put("own_roots", roots.size)
+                        .put("other_own_focus", roots.any { it !== host.window.decorView && it.hasWindowFocus() }).toString())
+                }
+                error(label)
+            }
+            Thread.sleep(16)
+        }
     }
     private fun segment(kind: String, settle: Long, action: () -> Unit) {
         collector.scenario(kind)
@@ -187,8 +203,36 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         segment("drawer_enter", 550) { main { open.invoke(host) } }
         check(main { drawer.invoke(host) == true }) { "drawer_not_open" }
         segment("switch_draw", 360) {
-            main { drawn.set(0L); choose.invoke(host, c.id.value) }
-            await("switch_draw_missing") { drawn.get() != 0L && main { (selected.get(host) as? Conversation)?.id == c.id } }
+            val requested = System.nanoTime()
+            val raw = AtomicLong()
+            val afterClose = java.util.concurrent.atomic.AtomicBoolean()
+            val trace = main {
+                drawn.set(0L)
+                val previousTrace = traceField.get(host)
+                choose.invoke(host, c.id.value)
+                (traceField.get(host) as? app.daiyu.android.diagnostics.SidebarSwitchTrace)
+                    ?.takeIf { rich && it !== previousTrace }?.also { current ->
+                        current.replayDraw = { at, closed -> afterClose.set(closed); raw.set(at) }
+                    }
+            }
+            try {
+                await("switch_draw_missing") { drawn.get() != 0L && main { (selected.get(host) as? Conversation)?.id == c.id } }
+            } catch (failure: IllegalStateException) {
+                if (rich) main {
+                    val runtime = Runtime.getRuntime()
+                    val stamp = raw.get()
+                    android.util.Log.i("DaiyuMotion", JSONObject().put("kind", "switch_timeout")
+                        .put("round", round + 1).put("probe_bound", trace != null)
+                        .put("same_trace", trace != null && traceField.get(host) === trace)
+                        .put("selected", (selected.get(host) as? Conversation)?.id == c.id)
+                        .put("raw_draw_ms", if (stamp > 0) (stamp - requested) / 1_000_000 else -1L)
+                        .put("closed_before_draw", afterClose.get()).put("event_seen", drawn.get() != 0L)
+                        .put("used", runtime.totalMemory() - runtime.freeMemory()).toString())
+                }
+                throw failure
+            } finally {
+                if (trace != null && raw.get() == 0L) main { trace.replayDraw = null }
+            }
         }
         if (main { drawer.invoke(host) == true }) segment("drawer_exit", 550) { main { dismiss.invoke(host) } }
         check(main { drawer.invoke(host) == false })

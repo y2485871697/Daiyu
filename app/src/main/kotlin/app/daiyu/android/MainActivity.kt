@@ -2940,7 +2940,9 @@ class MainActivity : ComponentActivity() {
                             val reportSwitchListDraw: SidebarSwitchListDrawObserver = remember(switchDrawOwner, pageGeneration) {
                                 SidebarSwitchListDrawObserver { describe ->
                                     androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
-                                        if (sidebarVisible && retainedPage == "chat") {
+                                        // The first list drag normally starts AFTER the drawer closes.
+                                        // listDraw enforces the visit, time and sample limits itself.
+                                        if (retainedPage == "chat") {
                                             sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)
                                         }
                                     }

@@ -144,7 +144,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         activity = (SRC / 'MainActivity.kt').read_text()
         sampling = activity.split('val reportSwitchListDraw:', 1)[1].split('val pageImageLoader', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation', sampling)
-        self.assertIn('if (sidebarVisible && retainedPage == "chat")', sampling)
+        self.assertIn('if (retainedPage == "chat")', sampling)
+        self.assertNotIn('if (sidebarVisible', sampling)
         self.assertIn('sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)', sampling)
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
         self.assertIn('if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null', host)
@@ -157,7 +158,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertLess(paint.index('switchListDraw?.invoke'), paint.index('val receipt = replyDraw.value'))
         snapshot = list_draw.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
         for signal in ('item.offset', 'item.size', 'firstVisibleItemScrollOffset', 'pendingSettled',
-                       'pendingRunning', 'currentOcclusionPx', 'tail.followDiagnostic', 'userMessageEntrance?.progress'):
+                       'pendingRunning', 'currentOcclusionPx', 'tail.followDiagnostic', 'userMessageEntrance?.progress',
+                       'handoffPointer.pressed', 'handoffPointer.totalY', 'canScrollBackward', 'prefix=$currentHistoryPrefix'):
             self.assertIn(signal, snapshot)
         for private_value in ('${item.key}', 'turn.text', 'turn.id', 'turn.finalText'):
             self.assertNotIn(private_value, snapshot)

@@ -143,13 +143,16 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
 
     /** Starts in the authorized list draw, before the host acknowledges that same frame. */
     fun listDraw(drawnOwner: String?, generation: Long, describe: SidebarSwitchDescription) {
-        if (drawnOwner != owner || shownGeneration != generation) return
+        if (motionUntil < 0L || drawnOwner != owner || shownGeneration != generation) return
         val now = SystemClock.uptimeMillis()
         if (motionUntil == 0L) {
             if (closed.get()) return
             motionUntil = now + MOTION_WINDOW_MS
         }
-        if (now > motionUntil) return
+        if (now > motionUntil) {
+            motionUntil = -1L
+            return
+        }
         // Keep logcat throttled, but a down-and-back excursion can fit entirely inside 32 ms.
         val skipLog = motionSamples >= MOTION_SAMPLES || now < nextMotionAt
         if (skipLog && !captureGeometry) return

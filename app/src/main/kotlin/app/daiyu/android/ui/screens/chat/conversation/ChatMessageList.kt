@@ -3273,6 +3273,8 @@ private fun ChatMessageListContent(
                                 "bottomPad=${layout.afterContentPadding} occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx " +
                                 "pendingSettled=$pendingSettled pendingRunning=$pendingRunning follow=$followBottom " +
                                 "dragging=$currentDragging scrolling=${listState.isScrollInProgress} " +
+                                "gesture=$touchEpoch pressed=${handoffPointer.pressed} dy=${handoffPointer.totalY.roundToInt()} " +
+                                "prefix=$currentHistoryPrefix canBack=${listState.canScrollBackward} " +
                                 "tail=${currentTailIndex}:${tail.contentHeight}:${tail.scrollOffset} tailOverflow=$overflow " +
                                 "followStep=${tail.followDiagnostic} userEntrance=${userMessageEntrance?.progress?.value}"
                         }

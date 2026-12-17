@@ -488,6 +488,75 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
+    // Keep a single pointer across the splice. Two independent swipes cannot detect a cancelled drag.
+    fun testSidebarFirstDragAcrossArchivePublication() {
+        val id = app.daiyu.android.domain.ConversationId("first-drag")
+        val small = archiveFor(id, 48)
+        val large = archiveFor(id, 150)
+        val recent = listOf(ChatTurnUi.User("drag-q", "Recent"),
+            ChatTurnUi.Assistant("drag-a", status = RunStatus.COMPLETED))
+        var visit by mutableStateOf(0)
+        var published by mutableStateOf(0)
+        val frames = CopyOnWriteArrayList<String>()
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 320.dp)) {
+                    val page = visit
+                    ChatPageHost(page, onSidebarSwitchListDraw = { frames += "$page ${it()}" }) { _, ready ->
+                        val count = if (page == 0) 0 else published
+                        ChatMessageList(if (page == 0) listOf(ChatTurnUi.User("old", "Old page")) else recent,
+                            ChatScreenActions(), scrollRequest = ChatScrollRequest(page.toLong() + 1L,
+                                allowPendingProjection = page != 0, bottomAlignRecentWindow = page != 0),
+                            indexedHistory = when (count) { 48 -> small; 150 -> large; else -> null },
+                            indexedPrefixSize = count, turnExtras = { Box(Modifier.fillMaxWidth().height(820.dp)) },
+                            onPresentationReady = ready)
+                    }
+                }
+            }
+        } }
+        ui.onNodeWithText("Old page").assertIsDisplayed()
+        val list = ui.onNodeWithTag("chat-messages")
+        fun read(): ChatListReadingPosition {
+            val position = list.fetchSemanticsNode().config[ChatListMeasurePosition]
+            return ui.runOnIdle { position() }
+        }
+        fun trial(page: Int, count: Int, early: Boolean) {
+            mainThread { published = if (early) count else 0; visit = page }
+            ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") } }
+            val start = read()
+            val height = list.fetchSemanticsNode().boundsInRoot.height
+            val dy = androidx.compose.ui.geometry.Offset(0f, height * .05f)
+            list.performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(center.x, height * .2f))
+                repeat(5) { moveBy(dy, delayMillis = 16L) }
+            }
+            try {
+                val held = read()
+                val before = frames.last()
+                assertTrue("No initial travel: $start -> $held $before", held.index == start.index &&
+                    start.offset - held.offset > height * .08f && "scrolling=true" in before)
+                if (!early) mainThread { published = count }
+                ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") && "total=${count + 2} " in it } }
+                val splice = read()
+                val during = frames.last()
+                list.performTouchInput { repeat(6) { moveBy(dy, delayMillis = 16L) } }
+                val end = read()
+                val moved = splice.offset - end.offset
+                val summary = "early=$early count=$count height=$height start=$start held=$held splice=$splice " +
+                    "end=$end travel=$moved scrolling=${"scrolling=true" in during}"
+                android.util.Log.i("DaiyuFirstDrag", summary)
+                assertTrue(summary, splice.index == count + 1 && abs(held.offset - splice.offset) <= 1)
+                if (early) assertTrue(summary, end.index == splice.index && moved > height * .24f)
+            } finally {
+                list.performTouchInput { advanceEventTime(180L); up() }
+                ui.waitForIdle()
+            }
+        }
+        trial(1, 48, early = true)
+        trial(2, 48, early = false)
+        trial(3, 150, early = false)
+    }
+
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
         val archived = 150
         val id = app.daiyu.android.domain.ConversationId("async-archive")

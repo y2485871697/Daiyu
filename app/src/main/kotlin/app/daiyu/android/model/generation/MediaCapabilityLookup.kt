@@ -114,6 +114,8 @@ internal object MediaCapabilityLookup {
                     "搜索记录缺字段，最终回执未能核对，请更换查询模型"
                 failure is ModelRequestException && failure.failure == ModelFailure.PROTOCOL && rejected != null ->
                     "查询回复中的${rejected.label}格式不符"
+                failure is ModelRequestException && failure.failure == ModelFailure.REQUEST && evidence?.streamExit != null ->
+                    "查询服务在返回完整结果前报错：${failure.userMessage}"
                 failure is ModelRequestException -> "查询模型：${failure.userMessage}"
                 code == Code.LOOKUP_CONFIG -> "查询模型配置无效，请检查连接配置"
                 code == Code.LOOKUP_TARGET -> "生成接口地址或模型标识不符合查询要求"

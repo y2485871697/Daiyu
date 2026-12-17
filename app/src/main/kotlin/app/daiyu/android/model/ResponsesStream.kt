@@ -659,12 +659,21 @@ internal object ResponsesStream {
                     usage?.let(sink)
                     if (prefix != null) sink(ModelEvent.ProtocolOutput(prefix + checkNotNull(output)))
                 }
-                "response.failed","error" -> throw ProviderHttpFailure.event(
-                    event.optJSONObject("response")?.optJSONObject("error") ?: event.optJSONObject("error") ?: event,
-                    (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(),
-                    event.optString("request_id").takeIf(String::isNotBlank))
+                "response.failed","error" -> {
+                    trace?.lookupTrace?.streamExit = if (type == "error") LookupSearchTrace.StreamExit.ERROR
+                        else LookupSearchTrace.StreamExit.FAILED
+                    throw ProviderHttpFailure.event(
+                        event.optJSONObject("response")?.optJSONObject("error") ?: event.optJSONObject("error") ?: event,
+                        (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(),
+                        event.optString("request_id").takeIf(String::isNotBlank))
+                }
                 "response.incomplete" -> {
                     val reason = event.optJSONObject("response")?.optJSONObject("incomplete_details")?.optString("reason")
+                    trace?.lookupTrace?.streamExit = when (reason) {
+                        "max_output_tokens" -> LookupSearchTrace.StreamExit.OUTPUT_LIMIT
+                        "content_filter" -> LookupSearchTrace.StreamExit.CONTENT_FILTER
+                        else -> LookupSearchTrace.StreamExit.INCOMPLETE
+                    }
                     if (summaryRequest && reason == "max_output_tokens" && calls.isEmpty() && searchIds.isEmpty()) {
                         val terminalItems = event.optJSONObject("response")?.optJSONArray("output")
                         if (terminalItems == null || (0 until terminalItems.length()).all {

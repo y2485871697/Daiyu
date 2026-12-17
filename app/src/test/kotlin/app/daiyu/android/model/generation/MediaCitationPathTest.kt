@@ -127,6 +127,78 @@ class MediaCitationPathTest {
         checkReceipt(links, page("missing/#Output"), 16, null, mismatch = true)
     }
 
+    @Test fun thirteenCitationsElevenUrlsNeverRepairMissingPageOrRetry() {
+        val links = JSONArray()
+        repeat(10) { links.put(link("https://$domain/other-$it")) }
+        repeat(3) { links.put(link(url)) }
+        checkReceipt(links, page("prism-8/"), 11, null, mismatch = true, pageDifference = "FRAGMENT")
+        checkReceipt(links, page("prism-8/#Output"), 11, null)
+    }
+
+    @Test fun pageMismatchDiagnosticsAreOrderIndependentAndNeverUseOtherReceipts() {
+        val other = "https://foreign.example.org/models/prism-8/#Output"
+        val cases = listOf(
+            emptyList<String>() to "NO_CITATION", listOf("broken link") to "NO_HOST",
+            listOf("https://foreign.example.org/private") to "HOST",
+            listOf(other) to "OTHER_HOST", listOf(url.replace(domain, domain.uppercase())) to "HOST_CASE",
+            listOf(url.replace("models", "hidden")) to "DIRECTORY",
+            listOf(url.replace("/#", "#")) to "TRAILING_SLASH",
+            listOf(url.replace("prism", "Prism")) to "PATH_CASE",
+            listOf(url.replace("prism", "other")) to "PATH",
+            listOf(url.substringBefore('#'), other, url.replace("models", "private")) to "FRAGMENT")
+        for ((links, expected) in cases) for (ordered in listOf(links, links.reversed())) {
+            val trace = LookupSearchTrace()
+            val sources = MediaLookupSources(trace)
+            sources.add(link(url), MediaLookupSources.Origin.SEARCH)
+            sources.add(link(url), MediaLookupSources.Origin.PAGE)
+            for (value in ordered) repeat(2) { sources.add(link(value), MediaLookupSources.Origin.CITATION) }
+            val error = runCatching { sources.match(page("models/prism-8/#Output")) { false } }.exceptionOrNull()
+            assertTrue(error is MediaLookupFailure)
+            val log = trace.json()
+            assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
+            assertEquals(expected, log.getString("source_difference"))
+            assertEquals(0, log.getInt("matched_page_links"))
+            assertEquals(links.count { it.startsWith("https://$domain/") }, log.getInt("same_host_citations"))
+            assertEquals(links.count { it == other || it == url.replace(domain, domain.uppercase()) },
+                log.getInt("other_host_page_matches"))
+            val exposed = log.toString() + error?.message
+            assertFalse(listOf(title, domain, "prism", "foreign", "hidden", "Output", "private").any { it in exposed })
+        }
+    }
+
+    @Test fun providerStreamExitsAreClassifiedWithoutPayloadOrAnotherRequest() {
+        val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
+            requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
+        for ((kind, reason, expected) in listOf(Triple("error", "", "ERROR"),
+            Triple("response.failed", "", "FAILED"), Triple("response.incomplete", "max_output_tokens", "OUTPUT_LIMIT"),
+            Triple("response.incomplete", "content_filter", "CONTENT_FILTER"),
+            Triple("response.incomplete", "unknown-canary", "INCOMPLETE"))) {
+            val error = JSONObject().put("message", "private-canary").put("code", "invalid_request_error")
+            val event = JSONObject().put("type", kind)
+            when (kind) {
+                "error" -> event.put("error", error)
+                "response.failed" -> event.put("response", JSONObject().put("error", error))
+                else -> event.put("response", JSONObject().put("incomplete_details", JSONObject().put("reason", reason)))
+            }
+            val wire = Wire("data: $event\n\n")
+            val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
+            var requests = 0
+            val session = ResponsesModel(snapshot.asModelSettings(), { requests++; wire }, null,
+                MediaCapabilityLookup.instructions(true, false)).open(listOf(user), emptyList<ToolDefinition>())
+            val failure = runCatching { runBlocking {
+                MediaCapabilityLookup.readResult(session, snapshot, "relay.example.org", "vendor/prism-8", true, settings) {}
+            } }.exceptionOrNull()
+            assertTrue(failure is ModelRequestException)
+            assertEquals(1, requests)
+            val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+            assertEquals(expected, log.getString("lookup_stream_exit"))
+            assertEquals(0, log.getInt("receipts"))
+            assertFalse(listOf("canary", "invalid_request_error", "synthetic-key").any { it in log.toString() })
+        }
+    }
+
     @Test fun modelMustNameEnoughPathSegmentsWithoutGuessingOrReordering() {
         for (reverse in listOf(true, false)) {
             val trace = LookupSearchTrace()
@@ -203,7 +275,8 @@ class MediaCitationPathTest {
         }
     }
 
-    private fun checkReceipt(links: JSONArray, ref: Any, distinct: Int, sameTitle: Int?, mismatch: Boolean = false) {
+    private fun checkReceipt(links: JSONArray, ref: Any, distinct: Int, sameTitle: Int?,
+        mismatch: Boolean = false, pageDifference: String = "PATH") {
         val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "synthetic-key", false,
             requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
         for (video in listOf(true, false)) for (image in listOf(true, false)) {
@@ -256,6 +329,8 @@ class MediaCitationPathTest {
                     assertFalse("missing.org" in log.toString() + result.exceptionOrNull()?.message)
                 } else if (form == "DOMAIN_PAGE") {
                     assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
+                    assertEquals(distinct, log.getInt("same_host_citations"))
+                    assertEquals(pageDifference, log.getString("source_difference"))
                 } else {
                     assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
                     assertEquals("PATH", log.getString("source_difference"))

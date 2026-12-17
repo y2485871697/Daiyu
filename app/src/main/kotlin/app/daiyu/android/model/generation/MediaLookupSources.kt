@@ -79,7 +79,9 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         trace?.pageLinksMatched = matches.size
         if (matches.isEmpty()) {
             trace?.check = Check.ANSWER_PAGE_MISSING
-            throw MediaLookupFailure("查询模型选定的页面与正文引用不符，未采用", Code.LOOKUP_SOURCE)
+            val difference = LookupSourceDifference.diagnosePage(domain, suffix, fragment, citedUrls, trace)
+            trace?.sourceDifference = difference
+            throw MediaLookupFailure("选定页未匹配：${difference.hint}（${citedUrls.size} 个不同的正文引用链接），未采用", Code.LOOKUP_SOURCE)
         }
         if (matches.size != 1) {
             trace?.check = Check.ANSWER_PAGE_AMBIGUOUS

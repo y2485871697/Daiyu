@@ -42,7 +42,11 @@ internal class LookupSearchTrace {
     enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH, DOMAIN_PAGE }
     enum class ParameterFields { NONE, OPTIONS, PARAMETERS, MIXED }
     var parameterFields: ParameterFields? = null
+    enum class StreamExit { FAILED, ERROR, OUTPUT_LIMIT, CONTENT_FILTER, INCOMPLETE }
+    var streamExit: StreamExit? = null
     var pageLinksMatched: Int? = null
+    var sameHostCitations: Int? = null
+    var otherHostMatches: Int? = null
     var sourceForm: SourceForm? = null
     var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
@@ -78,6 +82,9 @@ internal class LookupSearchTrace {
             if (excludedPages > 0) out.put("excluded_pages", excludedPages)
             if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)
             parameterFields?.let { out.put("parameter_fields", it.name) }
+            streamExit?.let { out.put("lookup_stream_exit", it.name) }
+            sameHostCitations?.let { out.put("same_host_citations", it) }
+            otherHostMatches?.let { out.put("other_host_page_matches", it) }
             pageLinksMatched?.let { out.put("matched_page_links", it) }
             sourceForm?.let { out.put("source_form", it.name) }
             sameTitleLinks?.let { out.put("same_title_links", it) }

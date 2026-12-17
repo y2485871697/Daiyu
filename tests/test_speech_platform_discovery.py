@@ -128,6 +128,27 @@ class SpeechPlatformDiscoveryTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("Unknown instrumentation test class", result.stderr)
 
+    def test_timeline_divider_uses_just_the_frozen_class_and_requires_one_shard(self):
+        name = "app.daiyu.android.ui.screens.chat.conversation.ChatTimelineDividerTest"
+        path = Path("app/src/androidTest/kotlin") / (name.replace(".", "/") + ".kt")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / path).parent.mkdir(parents=True)
+            source = (ROOT / path).read_text()
+            self.assertIn("fun testFirstReconnectFrameKeepsInterleavedProseAndBothWorkflowCards()", source)
+            (root / path).write_text(source)
+            result = self.select(root, classes=name, count=1)
+            self.assertEqual(0, result.returncode, result.stderr)
+            selection = json.loads((root / "smoke/selection.json").read_text())
+            inventory = json.loads((root / "smoke/instrumentation-shards.json").read_text())
+            self.assertEqual("targeted", inventory["discovery_scope"])
+            self.assertEqual([name], selection["selected_classes"])
+            self.assertEqual(source.count("    fun test"), selection["expected_tests"])
+            self.assertNotEqual(0, self.select(root, classes=name, count=2).returncode)
+            (root / path).unlink()
+            self.assertNotEqual(0, self.select(root, classes=name, count=1).returncode)
+
     def test_singleton_tool_operation_card_scope_uses_targeted_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

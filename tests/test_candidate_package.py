@@ -85,8 +85,8 @@ class CandidatePackageTests(unittest.TestCase):
         literal = re.compile(r"'(\[[^']*\])'")
         arrays = [json.loads(x) for x in literal.findall(matrix)]
         nested, remaining = re.split(r'(?<=@\))\s+\|\|\s+', literal.sub('@', matrix), maxsplit=1)
-        tool = ("inputs.mode == 'smoke' && inputs.smoke_classes == "
-                "'app.daiyu.android.ui.screens.chat.conversation.ToolOperationCardTest'")
+        tool = ("inputs.mode == 'smoke' && (inputs.smoke_classes == "
+                "'app.daiyu.android.ui.screens.chat.conversation.ToolOperationCardTest' || inputs.smoke_classes == 'app.daiyu.android.ui.screens.chat.conversation.ChatTimelineDividerTest')")
         self.assertEqual(nested, f"{tool} && (inputs.smoke_api == '26' && @ || inputs.smoke_api == '37.2' && @ || @)")
         pairs = [[(v['api'], v['shard']) for v in entries] for entries in arrays]
         both = [('26', 0), ('37.2', 0)]

@@ -76,3 +76,14 @@ class ConversationModelBindingContractTest(unittest.TestCase):
         self.assertIn("repository.conversationContextUsage(it).windowTokens", worker)
         self.assertIn("conversationModel?.invoke()", worker)
         self.assertIn("repo.withConversationModel(binding)", text("context/ManualSummaryTargets.kt"))
+
+    def test_chat_labels_use_catalog_display_name_for_prepared_and_reloaded_visits(self):
+        repository = text("storage/ProviderRepository.kt")
+        projection = repository.split("internal fun conversationEditing(", 1)[1].split("internal fun conversationContextUsage", 1)[0]
+        self.assertIn("record.settings.applyTo(editing.settings, record.id)", projection)
+        self.assertIn("modelDisplayName = record.displayName", projection)
+        host = text("MainActivity.kt")
+        self.assertIn('confirmedModelLabel = prepared?.modelSelection?.displayLabel ?: "模型"', host)
+        self.assertIn('val label = next?.displayLabel ?: "模型"', host)
+        self.assertIn("modelLabel = savedModelLabel()", host)
+        self.assertIn("modelLabel = state.composer.modelLabel", text("ui/screens/chat/conversation/ChatScreen.kt"))

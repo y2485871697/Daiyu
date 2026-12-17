@@ -33,6 +33,63 @@ class ProviderConversationIndicatorActivityTest : WiredActivityTestCase() {
         assertEquals(replacement.providerSlotId, fixture.controller.freezeConversationProvider(owner).editor.slotId)
     }
 
+    private fun renameBoundModel(owner: ConversationId?, name: String) {
+        val binding = checkNotNull(fixture.database.modelBinding(owner))
+        fixture.controller.providers.withConversationModel(binding) { _, store, record, revision ->
+            val catalog = checkNotNull(store.localModelCatalogSnapshot())
+            val selection = app.daiyu.android.model.catalog.CatalogModelSelection(catalog.providerIdentity, revision, record)
+            assertEquals(app.daiyu.android.model.catalog.CatalogLocalEditResult.APPLIED,
+                store.renameCatalogModel(selection, name) { false })
+        }
+        assertEquals(name, fixture.controller.conversationModelEditing(owner).second.modelDisplayName)
+    }
+
+    private fun assertChatLabel(name: String) {
+        val composer = hasTestTag("composer-model-label") and hasText(name)
+        val subtitle = hasTestTag("chat-subtitle") and hasText(" · $name", substring = true)
+        ui.waitUntil(10_000) {
+            ui.onAllNodes(composer, useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                ui.onAllNodes(subtitle, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+        }
+        ui.onNode(composer, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode(subtitle, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    fun testRenamedModelUpdatesBothChatLabelsOnReadBackWithoutChangingRequestId() {
+        val original = fixture.controller.freezeConversationProvider(null)
+        val binding = fixture.database.modelBinding(null)
+        renameBoundModel(null, "自定义主聊天名称")
+        realPauseResume(activity)
+        assertChatLabel("自定义主聊天名称")
+        renameBoundModel(null, "再次修改展示名称")
+        realPauseResume(activity)
+        assertChatLabel("再次修改展示名称")
+        assertEquals(binding, fixture.database.modelBinding(null))
+        assertEquals(original.settings, fixture.controller.freezeConversationProvider(null).settings)
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testSwitchingConversationsUsesEachBoundProvidersAliasEvenForTheSameModelId() {
+        val other = otherProvider()
+        val first = fixture.database.create(fixture.database.selectedAssistantId())
+        val second = fixture.database.create(fixture.database.selectedAssistantId())
+        bind(second.id, other)
+        renameBoundModel(first.id, "提供商一的展示名称")
+        renameBoundModel(second.id, "提供商二的展示名称")
+        val firstBinding = fixture.database.modelBinding(first.id)
+        mainThread { activity.select(first) }
+        assertChatLabel("提供商一的展示名称")
+        mainThread { activity.select(second) }
+        assertChatLabel("提供商二的展示名称")
+        mainThread { activity.select(first) }
+        assertChatLabel("提供商一的展示名称")
+        assertEquals(firstBinding, fixture.database.modelBinding(first.id))
+        assertEquals(other, fixture.database.modelBinding(second.id))
+        assertEquals(fixture.controller.freezeConversationProvider(first.id).settings.model,
+            fixture.controller.freezeConversationProvider(second.id).settings.model)
+        assertEquals(0, fixture.opens.get())
+    }
+
     private fun assertCurrent(slot: String) {
         reveal("provider-open-$slot", "模型提供商").assertIsDisplayed()
         // The current icon belongs to a merged clickable row; inspect its child semantics.

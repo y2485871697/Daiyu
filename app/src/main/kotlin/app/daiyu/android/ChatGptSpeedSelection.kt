@@ -8,6 +8,9 @@ import app.daiyu.android.storage.EditingSettings
 import app.daiyu.android.storage.ProviderEditorSlot
 
 internal data class ChatGptSpeedSelection(val editor: ProviderEditorSlot, val editing: EditingSettings) {
+    val displayLabel: String get() = editing.modelDisplayName?.takeIf { it.isNotBlank() }
+        ?: editing.settings.model.ifBlank { "模型" }
+
     fun hasSameConfiguration(other: ChatGptSpeedSelection?): Boolean =
         other != null && editor.slotId == other.editor.slotId && editing == other.editing
 

@@ -15,6 +15,27 @@ class ChatGptSpeedSelectionTest {
         EditingSettings(ModelSettings("https://example.invalid", model, "fixture", false, protocol = protocol,
             requestOptions = ProviderRequestOptions(speedMode = mode, customBody = body, codex = codex)), false))
 
+    @Test fun displayLabelUsesTheBoundCatalogAliasWithoutChangingRequestOrSpeed() {
+        val original = selection(body = "{\"model\":\"gpt-5.1\"}")
+        val renamed = original.copy(editing = original.editing.copy(modelDisplayName = "自定义展示名称"))
+        assertEquals("自定义展示名称", renamed.displayLabel)
+        assertEquals(original.editing.settings, renamed.editing.settings)
+        assertEquals("gpt-5", renamed.editing.settings.model)
+        assertEquals(original.mode, renamed.mode)
+        assertEquals(original.next(), renamed.next())
+        assertEquals("再次改名", renamed.copy(editing = renamed.editing.copy(modelDisplayName = "再次改名")).displayLabel)
+    }
+
+    @Test fun displayLabelFallsBackOnlyWhenNoUsableCatalogNameExists() {
+        for (name in listOf(null, "", "  ")) {
+            val current = selection().let { it.copy(editing = it.editing.copy(modelDisplayName = name)) }
+            assertEquals("gpt-5", current.displayLabel)
+            assertEquals("模型", current.copy(editing = current.editing.copy(settings = current.editing.settings.copy(model = ""))).displayLabel)
+        }
+        val current = selection(model = "").let { it.copy(editing = it.editing.copy(modelDisplayName = "只有展示名称")) }
+        assertEquals("只有展示名称", current.displayLabel)
+    }
+
     @Test fun configurationEqualityExcludesOnlyTheRegistryRevision() {
         val original = selection()
         assertTrue(original.hasSameConfiguration(original.copy()))

@@ -8569,7 +8569,7 @@ class MainActivity : ComponentActivity() {
         dismissChatModels()
         modelLabelRead = Any()
         confirmedGptSpeed = prepared?.modelSelection
-        confirmedModelLabel = prepared?.modelSelection?.editing?.settings?.model?.ifBlank { "模型" } ?: "模型"
+        confirmedModelLabel = prepared?.modelSelection?.displayLabel ?: "模型"
         confirmedReasoningModel = prepared?.modelSelection?.editing?.settings?.let {
             runCatching { app.daiyu.android.model.ReasoningRequestPolicy.requestModel(it.model, it.requestOptions) }.getOrNull()
         }.orEmpty()
@@ -9993,7 +9993,7 @@ class MainActivity : ComponentActivity() {
                     val saved = loaded.getOrNull()
                     val next = saved?.let { ChatGptSpeedSelection(it.first, it.second) }
                     val previous = confirmedGptSpeed
-                    val label = saved?.second?.settings?.model?.ifBlank { "模型" } ?: "模型"
+                    val label = next?.displayLabel ?: "模型"
                     val reasoningModel = saved?.second?.settings?.let {
                         runCatching { app.daiyu.android.model.ReasoningRequestPolicy.requestModel(it.model, it.requestOptions) }.getOrNull()
                     }.orEmpty()

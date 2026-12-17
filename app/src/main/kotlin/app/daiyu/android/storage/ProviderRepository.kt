@@ -248,7 +248,7 @@ internal class ProviderRepository(
     internal fun conversationEditing(binding: ConversationModelBinding): Pair<ProviderEditorSlot, EditingSettings> =
         withConversationModel(binding) { editor, store, record, _ ->
             val editing = store.loadForEditing()
-            editor to editing.copy(settings = record.settings.applyTo(editing.settings, record.id))
+            editor to editing.copy(settings = record.settings.applyTo(editing.settings, record.id), modelDisplayName = record.displayName)
         }
     internal fun conversationContextUsage(binding: ConversationModelBinding): app.daiyu.android.ui.model.ContextUsageModel =
         withConversationModel(binding) { editor, store, record, revision ->

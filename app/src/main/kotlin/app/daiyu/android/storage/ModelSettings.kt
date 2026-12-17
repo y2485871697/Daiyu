@@ -78,7 +78,10 @@ data class ModelSettings(val endpoint: String, val model: String, val apiKey: St
     }
 }
 class CredentialUnavailableException:IllegalStateException("已保存密钥不可用；请重新输入密钥")
-data class EditingSettings(val settings:ModelSettings,val credentialUnavailable:Boolean,val requestOptionsUnavailable:Boolean = false,val headersUnavailable:Boolean = false)
+data class EditingSettings(val settings:ModelSettings,val credentialUnavailable:Boolean,val requestOptionsUnavailable:Boolean = false,val headersUnavailable:Boolean = false,
+    // Catalog presentation only; never used as the upstream request model.
+    val modelDisplayName: String? = null,
+)
 
 /** A detached preview, not an authorization. Snapshots preserve absent versus explicitly empty fields. */
 class NonSecretRestorePlan internal constructor(

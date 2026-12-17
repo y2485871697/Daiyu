@@ -1201,6 +1201,23 @@ internal object RuntimeDiagnostics {
     fun beginNativeModelStream(): ModelStreamProgress.Request? =
         if (enabled && directory != null) modelStreamProgress.begin() else null
 
+    private const val ST_BALANCE_FILE = "st-balance.jsonl"
+    internal enum class StBalanceEvent {
+        GROUP_BLOCKED, GROUP_FAILED, BALANCE_DISABLED, COOLDOWN_EMPTY, COOLDOWN_AVAILABLE,
+        TOKEN_OK, NO_USER_QUOTA, NO_ACCOUNT_AMOUNT, INVALID_AMOUNT, API_DENIED, HTTP_DENIED,
+        RATE_LIMITED, HTTP_ERROR, NETWORK_ERROR, INVALID_RESPONSE,
+        CARD_AUTO_EMPTY, CARD_AUTO_AVAILABLE, CARD_INDEPENDENT_EMPTY, CARD_INDEPENDENT_AVAILABLE, CARD_HIDDEN
+    }
+
+    // Closed categories only. No account identity, request data, amounts, or exception text.
+    internal fun stBalance(epoch: Long, event: StBalanceEvent) {
+        if (!enabled) return
+        try {
+            retainAttempt(ST_BALANCE_FILE, 48, epoch, JSONObject().put("time_ms", System.currentTimeMillis())
+                .put("stage", "ST_BALANCE").put("code", event.name))
+        } catch (_: Exception) { /* Diagnostics must not affect balance queries. */ }
+    }
+
     // Not part of the shared 256-row export: unrelated render events must not evict a batch.
     private const val SUMMARY_FILE = "summary-attempts.jsonl"
     private const val SUMMARY_LIMIT = 96
@@ -1399,7 +1416,7 @@ internal object RuntimeDiagnostics {
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
-    private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
+    private val retainedTraceFiles = listOf(ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         CHILD_PREVIEWS, WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES)
     internal const val FILE_BYTES = 512 * 1024

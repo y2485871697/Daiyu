@@ -1,6 +1,8 @@
 package app.daiyu.android.stapi
 
 import app.daiyu.android.balance.BalancePersistence
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
@@ -85,12 +87,15 @@ object StAccountService {
 
     private suspend fun query(key: String, admission: Boolean, allowBalance: Boolean = true): StAccountInfo {
         require(valid(key)) { "请输入完整的 sk- 密钥" }
+        val epoch = RuntimeDiagnostics.currentEpoch()
+        fun trace(event: StBalanceEvent) = RuntimeDiagnostics.stBalance(epoch, event)
         return withAccount(key) { account ->
             val before = account.record
             account.lock.withLock {
                 val previous = account.record
                 val now = System.currentTimeMillis()
                 if (previous.limitedUntil > now) {
+                    trace(StBalanceEvent.GROUP_BLOCKED)
                     if (admission) error(LIMITED)
                     return@withLock previous.info ?: error(LIMITED)
                 }
@@ -99,6 +104,11 @@ object StAccountService {
                 val checkGroup = if (admission) previous.groupAt == before.groupAt || previous.info == null else
                     (previous.info == null || now - previous.groupAt !in 0L until GROUP_TTL) && previous.retryAt <= now
                 val checkToken = allowBalance && previous.tokenDueAt <= now
+                if (!checkToken) trace(when {
+                    !allowBalance -> StBalanceEvent.BALANCE_DISABLED
+                    previous.info?.balance == null -> StBalanceEvent.COOLDOWN_EMPTY
+                    else -> StBalanceEvent.COOLDOWN_AVAILABLE
+                })
                 if (!checkGroup && !checkToken) return@withLock previous.info ?: error(account.lastError ?: UNAVAILABLE)
                 var next = previous
                 var failure: String? = null
@@ -122,19 +132,31 @@ object StAccountService {
                     }
                 }
                 val info = next.info
+                if (checkToken && (failure != null || info == null)) trace(StBalanceEvent.GROUP_FAILED)
                 if (failure == null && info != null && checkToken) {
                     currentCoroutineContext().ensureActive()
                     // A token cooldown must not block a successful group admission.
                     var delayMs = BALANCE_TTL
                     val updated = try {
-                        network.withPermit { StUsageApi.token(key, info) }
+                        val (result, event) = network.withPermit { StUsageApi.token(key, info) }
+                        trace(event)
+                        result
                     } catch (e: CancellationException) { throw e }
                     catch (e: StUsageApi.Limited) {
+                        trace(StBalanceEvent.RATE_LIMITED)
                         delayMs = e.delayMs
                         info
-                    } catch (_: StUsageApi.Denied) {
+                    } catch (e: StUsageApi.Denied) {
+                        trace(e.event)
                         info.copy(balance = null, quota = "—")
-                    } catch (_: Exception) { info }
+                    } catch (e: Exception) {
+                        trace(when (e) {
+                            is StUsageApi.HttpError -> StBalanceEvent.HTTP_ERROR
+                            is java.io.IOException -> StBalanceEvent.NETWORK_ERROR
+                            else -> StBalanceEvent.INVALID_RESPONSE
+                        })
+                        info
+                    }
                     next = next.copy(info = updated, tokenDueAt = System.currentTimeMillis() + delayMs)
                 }
                 if (next != previous) {

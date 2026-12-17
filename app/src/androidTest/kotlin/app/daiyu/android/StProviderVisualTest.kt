@@ -13,6 +13,14 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.ProviderRequestOptions
+import app.daiyu.android.model.catalog.SavedCatalogModel
+import app.daiyu.android.model.catalog.isStClaudeOnly
+import app.daiyu.android.model.catalog.withStModelProtocol
+import app.daiyu.android.stapi.StUsageApi
+import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.model.catalog.CatalogModelEdit
 import app.daiyu.android.stapi.StAccountInfo
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -151,6 +159,65 @@ class StProviderVisualTest : WiredActivityTestCase() {
         verifyCaption()
         field("st-ratio").assertIsDisplayed().assertTextEquals(" · 1.25×")
         ui.onNodeWithTag("st-group:other", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    fun testStAutoRoutesRequestIdAndHonoursExplicitProtocol() {
+        val base = ModelSettings("https://api.123336.xyz", "claude-sonnet", "", false)
+        assertEquals(ProviderProtocol.MESSAGES, base.withStModelProtocol(null).protocol)
+        for (id in listOf("gemini-2.5-pro", "models/Gemini-2.5-flash", "deepseek-v4.1-flash", "deepseek/DeepSeek-R1")) {
+            val model = base.copy(model = id)
+            val effective = model.withStModelProtocol(null)
+            assertEquals(ProviderProtocol.CHAT_COMPLETIONS, effective.protocol)
+            assertEquals("https://api.123336.xyz/v1/chat/completions", effective.requestEndpoint())
+            assertEquals(id, effective.model)
+            assertEquals(ProviderProtocol.GEMINI, model.withStModelProtocol(ProviderProtocol.GEMINI).protocol)
+            assertEquals(ProviderProtocol.RESPONSES, model.copy(endpoint = "https://api.123336.xyz.example.test").withStModelProtocol(null).protocol)
+        }
+        val custom = base.copy(requestOptions = ProviderRequestOptions(customBody = """{"model":"deepseek-chat"}"""))
+        assertEquals(ProviderProtocol.CHAT_COMPLETIONS, custom.withStModelProtocol(null).protocol)
+        assertEquals(ProviderProtocol.RESPONSES, base.copy(model = "gpt-6.1-sol").withStModelProtocol(null).protocol)
+        assertEquals(ProviderProtocol.RESPONSES, base.copy(model = "not-deepseek").withStModelProtocol(null).protocol)
+        assertEquals(ProviderProtocol.UNKNOWN, base.copy(protocol = ProviderProtocol.UNKNOWN).withStModelProtocol(null).protocol)
+    }
+
+    fun testStOnlyClaudeHidesConnectionFormatUntilMixed() {
+        val endpoint = "https://v1.123336.xyz/v1/"
+        val claude = listOf(SavedCatalogModel("claude-opus", "A", Unit), SavedCatalogModel("anthropic/Claude-sonnet", "B", Unit))
+        val mixed = claude + SavedCatalogModel("deepseek-chat", "Claude", Unit)
+        assertFalse(isStClaudeOnly(endpoint, emptyList()))
+        assertFalse(isStClaudeOnly("https://example.test", claude))
+        assertTrue(isStClaudeOnly(endpoint, claude))
+        assertFalse(isStClaudeOnly(endpoint, mixed))
+        val models = mutableStateOf(claude)
+        val draft = ModelSettingsDraftUi(endpoint = endpoint, providerName = "ST API")
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    ModelSettingsScreen(draft, {}, {}, {}, {}, providerName = "ST API", showCatalog = false,
+                        stClaudeOnly = isStClaudeOnly(endpoint, models.value))
+                }
+            }
+        }
+        awaitVisualIdle()
+        node("provider-endpoint-select").assertDoesNotExist()
+        mainThread { models.value = mixed }
+        awaitUniqueTag("provider-endpoint-select")
+        node("provider-endpoint-select").assertExists()
+    }
+
+    fun testStAutomaticBalanceDistinguishesAccountFromTokenQuota() {
+        fun parse(body: String) = StUsageApi.parseToken(BalanceJsonSyntax(body), sample)
+        val result = parse("""{"code":true,"data":{"user_quota":{"total_available":1250000},"total_available":500000}}""")
+        assertEquals(StBalanceEvent.TOKEN_OK, result.second)
+        assertEquals("¥2.50", result.first.balance)
+        assertEquals("¥1.00", result.first.quota)
+        val tokenOnly = parse("""{"success":true,"data":{"total_available":500000}}""")
+        assertNull(tokenOnly.first.balance)
+        assertEquals(StBalanceEvent.NO_USER_QUOTA, tokenOnly.second)
+        assertEquals(StBalanceEvent.NO_ACCOUNT_AMOUNT, parse("""{"success":true,"data":{"user_quota":{}}}""").second)
+        assertEquals(StBalanceEvent.INVALID_AMOUNT, parse("""{"success":true,"data":{"user_quota":{"total_available":"bad"}}}""").second)
+        assertEquals("¥0.00", parse("""{"success":true,"data":{"user_quota":{"total_available":"0"}}}""").first.balance)
+        assertTrue(runCatching { parse("""{"success":false}""") }.exceptionOrNull() is StUsageApi.Denied)
     }
 
     fun testStBalanceTabsAndIndependentTokenRoundTrip() {

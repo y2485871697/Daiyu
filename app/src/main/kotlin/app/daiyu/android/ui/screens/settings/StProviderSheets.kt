@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.R
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
 import app.daiyu.android.stapi.StAccountInfo
 import app.daiyu.android.stapi.StPickerAccounts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -219,6 +221,15 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
     }
     val info = account
     val amount = StPickerAccounts.amount(info, saved)
+    LaunchedEffect(identity, info, independent, amount != null, showBalance) {
+        if (info != null) RuntimeDiagnostics.stBalance(RuntimeDiagnostics.currentEpoch(), when {
+            !showBalance -> StBalanceEvent.CARD_HIDDEN
+            independent && amount == null -> StBalanceEvent.CARD_INDEPENDENT_EMPTY
+            independent -> StBalanceEvent.CARD_INDEPENDENT_AVAILABLE
+            amount == null -> StBalanceEvent.CARD_AUTO_EMPTY
+            else -> StBalanceEvent.CARD_AUTO_AVAILABLE
+        })
+    }
     val caption = info?.group ?: if (unavailable) "分组暂不可用" else "ST API"
     Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
         .background(Brush.horizontalGradient(listOf(Color(0xffe4edff), Color(0xffeee8f8))))

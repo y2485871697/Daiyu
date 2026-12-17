@@ -157,6 +157,7 @@ internal fun ModelSettingsScreen(
     saveSucceeded: Boolean = false,
     hasChanges: Boolean = true,
     deleteEnabled: Boolean = enabled,
+    stClaudeOnly: Boolean = false,
 ) {
     val oauthOnly = draft.oauth != null || onOAuthLogin != null
     val latestDraft by rememberUpdatedSettingsDraft(draft)
@@ -253,8 +254,9 @@ internal fun ModelSettingsScreen(
                     } else if (!oauthOnly) SettingsTextField("API Key", draft.apiKey, { key ->
                         changeDraft(draft.copy(apiKey = key))
                     }, hint = "输入 API Key", password = true, enabled = enabled, compact = true, inlineLabel = providerName != null)
-                    if (!speechOnly && !oauthOnly) ProviderProtocolFields(draft, enabled, changeDraft)
-                    if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && !speechOnly && !oauthOnly) {
+                    val showProtocol = !speechOnly && !oauthOnly && (!stClaudeOnly || draft.savedProtocol == ProviderProtocol.UNKNOWN)
+                    if (showProtocol) ProviderProtocolFields(draft, enabled, changeDraft)
+                    if (providerName != null && draft.protocol == ProviderProtocol.GEMINI && showProtocol) {
                         SettingsTextField("Gemini 模型 ID", draft.model, { changeDraft(draft.copy(model = it)) },
                             hint = "填写服务支持的模型 ID", enabled = enabled, compact = true, inlineLabel = true)
                     }

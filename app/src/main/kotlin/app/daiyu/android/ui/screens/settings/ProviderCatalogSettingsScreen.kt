@@ -185,6 +185,10 @@ internal fun <T> ProviderCatalogSettingsScreen(
             fetchModels(draft, true)
         }
     }
+    val catalogSnapshot = localCatalog.snapshot
+    val claudeOnly = remember(draft.endpoint, catalogSnapshot) {
+        app.daiyu.android.model.catalog.isStClaudeOnly(draft.endpoint, catalogSnapshot?.models.orEmpty())
+    }
     val tabs: LazyListScope.() -> Unit = {
         if (twoTabs) item(key = "provider-tabs") {
             ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving,
@@ -222,6 +226,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
         } else configurationContent(ProviderConfigurationForm(
             pageTitle = pageTitle, headerContent = tabs, showCatalog = !twoTabs, providerName = providerName,
             listState = configurationListState, speechOnly = speechOnly,
+            stClaudeOnly = twoTabs && catalogConnectionSaved && claudeOnly,
             onManageLocalModels = localModelActions?.let { { session.invalidate(); selectedModelIds.value = null; managingLocal = true } },
             engineeringUi = engineeringUi,
             testConnection = testConnection?.let { test -> { value, cancelled, deliver ->

@@ -11,6 +11,10 @@ internal fun isStModelEndpoint(endpoint: String?): Boolean = endpoint != null &&
 // The catalog has no upstream mapping. Match only explicit API model families, never group or display names.
 private val claudeId = Regex("""(?:anthropic/)?claude(?:[-._][^/\s]+)?""", RegexOption.IGNORE_CASE)
 private val geminiId = Regex("""(?:models/)?gemini(?:[-._][^/\s]+)?""", RegexOption.IGNORE_CASE)
+private val deepSeekId = Regex("""(?:deepseek/)?deepseek(?:[-._][^/\s]+)?""", RegexOption.IGNORE_CASE)
+
+internal fun isStClaudeOnly(endpoint: String, models: List<SavedCatalogModel<*>>): Boolean =
+    isStModelEndpoint(endpoint) && models.isNotEmpty() && models.all { claudeId.matches(it.id) }
 
 /** Run-only projection. The saved connection remains the default for every other model. */
 internal fun ModelSettings.withStModelProtocol(upstreamProtocol: ProviderProtocol?): ModelSettings {
@@ -19,7 +23,7 @@ internal fun ModelSettings.withStModelProtocol(upstreamProtocol: ProviderProtoco
         val id = ReasoningRequestPolicy.requestModel(model, requestOptions)
         when {
             claudeId.matches(id) -> ProviderProtocol.MESSAGES
-            geminiId.matches(id) -> ProviderProtocol.GEMINI
+            geminiId.matches(id) || deepSeekId.matches(id) -> ProviderProtocol.CHAT_COMPLETIONS
             else -> protocol
         }
     }

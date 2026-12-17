@@ -1,6 +1,7 @@
 package app.daiyu.android.stapi
 
 import app.daiyu.android.balance.BalanceJsonSyntax
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.StBalanceEvent
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.ZonedDateTime
@@ -25,7 +26,8 @@ internal object StUsageApi {
         }.build()
 
     class Limited(val delayMs: Long) : Exception()
-    class Denied : Exception()
+    class Denied(val event: StBalanceEvent = StBalanceEvent.HTTP_DENIED) : Exception()
+    class HttpError : Exception()
     class InvalidGroup : Exception()
 
     private fun get(url: String, key: String): BalanceJsonSyntax {
@@ -37,7 +39,7 @@ internal object StUsageApi {
                 429 -> throw Limited(retryDelay(response.header("Retry-After")))
                 401, 403 -> throw Denied()
             }
-            check(response.isSuccessful)
+            if (!response.isSuccessful) throw HttpError()
             val source = checkNotNull(response.body).source()
             check(!source.request(LIMIT + 1))
             BalanceJsonSyntax(source.readByteArray().decodeToString(throwOnInvalidSequence = true))
@@ -67,13 +69,20 @@ internal object StUsageApi {
         return StAccountInfo(group.ifEmpty { "继承" }, ratio, json.label("/data/desc", 256).orEmpty(), null, "—")
     }
 
-    fun token(key: String, info: StAccountInfo): StAccountInfo {
-        val json = get(TOKEN, key)
-        if (json.select("/code") != "true" && json.select("/success") != "true") throw Denied()
+    fun token(key: String, info: StAccountInfo) = parseToken(get(TOKEN, key), info)
+
+    internal fun parseToken(json: BalanceJsonSyntax, info: StAccountInfo): Pair<StAccountInfo, StBalanceEvent> {
+        if (json.select("/code") != "true" && json.select("/success") != "true") throw Denied(StBalanceEvent.API_DENIED)
         val balance = json.money("/data/user_quota/total_available")
         val quota = if (json.select("/data/unlimited_quota") == "true") "无限额"
             else json.money("/data/total_available") ?: "—"
-        return info.copy(balance = balance, quota = quota)
+        val event = when {
+            balance != null -> StBalanceEvent.TOKEN_OK
+            json.select("/data/user_quota").let { it == null || it == "null" } -> StBalanceEvent.NO_USER_QUOTA
+            json.select("/data/user_quota/total_available").let { it == null || it == "null" } -> StBalanceEvent.NO_ACCOUNT_AMOUNT
+            else -> StBalanceEvent.INVALID_AMOUNT
+        }
+        return info.copy(balance = balance, quota = quota) to event
     }
 
     // Use the strict, duplicate-rejecting balance parser; never coerce null/missing to zero.

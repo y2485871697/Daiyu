@@ -31,6 +31,8 @@ internal class ContextMessageColumns(
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         val probe: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(4096) }
         val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }
+        val comparison: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
+        val stored: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
     }
 
     // No candidate fields are trusted, including the ID, time and role.
@@ -63,14 +65,42 @@ internal class ContextMessageColumns(
         return app.daiyu.android.storage.MessageHistoryCodec.decode(candidate, receipt)
     }
 
+    // A native cursor is pinned to the existing read transaction. Fetch the
+    // column once instead of repeatedly materializing CAST + substr for every
+    // slab. Never request a whole Java BLOB; larger columns stay on the old path.
+    @android.annotation.TargetApi(35)
+    private fun direct(column: String, array: JSONArray, local: Proof): Boolean? {
+        val bytes = db.compileStatement("SELECT coalesce(length(CAST($column AS BLOB)),0) FROM messages WHERE id=?").use {
+            it.bindString(1, id); it.simpleQueryForLong()
+        }
+        if (bytes !in 1L..(4L * SQLiteText.CHUNK_BYTES)) return null
+        cancelled()
+        return db.createRawStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use { query ->
+            query.bindText(1, id)
+            if (!query.step() || query.getColumnLength(0).toLong() != bytes) return@use false
+            val expected = local.comparison
+            val actual = local.stored
+            local.writer.matchesChunks(array, expected, ::cancelled) { offset, count, last ->
+                cancelled()
+                if (offset + count > bytes || last != (offset + count == bytes)) return@matchesChunks false
+                check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
+                if (count == expected.size) actual.contentEquals(expected)
+                else (0 until count).all { i -> actual[i] == expected[i] }
+            }.also { cancelled() }
+        }
+    }
+
     private fun matches(column: String, array: JSONArray, large: Boolean): Boolean {
         val local = proof
         if (local != null && large) {
             check(db.inTransaction() && (column == "blocks" || column == "protocol" || column == "history_segments"))
             cancelled()
-            val slab = local.slab
             return app.daiyu.android.diagnostics.RuntimeDiagnostics.measure(
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+                if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null) {
+                    direct(column, array, local)?.let { return@measure it }
+                }
+                val slab = local.slab
                 local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
                     cancelled()
                     // No text collation, conversion to a C string, or hash. The

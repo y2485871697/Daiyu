@@ -297,8 +297,9 @@ internal class CommitMessageDecodeReuse(
     private fun sameRunning(db: SQLiteDatabase, c: StoredMessageColumns, body: ByteArray, history: ByteArray): Boolean {
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
-                "AND role='assistant' AND status='RUNNING' AND created_at IS ? AND error IS NULL " +
-                "AND typeof(created_at) IN ('integer','null') AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)"
+                "AND role='assistant' AND CAST(blocks AS BLOB)=?5 AND status='RUNNING' AND error IS NULL " +
+                "AND CAST(protocol AS BLOB)=x'5b5d' AND CAST(history_segments AS BLOB)=?6 " +
+                "AND created_at IS ?4 AND typeof(created_at) IN ('integer','null'))"
             if (android.os.Build.VERSION.SDK_INT >= 35 && c === repeatable &&
                 body === c.blocksWitness && history === c.historyWitness) {
                 val query = repeatQuery

@@ -77,7 +77,10 @@ internal object ChatGeometryTrace {
             }
         }
         if (target == null && !listeners.hasNext()) return
-        if (deduplicate) {
+        // A completed press is an event, not geometry state. Two selection containers can
+        // report identical fields (including pointer uptime after a test clock restart).
+        // Keep the usual row limit, but never merge distinct gestures or stringify their leaves.
+        if (deduplicate && event != "chat_text_selection_press") {
             // Hot list events have fixed, immutable scalar fields. Compare the actual pairs
             // without formatting every float, flag and offset on every UI frame.
             val signature: Any = when (event) {

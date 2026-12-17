@@ -144,6 +144,24 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         assertEquals(report, afterTable, leaf?.optBoolean("after_table"))
     }
 
+    fun testDistinctSelectionPressesSurviveIdenticalPointerUptime() {
+        // Each fresh test clock may deliver its first long press at the same instant.
+        // Exercise the trace boundary deterministically; real presses are checked separately.
+        val sequences = mutableListOf<Long>()
+        mainThread {
+            repeat(2) {
+                ChatGeometryTrace.observe { row ->
+                    if (row.optString("event") == "chat_text_selection_press") sequences += row.getLong("seq")
+                }.use {
+                    ChatGeometryTrace.record("chat_text_selection_press", "surface" to "MARKDOWN",
+                        "down_uptime_ms" to 368L, "duration_ms" to 500L)
+                }
+            }
+        }
+        assertEquals(2, sequences.size)
+        assertTrue(sequences[1] > sequences[0])
+    }
+
     fun testColdRestoredTableCellKeepsNativeTextAndSelection() {
         val mounts = CopyOnWriteArrayList<JSONObject>()
         ChatGeometryTrace.observe { row ->

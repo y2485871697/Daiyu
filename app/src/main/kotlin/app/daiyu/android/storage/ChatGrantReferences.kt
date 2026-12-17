@@ -16,16 +16,22 @@ internal object ChatGrantReferences {
     fun collect(database: ConversationDatabase, grants: PlatformSafGrants,
         initial: Boolean = false, editing: String? = null, store: OpenedFileStore? = null): Boolean = try {
         val copies = store?.candidates().orEmpty()
+        val imports = store?.imports?.candidates().orEmpty()
+        val managed = copies + imports.values
         var retainedCopies: Set<String>? = null
         fun snapshot(keys: Set<String>): Set<String> {
             check(!database.writableDatabase.inTransaction())
             return DatabaseTransactions { database.writableDatabase }.run { db -> retained(db, keys, editing) }
         }
         val done = grants.collectChatReads(initial) { candidates ->
-            snapshot(candidates + copies).also { retainedCopies = it }
+            snapshot(candidates + managed).also { retainedCopies = it }
         }
         // No SAF candidates (or already organized) must not bypass private copy cleanup.
-        done && (copies.isEmpty() || checkNotNull(store).discardUnused(copies - (retainedCopies ?: snapshot(copies))))
+        if (!done || managed.isEmpty()) done else {
+            val retained = retainedCopies ?: snapshot(managed)
+            val privateDone = checkNotNull(store).discardUnused(copies - retained)
+            store.imports.discard(imports.filterValues { it !in retained }) && privateDone
+        }
     } catch (_: Exception) { false } // Never infer absence from a failed or incomplete read.
 
     private val locator = Regex("content://[^\\s<>\"`]+")
@@ -33,14 +39,14 @@ internal object ChatGrantReferences {
         check(db.inTransaction())
         val keep = mutableSetOf<String>()
         val tags = candidates.associateBy { TerminalReference.tag(it) }
-        val trees = candidates.filter { DocumentsContract.isTreeUri(Uri.parse(it)) }
+        val trees = candidates.filter { it.startsWith("content:") && DocumentsContract.isTreeUri(Uri.parse(it)) }
         fun reference(raw: String) {
             if (raw in candidates) keep += raw
             // A copied child reference can depend on its exact tree grant.
             for (tree in trees) if (raw.startsWith("$tree/document/")) keep += tree
         }
         fun inspect(text: String) {
-            if (!text.contains("content://") && !text.contains(TerminalReference.MARK)) return
+            if (!text.contains("/导入文件/") && !text.contains("content://") && !text.contains(TerminalReference.MARK)) return
             for (line in text.lineSequence()) {
                 if (line.startsWith(PromptReferences.ATTACHMENT_INFO) && line.contains(TerminalReference.MARK)) {
                     tags[line.substringAfterLast(TerminalReference.MARK).trim()]?.let { keep += it }
@@ -56,7 +62,7 @@ internal object ChatGrantReferences {
         editing?.let(::inspect)
         fun scan(table: String, column: String, condition: String = "1") {
             if (keep.size == candidates.size) return
-            db.rawQuery("SELECT id FROM $table WHERE $condition AND (instr($column,'content:')>0 OR instr($column,'共享标识：')>0)", null).use { rows ->
+            db.rawQuery("SELECT id FROM $table WHERE $condition AND (instr($column,'content:')>0 OR instr($column,'共享标识：')>0 OR instr($column,'导入文件')>0)", null).use { rows ->
                 while (keep.size < candidates.size && rows.moveToNext()) {
                     val value = checkNotNull(SQLiteText.read(db, table, column, "id", rows.getString(0)))
                     if (column == "draft") inspect(value) else {

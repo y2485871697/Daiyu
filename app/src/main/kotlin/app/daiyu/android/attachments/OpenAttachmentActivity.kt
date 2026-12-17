@@ -75,35 +75,44 @@ class OpenAttachmentActivity : ComponentActivity() {
             notice("文件打开失败；请选择有效文件后重试"); finish(); return
         }
         trace(EntryPhase.SOURCES_ACCEPTED, count = sources.size)
-        val conversation = (application as ChatApplication).controller.preferences.getString("selected", null)
+        val controller = (application as ChatApplication).controller
+        val conversation = controller.preferences.getString("selected", null)
         val store = OpenedFileStore(applicationContext)
         val grants = PlatformSafGrants(applicationContext)
+        val panel = ImportPanel(this, cancellation)
         receiving = lifecycleScope.launch {
             val documents = mutableListOf<OpenedFileStore.Document>()
             var handedOff = false
             var failed = 0
             try {
-                withContext(Dispatchers.IO) {
-                    sources.forEach { uri ->
+                sources.forEach { uri ->
+                    while (true) {
                         cancellation.throwIfCanceled()
+                        panel.loading()
                         try {
-                            documents += store.import(uri, intent.type, cancellation, grants, intent.flags)
+                            withContext(Dispatchers.IO) {
+                                documents += store.import(uri, intent.type, cancellation, grants, intent.flags,
+                                    workspace = { controller.freezeConversationWorkspaceOnWorker(
+                                        conversation?.let { app.daiyu.android.domain.ConversationId(it) }) }, progress = panel::report)
+                            }
+                            break
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
                         catch (failure: Exception) {
-                            failed++
                             trace(EntryPhase.SOURCE_FAILED, when (failure) {
                                 is SecurityException -> EntryReason.NO_READ_GRANT
                                 is java.io.FileNotFoundException -> EntryReason.SOURCE_UNAVAILABLE
                                 is IllegalArgumentException -> EntryReason.COPY_REJECTED
                                 else -> EntryReason.COPY_FAILED
                             })
+                            if (!panel.retry(failure, sources.size > 1)) { failed++; break }
                         }
                     }
                 }
+                cancellation.throwIfCanceled()
                 ensureActive()
                 trace(EntryPhase.COPY_FINISHED, count = documents.size)
-                val reason = "无法读取本地原件，请从手机存储中选择文件"
+                val reason = "请检查文件来源、授权和工作区可用空间"
                 if (documents.isEmpty()) { notice("未添加附件：$reason"); return@launch }
                 if (failed > 0) notice("${documents.size} 个文件已接收，$failed 个未添加：$reason")
                 // Start first; the actual handoff is made before this main-thread callback returns.
@@ -119,6 +128,7 @@ class OpenAttachmentActivity : ComponentActivity() {
             } catch (cancelled: CancellationException) { trace(EntryPhase.RECEIVER_CANCELLED); throw cancelled }
             catch (_: Exception) { trace(EntryPhase.RECEIVER_FAILED); notice("附件接收失败，请重新打开文件") }
             finally {
+                panel.close()
                 if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { store.finish(documents, false, grants) }
                 finish()
             }

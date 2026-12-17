@@ -14,18 +14,23 @@ import app.daiyu.android.references.TerminalReference
 /** New shares use a terminal path. The private provider serves historical copies only. */
 internal class OpenedFileStore(private val context: Context) {
     data class Document(val uri: Uri, val name: String, val mime: String, val size: Long, val path: String? = null,
-        val writable: Boolean = false, val pinned: Boolean = false) {
-        fun reference(): String = if (path != null) TerminalReference.format(uri, path, false,
+        val writable: Boolean = false, val pinned: Boolean = false, val imported: WorkspaceImports.Item? = null) {
+        fun reference(): String = imported?.reference() ?: if (path != null) TerminalReference.format(uri, path, false,
             "$name（${if (size >= 0) "$size 字节" else "大小未知"}）", writable) else "文件引用（未读取）：$uri\n附件信息（按需读取）：$name（${if (size >= 0) "$size 字节" else "大小未知"}）；" +
             "用 file_metadata 查看元数据；用 read_text_file 按行或 query 检索，按 next_offset_bytes 续读；不支持的文档格式应明确说明。"
     }
+    val imports = WorkspaceImports(context.filesDir)
     private val root get() = File(context.filesDir, COPY_DIRECTORY)
     private val authority get() = "${context.packageName}.opened.attachments"
 
     fun import(uri: Uri, fallbackMime: String?, cancellation: CancellationSignal,
-        grants: PlatformSafGrants, flags: Int): Document {
+        grants: PlatformSafGrants, flags: Int,
+        workspace: (() -> app.daiyu.android.workspace.ConversationWorkspaceRun)? = null,
+        fromTree: Uri? = null, progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Document {
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
-        require(!android.provider.DocumentsContract.isTreeUri(uri))
+        if (fromTree == null) require(!android.provider.DocumentsContract.isTreeUri(uri))
+        else require(uri == android.provider.DocumentsContract.buildDocumentUriUsingTree(fromTree,
+            android.provider.DocumentsContract.getDocumentId(uri)))
         cancellation.throwIfCanceled()
         if (uri.authority == authority) return document(uri) // historic private reference; never re-copy
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "附件"
@@ -40,25 +45,45 @@ internal class OpenedFileStore(private val context: Context) {
                 }
             }
         } catch (cancel: android.os.OperationCanceledException) { throw cancel }
-        catch (_: IllegalArgumentException) { /* optional provider columns */ }
-        name = name.filterNot { it.isISOControl() }.take(200).ifBlank { "附件" }
+        catch (_: Exception) { /* optional provider columns */ }
+        name = name.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }.take(200).ifBlank { "附件" }
         fun mimeValue(raw: String?): String? = raw?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
             ?.takeIf { it.length <= 127 && MIME.matches(it) }
-        val reported = mimeValue(context.contentResolver.getType(uri)) ?: mimeValue(fallbackMime)
+        val reported = mimeValue(runCatching { context.contentResolver.getType(uri) }.getOrNull()) ?: mimeValue(fallbackMime)
         val mime = reported ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
         cancellation.throwIfCanceled()
-        val path = TerminalReference.resolve(context, uri, false, cancellation)
-            ?: throw FileNotFoundException("local_reference_unavailable")
-        cancellation.throwIfCanceled()
-        val pinned = grants.beginIncoming(uri, flags)
-        val writable = grants.canWrite(uri) || flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
-        return Document(uri, name, mime, reportedSize, path, writable, pinned)
+        require(mime != android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+        val asset = context.contentResolver.openAssetFileDescriptor(uri, "r", cancellation)
+            ?: throw FileNotFoundException("source_unavailable")
+        return asset.use {
+            // A pipe may only be opened once. Probe and, if needed, consume the same descriptor.
+            val path = if (fromTree == null) TerminalReference.resolve(context, uri, false, cancellation, asset) else null
+            cancellation.throwIfCanceled()
+            if (path != null) {
+                val pinned = grants.beginIncoming(uri, flags)
+                val writable = grants.canWrite(uri) || flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
+                Document(uri, name, mime, reportedSize, path, writable, pinned)
+            } else {
+                val open = workspace ?: throw FileNotFoundException("workspace_unavailable")
+                val item = open().use { run ->
+                    val input = asset.createInputStream()
+                    cancellation.setOnCancelListener { runCatching { input.close() } }
+                    try {
+                        val expected = asset.length.takeIf { it >= 0 } ?: reportedSize.takeIf { it > 0 } ?: -1L
+                        imports.save(run.resolved.hostDirectory, run.resolved.guestDirectory ?: "/workspace", name,
+                            input, expected, cancellation, progress)
+                    } finally { cancellation.setOnCancelListener(null) }
+                }
+                Document(uri, item.file.name, mime, item.bytes, item.file.path, writable = true, imported = item)
+            }
+        }
     }
 
     private fun localUri(id: String) = Uri.Builder().scheme("content").authority(authority).appendPath(id).build()
 
     fun finish(documents: List<Document>, accepted: Boolean, grants: PlatformSafGrants) {
+        documents.mapNotNull { it.imported }.forEach { imports.finish(it, accepted) }
         documents.filter { it.pinned }.forEach { grants.endIncoming(it.uri, accepted) }
     }
 

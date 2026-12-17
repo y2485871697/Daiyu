@@ -73,9 +73,14 @@ internal object PlatformSettingsAccess {
 
     /** A result never becomes an ambient filesystem grant or ancestor-tree grant. */
     fun acceptedUri(data: Intent, tree: Boolean): Uri? {
+        if (data.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION == 0) return null
+        return readableUri(data, tree)
+    }
+
+    fun readableUri(data: Intent, tree: Boolean): Uri? {
         val uri = data.data ?: return null
         if (uri.toString().length > 2048) return null // Same bound as the existing Catalog URI schema.
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         if (data.flags and flags != flags || uri.scheme != "content" || uri.authority.isNullOrBlank() ||
             uri.userInfo != null || uri.fragment != null || DocumentsContract.isTreeUri(uri) != tree) return null
         // A descendant document URI with a tree prefix must not masquerade as its ancestor grant.

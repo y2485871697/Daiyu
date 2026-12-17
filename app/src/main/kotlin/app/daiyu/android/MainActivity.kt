@@ -1302,6 +1302,8 @@ class MainActivity : ComponentActivity() {
         var uri: Uri? = null
         var resultData: Intent? = null
         var settling = false
+        val signal = android.os.CancellationSignal()
+        var panel: app.daiyu.android.attachments.ImportPanel? = null
     }
     private var chatReferencePick: ChatReferencePick? = null
     private val chatReferencePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1314,7 +1316,7 @@ class MainActivity : ComponentActivity() {
         if (request != null && !request.returned) {
             request.returned = true
             request.uri = if (request.live && result.resultCode == RESULT_OK) result.data?.let {
-                app.daiyu.android.platform.PlatformSettingsAccess.acceptedUri(it, request.tree)
+                app.daiyu.android.platform.PlatformSettingsAccess.readableUri(it, request.tree)
             } else null
             request.resultData = if (request.uri != null) result.data else null
             if (request.live && result.resultCode == RESULT_OK && request.uri == null)
@@ -1356,7 +1358,7 @@ class MainActivity : ComponentActivity() {
     private fun revokeChatReferencePick(preserveShortcut: Boolean = false) {
         if (!preserveShortcut) composerShortcutPick = null
         val request = chatReferencePick ?: return
-        request.live = false; request.uri = null
+        request.live = false; request.uri = null; request.panel?.stop()
         // Keep an unreturned slot reserved so its ActivityResult cannot enter a newer request.
         if (request.returned && !request.settling) chatReferencePick = null
     }
@@ -1394,15 +1396,44 @@ class MainActivity : ComponentActivity() {
         request.settling = true
         if (request.editVisit != null) publishChat(rowsChanged = false)
         lifecycleScope.launch {
+            val panel = app.daiyu.android.attachments.ImportPanel(this@MainActivity, request.signal)
+            request.panel = panel
+            val store = app.daiyu.android.attachments.OpenedFileStore(applicationContext)
+            val received = mutableListOf<app.daiyu.android.attachments.OpenedFileStore.Document>()
+            var accepted = false
             try {
-                var missingPath = false
-                val details = withContext(Dispatchers.IO) {
-                    val path = platformSaf.path(uri, request.tree)
-                    if (path == null) { missingPath = true; return@withContext null }
-                    if (data == null || !platformSaf.acceptChat(data, request.tree)) return@withContext null
-                    val label = app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, request.tree)
-                    app.daiyu.android.references.TerminalReference.format(uri, path, request.tree, label, platformSaf.canWrite(uri))
+                if (data == null) return@launch
+                var details: String? = null
+                var child: Uri? = null
+                while (details == null) {
+                    request.signal.throwIfCanceled()
+                    panel.loading()
+                    try {
+                        if (request.tree && child == null) {
+                            details = withContext(Dispatchers.IO) {
+                                val path = app.daiyu.android.references.TerminalReference.resolve(applicationContext,
+                                    uri, true, request.signal) ?: return@withContext null
+                                if (!platformSaf.acceptChat(data, true)) return@withContext null
+                                val label = app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, true)
+                                app.daiyu.android.references.TerminalReference.format(uri, path, true, label, platformSaf.canWrite(uri))
+                            }
+                            if (details != null) break
+                            child = panel.choose(uri) ?: return@launch
+                        }
+                        details = withContext(Dispatchers.IO) {
+                            val doc = store.import(child ?: uri, data.type, request.signal, platformSaf, data.flags,
+                                workspace = { controller.freezeConversationWorkspaceOnWorker(request.owner.conversationId) },
+                                fromTree = if (request.tree) uri else null, progress = panel::report)
+                            received.add(doc)
+                            doc.reference()
+                        }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (failure: Exception) {
+                        referenceTrace(request.tree, EntryPhase.SOURCE_FAILED)
+                        if (!panel.retry(failure)) return@launch
+                    }
                 }
+                request.signal.throwIfCanceled()
                 if (chatReferencePick !== request || !request.live || !generationResumed() || !voiceForeground ||
                     !chatReferenceAvailable() || !chatReferenceMatches(request)) {
                     val reason = when {
@@ -1412,25 +1443,26 @@ class MainActivity : ComponentActivity() {
                     }
                     referenceTrace(request.tree, EntryPhase.APPLY_BLOCKED, reason); return@launch
                 }
-                if (details == null) {
-                    referenceTrace(request.tree, EntryPhase.GRANT_NOT_SAVED)
-                    toast(if (missingPath) "无法取得本地路径，请从手机存储中选择文件或目录" else "文件授权未保存，请重新选择")
-                    return@launch
-                }
-                val next = if (request.text.isEmpty()) details else "${request.text}\n$details"
+                val next = if (request.text.isEmpty()) checkNotNull(details) else "${request.text}\n$details"
                 val editor = inlineMessageEditor
                 if (request.editVisit != null && editor?.visit === request.editVisit) {
                     inlineMessageEditor = editor.copy(text = next, selectionStart = next.length, selectionEnd = next.length)
+                    accepted = true
                     referenceTrace(request.tree, EntryPhase.DRAFT_ADDED)
                     publishChat(rowsChanged = false)
                 } else if (request.editVisit == null && editor == null) {
                     updateDraft(next)
                     if (draft == next) {
+                        accepted = true
                         referenceTrace(request.tree, EntryPhase.DRAFT_ADDED)
                         selectionStart = next.length; selectionEnd = next.length; publishChat(rowsChanged = false)
                     } else { referenceTrace(request.tree, EntryPhase.DRAFT_NOT_SAVED); toast("引用未加入") }
                 }
+            } catch (_: android.os.OperationCanceledException) {
+                referenceTrace(request.tree, EntryPhase.RECEIVER_CANCELLED)
             } finally {
+                panel.close(); request.panel = null
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { store.finish(received, accepted, platformSaf) }
                 if (chatReferencePick === request) {
                     chatReferencePick = null
                     if (request.editVisit != null && activityUsable()) publishChat(rowsChanged = false)
@@ -8481,7 +8513,9 @@ class MainActivity : ComponentActivity() {
             try {
                 // Recognition has a synchronous acknowledgement contract. Removing an
                 // attachment reference also needs a durable receipt before logging it.
-                if (!ownedRecognition && !applyingDictationDraft && beforeReferences.size <= afterReferences.size) {
+                val importing = value.length > draft.length && value.startsWith(draft) &&
+                    value.indexOf("/导入文件/", draft.length) >= 0
+                if (!importing && !ownedRecognition && !applyingDictationDraft && beforeReferences.size <= afterReferences.size) {
                     val generation = editorGeneration
                     val revision = draftRevision + 1
                     val activity = java.lang.ref.WeakReference(this)

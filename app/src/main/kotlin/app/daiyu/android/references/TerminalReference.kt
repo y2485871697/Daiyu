@@ -43,13 +43,15 @@ internal object TerminalReference {
     }
 
     @Suppress("DEPRECATION")
-    fun resolve(context: Context, uri: Uri, tree: Boolean, signal: CancellationSignal? = null): String? = try {
-        find(context, uri, tree, signal)
+    fun resolve(context: Context, uri: Uri, tree: Boolean, signal: CancellationSignal? = null,
+        opened: android.content.res.AssetFileDescriptor? = null): String? = try {
+        find(context, uri, tree, signal, opened)
     } catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
     catch (_: Exception) { null }
 
     @Suppress("DEPRECATION")
-    private fun find(context: Context, uri: Uri, tree: Boolean, signal: CancellationSignal?): String? {
+    private fun find(context: Context, uri: Uri, tree: Boolean, signal: CancellationSignal?,
+        opened: android.content.res.AssetFileDescriptor?): String? {
         if (uri.scheme != "content" || uri.userInfo != null || uri.fragment != null) return null
         val primary = Environment.getExternalStorageDirectory().canonicalFile
         val roots = mutableMapOf("primary" to primary)
@@ -86,14 +88,15 @@ internal object TerminalReference {
             }
         }
         // Resolve the actual open file, not the sender's name. Reject pipes, slices and private/cache paths.
-        return context.contentResolver.openAssetFileDescriptor(uri, "r", signal)?.use { asset ->
+        fun original(asset: android.content.res.AssetFileDescriptor): String? {
             val fd = asset.parcelFileDescriptor
             val stat = Os.fstat(fd.fileDescriptor)
             if (!OsConstants.S_ISREG(stat.st_mode) || asset.startOffset != 0L ||
-                (asset.declaredLength >= 0 && asset.declaredLength != stat.st_size)) return@use null
+                (asset.declaredLength >= 0 && asset.declaredLength != stat.st_size)) return null
             val actual = Os.readlink("/proc/self/fd/${fd.fd}")
-            if (actual.endsWith(" (deleted)")) return@use null
-            absolute(actual)
+            if (actual.endsWith(" (deleted)")) return null
+            return absolute(actual)
         }
+        return if (opened != null) original(opened) else context.contentResolver.openAssetFileDescriptor(uri, "r", signal)?.use(::original)
     }
 }

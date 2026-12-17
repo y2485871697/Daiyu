@@ -37,7 +37,8 @@ internal object MediaCapabilityLookup {
     private const val NO_SOURCE = "未找到与生成接口匹配的可靠检索依据"
     internal fun instructions(video: Boolean, hasImage: Boolean, model: String = ""): String {
         val scope = if (GrokVideoReference.eligible(model, video))
-            "从首次搜索起，每条检索词都带上 ${GrokVideoReference.searchSites} 之一，结合型号和 Video Generation 查找参数表。" +
+            "从首次搜索起，每条检索词都带上 ${GrokVideoReference.searchSites} 之一，按型号查 Video Generation 的 Configuration 部分，检索词包含 duration、aspect_ratio、resolution。" +
+                "Models and Pricing 等模型目录或价格页不能作为参数依据。只引用实际阅读且明确列出参数的原厂视频指南。" +
                 "站点提示不是来源。若本次结果没有可用的原厂文档正文引用，返回 {}，不要用第三方结果拼出原厂来源。"
         else ""
         val mode = mediaInputMode(video, hasImage)
@@ -329,14 +330,23 @@ internal object MediaCapabilityLookup {
             stage(Code.LOOKUP_JSON)
             val root = MessagesRequest.jsonObject(text.toString(), 4, rejectDuplicateKeys = true)
             stage(Code.LOOKUP_SOURCE)
+            val upstream = GrokVideoReference.eligible(model, video)
+            fun isReference(link: String): Boolean = try {
+                safeSource(link) && !sensitive(link, settings) && GrokVideoReference.accepts(link, hasImage)
+            } catch (_: java.net.URISyntaxException) { false }
+            val referenceCount = if (upstream) sources.countCitations(::isReference) else null
+            trace?.referenceCitations = referenceCount
             if (root.length() == 0) {
-                // A receipt URL is not an answer. Classify it for diagnostics only; never synthesize rows.
-                trace?.check = LookupSearchTrace.Check.EMPTY_ANSWER
-                trace?.referencePresent = sources.keys.any { link ->
-                    try { safeSource(link) && !sensitive(link, settings) && GrokVideoReference.eligible(model, video) &&
-                        GrokVideoReference.accepts(link, hasImage) } catch (_: java.net.URISyntaxException) { false }
+                // Classify body citations separately from opened pages and search hits. Never infer rows.
+                trace?.check = Check.EMPTY_ANSWER
+                trace?.referencePresent = upstream && sources.keys.any(::isReference)
+                val reason = when {
+                    !upstream -> "未找到确切依据"
+                    sources.onlyCites(GrokVideoReference::isCatalog) -> "正文只引用了原厂模型目录，没有引用视频参数文档"
+                    referenceCount != 0 -> "正文已引用原厂视频文档，但回答为空"
+                    else -> "正文没有可核验的原厂视频文档引用"
                 }
-                throw MediaLookupFailure("未找到确切依据，查询模型未返回${mediaInputMode(video, hasImage)}参数")
+                throw MediaLookupFailure("$reason，查询模型未返回${mediaInputMode(video, hasImage)}参数")
             }
             // Presence is not validity: source checks precede the independent parameter validator.
             trace?.parameterFields = when {
@@ -345,12 +355,6 @@ internal object MediaCapabilityLookup {
                 root.has("options") -> LookupSearchTrace.ParameterFields.OPTIONS
                 else -> LookupSearchTrace.ParameterFields.NONE
             }
-            val upstream = GrokVideoReference.eligible(model, video)
-            val referenceCount = if (upstream) sources.countCitations { link ->
-                try { safeSource(link) && !sensitive(link, settings) && GrokVideoReference.accepts(link, hasImage) }
-                catch (_: java.net.URISyntaxException) { false }
-            } else null
-            trace?.referenceCitations = referenceCount
             val match = sources.match(root.opt("source"), referenceCount) { sensitive(it, settings) }
             val url = match.url
             val title = match.title

@@ -5,10 +5,20 @@ import java.net.URI
 /** Pre-existing stricter checks for a documented upstream. Not a lookup or routing requirement. */
 internal object GrokVideoReference {
     private const val MODEL = "grok-imagine-video-1.5"
-    private const val GUIDE = "/developers/model-capabilities/video/"
+    private const val CAPABILITIES = "/developers/model-capabilities"
+    private const val GUIDE = "$CAPABILITIES/video/"
     private val docs = setOf("docs.grok.com", "docs.x.ai")
     // Search hints only: no page path, parameters or URL can be inferred from these.
-    val searchSites = docs.joinToString(" 或 ") { "site:$it" }
+    val searchSites = docs.joinToString(" 或 ") { "site:$it$CAPABILITIES" }
+
+    // Diagnostic only. Even a catalog URL with a query is not an admissible reference.
+    fun isCatalog(link: String): Boolean {
+        if (link.length > 2048) return false
+        val uri = try { URI(link) } catch (_: java.net.URISyntaxException) { return false }
+        return uri.scheme == "https" && uri.host?.lowercase() in docs && uri.rawAuthority == uri.host &&
+            uri.rawPath.removeSuffix("/") in setOf("/docs/models", "/developers/models")
+    }
+
     private val ratios = setOf("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2")
     private val resolutions = setOf("480p", "720p", "1080p")
 

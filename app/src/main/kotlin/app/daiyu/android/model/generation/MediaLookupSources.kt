@@ -40,6 +40,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
     }
 
     // Count distinct body citations only. Do not substitute a different document on mismatch.
+    fun onlyCites(predicate: (String) -> Boolean) = citedUrls.isNotEmpty() && citedUrls.all(predicate)
     fun countCitations(predicate: (String) -> Boolean): Int = citedUrls.count(predicate)
 
     fun match(source: Any?, referenceCount: Int? = null, sensitive: (String) -> Boolean): Match {

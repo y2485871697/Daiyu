@@ -3,7 +3,7 @@ package app.daiyu.android.appearance
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
+import app.daiyu.android.ui.app.LocalAppearanceDark
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -14,7 +14,7 @@ import app.daiyu.android.domain.appearance.IconAppearance
 @Composable
 internal fun TerminalMark(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
-    val systemNight = isSystemInDarkTheme()
+    val darkSurface = LocalAppearanceDark.current
     var revision by remember(context) { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val preferences = context.getSharedPreferences("task17_icon_appearance", Context.MODE_PRIVATE)
@@ -24,10 +24,10 @@ internal fun TerminalMark(modifier: Modifier = Modifier) {
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val mark = remember(context, systemNight, revision) {
+    val mark = remember(context, darkSurface, revision) {
         try {
             val settings = IconAppearanceStore(context).load()
-            val entry = (if (settings.syncWelcome) settings else IconAppearance()).selectedIcon(systemNight)
+            val entry = (if (settings.syncWelcome) settings else IconAppearance()).previewIcon(darkSurface)
             DaiyuIconResources.markId(context, entry).takeIf { it != 0 } ?: R.drawable.ic_terminal_mark
         } catch (_: Exception) {
             R.drawable.ic_terminal_mark

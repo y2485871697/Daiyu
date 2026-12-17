@@ -50,21 +50,28 @@ internal fun EmptyChatWelcome(visible: Boolean, topInset: Dp, bottomInset: Dp) {
     }
     // Keep the round even if the IME temporarily leaves too little room for the welcome.
     val greetings = remember { WelcomeGreetings() }
+    val line = greetings.greeting
+    val lift = remember(line) { Animatable(if (line.previous == null) 1f else 0f) }
+    LaunchedEffect(line) {
+        if (line.previous != null) lift.animateTo(1f, tween(if (line.fast) 195 else 350, easing = LinearEasing))
+    }
     val colors = conversationColors()
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset),
         contentAlignment = Alignment.Center) {
         if (maxHeight < 136.dp) return@BoxWithConstraints
+        val emblem = (maxWidth * .29f).coerceIn(86.dp, 122.dp).coerceAtMost(maxHeight - 50.dp)
         Column(Modifier.testTag("chat-welcome"), horizontalAlignment = Alignment.CenterHorizontally) {
-            TerminalMark(Modifier.size(98.dp, 86.dp).graphicsLayer {
+            TerminalMark(Modifier.size(emblem).graphicsLayer {
                 val t = FastOutSlowInEasing.transform(((exit.value - .12f) / .88f).coerceIn(0f, 1f))
                 val bounce = 4f * t * (1f - t)
                 scaleX = 1f + .085f * bounce - .25f * t
                 scaleY = scaleX
-                translationY = -28.dp.toPx() * t
+                val pulse = 4f * lift.value * (1f - lift.value)
+                translationY = -28.dp.toPx() * t - 3.dp.toPx() * pulse * (1f - t)
                 rotationZ = -5f * bounce
                 alpha = 1f - t * t
             })
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(4.dp))
             WelcomeText(greetings, visible, colors.text, Modifier.graphicsLayer {
                 val t = FastOutSlowInEasing.transform((exit.value / .64f).coerceIn(0f, 1f))
                 alpha = 1f - t
@@ -95,7 +102,7 @@ private val welcomeLines = listOf(
     "从一句话开始吧", "说吧，今天听你的", "你好，很高兴你来了",
 )
 
-private data class Greeting(val current: String, val previous: String? = null, val fast: Boolean = false)
+private data class Greeting(val current: String, val previous: String? = null, val fast: Boolean = false, val motion: Int = 0)
 
 private class WelcomeGreetings {
     private val remaining = welcomeLines.drop(1).toMutableList()
@@ -111,7 +118,8 @@ private class WelcomeGreetings {
         recent.addLast(next)
         if (recent.size > 8) recent.removeFirst()
         val now = SystemClock.uptimeMillis()
-        greeting = Greeting(next, greeting.current, fast = now - lastTap < 330L)
+        greeting = Greeting(next, greeting.current, fast = now - lastTap < 330L,
+            motion = (greeting.motion + (1..5).random()) % 6)
         lastTap = now
     }
 }
@@ -158,7 +166,17 @@ private fun WelcomeText(greetings: WelcomeGreetings, visible: Boolean, color: Co
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.graphicsLayer {
                         val t = arrive.transform(((elapsed.value - delay - index * stagger) / fadeIn).coerceIn(0f, 1f))
                         alpha = t
-                        translationY = 11.sp.toPx() * (1f - t)
+                        val distance = (8 + line.motion).sp.toPx() * (1f - t)
+                        translationY = distance
+                        translationX = when (line.motion) {
+                            1 -> distance * .45f
+                            2 -> -distance * .45f
+                            3 -> if (index % 2 == 0) distance * .25f else -distance * .25f
+                            else -> 0f
+                        }
+                        scaleX = if (line.motion == 4) .86f + .14f * t else 1f
+                        scaleY = scaleX
+                        rotationZ = if (line.motion == 5) (1f - t) * -8f else 0f
                     })
             }
         }

@@ -70,6 +70,26 @@ class ChatInitialPositionPolicyTest {
         }
     }
 
+    @Test fun filledWindowPublishesNearbyOnceOnlyAfterDrawUnlessFullAlreadyWon() {
+        for (early in listOf(true, false)) {
+            val visit = SidebarHistoryLanding("owner")
+            var attached = 0
+            val posted = mutableListOf<() -> Unit>()
+            visit.measure(false)
+            if (early) visit.offer { attached++ }
+            visit.onDraw { posted += it }
+            assertEquals(0, attached)
+            posted.single().invoke()
+            if (!early) visit.offer { attached++ }
+            visit.measure(true)
+            visit.offer { fail("published twice") }
+            assertEquals(1, attached)
+        }
+        val full = SidebarHistoryLanding("owner")
+        full.offer { fail("full history was replaced") }
+        full.onDraw { resume -> full.finish(); resume() }
+    }
+
     @Test fun gapOnlyPublishesOnceInEitherOrderAndNeverAfterTheFullHistory() {
         for (readyFirst in listOf(false, true)) {
             val visit = SidebarHistoryLanding("owner")
@@ -123,7 +143,15 @@ class ChatInitialPositionPolicyTest {
         assertEquals(-1, relocatedArchiveIndex(4, 100, 0, "wrong", full))
         assertEquals(-1, relocatedArchiveIndex(4, 100, 4, "row-100", full))
         runBlocking { full.loadToolDetail(98, "step") }
-        assertEquals(listOf(98, 98), details)
+        assertSame(full, full.visibleSuffix(0))
+        val moving = full.visibleSuffix(36)
+        assertEquals(64, moving.prefixSize(101L))
+        assertEquals(66, moving.index.rows.size)
+        assertSame(full.content(98), moving.content(62))
+        assertSame(full.markdown(98), moving.markdown(62))
+        assertEquals(98, relocatedArchiveIndex(64, 100, 62, moving.index.rows[62].key, full))
+        runBlocking { moving.loadToolDetail(62, "step") }
+        assertEquals(listOf(98, 98, 98), details)
     }
 
     @Test fun noDuplicateSmallPreviewAndCancellationStopsBeforeOlderRows() {

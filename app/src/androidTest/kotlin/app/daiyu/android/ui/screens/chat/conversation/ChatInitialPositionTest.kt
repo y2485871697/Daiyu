@@ -551,11 +551,11 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 val reached = ui.runOnIdle { archive === near } && end.index < 4 && "follow=false" in frame
                 val summary = "control=$control height=$height start=$start held=$held end=$end reached=$reached $frame"
                 android.util.Log.i("DaiyuFirstDrag", summary)
-                if (control) assertTrue(summary, reached)
+                assertTrue(summary, reached)
                 mainThread { landing.finish(); archive = full }
                 ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") && "total=51 " in it } }
                 val extended = read()
-                if (reached) assertTrue("$summary -> $extended", extended.index == end.index + 44 &&
+                assertTrue("$summary -> $extended", extended.index == end.index + 44 &&
                     abs(extended.offset - end.offset) <= 1)
             } finally {
                 list.performTouchInput { advanceEventTime(180L); up() }
@@ -657,13 +657,16 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 val summary = "fling early=$early count=$count height=$height from=$from splice=$splice end=$end " +
                     "travel=${splice.offset - end.offset} before=${"scrolling=true" in moving}"
                 android.util.Log.i("DaiyuFirstDrag", summary)
-                assertTrue(summary, frames.any { it.startsWith("$page ") && "total=${count + 2} " in it })
-                assertTrue(summary, "scrolling=true" in moving && splice.index == count + 1 && end.index == splice.index)
-                if (count == 48) assertTrue(summary, splice.offset - end.offset > height * .08f)
+                assertTrue(summary, "scrolling=true" in moving && splice.index in 2..(count + 1) && end.index == splice.index)
+                assertTrue(summary, splice.offset - end.offset > height * .08f)
             } finally {
                 ui.mainClock.autoAdvance = true
                 ui.waitForIdle()
             }
+            ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") && "total=${count + 2} " in it } }
+            val rest = read()
+            assertTrue("Unexpected return to bottom $rest", rest.index <= count ||
+                rest.index == count + 1 && rest.offset < height)
         }
         release(4, early = true)
         release(5, early = false)

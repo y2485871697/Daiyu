@@ -17,6 +17,16 @@ class IndexedChatHistory internal constructor(
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
         val copyText: Map<String, String>, val videos: List<MessageMediaVideoBinding>, val bytes: Long)
 
+    // O(1) list view for a large prepend in motion. Keep absolute detail positions and reuse
+    // already prepared rows, layouts and media. The host always retains the complete archive.
+    internal fun visibleSuffix(skip: Int): IndexedChatHistory {
+        if (skip == 0) return this
+        return IndexedChatHistory(ChatHistoryIndex(index.conversation, index.rows.subList(skip, index.rows.size)),
+            prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), media, preview) { position, key ->
+            loadToolDetail(skip + position, key)
+        }
+    }
+
     internal fun prefixSize(before: Long?): Int = minOf(index.prefixSize(before), prepared.size)
     internal fun markdown(position: Int): PreparedHistoryMarkdown? = markdown.getOrNull(position)
     // A physical archive item may split into several lazy items. Only the slice

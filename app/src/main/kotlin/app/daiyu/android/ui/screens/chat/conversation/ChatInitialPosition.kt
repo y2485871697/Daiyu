@@ -20,7 +20,7 @@ internal fun retainInitialChatPosition(pending: Boolean, followBottom: Boolean, 
 
 /** Main thread, one selection only. Either the first measurement or the nearby rows can arrive first. */
 internal class SidebarHistoryLanding(val owner: String) {
-    // The index already covers all older rows. Expanding them into live rows can
+    // The full index covers all older rows. Expanding them into live rows can
     // change item heights again; don't compete with the first presented frame.
     private val presented = kotlinx.coroutines.CompletableDeferred<Unit>()
     private var posted = false
@@ -28,7 +28,12 @@ internal class SidebarHistoryLanding(val owner: String) {
     fun onDraw(post: (() -> Unit) -> Unit) {
         if (posted) return
         posted = true
-        post { presented.complete(Unit) }
+        post {
+            presented.complete(Unit)
+            // A filled recent window can still end a few pixels above the fold. Once
+            // presented, give the first gesture the prepared rows even with no gap.
+            publishIfNeeded()
+        }
     }
 
     suspend fun beforeExpansion() {
@@ -42,7 +47,11 @@ internal class SidebarHistoryLanding(val owner: String) {
 
     fun measure(gap: Boolean) {
         waiting = gap
-        if (!gap) return
+        publishIfNeeded()
+    }
+
+    private fun publishIfNeeded() {
+        if (!waiting && !presented.isCompleted) return
         val pending = publish ?: return
         finish()
         pending()
@@ -51,7 +60,7 @@ internal class SidebarHistoryLanding(val owner: String) {
     fun offer(attach: () -> Unit) {
         if (closed) return
         publish = attach
-        measure(waiting)
+        publishIfNeeded()
     }
 
     fun finish() {

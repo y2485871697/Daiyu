@@ -190,12 +190,16 @@ class ChatInitialPositionContract(unittest.TestCase):
                       'it.index == firstIndex', 'it.listKey == row.key',
                       'relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)',
                       'plus(indexedPrefixSize)', 'target >= 0 && target != firstIndex',
-                      'listState.isScrollInProgress && target - firstIndex in 1..64', '!movingByKey',
+                      'archiveMotion != null && listState.isScrollInProgress', 'target - firstIndex in 1..ArchiveKeyStep', '!movingByKey',
                       'requestScrollToItem(target, listState.firstVisibleItemScrollOffset)'):
             self.assertIn(token, attach)
         self.assertNotIn('LaunchedEffect', attach)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw', device)
+        self.assertIn('testSidebarFirstDragCanReachPreparedHistory', device)
+        self.assertIn('testSidebarFirstDragAcrossArchivePublication', device)
+        self.assertIn('publishedHistory?.visibleSuffix(hidden)', chat)
+        self.assertIn('snapshotFlow { !state.isScrollInProgress || state.firstVisibleItemIndex < 16 }', chat)
 
     def test_sidebar_late_history_growth_only_corrects_the_previous_aligned_anchor_before_draw(self):
         chat = CHAT.read_text()

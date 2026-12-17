@@ -73,6 +73,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -698,6 +700,39 @@ internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadin
 
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
+// A small prepend keeps the measured key inside the lazy list's nearby key map.
+// A distant key needs explicit relocation, which also ends a running fling.
+private const val ArchiveKeyStep = 64
+
+/** Applied list state, local to this visit. Never part of the stored history or the scroll request. */
+private class ArchiveMotionWindow {
+    var list: LazyListState? = null
+    var pointer: ChatHandoffPointer? = null
+    var shown = 0
+}
+
+@Composable
+private fun ArchiveMotionWindow.hiddenPrefix(history: IndexedChatHistory?, count: Int): Int {
+    val state = list
+    val pending = remember(this, history, count) {
+        // A held finger owns UserInput priority. A released fling does not: a
+        // long-distance requestScrollToItem would cancel it, so present a suffix first.
+        if (history != null && count - shown > ArchiveKeyStep && pointer?.pressed == false &&
+            Snapshot.withoutReadObservation { state?.isScrollInProgress == true }) {
+            mutableIntStateOf(count - shown - ArchiveKeyStep)
+        } else null
+    } ?: return 0
+    val hidden = pending.intValue
+    if (hidden > 0 && state != null) LaunchedEffect(pending, hidden, state) {
+        // Let the first chunk be measured. Expose another only near its edge, or
+        // install the entire remainder as soon as there is no motion to interrupt.
+        withFrameNanos { }
+        snapshotFlow { !state.isScrollInProgress || state.firstVisibleItemIndex < 16 }.first { it }
+        pending.intValue = if (state.isScrollInProgress) (hidden - ArchiveKeyStep).coerceAtLeast(0) else 0
+    }
+    return hidden
+}
+
 // Compose can compare a List parameter before the first line of a restartable body.
 // Only forward arguments here. Keep reads and the restart scope in the snapshot consumer.
 @androidx.compose.runtime.NonRestartableComposable
@@ -768,8 +803,8 @@ private fun ChatMessageListContent(
     onPresentationReady: (Boolean) -> Unit,
     onHistoryHitDraw: (Long) -> Unit,
     historyReady: Boolean,
-    indexedHistory: IndexedChatHistory?,
-    indexedPrefixSize: Int,
+    publishedHistory: IndexedChatHistory?,
+    publishedPrefix: Int,
     retainUnconfirmedRows: Boolean,
     onTurnComposed: ((String) -> Unit)?,
     userMessageEntrance: UserMessageEntranceMotion?,
@@ -812,6 +847,13 @@ private fun ChatMessageListContent(
     }
     val fallbackAfter = remember(turnSnapshot, timeline, placedReconnectIds) {
         if (timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(turns, timeline, placedReconnectIds)
+    }
+    val archiveMotion = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.messageId == null &&
+        scrollRequest.listKey == null) remember(scrollRequest.serial) { ArchiveMotionWindow() } else null
+    val hidden = if (archiveMotion != null) archiveMotion.hiddenPrefix(publishedHistory, publishedPrefix) else 0
+    val indexedPrefixSize = publishedPrefix - hidden
+    val indexedHistory = if (hidden == 0) publishedHistory else remember(publishedHistory, hidden) {
+        publishedHistory?.visibleSuffix(hidden)
     }
     val allCompressions = compressionActivities + listOfNotNull(compressionActivity)
     val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turnSnapshot, allCompressions, timeline) {
@@ -871,6 +913,11 @@ private fun ChatMessageListContent(
         initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     val handoffPointer = remember(listState) { ChatHandoffPointer() }
+    if (archiveMotion != null) SideEffect {
+        archiveMotion.list = listState
+        archiveMotion.pointer = handoffPointer
+        archiveMotion.shown = indexedPrefixSize
+    }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
     var wasDragged by remember { mutableStateOf(false) }
@@ -1102,7 +1149,8 @@ private fun ChatMessageListContent(
             } ?: -1
             // Explicit relocation stops a fling. Keep ordinary prepends within LazyColumn's
             // local stable-key lookup; the measured row keeps both its offset and velocity.
-            val movingByKey = listState.isScrollInProgress && target - firstIndex in 1..64
+            val movingByKey = archiveMotion != null && listState.isScrollInProgress &&
+                target - firstIndex in 1..ArchiveKeyStep
             if (target >= 0 && target != firstIndex && !movingByKey) {
                 // A large prefix can move the existing key beyond the lazy list's local lookup.
                 // Relocate that measured row before the next measure can interpret its old index as archive history.

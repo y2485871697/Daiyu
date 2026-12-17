@@ -216,13 +216,13 @@ internal fun IconAppearanceEditor(
                         Text("  导出", color = colors.accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     }
                     Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(button).background(colors.primary)
-                        .testTag("icon-appearance-confirm").clickable(enabled = dirty) { confirm() }.semantics {
+                        .testTag("icon-appearance-confirm").semantics {
                             onClick {
                                 if ((draft != confirmed || error != null) && current()) {
                                     TouchHaptics.action(feedbackView) { confirm() }; true
                                 } else false
                             }
-                        }, contentAlignment = Alignment.Center) {
+                        }.clickable(enabled = dirty) { confirm() }, contentAlignment = Alignment.Center) {
                         Text(if (saved) "已保存" else "保存方案", color = colors.onPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }

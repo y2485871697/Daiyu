@@ -102,8 +102,8 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         node("page:应用图标").assertExists()
     }
 
-    private fun swatch(id: String, index: Int) = node("icon-swatch:$id:$index").performScrollTo()
-    private fun custom() = node("icon-custom").performScrollTo().performClick()
+    private fun swatch(id: String, index: Int) = node("icon-swatch:$id:$index").scrollToVisible()
+    private fun custom() = node("icon-custom").scrollToVisible().performClick()
     private fun back() = node("icon-back").performClick()
     private fun save() = node("icon-appearance-confirm").performClick()
 
@@ -119,8 +119,8 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         back()
         swatch("style", 1).performClick()
         ui.waitForIdle()
-        node("icon-preview:light").performScrollTo().assertIsDisplayed()
-        node("icon-preview:dark").performScrollTo().assertIsDisplayed()
+        node("icon-preview:light").scrollToVisible().assertIsDisplayed()
+        node("icon-preview:dark").scrollToVisible().assertIsDisplayed()
         assertEquals(IconAppearance(themeMode = IconThemeMode.DARK), first.store.load())
         assertEquals(0, components.writes)
         save()

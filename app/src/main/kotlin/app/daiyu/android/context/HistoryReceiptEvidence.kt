@@ -138,7 +138,25 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             List(3) { c.getLong(it) }
         }
         if (lengths.any { it !in 32768L..4194304L }) return value
-        val columns = names.mapIndexed { i, name ->
+        val columns = if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
+            lengths.sum() <= 6L * 1024 * 1024) {
+            // Already decoded in this snapshot. Stream the independent evidence
+            // directly into the bounded buffers, avoiding CursorWindow chunks.
+            db.createRawStatement("SELECT CAST(blocks AS BLOB),CAST(protocol AS BLOB)," +
+                "CAST(history_segments AS BLOB) FROM messages WHERE id=? AND conversation_id=?").use { query ->
+                query.bindText(1, id); query.bindText(2, row.conversationId.value)
+                check(query.step())
+                lengths.mapIndexed { i, length ->
+                    cancelled()
+                    val size = length.toInt()
+                    check(query.getColumnLength(i) == size)
+                    buffer(size) { raw ->
+                        check(query.readColumnBlob(i, raw, 0, size, 0) == size)
+                        codec.pack(raw, 128 * 1024)
+                    } ?: return value
+                }
+            }
+        } else names.mapIndexed { i, name ->
             cancelled()
             val size = lengths[i].toInt()
             buffer(size) { raw ->

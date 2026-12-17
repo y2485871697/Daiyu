@@ -254,24 +254,28 @@ internal class SQLiteRuntimeStore private constructor(
                 }
                 pressure?.priorChecked(priorStart)
                 val rowStart = pressure?.mark() ?: 0L
-                val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse)
-                    else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)
-                check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
-                pressure?.rowChecked(rowStart)
-                val writeStart = pressure?.mark() ?: 0L
-                // Cursor closed; payload equality, preservation and the live row were checked above.
-                encoded = output.finish(checkpointReuse, prior)
-                if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
-                writeCheckpoint(db, checkpoint, encoded, prior?.first)
-                pressure?.payloadWritten(writeStart)
-                // Initial admission, supplemental admission and terminal writes retain their
-                // full message UPDATE and trigger semantics. A revision is always committed.
-                if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
-                    database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
-                } else {
-                    database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
-                }
-                pressure?.written(writeStart)
+                if (prior?.second != null && supplement == null && m.status == RunStatus.RUNNING)
+                    decodeReuse.beginRecheck(m.id.value)
+                try {
+                    val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse)
+                        else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)
+                    check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
+                    pressure?.rowChecked(rowStart)
+                    val writeStart = pressure?.mark() ?: 0L
+                    // Cursor closed; payload equality, preservation and the live row were checked above.
+                    encoded = output.finish(checkpointReuse, prior)
+                    if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
+                    writeCheckpoint(db, checkpoint, encoded, prior?.first)
+                    pressure?.payloadWritten(writeStart)
+                    // Initial admission, supplemental admission and terminal writes retain their
+                    // full message UPDATE and trigger semantics. A revision is always committed.
+                    if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
+                        database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
+                    } else {
+                        database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
+                    }
+                    pressure?.written(writeStart)
+                } finally { decodeReuse.endRecheck() }
                 finishStart = pressure?.mark() ?: 0L
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)

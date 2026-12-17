@@ -297,9 +297,9 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
                 swatches.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left + 1) }
                 finish("color-cancel")
             }
-            detail("icon-system")
-            swatch("mode", 0).assertIsDisplayed()
-            finish("system-done")
+            node("detail-reset").scrollToVisible().assertIsDisplayed().assertHasClickAction()
+            node("icon-system").assertDoesNotExist()
+            ui.onNodeWithText("系统图标", substring = true).assertDoesNotExist()
             finish("detail-cancel")
             node("icon-appearance-confirm").assertIsDisplayed().assertIsNotEnabled()
         }

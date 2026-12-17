@@ -22,7 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.domain.appearance.*
+import app.daiyu.android.domain.appearance.IconAppearance
 import app.daiyu.android.ui.components.PreviewDialog
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.components.subagent.ConversationAgentSwitch
@@ -41,7 +41,6 @@ internal fun IconDetailSheet(original: IconAppearance, dismiss: () -> Unit, acce
     var value by rememberSaveable(stateSaver = IconDraftSaver) { mutableStateOf(original) }
     var dark by rememberSaveable { mutableStateOf(colors.dark) }
     var editingInk by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var system by rememberSaveable { mutableStateOf(false) }
     val (base, ink) = value.colors(dark)
     PreviewDialog(dismiss, scrimColor = Color(0x54231e39), scrimBlurRadius = 12f, bottomSheet = true) {
         val finish = rememberBottomSheetAction()
@@ -94,12 +93,10 @@ internal fun IconDetailSheet(original: IconAppearance, dismiss: () -> Unit, acce
                     Text("窗口圆点", Modifier.weight(1f), color = colors.text, fontSize = 14.sp)
                     ConversationAgentSwitch(design.dots, true)
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).testTag("detail-reset").clickable { value = original }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        DaiyuIcon(DaiyuIcons.Refresh, null, tint = colors.accent, size = 16.dp)
-                        Text("  还原本次调整", fontSize = 13.sp, color = colors.accent)
-                    }
-                    Text("系统图标  ›", Modifier.testTag("icon-system").clickable { system = true }.padding(vertical = 14.dp), color = colors.toolbar, fontSize = 13.sp)
+                Row(Modifier.padding(top = 3.dp).testTag("detail-reset").clickable { value = original }
+                    .padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DaiyuIcon(DaiyuIcons.Refresh, null, tint = colors.accent, size = 16.dp)
+                    Text("  还原本次调整", fontSize = 13.sp, color = colors.accent)
                 }
             }
         }
@@ -109,7 +106,6 @@ internal fun IconDetailSheet(original: IconAppearance, dismiss: () -> Unit, acce
                 editingInk = null
             }
         }
-        if (system) SystemIconSheet(value, { system = false }) { value = it; system = false }
     }
 }
 
@@ -128,26 +124,4 @@ internal fun IconDetailSheet(original: IconAppearance, dismiss: () -> Unit, acce
         }
     }
     DetailRule()
-}
-
-@Composable private fun SystemIconSheet(original: IconAppearance, cancel: () -> Unit, accept: (IconAppearance) -> Unit) {
-    val c = assistantPreviewPalette()
-    var local by rememberSaveable(stateSaver = IconDraftSaver) { mutableStateOf(original) }
-    app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet("系统图标", cancel, showCloseButton = false,
-        titleStart = {
-            val finish = rememberBottomSheetAction()
-            Text("取消", Modifier.clickable { finish(cancel) }.padding(vertical = 10.dp), color = c.toolbar, fontSize = 14.sp)
-        }, titleEnd = {
-            val finish = rememberBottomSheetAction()
-            Text("完成", Modifier.testTag("system-done").clickable { finish { accept(local) } }.padding(vertical = 10.dp), color = c.accent, fontSize = 14.sp)
-        }) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            IconStyleOptions("mode", listOf("跟随系统", "浅色", "深色"), local.themeMode.ordinal) { local = local.copy(themeMode = IconThemeMode.entries[it]) }
-            Text("桌面、分享和通知使用相近的预设。以下是当前草稿对应的浅色和深色图标。", color = c.toolbar, fontSize = 12.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally)) {
-                listOf(false, true).forEach { dark -> IconSample(local, dark, Modifier.size(60.dp), system = true) }
-            }
-            IconSurfaceReport()
-        }
-    }
 }

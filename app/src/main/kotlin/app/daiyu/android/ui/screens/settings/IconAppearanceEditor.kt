@@ -168,7 +168,7 @@ internal fun IconAppearanceEditor(
                             Text("聊天页预览  ↗", Modifier.testTag("icon-chat").clickable { panel = "chat" }.padding(vertical = 13.dp, horizontal = 6.dp),
                                 color = colors.accent, fontSize = 13.sp)
                         }
-                        IconStyleOptions("style", listOf("叠层终端", "极简", "线框"), draft.style, draft) { update(draft.copy(style = it)) }
+                        IconStyleOptions(draft) { update(draft.copy(style = it)) }
                         val custom = draft.design.hasColors(false) || draft.design.hasColors(true)
                         val same = !custom && draft.darkPalette == draft.lightPalette
                         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 15.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,7 +198,6 @@ internal fun IconAppearanceEditor(
                         Text("自定义效果用于聊天图案与导出；系统入口使用相近预设。", Modifier.padding(horizontal = 16.dp), color = colors.toolbar, fontSize = 12.sp)
                     }
                     error?.let { Text(it, Modifier.testTag("icon-appearance-error").padding(horizontal = 16.dp), color = colors.danger, fontSize = 13.sp) }
-                    if (saved) Text("方案已保存 · 可在自定义细节中核对系统图标", Modifier.padding(horizontal = 16.dp), color = colors.toolbar, fontSize = 12.sp)
                     Row(Modifier.background(card).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val button = RoundedCornerShape(17.dp)
@@ -250,9 +249,9 @@ internal fun IconAppearanceEditor(
     }
 }
 
-@Composable internal fun IconSample(value: IconAppearance, dark: Boolean, modifier: Modifier, description: String? = null, system: Boolean = false) {
+@Composable internal fun IconSample(value: IconAppearance, dark: Boolean, modifier: Modifier, description: String? = null) {
     val context = LocalContext.current
-    if (!system && value.needsDrawing(dark)) {
+    if (value.needsDrawing(dark)) {
         val image = remember(value, dark) { value.artwork(dark).asImageBitmap() }
         Image(image, description, modifier)
         return
@@ -290,21 +289,22 @@ internal fun IconAppearanceEditor(
     }
 }
 
-@Composable internal fun IconStyleOptions(id: String, labels: List<String>, selected: Int, preview: IconAppearance? = null, choose: (Int) -> Unit) {
+@Composable private fun IconStyleOptions(preview: IconAppearance, choose: (Int) -> Unit) {
+    val labels = listOf("叠层终端", "极简", "线框")
     val colors = assistantPreviewPalette()
     val shape = RoundedCornerShape(18.dp)
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         labels.forEachIndexed { index, label ->
-            val active = index == selected
+            val active = index == preview.style
             Box(Modifier.weight(1f).clip(shape).background(if (active) colors.soft else settingsCardColor())
                 .then(if (active) Modifier.border(1.8.dp, colors.accent, shape) else Modifier)
-                .selectable(active, role = Role.RadioButton) { choose(index) }.testTag("icon-swatch:$id:$index"), contentAlignment = Alignment.Center) {
+                .selectable(active, role = Role.RadioButton) { choose(index) }.testTag("icon-swatch:style:$index"), contentAlignment = Alignment.Center) {
                 Column(Modifier.heightIn(min = 48.dp).padding(vertical = 10.dp), verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (preview != null) IconSample(preview.copy(style = index), colors.dark, Modifier.padding(bottom = 7.dp).size(49.dp))
+                    IconSample(preview.copy(style = index), colors.dark, Modifier.padding(bottom = 7.dp).size(49.dp))
                     Text(label, color = if (active) colors.accent else colors.text, fontSize = 12.sp)
                 }
-                if (active && preview != null) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp)
+                if (active) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp)
                     .background(colors.primary, CircleShape).border(1.5.dp, settingsCardColor(), CircleShape), contentAlignment = Alignment.Center) {
                     DaiyuIcon(DaiyuIcons.Check, null, tint = colors.onPrimary, size = 12.dp)
                 }

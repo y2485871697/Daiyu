@@ -71,10 +71,29 @@ internal class CheckpointJsonWriter(
     internal fun copiedSpan(): Spelling? = copiedSpan
     internal var appendedPrefixBytes = 0L
         private set
+    // On long answers compare bounded UTF-16 slabs rather than visiting
+    // every code unit via String.charAt. Check the tail with a final full
+    // window ending exactly at the old end; at most one slab overlaps.
+    private var prefixBuffers: Pair<CharArray, CharArray>? = null
+    private fun exactPrefix(next: String, old: String): Boolean {
+        if (old.length < 65536) return next.startsWith(old)
+        if (next[0] != old[0] || next[old.lastIndex] != old.last()) return false
+        val (a, b) = prefixBuffers ?: (CharArray(8192) to CharArray(8192)).also { prefixBuffers = it }
+        try {
+            var end = a.size
+            while (true) {
+                next.toCharArray(a, 0, end - a.size, end)
+                old.toCharArray(b, 0, end - b.size, end)
+                if (!a.contentEquals(b)) return false
+                if (end == old.length) return true
+                end += minOf(a.size, old.length - end)
+            }
+        } finally { a.fill('\u0000'); b.fill('\u0000') }
+    }
     internal fun beginAppend(next: String, old: Spelling, raw: ByteArray) {
         check(append == null)
         if (old.start < 0 || old.bytes <= 0 || old.start > raw.size - old.bytes ||
-            next.length <= old.source.length || !next.startsWith(old.source)) return
+            next.length <= old.source.length || !exactPrefix(next, old.source)) return
         append = Append(next, old, raw)
     }
     internal class Accepted private constructor(val next: String, val old: Spelling) {
@@ -97,7 +116,7 @@ internal class CheckpointJsonWriter(
         return null
     }
     fun clear() {
-        endAppend(); appendedPrefixBytes = 0L
+        endAppend(); appendedPrefixBytes = 0L; prefixBuffers = null
         releaseColumns()
         reusedPayload = false
         paddingBytes = 0
@@ -158,7 +177,7 @@ internal class CheckpointJsonWriter(
             } else {
                 val prefix = CheckpointPayload.Prefix(previous, size)
                 appendUtf8(packed, stable = true) { bytes, start, length ->
-                    utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
+                    utf8FragmentBytes = maxOf(utf8FragmentBytes, length)
                     prefix.append(bytes, start, length)
                 }
                 paddingBytes = padding
@@ -208,7 +227,7 @@ internal class CheckpointJsonWriter(
         val result = recycled ?: ByteArray(size + padding)
         var offset = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->
-            utf8FragmentBytes = maxOf(utf8FragmentBytes, bytes.size)
+            utf8FragmentBytes = maxOf(utf8FragmentBytes, length)
             check(length <= size - offset)
             if (prefixStart) {
                 // Offset is in the actual output, not a second serialization.
@@ -216,7 +235,7 @@ internal class CheckpointJsonWriter(
                 // history span starts a reusable range. Never infer from length.
                 prefixStart = false
                 val active = checkNotNull(append)
-                if (stable && bytes === utf8Scratch && start == 0 && length == utf8Scratch.size &&
+                if (stable && bytes === active.raw && start == active.old.start && length == utf8Scratch.size &&
                     active.old.bytes >= length && active.old.bytes <= size - offset) {
                     copiedSpan = Spelling(active.next, offset, active.old.bytes)
                 }
@@ -473,7 +492,10 @@ internal class CheckpointJsonWriter(
     private fun fragmentBudget(chars: Int): Int {
         if (checkpointBuffers == null || chars < 512 * 1024) return MAX_UTF8_CACHE_BYTES
         val runtime = Runtime.getRuntime()
-        return insertionBudget(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+        val ceiling = insertionBudget(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+        // During a verified append the old spelling is already independently
+        // owned. Retain space for one active pair, never grow a cache for it.
+        return if (append != null && chars <= 1536 * 1024) minOf(ceiling, 3 * 1024 * 1024) else ceiling
     }
 
     private fun stringByteCount(source: String): Int {
@@ -544,8 +566,7 @@ internal class CheckpointJsonWriter(
                 val end = at + old.bytes
                 prefixStart = old.bytes >= utf8Scratch.size
                 while (end - at >= utf8Scratch.size) {
-                    previous.raw.copyInto(utf8Scratch, 0, at, at + utf8Scratch.size)
-                    emit(utf8Scratch, 0, utf8Scratch.size)
+                    emit(previous.raw, at, utf8Scratch.size)
                     at += utf8Scratch.size
                 }
                 prefixStart = false

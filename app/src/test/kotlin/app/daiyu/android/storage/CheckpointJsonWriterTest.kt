@@ -59,6 +59,30 @@ open class CheckpointJsonWriterTest {
         assertNull(CheckpointJsonWriter.Accepted.from(writer))
     }
 
+    @Test fun extremePrefixBulkComparisonChecksEverySlabAndPartialTail() {
+        val writer = CheckpointJsonWriter()
+        val text = "ab中".repeat(24001) + "🙂<"
+        val column = JSONArray().put("head").put(text)
+        val raw = writer.writeRunningColumnUtf8(column, 1024 * 1024)
+        var span: CheckpointJsonWriter.Spelling? = null
+        assertTrue(writer.matchesColumn(column, raw, text) { span = it })
+        val old = checkNotNull(span)
+        for (i in listOf(0, 1, 8191, 8192, 8193, 16384, 65535, 65536, text.length - 4, text.lastIndex)) {
+            writer.beginAppend(text.replaceRange(i, i + 1, "!") + "x", old, raw)
+            assertNull(CheckpointJsonWriter.Accepted.from(writer))
+            writer.endAppend()
+        }
+        val next = text + "/🙂"
+        writer.beginAppend(next, old, raw)
+        assertNotNull(CheckpointJsonWriter.Accepted.from(writer))
+        val array = JSONArray().put(next)
+        val encoded = writer.writeRunningColumnUtf8(array, 1024 * 1024)
+        writer.endAppend()
+        raw.fill(0)
+        assertArrayEquals(CheckpointJsonWriter().writeRunningColumnUtf8(array, 1024 * 1024), encoded)
+        assertArrayEquals(encoded, writer.writeRunningColumnUtf8(array, 1024 * 1024))
+    }
+
     @Test fun extremeVerifiedAppendMatchesColdEncodingAndRejectsChangedOrLossyPrefixes() {
         val limit = 2 * 1024 * 1024
         for (n in listOf(65536, 65537, 69631)) {

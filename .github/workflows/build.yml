@@ -18,6 +18,10 @@ on:
           - release
         default: compile
         required: true
+      physical_compile_only:
+        description: 仅 performance，编译并核验真机隔离包，不运行测试或模拟器
+        type: boolean
+        default: false
       database_replay:
         description: 仅 performance，追加 API 34 模拟器五路数据库会话回放
         type: boolean
@@ -445,12 +449,16 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: 安装固定 SDK
         run: sdkmanager 'platforms/android-37.2' 'build-tools/37.0.0'
-      - name: 校验独立边界（显式数据库回放只运行定向工具检查）
+      - name: 独立构建范围与包边界检查
         env:
+          DEVICE_BUILD: ${{ inputs.mode == 'performance' && inputs.physical_compile_only }}
           DATABASE_REPLAY: ${{ inputs.mode == 'performance' && inputs.database_replay }}
         run: |
           set -euo pipefail
-          if [[ "$DATABASE_REPLAY" == true ]]; then
+          if [[ "$DEVICE_BUILD" == true ]]; then
+            test "$DATABASE_REPLAY" != true || { echo '真机编译与模拟器回放不能同时选择'; exit 1; }
+            echo '仅编译真机隔离包；测试未执行，不产生通过回执'
+          elif [[ "$DATABASE_REPLAY" == true ]]; then
             for test in synthetic_package performance_collector_contract cloud_revision mixed_pressure daily_release; do
               python3 -B -m unittest discover -s tests -p "test_${test}.py"
             done
@@ -535,7 +543,7 @@ jobs:
       DB_RICH: ${{ (matrix.storage_only == 'rich' || matrix.lanes) && 'true' || 'false' }}
       DB_WORKFLOW: ${{ matrix.lanes && 'true' || 'false' }}
       DB_LANES: ${{ matrix.lanes || 5 }}
-    if: inputs.mode == 'performance' && inputs.database_replay && github.ref == 'refs/heads/main'
+    if: inputs.mode == 'performance' && inputs.database_replay && !inputs.physical_compile_only && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:

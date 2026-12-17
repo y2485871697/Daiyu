@@ -1418,6 +1418,34 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(ascii, evidence.restoreBody(saved, true))
     }
 
+    @Test fun physicalSnapshotsKeepLazyReceiptViewsButNeverBorrowMutableLists() {
+        val original = nativeHistoryMessage()
+        val compact = app.daiyu.android.context.SharedReceiptProtocol.compact(original)
+        val view = compact.protocolItems as app.daiyu.android.context.SharedReceiptProtocol
+        val packed = checkNotNull(view.packed(compact, PackedSqlBytes.Encoder()))
+        for (source in listOf(compact, packed)) {
+            val snapshot = app.daiyu.android.ControllerVideoHistorySnapshot(
+                source.conversationId, true, listOf(source))
+            val frozen = snapshot.retaining(snapshot.rows).rows.single()
+            assertNotSame(source, frozen)
+            assertSame(source.protocolItems, frozen.protocolItems)
+            assertSame(source.historySegments.single().protocolItems, frozen.historySegments.single().protocolItems)
+            if (source === packed) {
+                assertSame(source.blocks, frozen.blocks)
+                assertSame(source.historySegments.single().blocks, frozen.historySegments.single().blocks)
+            }
+            assertEquals(original, frozen)
+            assertEquals(MessageHistory.expand(listOf(original)), MessageHistory.expand(listOf(frozen)))
+        }
+        val items = original.protocolItems.toMutableList()
+        val blocks = original.blocks.toMutableList()
+        val segments = mutableListOf(original.historySegments.single().copy(protocolItems = items, blocks = blocks))
+        val outer = mutableListOf(original.copy(protocolItems = items, blocks = blocks, historySegments = segments))
+        val frozen = app.daiyu.android.physicalVideoHistoryCopy(outer)
+        items.clear(); blocks.clear(); segments.clear(); outer.clear()
+        assertEquals(listOf(original), frozen)
+    }
+
     @Test fun extremeReceiptSpellingIsExactWithoutTheOriginalOrItsLists() {
         val seed = nativeHistoryMessage()
         val retained = app.daiyu.android.context.SharedReceiptProtocol.compact(seed)

@@ -237,7 +237,8 @@ private class WorkflowSurfaceOutline {
 internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color, radius: Dp,
     highlight: Color? = null, headerHeight: (() -> Int)? = null, diagnosticMotion: WorkflowDisclosureMotion? = null,
     surfaceDiagnostic: ((Int, Int, Int, Int, Int) -> Unit)? = null,
-    observeOrdinarySurface: (() -> Boolean)? = null): Modifier {
+    observeOrdinarySurface: (() -> Boolean)? = null,
+    afterSurfacePaint: ((Int, Int) -> Unit)? = null): Modifier {
     val clearance = LocalStreamingTextClearance.current
     val frame = remember(clearance) { WorkflowPaintFrame() }
     val outline = remember { WorkflowSurfaceOutline() }
@@ -293,6 +294,11 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
                     cornerRadius = CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
             } }
             if (kind != null) draws?.add(kind, start, System.nanoTime())
+            if (afterSurfacePaint != null && header != null && header > 0) {
+                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                    afterSurfacePaint(header, height.toInt())
+                }
+            }
         }
     }
 }

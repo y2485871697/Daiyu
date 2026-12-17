@@ -8,17 +8,23 @@ timeout 120 adb install performance-delivery/app-synthetic.apk
 timeout 120 adb install -t performance-delivery/tests/platform-test.apk
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
+lanes=${DB_LANES:-5}
+[[ "$lanes" =~ ^(5|10|15|20)$ ]]
+[[ "$lanes" == 5 || "${DB_WORKFLOW:-false}" == true ]]
 outcome=0
-timeout 1000 adb shell am instrument -w -r -e dbSessions 5 -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
+timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" || outcome=$?
 adb logcat -d -v raw DaiyuDbReplay:I '*:S' | grep '^{' > db-replay/stages.jsonl || true
 if [[ "${DB_RICH:-false}" == true ]]; then
   adb logcat -d -v raw DaiyuMotion:I '*:S' | grep '^{' > db-replay/motion.jsonl || true
 fi
 grep -E '^(OK \(|INSTRUMENTATION_CODE:|INSTRUMENTATION_STATUS_CODE:|[[:space:]]*at app\.daiyu\.android\.[A-Za-z]+\.|[a-zA-Z0-9.]+(Error|Exception):)' "$report" | cut -c1-180 || true
+if [[ "${DB_WORKFLOW:-false}" == true ]]; then
+  grep '"stage":"workflow_paint"' db-replay/stages.jsonl || true
+fi
 test "$outcome" = 0
 grep -q '^OK (1 test)' "$report"
-grep -q '"stage":"persisted","count":5,' db-replay/stages.jsonl
+grep -q '"stage":"persisted","count":'"$lanes"',' db-replay/stages.jsonl
 if [[ "${DB_STORAGE_ONLY:-false}" == true ]]; then
   grep -q '"stage":"storage_setup"' db-replay/stages.jsonl
   grep -q '"stage":"read"' db-replay/stages.jsonl

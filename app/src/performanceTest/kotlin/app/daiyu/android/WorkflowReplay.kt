@@ -1,0 +1,114 @@
+package app.daiyu.android
+
+import android.graphics.Bitmap
+import android.util.Base64
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.ModelEvent
+import app.daiyu.android.domain.ToolCallId
+import app.daiyu.android.domain.ToolInvocation
+import app.daiyu.android.domain.ToolOutput
+import app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor
+import app.daiyu.android.domain.runtime.RunExecutionOwner
+import app.daiyu.android.domain.tools.DispatchOutcome
+import app.daiyu.android.domain.tools.ToolDispatchResult
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Only the fixture supplies these receipts. There is no fallback or external execution. */
+internal object WorkflowReplay {
+    private class Example(val name: String, val arguments: String, val receipt: String, val error: Boolean = false)
+    private fun chart(): String {
+        // Additional lossless chart; the six high-entropy 600x560 receipts per lane are unchanged.
+        val pixels = IntArray(600 * 560) { i ->
+            val x = i % 600
+            val y = i / 600
+            if (x % 30 < 23 && y > 510 - (x / 30 * 137 % 420) && y < 520) 0xff246aa0.toInt() else 0xffedf3fa.toInt()
+        }
+        val png = Bitmap.createBitmap(pixels, 600, 560, Bitmap.Config.ARGB_8888)
+        val output = ByteArrayOutputStream()
+        try { check(png.compress(Bitmap.CompressFormat.PNG, 100, output)) } finally { png.recycle() }
+        return JSONObject().put("observation_id", "offline-chart").put("width", 600).put("height", 560)
+            .put("mime_type", "image/png").put("data_base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)).toString()
+    }
+    private val examples by lazy { listOf(
+        Example("browser_read", """{"action":"get_readable"}""", """{"ok":true,"title":"离线对照页","text":"采样 20 组，正在核对各组时间。"}"""),
+        Example("read_text_file", """{"uri":"content://synthetic/report.txt"}""", """{"ok":true,"text":"时间,数量\n12:00,20\n12:05,20","has_more":false}"""),
+        Example("terminal_exec", """{"environment":"linux","command":"printf 'sample'"}""", """{"ok":true,"stdout":"sample","environment":"linux","state":"exited","execution":"executed","exit_code":0,"offset":0,"next_offset":6,"total_bytes":6,"has_more":false,"output_complete":true}"""),
+        Example("screen", """{"operation":"screenshot"}""", chart()),
+        Example("read_text_file", """{"uri":"content://synthetic/missing.txt"}""", """{"ok":false,"error":"offline_file_missing"}""", true)
+    ) }
+    private fun batch(lane: Int, round: Int) = examples.mapIndexed { index, item ->
+        ToolInvocation(ToolCallId("wf-$lane-$round-$index"), item.name, item.arguments)
+    }
+    fun executor(catalog: ReceiptBatchToolExecutor) = object : ReceiptBatchToolExecutor {
+        private lateinit var owner: RunExecutionOwner
+        override fun bindOwner(owner: RunExecutionOwner) {
+            catalog.bindOwner(owner)
+            this.owner = owner
+        }
+        override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
+            check(owner.owns(message))
+            val ids = invocations.first().id.value.split('-')
+            check(invocations == batch(ids[1].toInt(), ids[2].toInt()))
+            repeat(32) {
+                if (cancelled()) throw InterruptedException()
+                Thread.sleep(ControlledPerformanceModel.INTERVAL_MS)
+            }
+            return invocations.mapIndexed { index, call ->
+                val row = examples[index]
+                ToolDispatchResult(call.id, DispatchOutcome.Confirmed(row.receipt, row.error))
+            }
+        }
+    }
+
+    class Stream(private val lane: Int, private val parts: List<String>) {
+        private var round = 0
+        private var start = 0L
+        val completed = AtomicInteger()
+        val thinking = AtomicInteger()
+        fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, cancelled: CountDownLatch, emitted: AtomicInteger) {
+            val tick = ControlledPerformanceModel.INTERVAL_MS
+            fun waitTick() = cancelled.await(tick, TimeUnit.MILLISECONDS)
+            if (round == 0) {
+                check(outputs.isEmpty())
+                start = System.nanoTime()
+            } else {
+                val expected = batch(lane, round - 1)
+                check(outputs.size == expected.size && outputs.indices.all {
+                    outputs[it].callId == expected[it].id && outputs[it].output == examples[it].receipt
+                }) { "workflow_receipt_mismatch" }
+                completed.incrementAndGet()
+                // Keep the original body cursor and its wall-clock budget through the tool round.
+                // No markdown chunk is dropped or replaced by a thought or receipt.
+                repeat(96) {
+                    val due = 1 + (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) / tick).toInt()
+                    val count = (due - emitted.get()).coerceIn(1, 5)
+                    repeat(count) {
+                        if (cancelled.count == 0L) return
+                        val index = emitted.get()
+                        sink(ModelEvent.TextDelta("body-$round", parts[index % parts.size]))
+                        emitted.incrementAndGet()
+                    }
+                    if (waitTick()) return
+                }
+            }
+            val reason = "第 $lane 路第 $round 轮。先检查浏览器离线样例和文件行数，再对照终端回执与图片，单独记录文件缺失的情况。"
+            val id = "wf-thought-$lane-$round"
+            for (chunk in reason.chunked(2)) {
+                sink(ModelEvent.ReasoningDelta(id, chunk)); thinking.incrementAndGet()
+                if (waitTick()) return
+            }
+            sink(ModelEvent.ReasoningFinal(id, reason))
+            for (call in batch(lane, round)) {
+                sink(ModelEvent.ToolReady(call))
+                if (waitTick()) return
+            }
+            // READY is not a dispatch. Don't force an undispatched step into the UI.
+            repeat(8) { if (waitTick()) return }
+            round++
+        }
+    }
+}

@@ -11,6 +11,12 @@ internal object ChatGeometryTrace {
     @Volatile internal var replayScroll: ((Float, Boolean) -> Unit)? = null
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
+    internal interface WorkflowPaint {
+        fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
+            painted: Int, visible: Int, thoughtChars: Int)
+        fun step(id: Long, activity: Int, screenshot: Boolean)
+    }
+    @Volatile internal var replayWorkflow: WorkflowPaint? = null
     private const val MAX_ROWS_PER_SECOND = 240
     private const val MAX_DETAIL_ROWS_PER_SECOND = 1500
     private var windowStartNs = 0L

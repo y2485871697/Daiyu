@@ -116,6 +116,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val motion = (args.getString("dbMotion") ?: "false").toBooleanStrict()
         require(!motion || !storageOnly)
         rich = (args.getString("dbRich") ?: "false").toBooleanStrict()
+        val workflow = (args.getString("dbWorkflow") ?: "false").toBooleanStrict()
+        require(!workflow || (rich && motion && !storageOnly))
         val lanes = checkNotNull(args.getString("dbSessions")).toInt()
         require(lanes in setOf(5, 10, 15, 20))
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
@@ -123,7 +125,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val application = target.applicationContext as ChatApplication
         val original = main { application.controller }
         val id = UUID.randomUUID().toString()
-        val model = ControlledPerformanceModel()
+        val model = ControlledPerformanceModel(workflow)
         val previous = RuntimeDiagnostics.enabled
         fun launch() = instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
@@ -166,6 +168,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             }
             val frames = activity?.let { SyntheticFrameCollector(instrumentation, it.window) }
             var replay: ComplexMotionReplay? = null
+            var probe: WorkflowPaintProbe? = null
             val sessions = ArrayList<ControlledPerformanceModel.Session>()
             val owners = ArrayList<Message>()
             val rates = linkedSetOf<Float>()
@@ -184,7 +187,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val baseline = admissions()
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
-                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich) else null
+                if (workflow) {
+                    sample("workflow_v1", lanes)
+                    probe = main { WorkflowPaintProbe(conversations, sessions) }
+                }
+                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe) else null
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)
                 sample("begin", lanes)
@@ -215,9 +222,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
                 check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
                 if (frames != null) check(frames.frameCount > before && frames.overflow == 0L)
-            } finally { replay?.close(); frames?.close() }
+            } finally {
+                try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
+            }
             frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                 JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
+                    .put("workflow", workflow).put("workflow_paint", probe?.rows)
                     .put("rich", rich).put("motion", replay?.intervals).put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             replay?.verify()
             owners.forEach { owner -> main { check(controller.stop(owner)) } }
@@ -227,6 +237,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
             }
             sample("persisted", owners.size)
+            probe?.verify()
         } finally {
             try { fixture?.stopController() } finally {
                 model.close()

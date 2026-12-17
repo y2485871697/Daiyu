@@ -526,9 +526,15 @@ jobs:
         storage_only: ['false', 'true']
         include:
           - storage_only: rich
+          - {storage_only: workflow5, lanes: 5}
+          - {storage_only: workflow10, lanes: 10}
+          - {storage_only: workflow15, lanes: 15}
+          - {storage_only: workflow20, lanes: 20}
     env:
       DB_STORAGE_ONLY: ${{ matrix.storage_only == 'true' && 'true' || 'false' }}
-      DB_RICH: ${{ matrix.storage_only == 'rich' && 'true' || 'false' }}
+      DB_RICH: ${{ (matrix.storage_only == 'rich' || matrix.lanes) && 'true' || 'false' }}
+      DB_WORKFLOW: ${{ matrix.lanes && 'true' || 'false' }}
+      DB_LANES: ${{ matrix.lanes || 5 }}
     if: inputs.mode == 'performance' && inputs.database_replay && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -560,7 +566,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libpulse0
           adb start-server
-      - name: API 34 五路数据库会话回放（仅云端模拟器）
+      - name: API 34 数据库会话回放（仅云端模拟器）
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34

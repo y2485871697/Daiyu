@@ -200,6 +200,8 @@ class ChatController internal constructor(private val application:Application,
     private val acquireExecution: (() -> Unit) -> app.daiyu.android.execution.UserExecutionLeases.Lease? = { onStop ->
         app.daiyu.android.execution.UserExecutionService.acquire(application, onStop)
     }, private val runExecutor: java.util.concurrent.ExecutorService = Executors.newCachedThreadPool(),
+    private val isolatedReceipts: ((app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor) ->
+        app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor)? = null,
     private val approveOrdinaryTerminalJob: (android.content.Context, TerminalJobPlan, app.daiyu.android.domain.tools.TaskAuthorization) -> TerminalJobSession =
         { app, plan, approval -> TerminalJobSession.approve(app, plan, approval) }) {
     // Voice credentials remain independent from chat settings.
@@ -5384,7 +5386,10 @@ class ChatController internal constructor(private val application:Application,
                     }
                     postReconnectNotice(notice?.let { "$it · 第${event.round + 1}轮 · ${event.elapsedMs / 1000}秒" })
                 },
-                    runtimeStore=checkNotNull(runtimeStore), receiptBatchExecutor=tools,
+                    runtimeStore=checkNotNull(runtimeStore), receiptBatchExecutor=isolatedReceipts?.let { offline ->
+                        check(application.packageName == "app.daiyu.android.synthetic" && application !is ChatApplication)
+                        offline(tools)
+                    } ?: tools,
                     contextRuntime = if (preparedContext.frozen.policy.contextTokens == null) null
                         else app.daiyu.android.context.ProductionRunContext(preparedContext.frozen, assistant,
                             replayProtocol = requestProvider.protocol, systemPrompt = assistantContext.systemPrompt,

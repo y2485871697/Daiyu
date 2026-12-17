@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Test-only transport: no provider request or fallback is available. */
-internal class ControlledPerformanceModel : AutoCloseable {
+internal class ControlledPerformanceModel(val workflow: Boolean = false) : AutoCloseable {
     private val queued = java.util.ArrayDeque<Session>()
     private val sessions = ArrayList<Session>()
     // ChatRunner opens with the frozen catalog. The legacy single-method default
@@ -27,9 +27,9 @@ internal class ControlledPerformanceModel : AutoCloseable {
             open(history).also { it.definitions = tools.size }
     }
     fun enqueue(parts: List<String> = emptyList()): Session = synchronized(queued) {
-        Session(parts).also { sessions.add(it); queued.addLast(it) }
+        Session(parts, if (workflow) WorkflowReplay.Stream(sessions.size, parts) else null).also { sessions.add(it); queued.addLast(it) }
     }
-    class Session(private val parts: List<String> = emptyList()) : ModelSession {
+    class Session(private val parts: List<String> = emptyList(), val stream: WorkflowReplay.Stream? = null) : ModelSession {
         var definitions = 0
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)
@@ -37,6 +37,18 @@ internal class ControlledPerformanceModel : AutoCloseable {
         private val cancelled = CountDownLatch(1)
         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
             entered.countDown()
+            if (stream != null) {
+                synchronized(this) {
+                    if (cancelled.count == 0L) return
+                    inNext = true
+                }
+                try { stream.next(outputs, sink, cancelled, emitted) }
+                finally { synchronized(this) {
+                    inNext = false
+                    if (cancelled.count == 0L) drained.countDown()
+                } }
+                return
+            }
             try {
                 while (cancelled.count != 0L) {
                     val index = emitted.incrementAndGet()
@@ -45,7 +57,11 @@ internal class ControlledPerformanceModel : AutoCloseable {
                 }
             } finally { drained.countDown() }
         }
-        override fun cancel() { cancelled.countDown() }
+        private var inNext = false
+        @Synchronized override fun cancel() {
+            cancelled.countDown()
+            if (stream != null && !inNext) drained.countDown()
+        }
     }
     override fun close() {
         synchronized(queued) { sessions.toList().also { queued.clear() } }.forEach { it.cancel() }

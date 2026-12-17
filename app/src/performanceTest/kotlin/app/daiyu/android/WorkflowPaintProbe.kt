@@ -1,0 +1,125 @@
+package app.daiyu.android
+
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.domain.Conversation
+import app.daiyu.android.ui.screens.chat.conversation.ToolActivityUi
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Main-thread only while sampling. No retained coordinates, text, call names or model output. */
+internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
+    private val sessions: List<ControlledPerformanceModel.Session>) : ChatGeometryTrace.WorkflowPaint, AutoCloseable {
+    private class Card {
+        var open = false
+        var closed = false
+        var lastHeight = 0
+        var shrinking = false
+        var chars = 0
+        var advancing = false
+    }
+    private val cards = mutableMapOf<Long, Card>()
+    private var foreground: (() -> Boolean)? = null
+    private var lane = -1
+    private var visit = -1
+    private var paintedCount = 0
+    private var pixels = 0
+    private var following = 0
+    private var lastPosition: Pair<Int, Int>? = null
+    private var states = 0
+    private var received = 0
+    private var image = false
+    private val running = mutableSetOf<Long>()
+    private val changed = mutableSetOf<Long>()
+    private val seen = mutableSetOf<Int>()
+    private var transitions = 0
+    private var autoFollow = 0
+    private var thoughtProgress = 0
+    private var statusChanges = 0
+    private var activities = 0
+    private var receipts = 0
+    private var png = false
+    val rows = JSONArray()
+    private val observer = ChatGeometryTrace.observe { row ->
+        if (row.optString("event") == "chat_list_draw" && foreground?.invoke() == true &&
+            row.optBoolean("drawing") && row.optBoolean("page_active") && row.optBoolean("follow_bottom") &&
+            !row.optBoolean("dragging") && cards.values.any { it.open && !it.closed }) {
+            val position = row.optInt("first_index") to row.optInt("first_offset_px")
+            if (lastPosition != null && lastPosition != position) following++
+            lastPosition = position
+        }
+    }
+    init {
+        check(ChatGeometryTrace.replayWorkflow == null)
+        ChatGeometryTrace.replayWorkflow = this
+    }
+    fun begin(c: Conversation, round: Int, focused: () -> Boolean) {
+        check(foreground == null)
+        lane = round % conversations.size
+        check(conversations[lane].id == c.id)
+        visit = round
+        paintedCount = 0; pixels = 0; following = 0; lastPosition = null
+        cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
+        foreground = focused
+    }
+    override fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
+        painted: Int, visible: Int, thoughtChars: Int) {
+        if (foreground?.invoke() != true) return
+        // A pre-existing collapsed card, including an archived receipt, cannot establish live evidence.
+        if (running && expanded && painted > header && visible > header) cards.getOrPut(id) { Card() }.open = true
+        val card = cards[id] ?: return
+        paintedCount++
+        pixels = maxOf(pixels, visible)
+        if (expanded && running && card.chars > 0 && thoughtChars > card.chars) card.advancing = true
+        if (expanded) card.chars = thoughtChars
+        if (!expanded && painted > header && painted < card.lastHeight) card.shrinking = true
+        if (!expanded && closed && painted <= header + 2) card.closed = true
+        card.lastHeight = painted
+    }
+    override fun step(id: Long, activity: Int, screenshot: Boolean) {
+        if (foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        // Only accept an exact synthetic invocation in this lane. No tool text leaves Compose.
+        for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
+            if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
+            states = states or (1 shl activity)
+            if (activity == ToolActivityUi.RUNNING.ordinal) running += id
+            if (activity == ToolActivityUi.SUCCESS.ordinal || activity == ToolActivityUi.FAILED.ordinal) {
+                if (id in running) changed += id
+                if (activity == (if (index == 4) ToolActivityUi.FAILED else ToolActivityUi.SUCCESS).ordinal)
+                    received = received or (1 shl index)
+                if (index == 3 && screenshot) image = true
+            }
+            return
+        }
+    }
+    fun finish() {
+        check(foreground != null)
+        foreground = null
+        val opened = cards.size
+        val closed = cards.values.count { it.closed }
+        val animated = cards.values.count { it.shrinking && it.closed }
+        val advancing = cards.values.count { it.advancing }
+        val stream = checkNotNull(sessions[lane].stream)
+        if (opened > 0) seen += lane
+        transitions += animated; autoFollow += following; thoughtProgress += advancing
+        statusChanges += changed.size; activities = activities or states; receipts = receipts or received; png = png || image
+        val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
+            .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)
+            .put("animated_close", animated).put("following", following).put("thought_growth", advancing)
+            .put("states", states).put("running_to_result", changed.size).put("receipts", received).put("png", image)
+            .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
+        rows.put(row)
+        android.util.Log.i("DaiyuDbReplay", row.toString())
+    }
+    override fun close() {
+        ChatGeometryTrace.replayWorkflow = null
+        observer.close()
+    }
+    fun verify() {
+        check(seen.size == conversations.size) { "workflow_live_draw_missing_${seen.size}" }
+        check(sessions.all { checkNotNull(it.stream).completed.get() >= 2 }) { "workflow_rounds_missing" }
+        check(thoughtProgress > 0 && autoFollow > 0 && transitions > 0) { "workflow_motion_missing" }
+        check(statusChanges > 0 && receipts == 31 && png) { "workflow_step_draw_missing" }
+        check(activities and (1 shl ToolActivityUi.PREPARING.ordinal) != 0) { "workflow_preparing_not_visible" }
+    }
+}

@@ -207,6 +207,19 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
             if (colors.dark) Color(0x05FFFFFF) else Color(0x40FFFFFF), headerHeight = { headerHeight.intValue },
             diagnosticMotion = disclosure,
+            afterSurfacePaint = if (!presentationActive || trace.replayWorkflow == null) null else { header, painted ->
+                val node = surfaceTrace.coordinates?.takeIf { it.isAttached }
+                if (node != null) {
+                    val bounds = node.boundsInWindow()
+                    val y = node.positionInWindow().y
+                    val visible = minOf(y + painted, bounds.bottom) - maxOf(y, bounds.top)
+                    if (bounds.width >= node.size.width * .5f && visible >= header * .9f) {
+                        trace.replayWorkflow?.surface(surfaceTrace.id, work.running, expanded,
+                            fullyClosed && !contentMounted && finished, header, painted, visible.toInt(),
+                            reasoning.lastOrNull()?.text?.length ?: 0)
+                    }
+                }
+            },
             observeOrdinarySurface = detailWatch?.let { { it.watching } },
             surfaceDiagnostic = { kind, layout, header, painted, available ->
                 val idle = detailExtent.idle(expanded)
@@ -352,6 +365,25 @@ internal val LocalArchivedToolDetail = staticCompositionLocalOf<ArchivedToolDeta
 private class ToolCardPaintFrame(var coordinates: LayoutCoordinates? = null)
 
 @Composable
+private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
+    val frame = remember(step.renderKey) { ToolCardPaintFrame() }
+    return onPlaced { frame.coordinates = it }.drawWithContent {
+        drawContent()
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val node = frame.coordinates?.takeIf { it.isAttached }
+            if (node != null) {
+                val bounds = node.boundsInWindow()
+                if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f)
+                    trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
+                        step.displayActivity.ordinal, step.hasScreenScreenshot)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun Modifier.toolCardPaintFeedback(step: WorkStepUi): Modifier {
     val scope = LocalWorkflowVisualScope.current ?: return this
     if (!scope.awaitsToolPaint(step.renderKey)) return this
@@ -441,7 +473,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
                     .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
-                    .padding(vertical = 5.dp).toolCardPaintFeedback(step), verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation(step.operationGlyph), null, Modifier.size(18.dp).testTag("tool-operation-icon:${step.toolCallId}"), tint = colors.accent)
                     Column(Modifier.weight(1f)) {

@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
 /** Isolated performance APK only. Events stay inside this Activity; no system input injection.
  * Score by intended vsync within explicit intervals, never by callback labels. */
 internal class ComplexMotionReplay(private val host: MainActivity, private val driver: Instrumentation,
-    private val collector: SyntheticFrameCollector, private val rich: Boolean) : AutoCloseable {
+    private val collector: SyntheticFrameCollector, private val rich: Boolean,
+    private val workflow: WorkflowPaintProbe? = null) : AutoCloseable {
     private fun <T> main(block: () -> T) = syntheticMain(driver, block)
     private fun method(name: String, vararg types: Class<*>) = MainActivity::class.java
         .getDeclaredMethod(name, *types).apply { isAccessible = true }
@@ -244,6 +245,17 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (main { drawer.invoke(host) == true }) segment("drawer_exit", 550) { main { dismiss.invoke(host) } }
         check(main { drawer.invoke(host) == false })
         if (rich) {
+            if (workflow != null) {
+                val probe = workflow
+                segment("workflow_live", 0L) {
+                    main { probe.begin(c, round) {
+                        host.hasWindowFocus() && host.window.decorView.isShown && page.invoke(host) == "chat" &&
+                            drawer.invoke(host) == false && (selected.get(host) as? Conversation)?.id == c.id
+                    } }
+                    // Hands off during this separate sample. No extension of switch, focus or gesture deadlines.
+                    try { Thread.sleep(15_000L) } finally { main { probe.finish() } }
+                }
+            }
             // Do not turn a slow drag into a fast sample. Repeat short flicks, not scrollTo.
             val h = main { host.window.decorView.height }
             repeat(2) { direction ->

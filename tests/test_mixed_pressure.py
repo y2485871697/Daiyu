@@ -60,6 +60,27 @@ class CloudMixedTest(unittest.TestCase):
         for bad in [prefix+'private', lines[1], lines[0]+',2', lines[0][:-1]]:
             self.assertFalse(parse(self.sample() + [bad], lambda *_: None, []))
 
+    def test_allocation_replay_requires_complete_bounded_numeric_rows(self):
+        prefix = 'INSTRUMENTATION_STATUS: dballoc='
+        data = [prefix + f'{i},{1 if i<4 else 20},0,111,222,333,1,3,0,0' for i in range(14)]
+        def run(rows, passed):
+            recorded = []
+            saved = []
+            lines = self.sample()
+            self.assertEqual(parse(lines[:-2]+rows+lines[-2:], lambda r,s: saved.append((list(r),s)),
+                                   [], recorded), passed)
+            self.assertNotIn('private', repr(recorded))
+            if passed:
+                self.assertEqual(len(recorded), 14)
+                self.assertEqual(goals(saved[-1][0]), [[1]*9]*2)
+        run(data, True)
+        run([prefix+'0,1,1,0,0,0,0,0,0,0']+data[1:], True)
+        for bad in [[], data[:-1], data[::-1], data+data[:1], data+[prefix+'private']]:
+            run(bad, False)
+        for bad in ['0,1,1,1,0,0,0,0,0,0', '0,1,2,0,0,0,0,0,0,0', '0,20,0,0,0,0,0,0,0,0',
+                    '0,1,0,0,0,0,0,0,0,private', '0,1,0,0,0,0,0,0,0,12345678901234567']:
+            run([prefix+bad]+data[1:], False)
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

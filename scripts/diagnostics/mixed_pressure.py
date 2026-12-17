@@ -49,11 +49,29 @@ def goals(rows):
     return [score(460,410,1000,1500,500,50,600,2500,300),score(420,370,500,800,200,25,300,1000,50)]
 
 
-def parse(lines, save, phases=None):
+# Process counters, never individual UI wait times. Slots 0..3 are disjoint
+# waves 1 / 2-16 / 17-240 / 241-256. The remaining slots replay serially:
+# control, fixture, full encoding, packing, bind+length, bind+proof,
+# cold/second history, receipt restore, recovered checkpoint read.
+# Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
+# blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
+def parse(lines, save, phases=None, allocations=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dballoc=') and allocations is not None:
+            payload = line.split('=', 1)[1]
+            i = len(allocations)
+            if i >= 14 or len(rows) != 23 or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){9}', payload):
+                failed = 1
+                continue
+            row = list(map(int, payload.split(',')))
+            if (row[:2] != [i, 1 if i < 4 else 20] or row[2] > row[1]
+                    or (row[2] == row[1] and any(row[3:]))):
+                failed = 1
+                continue
+            allocations.append(row)
         if line.startswith('INSTRUMENTATION_STATUS: dbphases=') and phases is not None:
             payload = line.split('=', 1)[1]
             if not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){9}', payload) or len(phases) >= 4:
@@ -78,6 +96,8 @@ def parse(lines, save, phases=None):
         ok += line == 'INSTRUMENTATION_STATUS_CODE: 0'
         tests += line == 'INSTRUMENTATION_STATUS: test=testTwentyMixed' and not tests
         finished += line == 'INSTRUMENTATION_CODE: -1'
+    if allocations is not None and len(allocations) != 14:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -88,17 +108,19 @@ def parse(lines, save, phases=None):
 if __name__ == '__main__':
     dst = Path('mixed20.json')
     phases = []
+    allocations = []
     def save(rows,state):
         record = dict(source_sha=os.environ['SOURCE_SHA'], build=int(os.environ['SOURCE_RUN_ID']),
                       run=int(os.environ['GITHUB_RUN_ID']), attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
                       state=state, counters=rows)
         if state == 'passed':
             record['goals'] = goals(rows)
+            record['db_alloc_v1'] = allocations
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases):
+    if not parse(sys.stdin,save,phases,allocations):
         raise SystemExit(1)

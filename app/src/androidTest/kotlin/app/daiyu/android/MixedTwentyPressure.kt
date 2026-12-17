@@ -17,6 +17,11 @@ import app.daiyu.android.context.ContextService
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
+import app.daiyu.android.context.HistoryReceiptEvidence
+import app.daiyu.android.storage.CheckpointJsonWriter
+import app.daiyu.android.storage.PackedSqlBytes
+import app.daiyu.android.storage.RunCheckpointCodec
+import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.SQLiteRuntimeStore
 import java.io.File
@@ -118,6 +123,99 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             protocolItems = protocol, historySegments = listOf(MessageHistorySegment(mid,"assistant",listOf(block),protocol)))
     }
 
+    // Process-wide ART deltas, not per-thread attribution or UI pauses. During mixed
+    // pressure measure only four disjoint intervals. Replay after the last scored
+    // counter, with no competing lanes, using the same DB and a blank control.
+    private class AllocationProbe {
+        private val names = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
+            "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+        // attempts, rejected, elapsed us, then the six ART counters above
+        val totals = Array(14) { LongArray(9) }
+        private fun snapshot(): LongArray = LongArray(names.size) {
+            Debug.getRuntimeStat(names[it])?.toLongOrNull() ?: -1L
+        }
+        private fun add(index: Int, start: Long, before: LongArray) {
+            val micros = (System.nanoTime() - start) / 1000L
+            val after = snapshot()
+            val row = totals[index]
+            row[0]++
+            if (before.indices.any { before[it] < 0 || after[it] < before[it] }) {
+                row[1]++
+                return
+            }
+            row[2] += micros
+            for (i in before.indices) row[i+3] += after[i] - before[i]
+        }
+        private var last = LongArray(0)
+        private var since = 0L
+        fun boundary(wave: Int) {
+            val slot = when (wave) { 0 -> -1; 1 -> 0; 16 -> 1; 240 -> 2; 256 -> 3; else -> return }
+            if (slot >= 0) add(slot, since, last)
+            if (wave != 256) {
+                last = snapshot()
+                since = System.nanoTime()
+            }
+        }
+        fun <T> measure(index: Int, work: () -> T): T {
+            val before = snapshot()
+            val start = System.nanoTime()
+            val result = work()
+            add(index, start, before)
+            return result
+        }
+    }
+
+    private fun replay(db: android.database.sqlite.SQLiteDatabase, probe: AllocationProbe,
+        fixture: (Int) -> RunCheckpoint) {
+        val encoder = PackedSqlBytes.Encoder()
+        repeat(20) { i ->
+            probe.measure(4) { Unit }
+            val cp = probe.measure(5) { fixture(i) }
+            val bytes = probe.measure(6) { RunCheckpointCodec.encodeUtf8(cp, CheckpointJsonWriter()) }
+            val packed = probe.measure(7) { checkNotNull(encoder.pack(bytes, 512 * 1024)) }
+            val out = ByteArray(bytes.size)
+            packed.restore(out)
+            check(out.contentEquals(bytes))
+            val id = cp.message.id.value
+            db.beginTransactionReadOnly()
+            try {
+                // Recovery changes the payload. Use its actual SQL spelling, including padding.
+                val raw = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_checkpoints", "payload",
+                    "message_id", id, {}) { it.readBytes() })
+                probe.measure(8) {
+                    db.compileStatement("SELECT length(CAST(? AS BLOB))").use {
+                        it.bindBlob(1, raw)
+                        check(it.simpleQueryForLong() == raw.size.toLong())
+                    }
+                }
+                probe.measure(9) {
+                    db.compileStatement("SELECT CAST(payload AS BLOB)=CAST(? AS BLOB) " +
+                        "FROM runtime_checkpoints WHERE message_id=?").use {
+                        it.bindBlob(1, raw)
+                        it.bindString(2, id)
+                        check(it.simpleQueryForLong() == 1L)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            val owner = cp.message.conversationId
+            HistoryReceiptEvidence.clear(db)
+            val cold = probe.measure(10) { ContextService.read(db, owner) }
+            val warm = probe.measure(11) { ContextService.read(db, owner) }
+            check(cold.size == 8 && cold == warm && cold.last().id == cp.message.id)
+            val result = checkNotNull((cold.first().blocks.single() as MessageBlock.Tool).result)
+            val body = result.toByteArray(Charsets.UTF_8)
+            val proof = checkNotNull(encoder.pack(body, 128 * 1024))
+            val restored = probe.measure(12) { HistoryReceiptEvidence.restoreBody(proof, body.size == result.length) }
+            check(restored == result)
+            val saved = probe.measure(13) { SQLiteRuntimeStore.readCheckpointSnapshot(db, id) }
+            check(checkNotNull(saved).message.blocks == cp.message.blocks)
+        }
+        for ((index, row) in probe.totals.withIndex()) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dballoc", "$index," + row.joinToString(","))
+        })
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         val inputs = List(20) { i ->
@@ -137,6 +235,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             return RunCheckpoint(reply.copy(blocks=blocks,historySegments=listOf(history)),listOf(q),
                 ExecutionPhase.BOUNDARY,owner="mixed-$i",revision=revision.toLong())
         }
+        val probe = AllocationProbe()
         val intervals = LongArray(7)
         val retained = arrayOfNulls<List<Message>>(20)
         val pool = Executors.newFixedThreadPool(40)
@@ -158,6 +257,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             val start = System.nanoTime()
             val phases = ArrayList<LongArray>()
             fun window(w: Int) {
+                probe.boundary(w)
                 if (w == 1 || w == 16 || w == 240 || w == 256) phases.add(longArrayOf(w.toLong()) + pressure.timingSnapshot())
                 val current = used()
                 peak.accumulateAndGet(current) { a,b -> maxOf(a,b) }
@@ -249,6 +349,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             check(database.messages(expected.conversationId).last().second==saved)
         }
         emit(4,20,used(),accepted.get(),invalid.get(),*intervals)
+        replay(db, probe) { value(it, 256) }
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun activityUpdate(text: String) { check(main.post { progress.value = text }) }

@@ -1591,7 +1591,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 reported[call.id] = outcome.payload
                             }
                             is DispatchOutcome.NotExecuted -> {
-                                val result = notExecutedToolResult(call.name, outcome.code)
+                                val result = notExecutedToolResult(call.name, outcome.code, outcome.pathChange)
                                 records[call.id] = ToolRecord(call, ToolDisposition.NOT_EXECUTED, result)
                                 reported[call.id] = result
                             }
@@ -1791,7 +1791,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
 private class CompactionFailure(cause: Exception) : RuntimeException(cause)
 class PersistenceException(cause: Throwable) : RuntimeException("Conversation persistence failed", cause)
 
-private fun notExecutedToolResult(toolName: String, code: String): String {
+internal fun notExecutedToolResult(toolName: String, code: String,
+    pathChange: app.daiyu.android.domain.tools.TerminalPathChange? = null): String {
     ModelHistory.browserScopeNotExecutedResult(toolName, code)?.let { return it }
     val original = "{\"ok\":false,\"executed\":false,\"error\":" + jsonQuote(code) + "}"
     if (code == "batch_contains_unknown_replay" || code == "unknown_effect_no_replay" || code == "unknown_effect_protected")
@@ -1808,6 +1809,15 @@ private fun notExecutedToolResult(toolName: String, code: String): String {
         if (message != null) return original.dropLast(1) + ",\"message\":" + jsonQuote(message) + "}"
     }
     if (toolName == "terminal_exec") {
+        if (code == "backend_path_changed_not_executed" && pathChange != null) {
+            val hint = if (":su:transport" in pathChange.label)
+                "su 启动链身份变化，未执行。不能据此判定工作区丢失。保留原环境，不自动重发、切换或重装。"
+            else "后端路径身份变化，未执行。保留原环境，不自动重发或切换。"
+            return original.dropLast(1) + ",\"path_change\":" + jsonQuote(pathChange.label) + ",\"message\":" + jsonQuote(hint) + "}"
+        }
+        if (code == "linux_environment_not_bound_to_run" || code in setOf("linux_workspace_transport_changed",
+                "linux_workspace_installation_changed", "linux_workspace_not_admitted", "linux_workspace_inspection_failed"))
+            return original.dropLast(1) + ",\"message\":\"本轮未绑定 Linux，不代表未安装。可独立用 terminal_workspace_read 读取已授权源码；不要自动重装或重放命令。\"}"
         val prefix = "terminal_previous_job_in_progress:job_id="
         val job = code.removePrefix(prefix)
         if (job != code && job.matches(Regex("[a-f0-9-]{36}"))) return original.dropLast(1) +

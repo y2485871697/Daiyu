@@ -5274,11 +5274,9 @@ class ChatController internal constructor(private val application:Application,
                     val commandLinuxState = host?.linuxStateOnWorker()
                     val reference = workspace.resolved.rootfs?.let { app.daiyu.android.terminal.LinuxGenerationRef(it.environmentId, it.generation) }
                         ?: commandLinuxState?.selected
-                    val commandLinux = host?.workspaceRootsOnWorker()?.firstOrNull {
-                        it.environmentId == reference?.environmentId && it.generation == reference?.generation
-                    }
-                    val linuxBinding = app.daiyu.android.integration.tools.CommandLinuxBinding.freeze(commandLinuxState, reference) {
-                        if (host == null || reference == null || commandLinux == null) null else
+                    val commandLinux = host?.commandRootOnWorker(reference)
+                    val linuxBinding = app.daiyu.android.integration.tools.CommandLinuxBinding.freeze(commandLinuxState, reference, commandLinux?.rejection) {
+                        if (host == null || reference == null || commandLinux?.installation == null) null else
                             host.freezeTerminalLaunchOnWorker(reference, application.cacheDir, workspace.resolved.hostDirectory,
                                 workspace.linux(reference))
                     }

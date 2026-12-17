@@ -23,10 +23,23 @@ internal interface CommandTransport : AutoCloseable {
 internal data class CommandLinuxBinding(val launch: TerminalPtyLaunch.Linux?, val state: TerminalLinuxState?) {
     companion object {
         fun freeze(state: TerminalLinuxState?, target: LinuxGenerationRef?,
+            rejection: RuntimeDiagnostics.Code? = null,
             action: () -> TerminalPtyLaunch.Linux?): CommandLinuxBinding {
             val targetState = if (target == null || state?.selected == target) state else
                 TerminalLinuxState("UNAVAILABLE", selected = target, error = "linux_workspace_generation_unavailable")
-            return try { CommandLinuxBinding(action(), targetState) }
+            return try {
+                val launch = action()
+                val reason = when (rejection) {
+                    RuntimeDiagnostics.Code.LINUX_WORKSPACE_NOT_ADMITTED -> "linux_workspace_not_admitted"
+                    RuntimeDiagnostics.Code.LINUX_WORKSPACE_INSPECTION_FAILED -> "linux_workspace_inspection_failed"
+                    RuntimeDiagnostics.Code.LINUX_WORKSPACE_TRANSPORT_CHANGED -> "linux_workspace_transport_changed"
+                    RuntimeDiagnostics.Code.LINUX_WORKSPACE_INSTALLATION_CHANGED -> "linux_workspace_installation_changed"
+                    else -> null
+                }
+                if (launch == null && target != null && targetState?.state == "FILES_READY" && reason != null)
+                    CommandLinuxBinding(null, targetState.copy(error = reason))
+                else CommandLinuxBinding(launch, targetState)
+            }
             catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 val reason = when (failure.message) {
@@ -145,7 +158,8 @@ internal class RunCommandTools(
     private val linuxConfiguration = linux?.commandConfiguration()
     private val linuxUnavailableReason = when (linuxState?.error) {
         "linux_runner_generation_unknown", "linux_root_mode_required", "linux_environment_binding_rejected",
-        "linux_workspace_generation_unavailable" -> checkNotNull(linuxState.error)
+        "linux_workspace_generation_unavailable", "linux_workspace_not_admitted", "linux_workspace_inspection_failed",
+        "linux_workspace_transport_changed", "linux_workspace_installation_changed" -> checkNotNull(linuxState.error)
         else -> when (linuxState?.state) {
         "RUNNER_UNKNOWN" -> "linux_runner_generation_unknown"
         "NOT_SELECTED" -> "linux_environment_not_selected"
@@ -160,9 +174,13 @@ internal class RunCommandTools(
             "NOT_SELECTED" -> "Linux 状态：NOT_SELECTED（未选择环境），本次不可执行"
             "BROKEN" -> "Linux 状态：BROKEN（配置或安装身份校验失败），本次不可执行"
             "UNAVAILABLE" -> "Linux 状态：UNAVAILABLE（本次环境绑定不可用，$linuxUnavailableReason），本次不可执行"
-            "FILES_READY" -> "Linux 状态：FILES_READY（环境文件已就绪，但本次运行未绑定可执行环境）"
+            "FILES_READY" -> "Linux 状态：FILES_READY（环境文件已就绪，但本次运行未绑定可执行环境：$linuxUnavailableReason）"
             else -> "Linux 状态：尚未取得可执行配置，不能据此推断安装状态"
         }
+    private fun rejection(raw: JSONObject, fallback: String): ExecutionReceipt.NotExecuted {
+        val code = raw.optString("error", fallback)
+        return ExecutionReceipt.NotExecuted(code, TerminalPathChange.parse(code, raw.opt("path_change") as? String))
+    }
     private fun configuration(environment: String): TerminalConfiguration? =
         if (environment == "android") android else linuxConfiguration
     private fun target(environment: String, timeout: Long): String {
@@ -431,7 +449,7 @@ internal class RunCommandTools(
             .digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) } }
         if (call.cancelled()) return ExecutionReceipt.NotExecuted("terminal_cancelled_before_open")
         val opened = registry.execute("terminal_open", JSONObject().put("request_id", "open-$environment"))
-        if (!opened.optBoolean("ok")) return ExecutionReceipt.NotExecuted(opened.optString("error", "terminal_open_failed"))
+        if (!opened.optBoolean("ok")) return rejection(opened, "terminal_open_failed")
         if (call.cancelled() || synchronized(lock) { closed })
             return ExecutionReceipt.NotExecuted("terminal_cancelled_before_command")
         TerminalTargetMetadata.publish(call, opened)
@@ -515,7 +533,7 @@ internal class RunCommandTools(
                     unconfirmed()
                 } else ExecutionReceipt.Confirmed(raw.toString(), isError = !raw.optBoolean("ok") || exit.toInt() != 0)
             }
-            "not_executed" -> ExecutionReceipt.NotExecuted(raw.optString("error", "terminal_not_executed"))
+            "not_executed" -> rejection(raw, "terminal_not_executed")
             else -> unconfirmed()
         }
     }

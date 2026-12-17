@@ -20,13 +20,11 @@ internal fun executionChildTools(context: Context, assistant: AssistantProfile, 
     val shizukuUid = if (androidCommands.backend == "shizuku") shizukuAccess.refresh().uid else null
     val state = host?.linuxStateOnWorker()
     val reference = workspace.resolved.rootfs?.let { LinuxGenerationRef(it.environmentId, it.generation) } ?: state?.selected
-    val linuxRoot = host?.workspaceRootsOnWorker()?.firstOrNull {
-        it.environmentId == reference?.environmentId && it.generation == reference?.generation
-    }
+    val linuxRoot = host?.commandRootOnWorker(reference)
     return CatalogExecutionChildFactory(context, assistant.copy(enabledSkillIds = assistant.enabledSkillIds.toList()),
         ledger, workspace, browserSettings, androidCommands, resultPolicy, shizukuAccess, shizukuUid, mode, terminalBusy) {
-        CommandLinuxBinding.freeze(state, reference) {
-            if (host == null || reference == null || linuxRoot == null) null else
+        CommandLinuxBinding.freeze(state, reference, linuxRoot?.rejection) {
+            if (host == null || reference == null || linuxRoot?.installation == null) null else
                 host.freezeTerminalLaunchOnWorker(reference, context.cacheDir, workspace.resolved.hostDirectory,
                     workspace.linux(reference))
         }

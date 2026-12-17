@@ -138,7 +138,8 @@ internal object BackendSelection {
                 old.key != current.key -> "key"
                 else -> "created"
             }
-            old is BackendPathIdentity.ChrootTransport && current is BackendPathIdentity.ChrootTransport -> "transport"
+            old is BackendPathIdentity.ChrootTransport && current is BackendPathIdentity.ChrootTransport ->
+                ChrootTransportTrust.difference(old.path, old.identity, current.identity)
             else -> "kind"
         }
         return "$role:$field"

@@ -15,6 +15,25 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Tests the exact trust/admission components of the worker-only application freeze seam. */
 class LinuxSettingsApplicationFreezeTest {
+    @Test fun transportMismatchReportsFieldWithoutRawStatOrLinkText() {
+        val su = java.io.File("/system/bin/su")
+        if (!su.isAbsolute) return // Unix path walk, as on the Android host.
+        fun snapshot(leaf: Long = 12345, directory: Long = 12345, link: String? = null) =
+            ChrootTransportTrust.requireTrusted(su) { file ->
+                when {
+                    file == su && link != null -> ChrootTransportTrust.Entry(0, 0xa1ff, link)
+                    file == su || file.name.startsWith("private:") -> ChrootTransportTrust.Entry(0, 0x81ed, ino = leaf)
+                    else -> ChrootTransportTrust.Entry(0, 0x41ed, dev = directory)
+                }
+            }
+        fun change(old: String, new: String) = ChrootTransportTrust.difference(su.path, old, new)
+        assertEquals("transport:component:inode", change(snapshot(), snapshot(leaf = 67890)))
+        assertEquals("transport:ancestor:device", change(snapshot(), snapshot(directory = 98765)))
+        assertEquals("transport:component:link", change(snapshot(link = "private:x"), snapshot(link = "private:y")))
+        assertEquals("transport:target:inode", change(snapshot(link = "private:x"), snapshot(33, link = "private:x")))
+        assertEquals("transport", change("malformed", "new"))
+    }
+
     @Test fun startupWorkspaceRejectionSeparatesTransportFromStorageWithoutExposingIdentity() {
         val pinned = listOf("/private/root\nfile-key", "chroot-transport\nold")
         assertEquals(Code.LINUX_WORKSPACE_TRANSPORT_CHANGED,

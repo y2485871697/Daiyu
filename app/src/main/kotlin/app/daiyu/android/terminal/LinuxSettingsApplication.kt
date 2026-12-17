@@ -128,7 +128,19 @@ class LinuxSettingsApplication private constructor(
     }
 
     /** Approved startup snapshots only. Pure inspection: no selection, mkdir or installation. */
-    internal fun workspaceRootsOnWorker(): List<LinuxInstallation> {
+    internal fun workspaceRootsOnWorker(): List<LinuxInstallation> = inspectWorkspaceRoots { _, _ -> }
+
+    // One inspection for both admission and diagnostics. Never report another generation's failure.
+    internal fun commandRootOnWorker(target: LinuxGenerationRef?): CommandRoot {
+        var rejection: Code? = null
+        val root = inspectWorkspaceRoots { ref, reason -> if (ref == target) rejection = reason }
+            .firstOrNull { it.environmentId == target?.environmentId && it.generation == target?.generation }
+        return CommandRoot(root, if (root == null) rejection else null)
+    }
+
+    internal data class CommandRoot(val installation: LinuxInstallation?, val rejection: Code?)
+
+    private fun inspectWorkspaceRoots(rejected: (LinuxGenerationRef, Code) -> Unit): List<LinuxInstallation> {
         check(Looper.myLooper() != Looper.getMainLooper()) { "terminal_freeze_requires_worker" }
         val selected = terminalOwner.host.state.value.linux.selected
         return workspaceSnapshot.mapNotNull { (installation, identity) ->
@@ -146,7 +158,10 @@ class LinuxSettingsApplication private constructor(
                 }
             } catch (_: Exception) { null }
             // No identifiers, filesystem paths, exception text or raw identity material leave this check.
-            if (candidate == null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.TOOL_EXECUTION, rejection)
+            if (candidate == null) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.TOOL_EXECUTION, rejection)
+                rejected(ref, rejection)
+            }
             candidate
         }.sortedBy { if (LinuxGenerationRef(it.environmentId, it.generation) == selected) 0 else 1 }
     }

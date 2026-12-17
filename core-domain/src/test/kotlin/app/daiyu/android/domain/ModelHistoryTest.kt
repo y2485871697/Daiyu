@@ -13,6 +13,20 @@ class ModelHistoryTest {
         Message.ASSISTANT_ROLE, listOf(tool), RunStatus.FAILED, "工具结果未知，任务已停止。请先查看执行记录",
         protocolItems = listOf("opaque-provider-snapshot"))
 
+    @Test fun terminalPathRejectionIsSafeAndKeepsNotExecutedSemantics() {
+        val code = "backend_path_changed_not_executed"
+        val label = "reuse:su:transport:component:inode"
+        val detail = app.daiyu.android.domain.tools.TerminalPathChange.parse(code, label)
+        val result = notExecutedToolResult("terminal_exec", code, detail)
+        assertTrue(result.contains("\"executed\":false"))
+        assertTrue(result.contains("\"error\":\"$code\""))
+        assertTrue(result.contains("\"path_change\":\"$label\""))
+        assertFalse(notExecutedToolResult("other", code, detail).contains(label))
+        assertNull(app.daiyu.android.domain.tools.TerminalPathChange.parse(code, "$label:12345"))
+        assertNull(app.daiyu.android.domain.tools.TerminalPathChange.parse("other", label))
+        assertTrue(notExecutedToolResult("terminal_exec", "linux_workspace_transport_changed").contains("terminal_workspace_read"))
+    }
+
     @Test fun unknownTerminalDiagnosticSurvivesProjectionWithoutAcceptingArbitraryText() {
         val job = "00000000-0000-0000-0000-000000000001"
         val result = ModelHistory.unknownToolResult(TerminalUnknownDiagnostic.encode(job, "status_read_failed"))

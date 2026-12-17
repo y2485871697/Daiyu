@@ -49,7 +49,7 @@ sealed interface ExecutionReceipt {
     /** Execution has definitely completed, including a confirmed negative service response. */
     data class Confirmed(val payload: String, val isError: Boolean = false) : ExecutionReceipt
     /** Adapter MUST guarantee no side effect was attempted. After sending, return Unknown instead. */
-    data class NotExecuted(val code: String) : ExecutionReceipt
+    data class NotExecuted(val code: String, val pathChange: TerminalPathChange? = null) : ExecutionReceipt
     data class Unknown(val code: String = "execution_unconfirmed") : ExecutionReceipt
 }
 

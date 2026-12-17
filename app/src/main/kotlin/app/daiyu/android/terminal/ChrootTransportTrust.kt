@@ -66,6 +66,39 @@ internal object ChrootTransportTrust {
         }
     }
 
+    // Only after strict equality failed. The pin itself stays opaque to the caller and unchanged.
+    internal fun difference(component: String, pinned: String, observed: String): String {
+        val fields = listOf("path", "owner", "mode", "device", "inode", "link")
+        // Same length-prefixed UTF-16 format as readAndRecord; no split on arbitrary link text.
+        fun cursor(snapshot: String): () -> String? {
+            var pos = 0
+            return next@{
+                val end = snapshot.indexOf(':', pos)
+                if (end <= pos || end - pos > 9) return@next null
+                val size = snapshot.substring(pos, end).toIntOrNull() ?: return@next null
+                val start = end + 1
+                if (size !in 0..(snapshot.length - start)) return@next null
+                pos = start + size
+                snapshot.substring(start, pos)
+            }
+        }
+        val before = cursor(pinned)
+        val after = cursor(observed)
+        var location = "target"
+        while (true) {
+            for (field in fields) {
+                val old = before() ?: return "transport"
+                val current = after() ?: return "transport"
+                if (field == "path") location = when {
+                    old == component -> "component"
+                    old == "/" || component.startsWith("$old/") -> "ancestor"
+                    else -> "target"
+                }
+                if (old != current) return "transport:$location:$field"
+            }
+        }
+    }
+
     internal fun requireTrusted(file: File, read: (File) -> Entry): String {
         require(file.isAbsolute && file.toPath() == file.toPath().normalize())
         val snapshot = StringBuilder()

@@ -6,7 +6,7 @@ import app.daiyu.android.domain.runtime.PendingToolCheckpoint
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 
 sealed interface DispatchOutcome {
-    data class NotExecuted(val code: String) : DispatchOutcome
+    data class NotExecuted(val code: String, val pathChange: TerminalPathChange? = null) : DispatchOutcome
     data class Confirmed(val payload: String, val isError: Boolean, val replayed: Boolean = false) : DispatchOutcome
     /** This call or an equivalent earlier call may already have taken effect. */
     data class Unknown(val code: String) : DispatchOutcome
@@ -158,7 +158,7 @@ class ToolDispatcher(
                         ledger.finish(entry, receipt)
                         when (receipt) {
                             is ExecutionReceipt.Confirmed -> DispatchOutcome.Confirmed(receipt.payload, receipt.isError)
-                            is ExecutionReceipt.NotExecuted -> DispatchOutcome.NotExecuted(receipt.code)
+                            is ExecutionReceipt.NotExecuted -> DispatchOutcome.NotExecuted(receipt.code, receipt.pathChange)
                             is ExecutionReceipt.Unknown -> DispatchOutcome.Unknown(receipt.code)
                         }
                     } catch (_: Exception) { DispatchOutcome.Unknown("receipt_persistence_failed") }
@@ -205,7 +205,7 @@ class ToolDispatcher(
             val persisted = try { ledger.finish(entry, receipt); true } catch (_: Exception) { false }
             val outcome = when {
                 !persisted && receipt !is ExecutionReceipt.NotExecuted -> DispatchOutcome.Unknown("receipt_persistence_failed")
-                receipt is ExecutionReceipt.NotExecuted -> DispatchOutcome.NotExecuted(receipt.code)
+                receipt is ExecutionReceipt.NotExecuted -> DispatchOutcome.NotExecuted(receipt.code, receipt.pathChange)
                 receipt is ExecutionReceipt.Confirmed -> DispatchOutcome.Confirmed(receipt.payload, receipt.isError)
                 receipt is ExecutionReceipt.Unknown -> DispatchOutcome.Unknown(receipt.code)
                 else -> error("unreachable")

@@ -51,6 +51,7 @@ class RunCommandToolsTest {
         var openIdentity = JSONObject().put("backend", "android").put("uid", 10444).put("root", false)
         var readEvidence: (JSONObject) -> Unit = {}
         var openError: String? = null
+        var pathRejection: String? = null
         val configurations = mutableListOf<TerminalConfiguration>()
         val disclosures = mutableListOf<String>()
         var execution = "executed"
@@ -100,6 +101,8 @@ class RunCommandToolsTest {
                         executions++
                         executionRequests.add(arguments.getString("request_id"))
                         if (failExecute) throw java.io.IOException("sent but receipt lost")
+                        pathRejection?.let { return JSONObject().put("ok", false).put("execution", "not_executed")
+                            .put("error", "backend_path_changed_not_executed").put("path_change", it) }
                         executedCommands.add(arguments.getString("command"))
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else execution)
                             .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
@@ -704,6 +707,38 @@ class RunCommandToolsTest {
         assertTrue(fixture.dispatch("android", environment = "android") is DispatchOutcome.Confirmed)
         assertEquals(1, fixture.created)
         fixture.leaf.close()
+    }
+
+    @Test fun transportRejectionSurvivesDispatchWithoutLaunchingAgain() {
+        for (detail in listOf("reuse:su:transport", "reuse:su:transport:component:inode", "reuse:su:/private")) {
+            val fixture = Fixture()
+            fixture.pathRejection = detail
+            val result = fixture.dispatch() as DispatchOutcome.NotExecuted
+            assertEquals("backend_path_changed_not_executed", result.code)
+            assertEquals(detail.takeUnless { '/' in it }, result.pathChange?.label)
+            assertEquals(1, fixture.executions)
+            assertTrue(fixture.executedCommands.isEmpty())
+            fixture.leaf.close()
+        }
+    }
+
+    @Test fun selectedRootRejectionIsVisibleWithoutOpeningEitherCommandTransport() {
+        val target = app.daiyu.android.terminal.LinuxGenerationRef("environment", "generation")
+        val state = app.daiyu.android.terminal.TerminalLinuxState("FILES_READY", target)
+        for (reason in listOf(RuntimeDiagnostics.Code.LINUX_WORKSPACE_NOT_ADMITTED,
+                RuntimeDiagnostics.Code.LINUX_WORKSPACE_INSPECTION_FAILED,
+                RuntimeDiagnostics.Code.LINUX_WORKSPACE_TRANSPORT_CHANGED,
+                RuntimeDiagnostics.Code.LINUX_WORKSPACE_INSTALLATION_CHANGED)) {
+            val binding = CommandLinuxBinding.freeze(state, target, reason) { null }
+            val fixture = Fixture(linuxState = binding.state)
+            assertTrue(fixture.leaf.tools().first().definition.description.contains(reason.name.lowercase()))
+            assertEquals(DispatchOutcome.NotExecuted(reason.name.lowercase()), fixture.dispatch(environment = "linux"))
+            assertEquals(0, fixture.prompts); assertEquals(0, fixture.created)
+            fixture.leaf.close()
+        }
+        val other = target.copy(generation = "other")
+        assertEquals("linux_workspace_generation_unavailable", CommandLinuxBinding.freeze(state, other,
+            RuntimeDiagnostics.Code.LINUX_WORKSPACE_TRANSPORT_CHANGED) { null }.state?.error)
     }
 
     @Test fun unavailableLinuxStatesHaveDistinctDescriptionsAndReceipts() {

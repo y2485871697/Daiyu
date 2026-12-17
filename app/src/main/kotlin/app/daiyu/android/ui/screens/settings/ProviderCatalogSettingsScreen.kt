@@ -194,6 +194,10 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 }
             }
         }
+        if (stSlotId != null && isStApi(draft.endpoint) && catalogConnectionSaved && !credentialUnavailable &&
+            draft.apiKey.isNotBlank() && draft.oauth == null) {
+            item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled, draft.endpoint) }
+        }
     }
     var managingLocal by remember(providerIdentity, persistence) { mutableStateOf(false) }
     PageBackStack(if (managingLocal && localModelActions != null) "local-models" else null) {
@@ -210,10 +214,6 @@ internal fun <T> ProviderCatalogSettingsScreen(
                 catalog = localCatalog, listState = modelListState, queryState = modelQuery, selectionState = selectedModelIds, scrollBehavior = modelScrollBehavior,
                 fetchingModels = state.loading, onFetchModels = if (enabled && !state.loading && !state.saving) ({ fetch(draft) }) else null, headerContent = {
                     tabs()
-                    if (stSlotId != null && isStApi(draft.endpoint) && catalogConnectionSaved && !credentialUnavailable &&
-                        draft.apiKey.isNotBlank() && draft.oauth == null) {
-                        item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled) }
-                    }
                     item {
                         state.status?.let { SettingsNote(it) }
                     }

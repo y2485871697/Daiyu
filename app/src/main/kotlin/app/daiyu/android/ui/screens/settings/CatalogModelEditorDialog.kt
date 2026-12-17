@@ -165,8 +165,11 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                                     if (nativeSupported || !it) value = value.copy(preferNativeSearch = it)
                                 }
                             }
-                            if (showUpstreamFormat) {
-                                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = modelDividerColor())
+                        }
+                        if (showUpstreamFormat) {
+                            Text("ST API 专属设置", Modifier.padding(start = 4.dp, top = 16.dp, bottom = 7.dp),
+                                fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(fieldFill)) {
                                 val formats = listOf(null, ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES,
                                     ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)
                                 val labels = listOf("自动识别", "Responses", "Messages", "Chat Completions", "Gemini")

@@ -81,6 +81,7 @@ internal class ProviderDirectoryState {
     var filter by mutableIntStateOf(0)
     var order by mutableIntStateOf(0)
     var showTemplates by mutableStateOf(false)
+    var library = ProviderLibraryState()
 }
 
 internal val RetainedListSelectionAction = SemanticsPropertyKey<() -> Unit>("RetainedListSelectionAction")
@@ -135,7 +136,7 @@ internal fun ProviderDirectoryPage(
             OptionSelectionItem(name, index == order) { directory.order = index; sorting = false }
         }
     }
-    if (directory.showTemplates) ProviderLibrary({ directory.showTemplates = false }) { item ->
+    if (directory.showTemplates) ProviderLibrary(directory.library, { directory.showTemplates = false }) { item ->
         if (directory.showTemplates && addEnabled && selectedSlots == null) {
             directory.showTemplates = false
             when (item.id) {
@@ -176,7 +177,7 @@ internal fun ProviderDirectoryPage(
         SettingsScaffoldPage("模型提供商", onBack, Modifier.weight(1f).fillMaxWidth(), listState = listState,
             alternateTopBar = selectionBar, centerLastContentItem = empty, actions = {
                 if (selectedSlots == null) {
-                    IconButton(onClick = { directory.showTemplates = true }, enabled = addEnabled,
+                    IconButton(onClick = { directory.library = ProviderLibraryState(); directory.showTemplates = true }, enabled = addEnabled,
                         modifier = Modifier.size(48.dp).testTag("provider-library-add")) {
                         Box(Modifier.size(38.dp).background(settingsCardColor(), CircleShape),
                             contentAlignment = Alignment.Center) {

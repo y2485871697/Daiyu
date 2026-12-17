@@ -227,10 +227,14 @@ private fun ChatModelPickerContent(
                                     key(flow) { flow.collectAsStateWithLifecycle().value }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(if (st == null) provider.name else "${provider.name}  ${st.group} · ${st.ratio}",
-                                        color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
-                                        fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("chat-model-provider-name:${provider.id}"))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(provider.name, color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp,
+                                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false).testTag("chat-model-provider-name:${provider.id}"))
+                                        if (st != null) Text("${st.group} · ${st.ratio}", color = colors.muted,
+                                            fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(start = 7.dp).widthIn(max = 110.dp).testTag("st-group:${provider.id}"))
+                                    }
                                     Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
                                         lineHeight = 18.sp, maxLines = 1,
                                         modifier = Modifier.testTag("chat-model-count:${provider.id}"))

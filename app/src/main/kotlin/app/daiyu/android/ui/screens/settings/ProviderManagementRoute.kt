@@ -464,13 +464,15 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         }
     }
     PageBackStack(when {
+        // ST signup is an overlay. The list keeps its original navigation path until readback.
+        creating?.stSignup == true -> null
         creating != null -> "create-provider"
         (detail != null || openingSlot != null) && initialSlot != ProviderRegistry.PRIMARY ->
             "provider:${detail?.editor?.slotId ?: openingSlot}"
         else -> null
     }) {
         // Loading and detail share one visual route; loading must not discard its entry animation.
-        BackHandler(previewEnabled = selectedSlots == null && !dirty && !authentication) { back() }
+        BackHandler(previewEnabled = selectedSlots == null && !dirty && !authentication && creating?.stSignup != true) { back() }
         val p = permit
         val configurationEnabled = version.let { current(p) && controller.providerConfigurationAvailable() &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true) }
@@ -543,12 +545,9 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     }
                 }
             if (newProvider.stSignup) {
-                ProviderDirectoryPage(registry, summaries, query, {}, false, notice,
-                    onBack = {}, onAddOpenAi = {}, onAddAnthropic = {}, onOpen = {}, onSelect = {},
-                    listState = directoryListState, currentProviderSlotId = currentProviderSlotId)
                 StConnectSheet(configurationEnabled, configurationSavePending, newProvider.error,
                     onDismiss = { if (creating === newProvider && busy == null && !loading) {
-                        back(discard = true); directory.showTemplates = true
+                        newProvider.revoke(); creating = null; directory.showTemplates = true
                     } },
                     onVerified = { apiKey ->
                         if (current(p) && configurationEnabled && creating === newProvider && busy == null &&
@@ -817,7 +816,9 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 speechOnly = app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(d.editing.settings.endpoint))
         } else if (loading) {
             SettingsScaffoldPage("模型提供商", { back() }) { item { SettingsNote("正在读取提供商详情") } }
-        } else {
+        }
+        // Keep this call at a single composition site, including while the ST dialog is present.
+        if (newProvider?.stSignup == true || (newProvider == null && d == null && !loading)) {
             if (authentication) {
                 ProviderAuthenticationPage(configurationEnabled && oauthAttempt == null, null, onBack = { back() }, onApiKey = {
                     if (current(p) && configurationEnabled && authentication) {

@@ -5,7 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import app.daiyu.android.ui.components.rememberBottomSheetAction
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,12 +146,20 @@ internal fun ProviderChips(labels: List<String>, index: Int, even: Boolean = fal
     }
 }
 
+internal class ProviderLibraryState {
+    val text = mutableStateOf("")
+    val tab = mutableIntStateOf(0)
+    val position = LazyListState()
+}
+
 @Composable
-internal fun ProviderLibrary(onDismiss: () -> Unit, select: (ProviderTemplate) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var category by remember { mutableIntStateOf(0) }
+internal fun ProviderLibrary(library: ProviderLibraryState, onDismiss: () -> Unit, select: (ProviderTemplate) -> Unit) {
+    var query by library.text
+    var category by library.tab
     val labels = listOf("常用", "国内", "海外", "聚合", "本地", "全部")
-    val state = rememberLazyListState()
+    val state = library.position
+    val latestSelection by rememberUpdatedState(select)
+    var previousFilter by remember(library) { mutableStateOf(query to category) }
     val colors = MiuixTheme.colorScheme
     val popular = category == 0 && query.isBlank()
     val entries = remember(category, query) {
@@ -160,8 +169,14 @@ internal fun ProviderLibrary(onDismiss: () -> Unit, select: (ProviderTemplate) -
             it.search.contains(key) && (inGroup || query.isNotBlank())
         }
     }
-    LaunchedEffect(query, category) { state.scrollToItem(0) }
+    LaunchedEffect(query, category) {
+        if (previousFilter != (query to category)) {
+            state.scrollToItem(0)
+            previousFilter = query to category
+        }
+    }
     ChatSelectionSheet("添加提供商", onDismiss, height = 755.dp, showCloseButton = false) {
+        val finishLibrary = rememberBottomSheetAction()
         ProviderSearch(query, { query = it }, "搜索 ${providerTemplates.size} 个模板，如 GLM、MiMo",
             "provider-template-search", inset = 0.dp, inSheet = true)
         if (query.isBlank()) Box(Modifier.padding(vertical = 9.dp)) {
@@ -203,7 +218,10 @@ internal fun ProviderLibrary(onDismiss: () -> Unit, select: (ProviderTemplate) -
                             val brand = brands.getOrNull(row * 4 + col)
                             if (brand == null) Spacer(Modifier.weight(1f)) else Column(Modifier.weight(1f)
                                 .clip(RoundedCornerShape(15.dp)).testTag("template:${brand.id}")
-                                .clickable(role = Role.Button) { select(brand) }.padding(vertical = 5.dp),
+                                .clickable(role = Role.Button) {
+                                    if (brand.id == "st") finishLibrary { latestSelection(brand) }
+                                    else select(brand)
+                                }.padding(vertical = 5.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally) {
                                 ProviderMark(brand, 46.dp)
                                 Spacer(Modifier.height(7.dp))

@@ -2,7 +2,16 @@ package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import app.daiyu.android.ui.haptics.selectable
+import app.daiyu.android.ui.components.rememberBottomSheetAction
+import app.daiyu.android.ui.haptics.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material3.Icon
+import app.daiyu.android.ui.icons.DaiyuIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -57,7 +66,16 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
     val active by rememberUpdatedState(enabled)
     val ready = enabled && !saving && !checking
     LaunchedEffect(enabled) { if (!enabled) visible = false }
-    ChatSelectionSheet("ST API", onDismiss, showCloseButton = false, dismissEnabled = !saving) {
+    ChatSelectionSheet("接入 ST API", onDismiss, showCloseButton = false, dismissEnabled = !saving,
+        titleStart = {
+            val finishSignup = rememberBottomSheetAction()
+            val close by rememberUpdatedState(onDismiss)
+            Row(Modifier.width(66.dp).height(40.dp).testTag("st-back-to-templates")
+                .clickable(enabled = !saving, role = Role.Button) { finishSignup { close() } }, verticalAlignment = Alignment.CenterVertically) {
+                Icon(DaiyuIcons.Back, null, Modifier.size(18.dp), tint = colors.primary)
+                Text("模板", color = colors.primary, fontSize = 14.sp)
+            }
+        }, titleEnd = { Spacer(Modifier.width(66.dp)) }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()) {
             Box(Modifier.fillMaxWidth().aspectRatio(740f / 320f).clip(RoundedCornerShape(19.dp))
                 .background(Color(0xff192654)).testTag("st-invitation")
@@ -73,9 +91,16 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
                     Text("邀请注册  ↗", Modifier.padding(top = 4.dp), color = Color(0xffffda82), fontWeight = FontWeight.Medium, fontSize = 13.sp)
                 }
             }
-            Text("API Key", Modifier.padding(top = 18.dp, bottom = 9.dp), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("API Key", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                Text("清除", Modifier.testTag("st-key-clear").clickable(enabled = ready && input.isNotEmpty()) {
+                    input = ""; visible = false; problem = null
+                }.padding(vertical = 12.dp, horizontal = 6.dp), fontSize = 13.sp, color = colors.primary)
+            }
             Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(15.dp)).padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
+                Icon(DaiyuIcons.Key, null, Modifier.size(19.dp), tint = colors.onSurfaceVariantSummary)
+                Spacer(Modifier.width(10.dp))
                 BasicTextField(value = input, onValueChange = { value ->
                     if (value.length <= 8192) { input = value; problem = null }
                 }, modifier = Modifier.weight(1f).testTag("st-api-key"), enabled = ready, singleLine = true,
@@ -86,8 +111,10 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
                         if (input.isEmpty()) Text("sk-", fontSize = 15.sp, color = colors.onSurfaceVariantSummary)
                         field()
                     } })
-                Text(if (visible) "隐藏" else "显示", Modifier.clickable(enabled = ready && input.isNotEmpty()) { visible = !visible }
-                    .padding(15.dp), color = colors.primary, fontSize = 13.sp)
+                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    if (visible) "隐藏密钥" else "显示密钥", Modifier.size(48.dp)
+                        .clickable(enabled = ready && input.isNotEmpty(), role = Role.Button) { visible = !visible }
+                        .padding(14.dp), tint = colors.onSurfaceVariantSummary)
             }
             (problem ?: error)?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariantSummary, fontSize = 13.sp) }
             val canConnect = ready && input.isNotBlank()
@@ -109,7 +136,7 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
                         finally { checking = false }
                     }
                 }.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.dy_mark_st), null, Modifier.size(29.dp).background(Color.White, RoundedCornerShape(9.dp)).padding(5.dp))
+                Icon(Icons.Rounded.Link, null, Modifier.size(24.dp), tint = colors.primary)
                 Text(when { saving -> "正在保存"; checking -> "正在连接"; else -> "连接并管理模型" },
                     Modifier.padding(start = 10.dp), fontWeight = FontWeight.Medium, color = colors.onSurface, fontSize = 15.sp)
                 Spacer(Modifier.weight(1f)); Text("·  ✧  ·     →", color = colors.primary, fontSize = 15.sp)
@@ -126,7 +153,7 @@ private val scenes = listOf(
 )
 
 @Composable
-internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean) {
+internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, endpoint: String) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
     var account by remember(identity, apiKey) { mutableStateOf<StAccountInfo?>(null) }
@@ -161,7 +188,20 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean) {
         }
         Text("›", color = Color(0xff696b83), fontSize = 20.sp)
     }
-    if (show) ChatSelectionSheet("账户信息", { show = false }, showCloseButton = false) {
+    if (show) StAccountSheet(info, caption, endpoint.substringAfter("://").substringBefore('/'), showBalance,
+        onBalanceChange = { value ->
+            showBalance = value
+            prefs.edit().putBoolean("show:$identity", value).apply()
+        }, onDismiss = { show = false })
+}
+
+@Composable
+internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String, showBalance: Boolean,
+    onBalanceChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
+    val scope = rememberCoroutineScope()
+    ChatSelectionSheet("账户信息", onDismiss, showCloseButton = false) {
         val pager = rememberPagerState(initialPage = prefs.getInt("scene", 0).coerceIn(scenes.indices)) { scenes.size }
         LaunchedEffect(pager.settledPage) { prefs.edit().putInt("scene", pager.settledPage).apply() }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -172,22 +212,33 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean) {
                     Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.54f).padding(start = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("账户余额（元）", color = scene.ink.copy(alpha = .84f), fontSize = 13.sp)
-                        Text(if (showBalance) info?.balance ?: "—" else "••••", color = scene.ink, fontSize = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (showBalance && info?.balance == null) "余额暂不可用" else "ST API", color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (showBalance) info?.balance ?: "—" else "—", color = scene.ink, fontSize = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (showBalance && info?.balance == null) "余额暂不可用" else "ST API · $host", color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            Column(Modifier.padding(vertical = 15.dp).clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.surface)) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                scenes.forEachIndexed { index, scene ->
+                    val selected = index == pager.currentPage
+                    Box(Modifier.weight(1f).height(44.dp).testTag("st-scene-$index")
+                        .selectable(selected, role = Role.RadioButton) { scope.launch { pager.scrollToPage(index) } },
+                        contentAlignment = Alignment.Center) {
+                        val frame = if (selected) Modifier.border(2.dp, MiuixTheme.colorScheme.primary,
+                            RoundedCornerShape(10.dp)) else Modifier
+                        Image(painterResource(scene.art), listOf("烟雨山水", "海岸灯塔", "像素夜车", "猫咪咖啡馆", "琉璃绳结", "月相星盘")[index],
+                            modifier = Modifier.fillMaxWidth().height(36.dp).then(frame).padding(3.dp).clip(RoundedCornerShape(7.dp)),
+                            alignment = Alignment.CenterEnd, contentScale = ContentScale.Crop)
+                    }
+                }
+            }
+            Column(Modifier.padding(top = 6.dp, bottom = 12.dp).clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.surface)) {
                 StAccountRow("令牌分组", caption)
                 StAccountRow("分组倍率", info?.ratio)
                 StAccountRow("分组介绍", info?.desc)
                 StAccountRow("令牌额度", info?.quota)
-                SettingsSwitchRow("显示账户余额", showBalance) { value ->
-                    showBalance = value
-                    prefs.edit().putBoolean("show:$identity", value).apply()
-                }
+                SettingsSwitchRow("显示账户余额", showBalance, onCheckedChange = onBalanceChange)
             }
-            ProviderActionButton("完成", { show = false }, Modifier.fillMaxWidth())
+            ProviderActionButton("完成", onDismiss, Modifier.fillMaxWidth())
         }
     }
 }
@@ -195,7 +246,7 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean) {
 @Composable
 private fun StAccountRow(label: String, value: String?) {
     val colors = MiuixTheme.colorScheme
-    Row(Modifier.fillMaxWidth().heightIn(min = 53.dp).padding(horizontal = 15.dp, vertical = 12.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 45.dp).padding(horizontal = 15.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         Text(label, color = colors.onSurface, fontSize = 14.sp)
         Text(value.orEmpty().ifBlank { "—" }, Modifier.weight(1f), color = colors.onSurfaceVariantSummary,

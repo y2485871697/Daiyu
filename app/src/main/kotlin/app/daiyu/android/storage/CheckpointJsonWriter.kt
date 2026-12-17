@@ -71,29 +71,10 @@ internal class CheckpointJsonWriter(
     internal fun copiedSpan(): Spelling? = copiedSpan
     internal var appendedPrefixBytes = 0L
         private set
-    // On long answers compare bounded UTF-16 slabs rather than visiting
-    // every code unit via String.charAt. Check the tail with a final full
-    // window ending exactly at the old end; at most one slab overlaps.
-    private var prefixBuffers: Pair<CharArray, CharArray>? = null
-    private fun exactPrefix(next: String, old: String): Boolean {
-        if (old.length < 65536) return next.startsWith(old)
-        if (next[0] != old[0] || next[old.lastIndex] != old.last()) return false
-        val (a, b) = prefixBuffers ?: (CharArray(8192) to CharArray(8192)).also { prefixBuffers = it }
-        try {
-            var end = a.size
-            while (true) {
-                next.toCharArray(a, 0, end - a.size, end)
-                old.toCharArray(b, 0, end - b.size, end)
-                if (!a.contentEquals(b)) return false
-                if (end == old.length) return true
-                end += minOf(a.size, old.length - end)
-            }
-        } finally { a.fill('\u0000'); b.fill('\u0000') }
-    }
     internal fun beginAppend(next: String, old: Spelling, raw: ByteArray) {
         check(append == null)
         if (old.start < 0 || old.bytes <= 0 || old.start > raw.size - old.bytes ||
-            next.length <= old.source.length || !exactPrefix(next, old.source)) return
+            next.length <= old.source.length || !next.startsWith(old.source)) return
         append = Append(next, old, raw)
     }
     internal class Accepted private constructor(val next: String, val old: Spelling) {
@@ -116,7 +97,7 @@ internal class CheckpointJsonWriter(
         return null
     }
     fun clear() {
-        endAppend(); appendedPrefixBytes = 0L; prefixBuffers = null
+        endAppend(); appendedPrefixBytes = 0L
         releaseColumns()
         reusedPayload = false
         paddingBytes = 0

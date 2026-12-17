@@ -142,12 +142,17 @@ internal class CommitMessageDecodeReuse(
     internal fun prepare(id: String, writer: CheckpointJsonWriter? = null, next: Message? = null) {
         prefix = null; bodySpan = null
         historyReceipts.forgetPrefix()
-        val row = removePacked(id) ?: return
+        // Keep the previous immutable publication visible to readers whose WAL
+        // snapshot already predates this commit. It stays fully charged, is
+        // eligible for ordinary eviction, and is never used without fresh SQL.
+        val row = packedRows[id] ?: return
         val h = recycleHistory?.takeIf { it.size == row.history.size } ?: ByteArray(row.history.size)
         val b = recycleBody?.takeIf { it.size == row.body.size } ?: ByteArray(row.body.size)
         recycleHistory = null; recycleBody = null
         row.history.restore(h); row.body.restore(b)
         val fields = row.fields.copy(historyWitness = h, blocksWitness = b)
+        // Prefer dropping our own publication over evicting other hot rows.
+        if (characters + extra + fields.characterCount > budget) removePacked(id)
         if (reserve(fields, fields.characterCount)) {
             entries.add(Entry(fields, row.message, decodeCount))
             characters += fields.characterCount

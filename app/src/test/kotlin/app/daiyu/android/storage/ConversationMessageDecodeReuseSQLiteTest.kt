@@ -1049,7 +1049,14 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
             reuse.committed(assistant.id.value)
+            val published = checkNotNull(reuse.publishedRow(assistant.id.value))
+            app.daiyu.android.context.HistoryReceiptEvidence.attach(db, reuse)
+            val reader = app.daiyu.android.context.HistoryReceiptEvidence(db, null)
+            fun snapshot() = reader.reuse(message.conversationId, message.id, message.runId,
+                message.role, message.status, message.createdAt)
             reuse.prepare(assistant.id.value)
+            assertSame(published, reuse.publishedRow(assistant.id.value))
+            assertTrue(reuse.retainedCharacters <= 20L * 1024 * 1024)
             fun cached() = reuse.runningRow(db, assistant.conversationId.value, assistant.id.value)
             for (change in listOf("created_at=NULL", "error='x'", "protocol='[ ]'", "run_id='other'",
                 "status='COMPLETED'", "blocks=replace(blocks,'Aa','BB')",
@@ -1057,11 +1064,15 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 db.beginTransaction()
                 try {
                     assertEquals(message, cached())
+                    assertEquals(message, snapshot())
                     assertNull(reuse.runningRow(db, "other", assistant.id.value))
                     db.execSQL("UPDATE messages SET $change WHERE id='assistant'")
                     assertNull(change, cached())
+                    assertNull(change, snapshot())
                 } finally { db.endTransaction() }
             }
+            reuse.clear()
+            assertNull(reuse.publishedRow(assistant.id.value))
         }
     }
 

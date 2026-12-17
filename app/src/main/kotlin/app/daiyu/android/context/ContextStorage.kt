@@ -433,29 +433,31 @@ object ArchiveCodec {
     private fun decodeBlocks(blocks: JSONArray, role: String?): List<MessageBlock> {
         require(blocks.length() <= MAX_BLOCKS) { "消息块数量超限" }
         val toolIds = HashSet<String>()
-        return (0 until blocks.length()).map { j ->
-            val b = blocks.getJSONObject(j)
-            val type = stringField(b, "type")
-            when (type) {
-                "video" -> MessageVideoBlockCodec.decodeBlock(b)
-                "image" -> MessageImageReferenceCodec.decodeBlock(b)
-                "text" -> {
-                    require(b.keys().asSequence().toSet() == setOf("type", "item", "text")) { "文本块字段非法" }
-                    val item = stringField(b, "item"); val text = stringField(b, "text")
-                    checkIdentity(item, "item"); checkSize(text, "text")
-                    MessageBlock.Text(item, text)
-                }
-                "tool" -> {
-                    require(role == null || role == "assistant") { "用户消息不能包含工具调用" }
-                    require(b.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result")) { "工具块字段非法" }
-                    val id = stringField(b, "id"); val name = stringField(b, "name"); val arguments = stringField(b, "arguments")
-                    checkIdentity(id, "tool id"); checkIdentity(name, "tool name"); checkSize(arguments, "arguments")
-                    require(toolIds.add(id)) { "归档包含重复工具身份" }
-                    val result = if (b.isNull("result")) null else stringField(b, "result").also { checkSize(it, "result") }
-                    MessageBlock.Tool(ToolInvocation(ToolCallId(id), name, arguments), result)
-                }
-                else -> error("未知原文块")
+        return (0 until blocks.length()).map { j -> decodeBlock(blocks.getJSONObject(j), toolIds, role) }
+    }
+
+    // A streaming owner and a buffered archive share the exact same field and ID policy.
+    internal fun decodeBlock(b: JSONObject, toolIds: MutableSet<String>, role: String? = null): MessageBlock {
+        val type = stringField(b, "type")
+        return when (type) {
+            "video" -> MessageVideoBlockCodec.decodeBlock(b)
+            "image" -> MessageImageReferenceCodec.decodeBlock(b)
+            "text" -> {
+                require(b.keys().asSequence().toSet() == setOf("type", "item", "text")) { "文本块字段非法" }
+                val item = stringField(b, "item"); val text = stringField(b, "text")
+                checkIdentity(item, "item"); checkSize(text, "text")
+                MessageBlock.Text(item, text)
             }
+            "tool" -> {
+                require(role == null || role == "assistant") { "用户消息不能包含工具调用" }
+                require(b.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result")) { "工具块字段非法" }
+                val id = stringField(b, "id"); val name = stringField(b, "name"); val arguments = stringField(b, "arguments")
+                checkIdentity(id, "tool id"); checkIdentity(name, "tool name"); checkSize(arguments, "arguments")
+                require(toolIds.add(id)) { "归档包含重复工具身份" }
+                val result = if (b.isNull("result")) null else stringField(b, "result").also { checkSize(it, "result") }
+                MessageBlock.Tool(ToolInvocation(ToolCallId(id), name, arguments), result)
+            }
+            else -> error("未知原文块")
         }
     }
 

@@ -20,6 +20,24 @@ internal class CheckpointPressure {
             allocated.get(), restored.get())
     }
     @Volatile internal var historyWindow: HistoryWindow? = null
+
+    // Installed only during the isolated send replay. No messages, IDs or callbacks retained.
+    internal class SendWindow {
+        val reads = AtomicInteger()
+        val rows = AtomicInteger()
+        val samples = AtomicInteger()
+        val peak = AtomicLong()
+        fun sample() {
+            val rt = Runtime.getRuntime()
+            val used = rt.totalMemory() - rt.freeMemory()
+            samples.incrementAndGet()
+            while (true) {
+                val last = peak.get()
+                if (used <= last || peak.compareAndSet(last, used)) return
+            }
+        }
+    }
+    @Volatile internal var sendWindow: SendWindow? = null
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()

@@ -1,0 +1,91 @@
+package app.daiyu.android
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.context.ContextService
+import app.daiyu.android.context.SummaryReference
+import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.domain.*
+import app.daiyu.android.domain.context.ContextRevision
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
+
+/** A previously summarized prefix, in addition to (not instead of) the entire rich tail.
+ * Produce one turn at a time. No padding, forced collection or heap-limit changes. */
+internal object SendHistoryPressure {
+    const val PREFIX = 48
+    private const val WIDTH = 24 * 1024
+    private fun originals(c: Conversation): Sequence<Message> = sequence {
+        repeat(PREFIX / 2) { turn ->
+            val key = "send-pressure-$turn"
+            val user = Message(MessageId("q-$key"), c.id, RunId(key), Message.USER_ROLE,
+                listOf(MessageBlock.Text("q", "离线校验第 $turn 组原文")), RunStatus.COMPLETED)
+            yield(user)
+            // Many mid-sized independent fields take the streaming owner path, not the
+            // single large receipt fast path. Keep Unicode and JSON escapes across buffers.
+            val blocks = List(12) { i ->
+                val line = "$turn/$i \"离线记录\" \\ 0123456789abcdefghijklmnopqrstuvwxyz 😃\n"
+                MessageBlock.Text("t-$turn-$i", line.repeat(WIDTH / line.length))
+            }
+            val id = MessageId("a-$key")
+            yield(user.copy(id = id, role = Message.ASSISTANT_ROLE, blocks = blocks,
+                historySegments = listOf(MessageHistorySegment(id, Message.ASSISTANT_ROLE, blocks, emptyList()))))
+        }
+    }
+    fun seed(db: SQLiteDatabase, c: Conversation) {
+        check(BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && db.inTransaction())
+        originals(c).forEach { db.insertOrThrow("messages", null, ContextService.messageValues(it)) }
+        repeat(4) { i ->
+            val count = (i + 1) * (PREFIX / 4)
+            db.insertOrThrow("context_archives", null, ContentValues().apply {
+                put("id", "send-archive-$i"); put("conversation_id", c.id.value); put("prefix_count", count)
+                put("revision", ContextRevision.digest(originals(c).take(count)))
+                put("blob_hash", SummaryReference.PHYSICAL.locator); put("created", System.currentTimeMillis() + i)
+                put("active", if (i == 3) 1 else 0); put("summary", ExpandedBoundaries.summary(i))
+            })
+        }
+    }
+    // Check persisted spelling, not just a count, a revision string or a successful send.
+    fun verifyPrefix(db: SQLiteDatabase, c: Conversation) {
+        db.beginTransaction()
+        try {
+            db.compileStatement("SELECT count(*) FROM messages WHERE conversation_id=? AND id=? AND run_id=? " +
+                "AND role=? AND status=? AND error IS NULL AND created_at IS NULL AND " +
+                "CAST(blocks AS BLOB)=CAST(? AS BLOB) AND CAST(protocol AS BLOB)=CAST(? AS BLOB) " +
+                "AND CAST(history_segments AS BLOB)=CAST(? AS BLOB)").use { stmt ->
+                originals(c).forEach { m ->
+                    val fields = ContextService.messageValues(m)
+                    listOf("conversation_id", "id", "run_id", "role", "status", "blocks", "protocol", "history_segments")
+                        .forEachIndexed { i, name -> stmt.bindString(i + 1, fields.getAsString(name)) }
+                    check(stmt.simpleQueryForLong() == 1L) { "resend_original_changed" }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Keep the precise row samples separate from the whole send interval. */
+    fun <T> measure(pressure: CheckpointPressure, evidence: JSONObject, work: () -> T): T {
+        check(pressure.sendWindow == null)
+        val reads = CheckpointPressure.SendWindow()
+        val timer = CheckpointPressure.SendWindow()
+        val active = AtomicBoolean(true)
+        val worker = Thread({
+            while (active.get()) { timer.sample(); Thread.sleep(20) }
+        }, "offline-send-heap")
+        timer.sample()
+        evidence.put("stage", "resend_begin").put("used", timer.peak.get()).put("ns", System.nanoTime())
+        android.util.Log.i("DaiyuDbReplay", evidence.toString())
+        worker.start()
+        pressure.sendWindow = reads
+        try { return work() } finally {
+            pressure.sendWindow = null
+            active.set(false); worker.join(); timer.sample()
+            evidence.put("stage", "resend_measure").put("before", evidence.getLong("used"))
+                .put("used", maxOf(reads.peak.get(), timer.peak.get())).put("row_peak", reads.peak.get())
+                .put("reads", reads.reads.get()).put("rows", reads.rows.get()).put("samples", timer.samples.get())
+                .put("end_ns", System.nanoTime())
+            android.util.Log.i("DaiyuDbReplay", evidence.toString())
+        }
+    }
+}

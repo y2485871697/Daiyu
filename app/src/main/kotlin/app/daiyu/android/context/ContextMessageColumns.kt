@@ -179,14 +179,26 @@ internal class ContextMessageColumns(
         }
         return read("blocks") { reader ->
             reader.beginArray()
-            val array = JSONArray()
-            while (reader.hasNext()) {
-                cancelled()
-                require(array.length() < ArchiveCodec.MAX_BLOCKS)
-                array.put(readJsonValue(reader, 0, Int.MAX_VALUE))
+            // Do not retain every JSON tree until the last value of a long row is read.
+            // Validate both independent columns, including duplicate IDs across the entire
+            // owner. Only share immutable text/tool values *after* full field equality.
+            val toolIds = HashSet<String>()
+            val candidates = segments.asSequence().filter { it.role == Message.ASSISTANT_ROLE }
+                .flatMap { it.blocks.asSequence() }.iterator()
+            val blocks = buildList<MessageBlock> {
+                while (reader.hasNext()) {
+                    cancelled()
+                    require(size < ArchiveCodec.MAX_BLOCKS)
+                    val value = readJsonValue(reader, 0, Int.MAX_VALUE)
+                    require(value is org.json.JSONObject) { "消息块格式非法" }
+                    val decoded = ArchiveCodec.decodeBlock(value, toolIds)
+                    val candidate = if (candidates.hasNext()) candidates.next() else null
+                    add(if ((decoded is MessageBlock.Text || decoded is MessageBlock.Tool) &&
+                        candidate != null && candidate == decoded) candidate else decoded)
+                }
             }
             reader.endArray()
-            ArchiveCodec.decodeBlocks(array)
+            blocks
         }
     }
 }

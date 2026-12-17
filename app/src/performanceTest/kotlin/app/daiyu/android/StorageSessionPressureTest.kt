@@ -50,12 +50,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
 
     private var rich = false
     private var expanded = false
-    private fun seed(database: ConversationDatabase, lane: Int, dir: File, timelineOnly: Boolean = false): Conversation {
+    private fun seed(database: ConversationDatabase, lane: Int, dir: File, timelineOnly: Boolean = false, resend: Boolean = false): Conversation {
         val c = database.create("default")
         val files = if (rich) RichReplayData.files(dir, lane) else null
         val db = database.writableDatabase
         db.beginTransaction()
         try {
+            if (resend) SendHistoryPressure.seed(db, c)
             repeat(56) { i ->
                 val key = "$lane-$i"
                 val user = Message(MessageId("q-$key"), c.id, RunId("r-$key"), Message.USER_ROLE,
@@ -125,6 +126,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         require(lanes in setOf(5, 10, 15, 20))
         expanded = (args.getString("dbExpanded") ?: "false").toBooleanStrict()
         require(!expanded || workflow)
+        val sendPressure = (args.getString("dbSendPressure") ?: "false").toBooleanStrict()
+        require(!sendPressure || expanded)
         if (workflow) WorkflowReplay.verifyFixture(expanded)
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
@@ -162,6 +165,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             // A separate, idle timeline lets the real compression sequence run with all owners
             // still streaming. Never pre-open the measured panes or warm their first draw.
             val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
+            val resend = if (sendPressure) seed(f.database, lanes + 1, f.context.filesDir, resend = true) else null
+            val sendEvidence = JSONObject()
+            var extra: Pair<Message, ControlledPerformanceModel.Session>? = null
             val boundaryRows = org.json.JSONArray()
             screen?.let(::finish); screen = null
             main { application.controller = controller }
@@ -238,18 +244,52 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
                 check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
                 if (frames != null) check(frames.frameCount > before && frames.overflow == 0L)
+                // This phase starts only after the original full-lane assertions. Replace one
+                // stream after the switch; never count a 21st owner as a 20-lane sample.
+                if (resend != null) {
+                    val motionDriver = checkNotNull(motionRun)
+                    val paint = checkNotNull(probe)
+                    motionDriver.switchPane(resend, switches, resend = true)
+                    check(main { motionDriver.resendFocused(resend) }) { "resend_window_not_drawn" }
+                    check(controller.activeRunOwners() == expected)
+                    main { check(controller.stop(owners.last())) }
+                    val remaining = owners.dropLast(1).map { Triple(it.conversationId, it.id, it.runId) }.toSet()
+                    until("resend_slot_not_drained") {
+                        controller.activeRunOwners() == remaining && sessions.last().drained.count == 0L
+                    }
+                    main { paint.armResend(lanes) { motionDriver.resendFocused(resend) } }
+                    checkNotNull(frames).scenario("db_resend")
+                    sendEvidence.put("lanes", lanes).put("prior_active", remaining.size)
+                    val replacement = SendHistoryPressure.measure(pressure, sendEvidence) {
+                        start(f, resend, model, lanes)
+                    }
+                    val owner = checkNotNull(controller.activeFor(resend.id))
+                    extra = owner to replacement
+                    val running = remaining + Triple(resend.id, owner.id, owner.runId)
+                    check(controller.activeRunOwners() == running && running.size == lanes)
+                    sample("resend_entered", lanes)
+                    Thread.sleep(15_000L)
+                    check(controller.activeRunOwners() == running)
+                    sendEvidence.put("stage", "resend_paint").put("ink", main { paint.resendInk })
+                        .put("archive_seen", replacement.archiveSeen).put("retained", running.size)
+                    android.util.Log.i("DaiyuDbReplay", sendEvidence.toString())
+                    sample("resend_end", lanes)
+                }
             } finally {
                 try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
                 frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
+                        .put("send_pressure", sendPressure).put("resend", sendEvidence)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
-            owners.forEach { owner -> main { check(controller.stop(owner)) } }
-            until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
-            owners.forEach { owner ->
+            val stop = extra?.let { owners.dropLast(1) + it.first } ?: owners
+            stop.forEach { owner -> main { check(controller.stop(owner)) } }
+            until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } &&
+                (extra?.second?.drained?.count ?: 0L) == 0L }
+            (owners + listOfNotNull(extra?.first)).forEach { owner ->
                 val saved = f.database.messages(owner.conversationId, limit = 1).last().second
                 check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
             }
@@ -261,6 +301,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     .put("produced", stream.produced.get()).put("verified", stream.completed.get()).toString())
             }
             check(frames == null || frames.overflow == 0L && frames.droppedReports == 0L) { "frame_collection_incomplete" }
+            if (resend != null) {
+                SendHistoryPressure.verifyPrefix(f.database.writableDatabase, resend)
+                sample("resend_originals_verified", SendHistoryPressure.PREFIX)
+                check(sendEvidence.getInt("reads") == 1 && sendEvidence.getInt("rows") == SendHistoryPressure.PREFIX + 114 &&
+                    sendEvidence.getBoolean("archive_seen")) { "resend_history_not_proven" }
+                check(sendEvidence.getInt("ink") > 0) { "resend_ink_not_drawn" }
+                check(sendEvidence.getLong("used") <= 350L * 1024 * 1024) { "resend_heap_over_budget" }
+            }
             replay?.verify()
             probe?.verify()
         } finally {

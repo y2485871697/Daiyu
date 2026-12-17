@@ -44,7 +44,7 @@ internal object ExpandedBoundaries {
         }
     }
 
-    private fun summary(lane: Int): String {
+    fun summary(lane: Int): String {
         val sections = listOf(
             "第 $lane 路离线演练：整理虚构的帧序列，区分滑动、惯性和恢复阅读三个阶段。所有数字均为合成样本。",
             "按批次与窗口序号对齐。重复帧只保留首次记录；缺失帧单列，不以相邻窗口均值填充。",

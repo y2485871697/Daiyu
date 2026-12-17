@@ -19,7 +19,10 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
     // rejects nonempty definitions before the controlled session can emit anything.
     val port = object : ModelPort {
         override fun open(history: List<Message>): Session = synchronized(queued) {
-            checkNotNull(queued.pollFirst()) { "synthetic_session_queue_empty" }
+            checkNotNull(queued.pollFirst()) { "synthetic_session_queue_empty" }.also { session ->
+                session.archiveSeen = history.any { it.id.value == "summary-send-archive-3" } &&
+                    history.none { it.id.value.startsWith("a-send-pressure-") }
+            }
         }
         override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession =
             open(history).also { it.definitions = definitions.size }
@@ -31,6 +34,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
         Session(parts, if (workflow) WorkflowReplay.Stream(sessions.size, parts, expanded) else null).also { sessions.add(it); queued.addLast(it) }
     }
     class Session(private val parts: List<String> = emptyList(), val stream: WorkflowReplay.Stream? = null) : ModelSession {
+        @Volatile var archiveSeen = false
         var definitions = 0
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)

@@ -162,7 +162,10 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (before, revision) = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { db ->
-            val originals = readHistory(db, id, null)
+            val send = RuntimeDiagnostics.checkpointPressure?.sendWindow
+            send?.reads?.incrementAndGet()
+            send?.sample()
+            val originals = if (send == null) readHistory(db, id, null) else ContextHistoryRows(db, id, send = send).all()
             captureOriginals(originals)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
                 ContextRevision.digest(originals)

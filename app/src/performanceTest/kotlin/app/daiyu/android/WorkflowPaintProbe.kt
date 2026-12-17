@@ -108,7 +108,23 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (!expanded && closed && painted <= header + 2) card.closed = true
         card.lastHeight = painted
     }
+    // A separate owner: a successful send cannot fill gaps in any scored workflow visit.
+    private var resendOwner: Long? = null
+    private var resendFocus: (() -> Boolean)? = null
+    private var firstInk = 0
+    var resendInk = 0
+        private set
+    fun armResend(index: Int, focused: () -> Boolean) {
+        check(foreground == null && index == sessions.size && resendOwner == null)
+        resendOwner = checkNotNull(ChatGeometryTrace.replayOwnerId("wf-thought-$index-0"))
+        resendFocus = focused
+    }
     override fun content(id: Long, part: Int, chars: Int) {
+        if (resendOwner == id && part == 0 && chars > 0 && resendFocus?.invoke() == true) {
+            if (firstInk == 0) firstInk = chars
+            if (chars > firstInk) resendInk = maxOf(chars, resendInk)
+            return
+        }
         if (!expandCards || chars <= 0 || foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         for (round in maxOf(0, pass - 2)..pass) {
@@ -183,6 +199,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         android.util.Log.i("DaiyuDbReplay", row.toString())
     }
     override fun close() {
+        resendFocus = null
         ChatGeometryTrace.replayWorkflow = null
         observer.close()
     }

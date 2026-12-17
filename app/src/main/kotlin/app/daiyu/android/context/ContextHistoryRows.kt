@@ -16,6 +16,7 @@ internal class ContextHistoryRows(
     private val owner: ConversationId,
     private val signal: CancellationSignal? = null,
     private val evidence: HistoryReceiptEvidence? = null,
+    private val send: app.daiyu.android.diagnostics.CheckpointPressure.SendWindow? = null,
 ) {
     private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?)
     private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at FROM messages WHERE conversation_id=? ORDER BY seq",
@@ -39,11 +40,14 @@ internal class ContextHistoryRows(
             cancellationSignal = signal) { MessageHistoryCodec.read(it, receipt, scratch) })
         val columns = ContextMessageColumns(db, id, signal, segments, proof)
         val protocol = columns.protocol()
+        send?.sample()
         val message = Message(key.id, owner, key.run, key.role, columns.blocks(), key.status,
             SQLiteText.read(db, "messages", "error", "id", id, cancellationSignal = signal),
             protocol, segments, createdAt = key.time)
         signal?.throwIfCanceled()
         MessageHistoryCodec.validate(message, receipt)
+        send?.rows?.incrementAndGet()
+        send?.sample()
         return message
     }
 

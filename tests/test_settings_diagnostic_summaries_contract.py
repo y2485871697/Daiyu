@@ -25,7 +25,7 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
     def test_logging_row_keeps_its_description_when_recording_is_toggled(self):
         logging = self.row.split('"logging" ->', 1)[1].split('"export_logs" ->', 1)[0]
         self.assertIn("summary = status ?: ", logging)
-        self.assertIn('summary = status ?: "记录页面帧率、帧耗时与故障"', logging)
+        self.assertIn('summary = status ?: "记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中，分享前请检查敏感内容"', logging)
         self.assertIn("else -> ui.notice", self.row)
         for status in ("正在读取诊断日志…", "诊断日志不可用；可清除后重新记录"):
             self.assertIn(status, self.row)
@@ -38,7 +38,7 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         status = self.row.split("val status = when {", 1)[1].split("when (entry.id)", 1)[0]
         self.assertNotIn("正在处理诊断日志", self.source)
         self.assertNotIn("ui.busy", status)
-        self.assertIn('summary = status ?: "记录页面帧率、帧耗时与故障"', self.row)
+        self.assertIn('summary = status ?: "记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中，分享前请检查敏感内容"', self.row)
         self.assertIn("enabled = available", self.row)
         self.assertIn("if (!admitted() || busy || pickerPending || store == null) return", self.source)
         self.assertIn("busy = true; notice = null", self.source)
@@ -60,7 +60,7 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         case = source.split("fun testActionSummariesStayFixedAcrossLoggingToggleAndClearCancellation()", 1)[1].split("fun testRealProducer", 1)[0]
         self.assertGreaterEqual(case.count("assertActionSummaries()"), 4)
         self.assertEqual(case.count("assertLoggingSummary()"), 4)
-        self.assertIn('hasText("记录页面帧率、帧耗时与故障")', case)
+        self.assertIn('hasText("记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中。分享前请检查敏感内容")', case)
         self.assertEqual(case.count('.assertIsOff()'), 2)
         self.assertIn('.assertIsOn()', case)
         self.assertIn('awaitControl("logging disabled")', case)

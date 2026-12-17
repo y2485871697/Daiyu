@@ -114,7 +114,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         openDiagnostics()
         fun assertLoggingSummary() {
             val title = "记录诊断日志"
-            ui.onNode(hasText("记录页面帧率、帧耗时与故障") and hasAnyAncestor(hasTestTag("settings-row:$title")),
+            ui.onNode(hasText("记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中。分享前请检查敏感内容") and hasAnyAncestor(hasTestTag("settings-row:$title")),
                 useUnmergedTree = true).assertIsDisplayed()
         }
         row("记录诊断日志").assertIsOff()

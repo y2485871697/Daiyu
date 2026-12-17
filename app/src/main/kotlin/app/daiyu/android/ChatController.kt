@@ -11,6 +11,7 @@ import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerSignal as Signal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Step as SendHeapStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock as DeleteBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageAcceptanceBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
@@ -4636,6 +4637,7 @@ class ChatController internal constructor(private val application:Application,
         imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
         val editedUserPreflight = actionRevision?.originalUser?.takeIf { !reuseStoredUser && it.id == user.id }
             ?.let { EditedUserPreflight(it, user) }
+        val heapWindow = RuntimeDiagnostics.checkpointPressure?.sendWindow
         val preparedContext = try {
             // All sends, including the very first message, share the same frozen policy/budget.
             val coordinator = contextPreparation
@@ -4678,6 +4680,7 @@ class ChatController internal constructor(private val application:Application,
         }
         if(preparationCancelled(token)) return null
         imageSendTimings?.reached(ImageSendMilestone.CONTEXT_READY)
+        heapWindow?.enter(SendHeapStep.MEDIA)
         val physicalVideoHistory = try {
             if (actionRevision == null) ControllerVideoHistorySnapshot(conversationId, conversation != null,
                 checkNotNull(preparedContext.physicalHistory))
@@ -4863,6 +4866,7 @@ class ChatController internal constructor(private val application:Application,
         }
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
+        heapWindow?.enter(SendHeapStep.REFERENCES)
         val messageReferences = app.daiyu.android.references.MessageReferenceReader(conversationId,
             if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
             ContextService.read(database.readableDatabase, conversationId)
@@ -4924,6 +4928,7 @@ class ChatController internal constructor(private val application:Application,
                     preparedArchive = actionRevision == null && preparedContext.archiveId != null,
                     editedUser = editedUserPreflight)
                 modelPreparationStage = "image_preflight"
+                heapWindow?.enter(SendHeapStep.IMAGES)
                 val plan=messageImages.freeze(imageHistory, auxiliaryFrozen?.provider ?: requestProvider, imageCandidate,
                     editedUser = editedUserPreflight) {
                     preparationCancelled(token) || !auxiliaryCurrent() ||
@@ -4983,6 +4988,7 @@ class ChatController internal constructor(private val application:Application,
             })
             notifyChanged();return null
         }
+        heapWindow?.enter(SendHeapStep.TOOLS)
         imageSendTimings?.reached(ImageSendMilestone.MODEL_READY)
         if(preparationCancelled(token)) { auxiliaryPort?.close(); return null }
         // The observer must be OUTSIDE the fully assembled video/image/auxiliary port. It is
@@ -5499,6 +5505,7 @@ class ChatController internal constructor(private val application:Application,
             block == null
         }
         if (!mayCommit) { auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId); return null }
+        heapWindow?.enter(SendHeapStep.ADMIT)
         imageSendTimings?.reached(ImageSendMilestone.ACCEPTANCE_START)
         var databaseSendEntered=false
         val saved=try {
@@ -5540,11 +5547,14 @@ class ChatController internal constructor(private val application:Application,
                     arrayOf(conversationId.value,expectedDraft)
                 ).use {it.moveToFirst()}
                 check(sameDraft) { "send_draft_changed" }
+                heapWindow?.enter(SendHeapStep.VERIFY_REVISION)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
                 check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) == preparedContext.expectedHistoryRevision) {
                     "send_history_changed"
                 }
+                heapWindow?.enter(SendHeapStep.VERIFY_ROWS)
                 ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)
+                heapWindow?.enter(SendHeapStep.INSERT)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_END)
                 databaseSendEntered=true
                 if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
@@ -5586,6 +5596,7 @@ class ChatController internal constructor(private val application:Application,
             })
             notifyChanged();return null
         }
+        heapWindow?.enter(SendHeapStep.COMMITTED)
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
         // database.send returns only after its real two-row transaction receipt succeeds.
         if (conversation == null) {
@@ -5611,6 +5622,7 @@ class ChatController internal constructor(private val application:Application,
             } catch (_: Exception) { titleNotice = "独立标题配置不可用" }
         }
         imageAttempt?.accepted(saved)
+        heapWindow?.enter(SendHeapStep.INSTALL)
         imageSendTimings?.reached(ImageSendMilestone.RECEIPT_READY)
         nativeVideo?.first?.accepted(user.takeUnless { reuseStoredUser },
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)

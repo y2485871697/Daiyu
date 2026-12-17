@@ -55,26 +55,37 @@ internal object CheckpointStringPool {
         val references = JSONArray()
         // Reuse the traversal stack. JSONArray copies the path only for actual references.
         val path = ArrayList<Any>(MAX_DEPTH)
-        fun replace(value: Any?): Any? {
+        // Only strings selected for pooling change their immediate parent. Do not
+        // copy all key lists or rewrite every unchanged object on each delta.
+        fun replace(value: Any?): Boolean {
             require(path.size <= MAX_DEPTH)
             when (value) {
                 is String -> indexOf(value)?.let { index ->
                     require(references.length() < MAX_ITEMS)
                     references.put(JSONArray().put(JSONArray(path)).put(index))
-                    return JSONObject.NULL
+                    return true
                 }
-                is JSONObject -> value.keys().asSequence().toList().forEach { key ->
-                    path.add(key)
-                    value.put(key, replace(value.get(key)))
-                    path.removeAt(path.lastIndex)
+                is JSONObject -> {
+                    var pending: ArrayList<String>? = null
+                    val keys = value.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        path.add(key)
+                        if (replace(value.get(key))) {
+                            val changes = pending ?: ArrayList<String>(2).also { pending = it }
+                            changes.add(key)
+                        }
+                        path.removeAt(path.lastIndex)
+                    }
+                    pending?.forEach { key -> value.put(key, JSONObject.NULL) }
                 }
                 is JSONArray -> for (i in 0 until value.length()) {
                     path.add(i)
-                    value.put(i, replace(value.get(i)))
+                    if (replace(value.get(i))) value.put(i, JSONObject.NULL)
                     path.removeAt(path.lastIndex)
                 }
             }
-            return value
+            return false
         }
         replace(root)
         return JSONObject().put("checkpoint_storage", 1).put("payload", root)

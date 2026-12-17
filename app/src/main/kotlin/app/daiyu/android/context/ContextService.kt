@@ -7,6 +7,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Step as SendStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.storage.ConversationDatabase
@@ -163,13 +164,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (before, revision) = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { db ->
             val send = RuntimeDiagnostics.checkpointPressure?.sendWindow
+            send?.enter(SendStep.READ)
             send?.reads?.incrementAndGet()
             send?.sample()
             val originals = if (send == null) readHistory(db, id, null) else ContextHistoryRows(db, id, send = send).all()
+            send?.enter(SendStep.FREEZE)
             captureOriginals(originals)
+            send?.enter(SendStep.REVISION)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
                 ContextRevision.digest(originals)
             } else null
+            send?.enter(SendStep.EFFECTIVE)
             effective(db, id, originals, activeOnly = true) to revision
         } }
         checkCancellation(cancelled)

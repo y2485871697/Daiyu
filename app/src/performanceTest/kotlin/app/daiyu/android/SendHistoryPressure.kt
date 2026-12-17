@@ -71,7 +71,7 @@ internal object SendHistoryPressure {
         val timer = CheckpointPressure.SendWindow()
         val active = AtomicBoolean(true)
         val worker = Thread({
-            while (active.get()) { timer.sample(); Thread.sleep(20) }
+            while (active.get()) { timer.sample(); reads.observe(); Thread.sleep(20) }
         }, "offline-send-heap")
         timer.sample()
         evidence.put("stage", "resend_begin").put("used", timer.peak.get()).put("ns", System.nanoTime())
@@ -81,8 +81,11 @@ internal object SendHistoryPressure {
         try { return work() } finally {
             pressure.sendWindow = null
             active.set(false); worker.join(); timer.sample()
+            val phases = reads.phasePeaks()
+            val high = CheckpointPressure.SendWindow.Step.entries.maxOf { phases.getLong(it.name) }
+            evidence.put("phases", phases)
             evidence.put("stage", "resend_measure").put("before", evidence.getLong("used"))
-                .put("used", maxOf(reads.peak.get(), timer.peak.get())).put("row_peak", reads.peak.get())
+                .put("used", maxOf(high, reads.peak.get(), timer.peak.get())).put("row_peak", reads.peak.get())
                 .put("reads", reads.reads.get()).put("rows", reads.rows.get()).put("samples", timer.samples.get())
                 .put("end_ns", System.nanoTime())
             android.util.Log.i("DaiyuDbReplay", evidence.toString())

@@ -464,7 +464,11 @@ internal class CheckpointJsonWriter(
                     val key = keys.next()
                     if (!first) token(",")
                     first = false
-                    string(key); token(":")
+                    // Known immutable field names have one exact ASCII spelling. Combine
+                    // quotes and colon; never cache input or skip validation of its value.
+                    val field = if (key.length < minCacheChars && key.length <= 20) FIELD_TOKENS[key] else null
+                    if (field != null) emit(if (countOnly) EMPTY_BYTES else field, 0, field.size)
+                    else { string(key); token(":") }
                     appendUtf8(value.opt(key), countOnly, exact, stable && key == "payload", scan, depth + 1, emit)
                 }
                 token("}")
@@ -654,6 +658,11 @@ internal class CheckpointJsonWriter(
         internal const val COLUMN_MIN_BYTES = 64 * 1024
         internal const val COLUMN_BUCKET = 4096
         private val EMPTY_BYTES = ByteArray(0)
+        private val FIELD_TOKENS = listOf(
+            "id", "conversation", "run", "role", "status", "error", "protocol", "blocks", "created_at",
+            "history_segments", "reported_reasoning", "type", "item", "text", "name", "arguments", "result",
+            "message_id", "protocol_items", "item_id", "block_offset", "duration_ms", "call_id", "output"
+        ).associateWith { key -> ("\"" + key + "\":").toByteArray(Charsets.US_ASCII) }
         private val QUOTE = "\"".toByteArray()
         private val COLON = ":".toByteArray()
         private val COMMA = ",".toByteArray()

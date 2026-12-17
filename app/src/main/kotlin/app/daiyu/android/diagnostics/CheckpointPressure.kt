@@ -23,6 +23,29 @@ internal class CheckpointPressure {
 
     // Installed only during the isolated send replay. No messages, IDs or callbacks retained.
     internal class SendWindow {
+        enum class Step { START, READ, FREEZE, REVISION, EFFECTIVE, MEDIA, REFERENCES, IMAGES,
+            TOOLS, ADMIT, VERIFY_REVISION, VERIFY_ROWS, INSERT, COMMITTED, INSTALL }
+        @Volatile private var step = Step.START
+        private val peaks = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        // A process-wide heap sample overlapping a phase is not causal attribution.
+        // Never retain a thread, request, or history reference for attribution.
+        fun enter(next: Step) {
+            observe()
+            step = next
+            observe()
+        }
+        fun observe() {
+            val slot = step.ordinal
+            val rt = Runtime.getRuntime()
+            val used = rt.totalMemory() - rt.freeMemory()
+            while (true) {
+                val last = peaks.get(slot)
+                if (used <= last || peaks.compareAndSet(slot, last, used)) return
+            }
+        }
+        fun phasePeaks() = JSONObject().apply {
+            Step.entries.forEach { phase -> put(phase.name, peaks.get(phase.ordinal)) }
+        }
         val reads = AtomicInteger()
         val rows = AtomicInteger()
         val samples = AtomicInteger()

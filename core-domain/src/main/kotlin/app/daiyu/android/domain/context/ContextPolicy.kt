@@ -10,15 +10,27 @@ object ContextRevision {
     fun digest(messages: Sequence<Message>): String {
         val hash = MessageDigest.getInstance("SHA-256")
         val lengthPrefix = java.nio.ByteBuffer.allocate(4)
+        // Local to one revision: no content keyed cache or retained buffers between sends.
+        var scratch: RevisionUtf8? = null
         fun field(value: String) {
-            val firstEnd = utf8ChunkEnd(value, 0)
-            if (firstEnd == value.length) {
+            if (value.length < 1024) {
                 val bytes = value.toByteArray(Charsets.UTF_8)
                 hash.update(lengthPrefix.putInt(0, bytes.size).array()); hash.update(bytes)
-            } else {
-                hash.update(lengthPrefix.putInt(0, utf8ByteCount(value).also { require(it <= Int.MAX_VALUE) }.toInt()).array())
-                visitUtf8Chunks(value) { hash.update(it) }
+                return
             }
+            val length = wellFormedSize(value)
+            if (length < 0L) {
+                // Preserve the platform's replacement bytes and legacy chunk boundaries.
+                val bytes = legacyByteCount(value)
+                require(bytes <= Int.MAX_VALUE)
+                hash.update(lengthPrefix.putInt(0, bytes.toInt()).array())
+                visitUtf8Chunks(value) { hash.update(it) }
+                return
+            }
+            require(length <= Int.MAX_VALUE)
+            hash.update(lengthPrefix.putInt(0, length.toInt()).array())
+            val writer = scratch ?: RevisionUtf8().also { scratch = it }
+            writer.update(hash, value, length.toInt())
         }
         fun blocks(values: List<MessageBlock>) {
             field(values.size.toString())
@@ -101,10 +113,63 @@ private inline fun visitUtf8Chunks(value: String, consume: (ByteArray) -> Unit) 
     }
 }
 
-private fun utf8ByteCount(value: String): Long {
+private fun legacyByteCount(value: String): Long {
     var bytes = 0L
     visitUtf8Chunks(value) { bytes += it.size }
     return bytes
+}
+
+// UTF-8 length without creating substrings or a byte array per chunk. A lone
+// surrogate must take the original path, not a guessed replacement length.
+private fun wellFormedSize(value: String): Long {
+    var units = 0
+    var bytes = value.length.toLong()
+    while (units < value.length) {
+        val c = value[units++]
+        when {
+            c.code < 128 -> continue
+            c.code < 2048 -> bytes++
+            c.isHighSurrogate() -> {
+                if (units == value.length || !value[units].isLowSurrogate()) return -1
+                units++
+                bytes += 2
+            }
+            c.isLowSurrogate() -> return -1
+            else -> bytes += 2
+        }
+    }
+    return bytes
+}
+
+private fun utf8ByteCount(value: String): Long {
+    val count = wellFormedSize(value)
+    return if (count >= 0L) count else legacyByteCount(value)
+}
+
+/** One bounded buffer pair per digest, never one per row, segment or chunk. */
+private class RevisionUtf8 {
+    private val input = java.nio.CharBuffer.allocate(8192)
+    private val output = java.nio.ByteBuffer.allocate(input.capacity() * 3)
+    private val encoder = Charsets.UTF_8.newEncoder()
+
+    fun update(hash: MessageDigest, value: String, expected: Int) {
+        var start = 0
+        var written = 0L
+        while (start < value.length) {
+            val end = utf8ChunkEnd(value, start)
+            value.toCharArray(input.array(), 0, start, end)
+            input.clear()
+            input.limit(end - start)
+            output.clear()
+            encoder.reset()
+            check(encoder.encode(input, output, true).isUnderflow && !input.hasRemaining())
+            check(encoder.flush(output).isUnderflow)
+            hash.update(output.array(), 0, output.position())
+            written += output.position()
+            start = end
+        }
+        check(written == expected.toLong())
+    }
 }
 
 /** 按 UTF-8 字节数保守估算上下文大小，显示时与供应商用量区分。 */

@@ -64,6 +64,36 @@ internal object SendHistoryPressure {
         } finally { db.endTransaction() }
     }
 
+    // Independent reference on the handset, outside all measured windows. Fields
+    // include UTF-8 width boundaries and malformed input on both sides of a cut.
+    fun verifyRevision(c: Conversation) {
+        val samples = listOf("", "a".repeat(1023), "b".repeat(1024), "界".repeat(8192),
+            "a".repeat(8191) + "😃" + "Z".repeat(8192), "\u0000\u007f\u0080\u07ff\u0800😃".repeat(4096),
+            "a".repeat(8191) + "\ud800" + "z", "b".repeat(8192) + "\udc00", "q".repeat(131073))
+        val rows = samples.mapIndexed { index, value ->
+            Message(MessageId("revision-$index"), c.id, RunId("revision-$index"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("item", value)), RunStatus.COMPLETED)
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val length = java.nio.ByteBuffer.allocate(4)
+        var tokens = 0L
+        fun field(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            digest.update(length.putInt(0, bytes.size).array())
+            digest.update(bytes)
+        }
+        rows.forEachIndexed { index, row ->
+            listOf(row.id.value, row.conversationId.value, row.runId.value, row.role, row.status.name,
+                "null", "", "1", "text", "item", samples[index], "0").forEach(::field)
+            tokens += 16L + samples[index].toByteArray(Charsets.UTF_8).size
+        }
+        val expected = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        check(ContextRevision.digest(rows) == expected && ContextRevision.digest(rows.asSequence()) == expected)
+        check(app.daiyu.android.domain.context.estimateTokens(rows) == tokens)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "revision_bytes_verified")
+            .put("count", rows.size).toString())
+    }
+
     /** Keep the precise row samples separate from the whole send interval. */
     fun <T> measure(pressure: CheckpointPressure, evidence: JSONObject, work: () -> T): T {
         check(pressure.sendWindow == null)

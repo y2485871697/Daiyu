@@ -303,6 +303,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             check(frames == null || frames.overflow == 0L && frames.droppedReports == 0L) { "frame_collection_incomplete" }
             if (resend != null) {
                 SendHistoryPressure.verifyPrefix(f.database.writableDatabase, resend)
+                SendHistoryPressure.verifyRevision(resend)
                 sample("resend_originals_verified", SendHistoryPressure.PREFIX)
                 check(sendEvidence.getInt("reads") == 1 && sendEvidence.getInt("rows") == SendHistoryPressure.PREFIX + 114 &&
                     sendEvidence.getBoolean("archive_seen")) { "resend_history_not_proven" }

@@ -13,6 +13,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 
 // Page section gaps do not belong inside bottom-sheet content.
+internal val LocalReplayPickerDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val LocalBottomSheetContent = staticCompositionLocalOf { false }
 
 /** Shared window coordinates for preview overlays; design insets are applied by each surface. */
@@ -25,9 +26,10 @@ internal fun PreviewDialog(onDismiss: () -> Unit, scrimColor: Color? = null, scr
     val inheritedDimStack = LocalDialogDimStack.current
     val dialogDimStack = inheritedDimStack ?: remember { DialogDimStack() }
     val motion = remember(bottomSheet) { if (bottomSheet) BottomSheetMotion() else null }
-    PreviewWindowDialog(onDismissRequest = {
+    val requestDismiss: () -> Unit = {
         if (dismissEnabled) motion?.requestDismiss(BottomSheetDismissSource.System) ?: onDismiss()
-    },
+    }
+    PreviewWindowDialog(onDismissRequest = requestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
             dismissOnBackPress = dismissEnabled, dismissOnClickOutside = dismissEnabled)) {
         app.daiyu.android.diagnostics.ObserveDialogFrames(if (bottomSheet) "sheet" else "dialog", automaticPopup)
@@ -53,6 +55,7 @@ internal fun PreviewDialog(onDismiss: () -> Unit, scrimColor: Color? = null, scr
                         if (dismissEnabled) motion?.requestDismiss(BottomSheetDismissSource.Outside) ?: onOutsideDismiss()
                     }))
                 CompositionLocalProvider(LocalDensity provides density, LocalBottomSheetContent provides bottomSheet,
+                    LocalReplayPickerDismiss provides (if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && bottomSheet) requestDismiss else null),
                     LocalDialogDimStack provides dialogDimStack) {
                     val motion = if (bottomSheet) Modifier.dialogEnterMotion() else Modifier
                     BoxWithConstraints(motion.fillMaxSize()

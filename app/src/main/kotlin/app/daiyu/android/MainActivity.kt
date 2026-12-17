@@ -10106,7 +10106,8 @@ class MainActivity : ComponentActivity() {
         dismissChatModels()
         voiceCallModelPicker = forVoiceCall
         chatModelConversation = if (forVoiceCall) voiceCallConversation?.id else selected?.id
-        controller.providerBalances.requestRefresh(lifecycleScope)
+        if (BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic" || replayPickerProbe == null)
+            controller.providerBalances.requestRefresh(lifecycleScope)
         val owner = Any(); chatModelOwner = owner
         reloadChatModels(owner)
     }

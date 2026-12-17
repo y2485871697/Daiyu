@@ -163,22 +163,27 @@ internal object RunCheckpointCodec {
                     if (version < 5L) UsageRequestSource.MAIN else UsageRequestSource.valueOf(string(row, "source")))
             }
         }
-        fun messages(key: String) = ArchiveCodec.decodeCheckpointArray(value.getJSONArray(key))
+        // A decoder owns one scratch writer. Each array still starts its own size check,
+        // including projected rows whose source IDs may legitimately repeat.
+        val measure = CheckpointJsonWriter(retainUtf8Fragments = false)
+        fun messages(key: String) = ArchiveCodec.decodeCheckpointArray(value.getJSONArray(key), measure)
         fun projectedHistory(): List<Message> {
             val rows = value.getJSONArray("history")
             require(rows.length() <= ArchiveCodec.MAX_MESSAGES)
             return (0 until rows.length()).map { index ->
                 val original = rows.getJSONObject(index)
-                val item = JSONObject().apply { original.keys().forEach { put(it, original.get(it)) } }
-                val reported = if (!item.has("reported_reasoning")) emptyList() else {
-                    val parts = item.getJSONArray("reported_reasoning")
+                val hasReported = original.has("reported_reasoning")
+                val item = if (!hasReported) original else JSONObject().apply {
+                    original.keys().forEach { if (it != "reported_reasoning") put(it, original.get(it)) }
+                }
+                val reported = if (!hasReported) emptyList() else {
+                    val parts = original.getJSONArray("reported_reasoning")
                     require(parts.length() in 1..1024)
                     (0 until parts.length()).map { i ->
                         ReportedReasoningCodec.decode(parts.getJSONObject(i))
                     }
                 }
-                item.remove("reported_reasoning")
-                ArchiveCodec.decodeCheckpointArray(JSONArray().put(item))
+                ArchiveCodec.decodeCheckpointArray(JSONArray().put(item), measure)
                     .single().copy(reportedReasoning = reported).also(::validateReportedReasoning)
             }
         }

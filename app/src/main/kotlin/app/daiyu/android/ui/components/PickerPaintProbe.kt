@@ -16,7 +16,7 @@ import app.daiyu.android.MainActivity
 /** Main-thread, visit-scoped observation only. The driver reads motion outside Compose;
  * never invalidate a cached picker layer just to count its animation frames. */
 internal interface PickerPaintProbe {
-    fun attach(assistant: Boolean, window: Window, progress: () -> Float, settled: () -> Boolean)
+    fun attach(assistant: Boolean, window: Window, progress: () -> Float, settled: () -> Boolean, close: () -> Unit)
     fun placed(coordinates: LayoutCoordinates)
     fun painted(populated: Boolean)
     fun disposed()
@@ -29,8 +29,9 @@ internal fun Modifier.pickerPaintProbe(assistant: Boolean, ready: Boolean, popul
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return this
     // Both real selectors use PreviewDialog(bottomSheet = true), sharing its actual Animatable.
     val motion = rememberDialogEnterProgress(largeScreen = false)
+    val dismiss = androidx.compose.runtime.rememberUpdatedState(checkNotNull(LocalReplayPickerDismiss.current))
     DisposableEffect(probe, window) {
-        probe.attach(assistant, window, { motion.value }, { motion.value == 1f && !motion.isRunning })
+        probe.attach(assistant, window, { motion.value }, { motion.value == 1f && !motion.isRunning }, { dismiss.value.invoke() })
         onDispose { probe.disposed() }
     }
     return onGloballyPositioned(probe::placed).drawWithContent {

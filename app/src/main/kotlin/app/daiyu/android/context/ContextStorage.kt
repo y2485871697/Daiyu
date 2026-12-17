@@ -198,9 +198,11 @@ object ArchiveCodec {
     private fun archiveBytes(value: JSONArray): ByteArray =
         app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(value, MAX_ARCHIVE_BYTES.toInt())
 
-    internal fun decodeCheckpointArray(value: JSONArray): List<Message> {
+    internal fun decodeCheckpointArray(value: JSONArray,
+        measure: app.daiyu.android.storage.CheckpointJsonWriter = app.daiyu.android.storage.CheckpointJsonWriter()
+    ): List<Message> {
         // Legacy checkpoints enforced canonical size separately for each message array.
-        app.daiyu.android.storage.CheckpointJsonWriter().measureUtf8(value, MAX_ARCHIVE_BYTES.toInt())
+        measure.measureUtf8(value, MAX_ARCHIVE_BYTES.toInt())
         return if (hasUnpairedSurrogate(value)) decode(archiveBytes(value)) else decodeArray(value)
     }
 

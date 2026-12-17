@@ -4,7 +4,6 @@ import android.app.Instrumentation
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.Window
-import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import app.daiyu.android.ui.components.PickerPaintProbe
@@ -23,6 +22,7 @@ internal class PopupReplay(
     private var metricsAttached = false
     private var failure: Throwable? = null
     private var coordinates: LayoutCoordinates? = null
+    private var requestDismiss: (() -> Unit)? = null
     private var settled: (() -> Boolean)? = null
     private var progress: (() -> Float)? = null
     private var drawObserver: ViewTreeObserver? = null
@@ -42,12 +42,13 @@ internal class PopupReplay(
     }
     private fun <T> main(block: () -> T) = syntheticMain(driver, block)
 
-    override fun attach(assistant: Boolean, window: Window, progress: () -> Float, settled: () -> Boolean) {
+    override fun attach(assistant: Boolean, window: Window, progress: () -> Float, settled: () -> Boolean, close: () -> Unit) {
         try {
             check(this.assistant == assistant && dialog == null && window !== host.window) { "popup_wrong_window" }
             dialog = window
             this.progress = progress
             this.settled = settled
+            this.requestDismiss = close
             frames.attach(window)
             metricsAttached = true
             drawObserver = window.decorView.viewTreeObserver.also { it.addOnDrawListener(observeMotion) }
@@ -100,15 +101,16 @@ internal class PopupReplay(
             }
             await("${kind}_not_painted_or_focused") { main { check(current()); ready() } }
             row.put("ready_ns", System.nanoTime())
+            android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "popup_draw").put("kind", kind)
+                .put("lane", lane).put("draw_ms", (firstDraw - start) / 1e6).put("visible_px", visibleHeight)
+                .put("populated", populated).put("opening", openDraws).toString())
             collector.scenario("${kind}_close")
             main {
                 check(current() && ready())
-                val owner = checkNotNull(dialog?.callback as? OnBackPressedDispatcherOwner) {
-                    "${kind}_missing_dialog_back_dispatcher"
-                }
-                // The dialog's own back handler requests System dismissal and runs its normal exit.
+                // The same guarded onDismissRequest supplied to this exact PreviewWindowDialog.
+                // Window.callback is not required to be an OnBackPressedDispatcherOwner.
                 closeNs = System.nanoTime()
-                owner.onBackPressedDispatcher.onBackPressed()
+                checkNotNull(requestDismiss).invoke()
             }
             await("${kind}_not_closed_or_refocused") { main {
                 failure?.let { throw it }
@@ -127,6 +129,8 @@ internal class PopupReplay(
             }
         }
         frames.report(row)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "popup").put("kind", kind)
+            .put("lane", lane).put("exit", exitDraws).put("dialog", row.getJSONObject("dialog")).toString())
         return row
     }
 }

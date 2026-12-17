@@ -2311,6 +2311,23 @@ class MainActivity : ComponentActivity() {
         else allowTaskConfigurationChange(ConversationId(checkNotNull(owner.conversationId)))
     private var assistantPicker by mutableStateOf(false)
     private var assistantSelectionOwner by mutableStateOf<AssistantSelectionOwner?>(null)
+    // Only the isolated instrumentation build can arm a visit. Never select or mutate a binding.
+    internal var replayPickerProbe: app.daiyu.android.ui.components.PickerPaintProbe? = null
+    internal fun replayOpenPicker(assistant: Boolean) {
+        check(BuildConfig.APPLICATION_ID.endsWith(".synthetic") && replayPickerProbe != null)
+        check(replayPickerAvailable())
+        if (assistant) openAssistantPicker() else guard { openChatModels() }
+        check(if (assistant) assistantPicker && assistantSelectionOwner?.conversationId == selected?.id?.value
+              else chatModelPicker != null && chatModelConversation == selected?.id)
+    }
+    internal fun replayPickerAvailable() = activityUsable() && hasWindowFocus() && retainedPage == "chat" &&
+        composerPageAvailable() && selected != null && !controller.dataBusy && replayPickersClosed()
+    internal fun replayPickerContentReady(assistant: Boolean) = if (assistant) {
+        assistantSelectionOwner?.let { !it.global && assistantOwnerMatches(it) } == true
+    } else chatModelVisitCurrent(selected?.id) && chatModelSession != null && chatModelPicker?.loading == false
+    internal fun replayPickersClosed() = !assistantPicker && assistantSelectionOwner == null &&
+        chatModelPicker == null && chatModelOwner == null
+
     private fun openAssistantPicker(global: Boolean = false) {
         guard {
             if(!controller.ready) return@guard

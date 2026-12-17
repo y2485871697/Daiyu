@@ -95,7 +95,8 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     androidx.compose.runtime.SideEffect { if (finished) automaticallyClosed = true }
     androidx.compose.runtime.SideEffect { if (finished && closeForQueuedUser) closedForQueuedUser = true }
     val expanded = currentOverride?.takeUnless { requireClose && finished }
-        ?: (!stopped && !finished && !automaticallyClosed && !closedForQueuedUser)
+        ?: ((replayExpandedCards && generationComplete && !requireClose && !stopped) ||
+            (!stopped && !finished && !automaticallyClosed && !closedForQueuedUser))
     // A collapsed timeline reached offscreen must not replay its exit on the returning window.
     val backgroundClosed = visualScope?.backgroundClosed(ownerKey, motionItems.orEmpty()) == true
     val visibility = remember(ownerKey, backgroundClosed) { MutableTransitionState(expanded) }
@@ -403,7 +404,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
     val colors = conversationColors()
     val lineMotion = LocalWorkflowLineMotion.current
     val appearance = rememberWorkflowToolAppearance("tool:${step.renderKey}")
-    var expanded by rememberSaveable(step.renderKey) { mutableStateOf(false) }
+    var expanded by rememberSaveable(step.renderKey) { mutableStateOf(replayExpandedCards) }
     val visibility = remember(step.renderKey) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
     val disclosure = rememberWorkflowDisclosureMotion(step.renderKey, visibility)
@@ -508,8 +509,9 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                     return@WorkflowAnimatedDetail
                 }
                 val body = detail ?: step
-                CompositionLocalProvider(LocalToolOutputContext provides ToolOutputContext(step.name, stateLabel)) {
-                    Column(Modifier.padding(bottom = 4.dp).then(
+                CompositionLocalProvider(LocalToolOutputContext provides ToolOutputContext(step.name, stateLabel),
+                    LocalReplayTool provides step.toolCallId.takeIf { replayExpandedCards }) {
+                    Column(Modifier.padding(bottom = 4.dp).replayContentPaint(step.toolCallId, 3) { 1 }.then(
                         if (body.categoryDetails != null) Modifier.testTag("tool-category:${step.category}") else Modifier
                     ), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         body.categoryDetails?.let { ToolCategoryContent(step.category, it) }

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.assistants
 
+import app.daiyu.android.ui.components.pickerPaintProbe
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.background
@@ -110,6 +111,7 @@ fun AssistantPickerDialog(
                 modifier = Modifier.alignByBaseline(), fontSize = (11f * s).sp, lineHeight = (16f * s).sp)
         }
         val viewport = Modifier.fillMaxWidth().weight(1f).testTag("assistant-list")
+            .pickerPaintProbe(assistant = true, ready = true, populated = filtered.isNotEmpty())
         if (filtered.isEmpty()) {
             Box(viewport, contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.assistant_empty), color = colors.muted, fontSize = (13f * s).sp,

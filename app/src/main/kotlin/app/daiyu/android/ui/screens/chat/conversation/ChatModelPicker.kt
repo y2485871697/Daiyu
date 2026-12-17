@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ui.components.pickerPaintProbe
 import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
 import app.daiyu.android.ui.components.GroupedPickerSearch
 import app.daiyu.android.ui.components.GroupedPickerEmptyState
@@ -199,7 +200,8 @@ private fun ChatModelPickerContent(
             Spacer(Modifier.height(16.dp))
             if (showStatusMessages && status != null && hasListContent) Text(status, color = colors.muted, fontSize = 13.sp, lineHeight = 20.sp,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
-            Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content")) {
+            Box(Modifier.fillMaxWidth().weight(1f).testTag("chat-model-content")
+                .pickerPaintProbe(assistant = false, ready = !state.loading, populated = hasListContent)) {
                 if (!state.loading || hasListContent) LazyColumn(Modifier.testTag("chat-model-list").fillMaxSize().padding(end = 2.dp),
                     state = listState) {
                     if (onClearSelection != null && search.isEmpty()) item(key = "clear-selection") {

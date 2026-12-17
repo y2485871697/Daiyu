@@ -192,7 +192,10 @@ internal class RuntimeCheckpointReuse(
             retired.clear()
             return
         }
-        if (pack(checkpoint, process, encoded, frame)) return
+        if (pack(checkpoint, process, encoded, frame)) {
+            pressure()?.committedProof(encoded.size, true, 0)
+            return
+        }
         if (retainedBytes + reserved > maxBytes - encoded.size) releasePacked()
         // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
         // At capacity a cold insertion can displace an equally sized proof even
@@ -216,6 +219,7 @@ internal class RuntimeCheckpointReuse(
         // budget. A mixed or large cohort keeps its four slots and scan policy.
         val slots = if (compact && encoded.size <= SMALL_LIMIT &&
             entries.values.all { it.encoded.size <= SMALL_LIMIT }) SMALL_SLOTS else MAX_ENTRIES
+        pressure()?.committedProof(encoded.size, false, slots)
         while (entries.size >= slots || retainedBytes > maxBytes - encoded.size) {
             // A full uniform set always has room after exactly one replacement.
             val victim = if (scan) entries.keys.last() else entries.keys.first()

@@ -41,17 +41,21 @@ internal object WorkflowReplay {
         Example("screen", """{"operation":"screenshot"}""", chart()),
         Example("read_text_file", """{"uri":"content://synthetic/missing.txt"}""", """{"ok":false,"error":"offline_file_missing"}""", true)
     ) }
-    private fun batch(lane: Int, round: Int) = examples.mapIndexed { index, item ->
+    private val heavy by lazy { examples.toMutableList().apply {
+        this[2] = Example("terminal_exec", ExpandedWorkflowData.arguments, ExpandedWorkflowData.receipt)
+    } }
+    private fun rows(expanded: Boolean) = if (expanded) heavy else examples
+    private fun batch(lane: Int, round: Int, expanded: Boolean) = rows(expanded).mapIndexed { index, item ->
         ToolInvocation(ToolCallId("wf-$lane-$round-$index"), item.name, item.arguments)
     }
     // Check the actual presentation adapter, not the requested environment. A missing
     // receipt target makes a completed terminal row ineligible for the workflow.
-    fun verifyFixture() {
-        val item = examples.single { it.name == "terminal_exec" }
+    fun verifyFixture(expanded: Boolean = false) {
+        val item = rows(expanded).single { it.name == "terminal_exec" }
         val view = ToolCardPresentations.presentForChat(item.name, item.arguments, item.receipt)
         check(view.category == "terminal" && !view.targetLabel.isNullOrBlank()) { "workflow_terminal_target_missing" }
     }
-    fun executor(catalog: ReceiptBatchToolExecutor) = object : ReceiptBatchToolExecutor {
+    fun executor(catalog: ReceiptBatchToolExecutor, expanded: Boolean) = object : ReceiptBatchToolExecutor {
         private lateinit var owner: RunExecutionOwner
         override fun bindOwner(owner: RunExecutionOwner) {
             catalog.bindOwner(owner)
@@ -60,19 +64,19 @@ internal object WorkflowReplay {
         override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
             check(owner.owns(message))
             val ids = invocations.first().id.value.split('-')
-            check(invocations == batch(ids[1].toInt(), ids[2].toInt()))
+            check(invocations == batch(ids[1].toInt(), ids[2].toInt(), expanded))
             repeat(32) {
                 if (cancelled()) throw InterruptedException()
                 Thread.sleep(ControlledPerformanceModel.INTERVAL_MS)
             }
             return invocations.mapIndexed { index, call ->
-                val row = examples[index]
+                val row = rows(expanded)[index]
                 ToolDispatchResult(call.id, DispatchOutcome.Confirmed(row.receipt, row.error))
             }
         }
     }
 
-    class Stream(private val lane: Int, private val parts: List<String>) {
+    class Stream(private val lane: Int, private val parts: List<String>, private val expanded: Boolean) {
         private var round = 0
         private var start = 0L
         val completed = AtomicInteger()
@@ -84,9 +88,9 @@ internal object WorkflowReplay {
                 check(outputs.isEmpty())
                 start = System.nanoTime()
             } else {
-                val expected = batch(lane, round - 1)
+                val expected = batch(lane, round - 1, expanded)
                 check(outputs.size == expected.size && outputs.indices.all {
-                    outputs[it].callId == expected[it].id && outputs[it].output == examples[it].receipt
+                    outputs[it].callId == expected[it].id && outputs[it].output == rows(expanded)[it].receipt
                 }) { "workflow_receipt_mismatch" }
                 completed.incrementAndGet()
                 // Keep the original body cursor and its wall-clock budget through the tool round.
@@ -103,14 +107,14 @@ internal object WorkflowReplay {
                     if (waitTick()) return
                 }
             }
-            val reason = "第 $lane 路第 $round 轮。先检查浏览器离线样例和文件行数，再对照终端回执与图片，单独记录文件缺失的情况。"
+            val reason = if (expanded) ExpandedWorkflowData.reasoning(lane, round) else "第 $lane 路第 $round 轮。先检查浏览器离线样例和文件行数，再对照终端回执与图片，单独记录文件缺失的情况。"
             val id = "wf-thought-$lane-$round"
-            for (chunk in reason.chunked(2)) {
+            for (chunk in reason.chunked(if (expanded) 1 else 2)) {
                 sink(ModelEvent.ReasoningDelta(id, chunk)); thinking.incrementAndGet()
-                if (waitTick()) return
+                if (cancelled.await(if (expanded) 14L else tick, TimeUnit.MILLISECONDS)) return
             }
             sink(ModelEvent.ReasoningFinal(id, reason))
-            for (call in batch(lane, round)) {
+            for (call in batch(lane, round, expanded)) {
                 sink(ModelEvent.ToolReady(call))
                 if (waitTick()) return
             }

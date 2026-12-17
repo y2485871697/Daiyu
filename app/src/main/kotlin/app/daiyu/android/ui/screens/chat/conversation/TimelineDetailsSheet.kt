@@ -53,6 +53,7 @@ internal fun TimelineDetailsSheet(
     onDismiss: () -> Unit,
     title: String = stringResource(R.string.timeline_summary_title),
     compressorLabel: String = "",
+    noticeId: String = "",
 ) {
     val subtitle = compressorLabel.trim()
     @Suppress("DEPRECATION")
@@ -175,6 +176,7 @@ internal fun TimelineDetailsSheet(
                 SelectionContainer {
                     Text(
                         text = summary,
+                        modifier = Modifier.boundaryPaint(noticeId, summary, sheet = true, action = onDismiss),
                         style = MiuixTheme.textStyles.body1,
                         color = MiuixTheme.colorScheme.onSurface,
                     )

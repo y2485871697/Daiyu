@@ -211,7 +211,7 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
         if (tappable) Box(surface.testTag("tool-document:${document.title}")
             .conversationClickable(onClickLabel = "查看${document.title}") { opened = true }) {
             Column(Modifier.fillMaxWidth().padding(previewPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(preview.text, modifier = Modifier.fillMaxWidth()
+                Text(preview.text, modifier = Modifier.fillMaxWidth().replayTerminalPaint(document)
                     .testTag("tool-output-preview:${document.title}"), style = style, maxLines = 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     onTextLayout = { if (it.hasVisualOverflow) overflows = true }, color = colors.text)

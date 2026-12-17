@@ -26,6 +26,17 @@ internal class CheckpointPressure {
     private val heldUs = AtomicLong()
     private val encodeUs = AtomicLong()
     private val priorUs = AtomicLong()
+    private val cohorts = Array(5) { AtomicLong() }
+    fun committedProof(bytes: Int, packed: Boolean, slots: Int) {
+        val bucket = when {
+            packed -> 0
+            bytes <= 256 * 1024 -> 1
+            bytes < 512 * 1024 -> 2
+            else -> 3
+        }
+        cohorts[bucket].incrementAndGet()
+        if (slots == 4) cohorts[4].incrementAndGet()
+    }
     private val rowUs = AtomicLong()
     private val writeUs = AtomicLong()
     private val beforeRowsUs = AtomicLong()
@@ -130,6 +141,10 @@ internal class CheckpointPressure {
             .put("cp_held_us_total", heldUs.get()).put("cp_encode_us_total", encodeUs.get())
             .put("cp_prior_us_total", priorUs.get()).put("cp_row_us_total", rowUs.get())
             .put("cp_write_us_total", writeUs.get())
+            .put("cp_packed", cohorts[0].get()).put("cp_small", cohorts[1].get())
+            .put("cp_medium", cohorts[2].get()).put("cp_large", cohorts[3].get()).put("cp_four", cohorts[4].get())
+            .put("cp_before_rows_us", beforeRowsUs.get()).put("cp_finish_us", finishTransactionUs.get())
+            .put("cp_publish_us", publishUs.get())
     }
 }
 

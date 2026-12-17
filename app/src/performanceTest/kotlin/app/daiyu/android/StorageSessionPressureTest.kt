@@ -49,7 +49,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
     }
 
     private var rich = false
-    private fun seed(database: ConversationDatabase, lane: Int, dir: File): Conversation {
+    private var expanded = false
+    private fun seed(database: ConversationDatabase, lane: Int, dir: File, timelineOnly: Boolean = false): Conversation {
         val c = database.create("default")
         val files = if (rich) RichReplayData.files(dir, lane) else null
         val db = database.writableDatabase
@@ -63,10 +64,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val answer = user.copy(id = MessageId("a-$key"), role = Message.ASSISTANT_ROLE,
                     blocks = listOf(MessageBlock.Text("a", text)))
                 val row = if (i in 49..54) receipt(answer, lane * 6 + i - 49)
-                    else if (files != null) RichReplayData.answer(answer, lane, i, files) else answer
+                    else if (files != null) RichReplayData.answer(answer, lane, i, files, expanded) else answer
                 db.insertOrThrow("messages", null, ContextService.messageValues(user))
-                db.insertOrThrow("messages", null, ContextService.messageValues(row))
+                db.insertOrThrow("messages", null, ContextService.messageValues(
+                    if (expanded) ExpandedWorkflowData.augment(row, lane, i) else row))
             }
+            if (expanded) ExpandedBoundaries.seed(db, c, lane, archived = !timelineOnly)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         return c
@@ -120,13 +123,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         require(!workflow || (rich && motion && !storageOnly))
         val lanes = checkNotNull(args.getString("dbSessions")).toInt()
         require(lanes in setOf(5, 10, 15, 20))
-        if (workflow) WorkflowReplay.verifyFixture()
+        expanded = (args.getString("dbExpanded") ?: "false").toBooleanStrict()
+        require(!expanded || workflow)
+        if (workflow) WorkflowReplay.verifyFixture(expanded)
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val application = target.applicationContext as ChatApplication
         val original = main { application.controller }
         val id = UUID.randomUUID().toString()
-        val model = ControlledPerformanceModel(workflow)
+        val model = ControlledPerformanceModel(workflow, expanded)
         val previous = RuntimeDiagnostics.enabled
         fun launch() = instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
@@ -154,6 +159,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             check(main { controller.problem == null })
             sample(if (storageOnly) "storage_setup" else "setup", lanes)
             val conversations = List(lanes) { lane -> seed(f.database, lane, f.context.filesDir).also { sample("seed", lane + 1) } }
+            // A separate, idle timeline lets the real compression sequence run with all owners
+            // still streaming. Never pre-open the measured panes or warm their first draw.
+            val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
+            val boundaryRows = org.json.JSONArray()
             screen?.let(::finish); screen = null
             main { application.controller = controller }
             val activity = if (storageOnly) null else launch().also { screen = it }
@@ -189,10 +198,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
                 if (workflow) {
-                    sample("workflow_v2", lanes)
-                    probe = main { WorkflowPaintProbe(conversations, sessions) }
+                    sample(if (expanded) "workflow_expanded_v1" else "workflow_v2", lanes)
+                    probe = main { WorkflowPaintProbe(conversations, sessions, expanded) }
                 }
-                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe) else null
+                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe, expanded) else null
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)
                 sample("begin", lanes)
@@ -219,17 +228,25 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 }) { "lost_session" }
                     sample(if (storageOnly) "read" else "switch", ++switches)
                 }
+                if (timeline != null) {
+                    checkNotNull(frames).scenario("db_compression")
+                    boundaryRows.put(ExpandedBoundaries.replay(instrumentation, checkNotNull(activity), controller,
+                        f.database, timeline, lanes))
+                    check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
+                }
                 sample("end", switches)
                 check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
                 check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
                 if (frames != null) check(frames.frameCount > before && frames.overflow == 0L)
             } finally {
                 try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
+                frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
+                    JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
+                        .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
+                        .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
+                        .put("rich", rich).put("motion", replay?.intervals)
+                        .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
-            frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
-                JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
-                    .put("workflow", workflow).put("workflow_paint", probe?.rows)
-                    .put("rich", rich).put("motion", replay?.intervals).put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             replay?.verify()
             owners.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }

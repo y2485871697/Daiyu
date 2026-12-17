@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Score by intended vsync within explicit intervals, never by callback labels. */
 internal class ComplexMotionReplay(private val host: MainActivity, private val driver: Instrumentation,
     private val collector: SyntheticFrameCollector, private val rich: Boolean,
-    private val workflow: WorkflowPaintProbe? = null) : AutoCloseable {
+    private val workflow: WorkflowPaintProbe? = null,
+    private val expanded: Boolean = false) : AutoCloseable {
     private fun <T> main(block: () -> T) = syntheticMain(driver, block)
     private fun method(name: String, vararg types: Class<*>) = MainActivity::class.java
         .getDeclaredMethod(name, *types).apply { isAccessible = true }
@@ -30,6 +31,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val moves = AtomicLong()
     private var previous: Pair<Int, Int>? = null
     val intervals = JSONArray()
+    val popupRows = JSONArray()
+    private val popupLanes = linkedMapOf<String, Int>()
     private val observer = ChatGeometryTrace.observe { row ->
         when (row.optString("event")) {
             "sidebar_switch_first_draw" -> drawn.compareAndSet(0L, row.getLong("at_ns"))
@@ -244,6 +247,16 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
         if (main { drawer.invoke(host) == true }) segment("drawer_exit", 550) { main { dismiss.invoke(host) } }
         check(main { drawer.invoke(host) == false })
+        if (expanded) {
+            val lane = popupLanes.getOrPut(c.id.value) { popupLanes.size }
+            for (assistant in listOf(true, false)) {
+                val popup = PopupReplay(host, driver, collector, assistant)
+                popupRows.put(popup.run(round, lane, ::await) {
+                    !host.isFinishing && page.invoke(host) == "chat" && drawer.invoke(host) == false &&
+                        (selected.get(host) as? Conversation)?.id == c.id
+                })
+            }
+        }
         if (rich) {
             if (workflow != null) {
                 val probe = workflow
@@ -299,6 +312,22 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     fun verify() {
+        if (expanded) {
+            val visits = (0 until intervals.length()).count { intervals.getJSONObject(it).getString("kind") == "switch_draw" }
+            check(visits > 0 && popupRows.length() == 2 * visits) { "popup_coverage" }
+            for (i in 0 until popupRows.length()) {
+                val row = popupRows.getJSONObject(i)
+                val kind = if (i % 2 == 0) "assistant_picker" else "model_picker"
+                check(row.getString("kind") == kind && row.getInt("visit") == i / 2) { "popup_visit_mismatch_$i" }
+                check(row.getInt("open_motion_draws") > 0 && row.getInt("exit_motion_draws") > 0) { "popup_no_motion_$i" }
+                check(row.getLong("collector_overflow_count") == 0L && row.getLong("framework_dropped_reports") == 0L) {
+                    "popup_incomplete_metrics_$i"
+                }
+                val dialog = row.getJSONObject("dialog")
+                check(dialog.getInt("invalid") == 0 && dialog.getJSONObject("open").getInt("frames") > 0 &&
+                    dialog.getJSONObject("close").getInt("frames") > 0) { "popup_no_frames_$i" }
+            }
+        }
         if (rich) {
             val rows = List(intervals.length()) { intervals.getJSONObject(it) }
             val ends = rows.filter { it.getString("kind") == "release" }

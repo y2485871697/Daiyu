@@ -173,8 +173,9 @@ internal fun ReportedReasoningCard(
     val backgroundCompletion = !isThinking && hasSummary && summaryDisplays.all {
         !hasReportedReasoningText(it.reported.text) || it.completedOffscreen || it.completedAtEntry
     }
-    val disclosureExpanded = currentOverride ?:
-        (!stopped && !backgroundCompletion && (isThinking || presenting && (!settled || waitingForReveal)))
+    val keepOpen = embedded && replayExpandedCards && parentExpanded && !stopped
+    val disclosureExpanded = currentOverride ?: (keepOpen ||
+        (!stopped && !backgroundCompletion && (isThinking || presenting && (!settled || waitingForReveal))))
     val expanded = hasSummary && disclosureExpanded && summaryDisplays.any { display ->
         display.projection?.sources?.any(::hasReportedReasoningText) == true
     } && arrived
@@ -191,7 +192,7 @@ internal fun ReportedReasoningCard(
         detailPublication.body = drawnDetail.takeIf { expanded || visibility.currentState || !visibility.isIdle }
     }
     val disclosure = rememberWorkflowDisclosureMotion(ownerKey, visibility)
-    val manualExpansion = currentOverride == true
+    val manualExpansion = currentOverride == true || keepOpen
     val handoffReady = stopped || !presenting || !paused && !isThinking && settled && !waitingForReveal &&
         (manualExpansion || visibility.isIdle && !visibility.currentState && !visibility.targetState)
     SideEffect {
@@ -273,7 +274,9 @@ internal fun ReportedReasoningCard(
                                 }
                             } else {
                                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
-                                val bodyModifier = Modifier.fillMaxWidth().then(if (!trace.active) Modifier else Modifier.drawWithContent {
+                                val bodyModifier = Modifier.fillMaxWidth().replayContentPaint(summary.itemId, 0) {
+                                    minOf(displayed.length, display.reveal.limit(summary.itemId))
+                                }.then(if (!trace.active) Modifier else Modifier.drawWithContent {
                                     drawContent()
                                     val reveal = display.reveal
                                     val ink = reveal.publication.inks[summary.itemId]

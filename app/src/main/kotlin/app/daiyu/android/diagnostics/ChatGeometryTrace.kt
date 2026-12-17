@@ -12,6 +12,8 @@ internal object ChatGeometryTrace {
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
     internal interface WorkflowPaint {
+        val expandCards: Boolean get() = false
+        fun content(id: Long, part: Int, chars: Int) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
             painted: Int, visible: Int, thoughtChars: Int)
         fun step(id: Long, activity: Int, screenshot: Boolean)

@@ -59,7 +59,7 @@ internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: 
         .padding(start = 20.dp, end = 20.dp, top = top, bottom = bottom), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-        Text(label, Modifier.padding(start = 8.dp), style = MiuixTheme.textStyles.body2,
+        Text(label, Modifier.padding(start = 8.dp).boundaryPaint(activity.id, label), style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
@@ -149,6 +149,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
     compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp,
     boundary: CompressionBoundaryTrace? = null) {
     var showDetails by remember(id) { mutableStateOf(false) }
+    val openDetails: () -> Unit = { showDetails = true }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
@@ -172,19 +173,19 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = { showDetails = true }))
+            interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = openDetails))
             .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (compression) {
                 Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(12.dp), tint = color)
                 Spacer(Modifier.width(4.dp))
             }
-            Text(label, style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
+            Text(label, Modifier.boundaryPaint(id, label, action = openDetails), style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-right:$id"))
     }
     if (showDetails && hasDetails) {
-        TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)
+        TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel, noticeId = id)
     }
 }

@@ -9,6 +9,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+import kotlin.math.roundToLong
 
 /** Test-APK-only raw collection; callback labels are hints, not presentation boundaries. */
 internal class SyntheticFrameCollector(instrumentation: Instrumentation, private val window: Window) : AutoCloseable {
@@ -51,6 +53,79 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         try { syntheticMain(instrumentation) { window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper)) } }
         catch (failure: Throwable) { thread.quitSafely(); thread.join(5_000); throw failure }
     }
+    // Never mix two windows in the activity stream or score one window's vsync twice.
+    // Keep the per-dialog lists alive (not their Windows) until the metrics looper is drained.
+    private val popupFinalizers = mutableListOf<() -> Unit>()
+    inner class PopupFrames {
+        private val samples = ArrayList<Frame>()
+        private var overflowCount = 0L
+        private var droppedCount = 0L
+        private val callback = Window.OnFrameMetricsAvailableListener { _, frame, dropped ->
+            val sample = Frame(System.nanoTime(), "popup", dropped, LongArray(ids.size) { frame.getMetric(ids[it]) })
+            synchronized(lock) {
+                droppedCount += dropped
+                if (samples.size < 50_000) samples.add(sample) else overflowCount++
+            }
+        }
+        fun attach(dialog: Window) {
+            check(!closed && dialog !== window)
+            dialog.addOnFrameMetricsAvailableListener(callback, Handler(thread.looper))
+        }
+        fun detach(dialog: Window) {
+            try { dialog.removeOnFrameMetricsAvailableListener(callback) }
+            catch (e: RuntimeException) { if (dialog.decorView.isAttachedToWindow) throw e }
+        }
+        fun hasPaintFrame(drawNs: Long): Boolean {
+            val intended = metrics.keys.indexOf("intended_vsync_timestamp_ns")
+            val total = metrics.keys.indexOf("total_duration_ns")
+            return synchronized(lock) {
+                samples.any { it.values[intended] > 0 && it.values[total] > 0 &&
+                    it.values[intended] + it.values[total] >= drawNs }
+            }
+        }
+        fun report(row: JSONObject) {
+            val start = row.getLong("start_ns")
+            val close = row.getLong("close_ns")
+            val end = row.getLong("end_ns")
+            val budget = (1e9 / row.getDouble("hz")).roundToLong()
+            val intended = metrics.keys.indexOf("intended_vsync_timestamp_ns")
+            val total = metrics.keys.indexOf("total_duration_ns")
+            fun summary(source: List<Frame>, from: Long, until: Long): JSONObject {
+                val slice = source.filter { it.values[intended] >= from && it.values[intended] < until }
+                val durations = slice.map { it.values[total] }.filter { it > 0 }.sorted()
+                val jank = durations.count { it > budget }
+                // Duration-based lost refresh periods, not SurfaceFlinger presentation drops.
+                val lost = durations.sumOf { (it - 1L) / budget }
+                val result = JSONObject().put("frames", slice.size).put("invalid", slice.size - durations.size)
+                    .put("framework_dropped_reports", slice.sumOf { it.dropped.toLong() })
+                    .put("lost", lost).put("jank", jank).put("over_50_ms", durations.count { it > 50_000_000L })
+                if (durations.isNotEmpty()) result.put("p95_ms", durations[ceil(durations.size * .95).toInt() - 1] / 1e6)
+                    .put("max_ms", durations.last() / 1e6).put("jank_ratio", jank.toDouble() / durations.size)
+                return result
+            }
+            fun phase(source: List<Frame>, from: Long, until: Long) = summary(source, from, until)
+                .put("start_ns", from).put("end_ns", until)
+            fun windowStats(source: List<Frame>) = summary(source, start, end)
+                .put("open", phase(source, start, close)).put("close", phase(source, close, end))
+            fun update() {
+                val dialog = synchronized(lock) {
+                    row.put("framework_dropped_reports", droppedCount).put("collector_overflow_count", overflowCount)
+                    samples.toList()
+                }
+                val activity = synchronized(lock) { frames.filter { it.values[intended] >= start && it.values[intended] < end } }
+                row.put("budget_ns", budget).put("lost_kind", "sum_ceil_total_over_budget_minus_one")
+                    .put("dialog", windowStats(dialog)).put("activity", windowStats(activity))
+                    .put("metric_names", JSONArray(metrics.keys.toList()))
+                val raw = JSONArray()
+                for (sample in dialog) raw.put(JSONObject().put("callback_ns", sample.callbackNs)
+                    .put("framework_drop_count", sample.dropped).put("metrics", JSONArray(sample.values.toList())))
+                row.put("dialog_frames", raw)
+            }
+            update()
+            // Late reports are attributed by intended vsync, even if delivered in another visit.
+            popupFinalizers.add(::update)
+        }
+    }
     fun framesBetween(startNs: Long, endNs: Long): Int {
         check(closed)
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")
@@ -71,6 +146,8 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         check(!thread.isAlive) { "frame_callback_drain_unconfirmed" }
         endedNs = System.nanoTime()
         closed = true
+        popupFinalizers.forEach { it() }
+        popupFinalizers.clear()
     }
     fun write(file: File, environment: JSONObject, inputs: List<JSONObject>) {
         check(closed && !thread.isAlive)

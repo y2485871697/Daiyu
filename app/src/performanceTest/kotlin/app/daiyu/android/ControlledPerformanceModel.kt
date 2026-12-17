@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Test-only transport: no provider request or fallback is available. */
-internal class ControlledPerformanceModel(val workflow: Boolean = false) : AutoCloseable {
+internal class ControlledPerformanceModel(val workflow: Boolean = false, val expanded: Boolean = false) : AutoCloseable {
     private val queued = java.util.ArrayDeque<Session>()
     private val sessions = ArrayList<Session>()
     // ChatRunner opens with the frozen catalog. The legacy single-method default
@@ -27,7 +27,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false) : AutoC
             open(history).also { it.definitions = tools.size }
     }
     fun enqueue(parts: List<String> = emptyList()): Session = synchronized(queued) {
-        Session(parts, if (workflow) WorkflowReplay.Stream(sessions.size, parts) else null).also { sessions.add(it); queued.addLast(it) }
+        Session(parts, if (workflow) WorkflowReplay.Stream(sessions.size, parts, expanded) else null).also { sessions.add(it); queued.addLast(it) }
     }
     class Session(private val parts: List<String> = emptyList(), val stream: WorkflowReplay.Stream? = null) : ModelSession {
         var definitions = 0

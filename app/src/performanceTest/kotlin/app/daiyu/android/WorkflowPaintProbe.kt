@@ -8,7 +8,8 @@ import org.json.JSONObject
 
 /** Main-thread only while sampling. No retained coordinates, text, call names or model output. */
 internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
-    private val sessions: List<ControlledPerformanceModel.Session>) : ChatGeometryTrace.WorkflowPaint, AutoCloseable {
+    private val sessions: List<ControlledPerformanceModel.Session>,
+    override val expandCards: Boolean = false) : ChatGeometryTrace.WorkflowPaint, AutoCloseable {
     private class Card {
         var open = false
         var closed = false
@@ -24,6 +25,15 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var roundStart = 0
     private var thoughtStart = 0
     private var bodyStart = 0
+    private val ink = mutableMapOf<Long, Int>()
+    private val terminalParts = mutableMapOf<Long, Int>()
+    private var visibleAdvances = 0
+    private var details = 0
+    private var command = 0
+    private var output = 0
+    private val typedLanes = mutableSetOf<Int>()
+    private val terminalLanes = mutableSetOf<Int>()
+    private var allDetails = 0
     private var detailDraws = 0
     private var terminalDraws = 0
     private var handoffSamples = 0
@@ -74,6 +84,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
+        ink.clear(); terminalParts.clear(); visibleAdvances = 0; details = 0; command = 0; output = 0
         detailDraws = 0; terminalDraws = 0; handoffSamples = 0; waitingForText = 0; waitingForReasoning = 0
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
@@ -92,6 +103,28 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (!expanded && painted > header && painted < card.lastHeight) card.shrinking = true
         if (!expanded && closed && painted <= header + 2) card.closed = true
         card.lastHeight = painted
+    }
+    override fun content(id: Long, part: Int, chars: Int) {
+        if (!expandCards || chars <= 0 || foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        for (round in maxOf(0, pass - 2)..pass) {
+            if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {
+                val previous = ink[id] ?: 0
+                if (previous > 0 && chars > previous) visibleAdvances++
+                if (chars > previous) ink[id] = chars
+                return
+            }
+            if (part == 3) {
+                for (index in 0..4) if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") == id) {
+                    details = details or (1 shl index)
+                    return
+                }
+            } else if (part in 1..2 && ChatGeometryTrace.replayOwnerId("wf-$lane-$round-2") == id) {
+                if (part == 1) command = maxOf(command, chars) else output = maxOf(output, chars)
+                if (chars >= (if (part == 1) 320 else 2048)) terminalParts[id] = (terminalParts[id] ?: 0) or part
+                return
+            }
+        }
     }
     override fun step(id: Long, activity: Int, screenshot: Boolean) {
         if (foreground?.invoke() != true) return
@@ -121,12 +154,18 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val advancing = cards.values.count { it.advancing }
         val stream = checkNotNull(sessions[lane].stream)
         if (opened > 0) seen += lane
+        if (visibleAdvances >= 2) typedLanes += lane
+        if (terminalParts.containsValue(3)) terminalLanes += lane
+        allDetails = allDetails or details
         transitions += animated; autoFollow += following; thoughtProgress += advancing
         statusChanges += changed.size; activities = activities or states; receipts = receipts or received; png = png || image
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
             .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)
             .put("animated_close", animated).put("following", following).put("thought_growth", advancing)
             .put("states", states).put("running_to_result", changed.size).put("receipts", received).put("png", image)
+            .put("ink_advances", visibleAdvances).put("ink_max", ink.values.maxOrNull() ?: 0)
+            .put("expanded_mask", details).put("command_chars", command).put("output_chars", output)
+            .put("terminal_pairs", terminalParts.values.count { it == 3 })
             .put("step_draws", detailDraws).put("terminal_draws", terminalDraws)
             .put("frontiers", handoffSamples).put("waiting_text", waitingForText).put("waiting_reasoning", waitingForReasoning)
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
@@ -144,6 +183,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         check(sessions.all { checkNotNull(it.stream).completed.get() >= 2 }) { "workflow_rounds_missing" }
         check(thoughtProgress > 0 && autoFollow > 0 && transitions > 0) { "workflow_motion_missing" }
         check(statusChanges > 0 && receipts == 31 && png) { "workflow_step_draw_missing" }
+        if (expandCards) {
+            check(typedLanes.size == conversations.size) { "thought_ink_missing_${typedLanes.size}" }
+            check(terminalLanes.size == conversations.size) { "expanded_terminal_missing_${terminalLanes.size}" }
+            check(allDetails == 31) { "expanded_detail_missing_$allDetails" }
+        }
         check(activities and (1 shl ToolActivityUi.PREPARING.ordinal) != 0) { "workflow_preparing_not_visible" }
     }
 }

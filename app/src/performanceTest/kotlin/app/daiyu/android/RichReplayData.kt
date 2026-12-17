@@ -47,7 +47,7 @@ internal object RichReplayData {
         return args to result
     }
 
-    fun answer(base: Message, lane: Int, i: Int, files: Pair<String, String>): Message {
+    fun answer(base: Message, lane: Int, i: Int, files: Pair<String, String>, expanded: Boolean = false): Message {
         val key = "$lane-$i"
         val blocks = mutableListOf<MessageBlock>()
         val protocol = mutableListOf<String>()
@@ -71,7 +71,9 @@ internal object RichReplayData {
                 tool("terminal_exec", JSONObject().put("environment", "linux").put("command", command).toString(),
                     JSONObject().put("ok", true).put("stdout", stdout).put("environment", "linux").put("state", "exited")
                         .put("execution", "executed").put("exit_code", 0).put("offset", 0).put("next_offset", length)
-                        .put("total_bytes", length).put("has_more", false).put("output_complete", true).toString())
+                        .put("total_bytes", length).put("has_more", false).put("output_complete", true).apply {
+                            if (expanded) put("backend", "linux:debian").put("guest_uid", 0).put("uid", 0).put("synthetic", true)
+                        }.toString())
             }
             tool("device_status", "{}", """{"ok":true,"battery":86,"android_version":"14","synthetic":true}""")
             tool("network_status", "{}", """{"ok":true,"validated":true,"transports":["WIFI"]}""")

@@ -75,12 +75,29 @@ class GestureWelcomeTest : WiredActivityTestCase(object : MotionDurationScale {
             node("guide-replay").performClick()
             ui.mainClock.advanceTimeBy(6600)
             when (step) {
+                GuideStep.STOP -> {
+                    ui.onNodeWithText("任务进行中").assertExists()
+                    node("guide-target").performTouchInput { longClick() }
+                }
                 GuideStep.PICKER -> node("guide-target").performClick()
                 GuideStep.WORKSPACE -> node("guide-target").performTouchInput { swipeUp() }
                 else -> node("guide-target").performSemanticsAction(SemanticsActions.OnLongClick) { assertTrue(it()) }
             }
             when (step) {
-                GuideStep.STOP -> ui.onNodeWithText("任务已停止").assertExists()
+                GuideStep.STOP -> {
+                    ui.onNodeWithText("任务已停止").assertExists()
+                    node("guide-replay").performClick()
+                    ui.mainClock.advanceTimeBy(6600)
+                    ui.onNodeWithText("任务进行中").assertExists()
+                    node("guide-target").performClick()
+                    ui.onNodeWithText("任务已暂停").assertExists()
+                    node("guide-target").performClick()
+                    ui.onNodeWithText("任务进行中").assertExists()
+                    node("guide-target").performClick()
+                    ui.onNodeWithText("任务已暂停").assertExists()
+                    node("guide-target").performSemanticsAction(SemanticsActions.OnLongClick) { assertTrue(it()) }
+                    ui.onNodeWithText("任务已停止").assertExists()
+                }
                 GuideStep.WORKSPACE, GuideStep.VOICE, GuideStep.AGENT, GuideStep.CALL -> node("guide-result").assertExists()
                 else -> node("guide-target").assertExists()
             }

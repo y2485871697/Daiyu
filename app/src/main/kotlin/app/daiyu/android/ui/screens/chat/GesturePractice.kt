@@ -46,7 +46,7 @@ internal class GuidePractice(val step: GuideStep) {
     var depth by mutableIntStateOf(2)
     var selection by mutableIntStateOf(0)
     var stopped by mutableStateOf(false)
-    var paused by mutableStateOf(true)
+    var paused by mutableStateOf(false)
     var hint by mutableStateOf("")
 
     fun act() {
@@ -62,8 +62,8 @@ internal class GuidePractice(val step: GuideStep) {
         when (step) {
             GuideStep.PICKER -> act()
             GuideStep.STOP -> {
-                if (stopped) { paused = true; stopped = false } else paused = !paused
-                hint = if (paused) "长按三角按钮，停止任务" else "任务已继续，轻点按钮可再次暂停"
+                paused = !paused
+                hint = if (paused) "轻点继续，长按停止" else "轻点暂停，长按停止"
             }
             GuideStep.WORKSPACE -> hint = "从输入框内向上滑动"
             else -> hint = "按住久一点试试"
@@ -83,6 +83,7 @@ internal class GuidePractice(val step: GuideStep) {
             delay(if (panel) 2400 else 1700)
             panel = false
             stopped = false
+            paused = false
             selection = 0
             speed = if (step == GuideStep.PICKER) 1 else 0
         }
@@ -128,7 +129,7 @@ internal fun GesturePractice(step: GuideStep) {
                                 step == GuideStep.VOICE -> "语音输入"
                                 demo.stopped -> "任务已停止"
                                 demo.paused -> "任务已暂停"
-                                else -> "正在回复…"
+                                else -> "任务进行中"
                             }, color = GuideAccent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
                     }

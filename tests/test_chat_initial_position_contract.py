@@ -184,10 +184,13 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_async_archive_reindexes_the_measured_recent_anchor_before_drawing(self):
         chat = CHAT.read_text()
         attach = chat.split('val appliedArchivePrefix = remember(listState)', 1)[1].split('val allowPendingProjection', 1)[0]
-        for token in ('SideEffect {', 'appliedArchivePrefix[0] == 0 && indexedPrefixSize > 0',
+        for token in ('SideEffect {', 'val previousPrefix = appliedArchivePrefix[0]',
+                      'indexedPrefixSize > previousPrefix',
                       '!initialPositionPending && !currentRetainingRows', 'currentScrollSerial == consumedScrollSerial',
                       'it.index == firstIndex', 'it.listKey == row.key',
-                      'requestScrollToItem(indexedPrefixSize + liveIndex, listState.firstVisibleItemScrollOffset)'):
+                      'relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)',
+                      'plus(indexedPrefixSize)', 'target >= 0 && target != firstIndex',
+                      'requestScrollToItem(target, listState.firstVisibleItemScrollOffset)'):
             self.assertIn(token, attach)
         self.assertNotIn('LaunchedEffect', attach)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()

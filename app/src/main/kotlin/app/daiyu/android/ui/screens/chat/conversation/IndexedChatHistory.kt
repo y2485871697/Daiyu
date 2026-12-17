@@ -11,6 +11,7 @@ class IndexedChatHistory internal constructor(
     private val prepared: List<Content>,
     private val markdown: List<PreparedHistoryMarkdown?>,
     internal val media: ImageChatHost.QueuedThumbnails?,
+    internal val preview: Boolean,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
@@ -57,21 +58,43 @@ class IndexedChatHistory internal constructor(
     }
 
     internal companion object {
+        // The recent window already includes cheap neighbours. When it stops at a
+        // heavy run, bound the first pass independently of total conversation size.
+        private const val NEAR_ROWS = 4
+
         fun prepare(index: ChatHistoryIndex, count: Int, checkActive: () -> Unit,
             load: (ChatHistoryIndex.Row) -> Content,
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },
-            prepareMedia: (List<Content>) -> ImageChatHost.QueuedThumbnails? = { null },
+            prepareMedia: (List<Content>, ImageChatHost.QueuedThumbnails?) -> ImageChatHost.QueuedThumbnails? = { _, seed -> seed },
+            onPreview: ((IndexedChatHistory) -> Unit)? = null,
             detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
             require(count in 0..index.rows.size)
-            val rows = List(count) { position ->
+            // Only contiguous, fully prepared rows are ever addressable. Keep the live
+            // suffix in both indices so prefixSize() has the same sequence boundary.
+            val start = if (onPreview != null && count > NEAR_ROWS) count - NEAR_ROWS else 0
+            fun batch(from: Int, until: Int, near: IndexedChatHistory?): IndexedChatHistory {
+                val rows = List(until - from) { offset ->
+                    checkActive()
+                    load(index.rows[from + offset])
+                }
                 checkActive()
-                load(index.rows[position])
+                val markdown = rows.map { checkActive(); prepareMarkdown(it) }
+                val media = prepareMedia(rows, near?.media)
+                checkActive()
+                if (from > 0) {
+                    val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))
+                    return IndexedChatHistory(slice, rows, markdown, media, preview = true) { position, key ->
+                        detail(from + position, key)
+                    }
+                }
+                return IndexedChatHistory(index, if (near == null) rows else rows + near.prepared,
+                    if (near == null) markdown else markdown + near.markdown, media, preview = false, loadToolDetail = detail)
             }
+            if (start == 0) return batch(0, count, null)
+            val near = batch(start, count, null)
+            checkNotNull(onPreview)(near)
             checkActive()
-            val markdown = rows.map { checkActive(); prepareMarkdown(it) }
-            val media = prepareMedia(rows)
-            checkActive()
-            return IndexedChatHistory(index, rows, markdown, media, detail)
+            return batch(0, start, near)
         }
     }
 }

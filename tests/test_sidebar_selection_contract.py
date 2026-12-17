@@ -160,8 +160,9 @@ class SidebarSelectionContractTest(unittest.TestCase):
         publish = publish.split('traceHistoryPublication("expanded")', 1)[0]
         order = ['paneSelectionRequest !== request', 'editorGeneration != editor', 'revision != currentPaneRevision()',
                  'snapshot.timelineRevision != controller.timelineVersion', 'select(snapshot.conversation, snapshot)',
-                 'val asyncIndex', 'paneSelectionRequest === request', 'historyTimeline == controller.timelineVersion',
-                 'indexedHistory = asyncIndex', 'val expanded =', 'paneSelectionRequest === request',
+                 'fun attachHistory(', 'paneSelectionRequest !== request', 'historyTimeline != controller.timelineVersion',
+                 'indexedHistory = history', 'request.offer { attachHistory(near) }', 'val full = try',
+                 'request.finish()', 'if (full != null) attachHistory(full)', 'val expanded =', 'paneSelectionRequest === request',
                  'displayWindow === firstWindow', 'displayWindow = expanded.display']
         pos = 0
         for step in order:
@@ -304,14 +305,17 @@ class SidebarSelectionContractTest(unittest.TestCase):
                       'chatState.contentRevision != beforeRefresh', 'displayWindow === prepared.display'):
             self.assertLess(select.index(guard), select.index('chatState.copy(scrollRequest = landing)'))
         self.assertIn('else publishChat(rowsChanged = false, scrollRequest = landing)', select)
-        attach = host.split('if (asyncIndex != null', 1)[1].split('traceHistoryPublication("index")', 1)[0]
-        for check in ('asyncIndex.index.conversation == snapshot.conversation.id', 'chatState.conversationKey == id',
-                      'paneSelectionRequest === request', 'editorGeneration == generation', 'displayWindow === firstWindow',
-                      'revision == currentPaneRevision()', 'historyTimeline == controller.timelineVersion',
-                      'timestamps == appearance.messageTimestampsEnabled', '!refreshHistoryLoading'):
-            self.assertLess(attach.index(check), attach.index('indexedHistory = asyncIndex'))
-        self.assertIn('chatState = chatState.copy(indexedHistory = asyncIndex,', attach)
-        self.assertIn('indexedPrefixSize = asyncIndex.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)
+        attach = host.split('fun attachHistory(history: IndexedChatHistory)', 1)[1].split('traceHistoryPublication(stage)', 1)[0]
+        for check in ('history.index.conversation != snapshot.conversation.id', 'chatState.conversationKey != id',
+                      'paneSelectionRequest !== request', 'editorGeneration != generation', 'displayWindow !== firstWindow',
+                      'revision != currentPaneRevision()', 'historyTimeline != controller.timelineVersion',
+                      'timestamps != appearance.messageTimestampsEnabled', '|| refreshHistoryLoading) return',
+                      '!paneRefreshAllowed()', 'retainedPage != "chat"', 'selected?.id != snapshot.conversation.id'):
+            self.assertLess(attach.index(check), attach.index('indexedHistory = history'))
+        self.assertIn('val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)
+        self.assertIn('chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)', attach)
+        self.assertIn('if (paneSelectionRequest === request) request.offer { attachHistory(near) }', host)
+        self.assertIn('if (full != null) attachHistory(full)', host)
         self.assertNotIn('publishChat(', attach)
 
     def test_latest_body_precedes_expansion_and_late_results_cannot_replace_it(self):

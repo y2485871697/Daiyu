@@ -90,6 +90,7 @@ import app.daiyu.android.diagnostics.DiagnosticLogStore
 import app.daiyu.android.diagnostics.SidebarSwitchListDrawObserver
 import app.daiyu.android.diagnostics.SidebarSwitchTrace
 import app.daiyu.android.diagnostics.ChatPresentationObserver
+import app.daiyu.android.diagnostics.ChatPresentationPhase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -165,6 +166,7 @@ import app.daiyu.android.ui.screens.stats.UsageStatsScreen
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.snapshotFlow
 
 internal val RetainedPausedResumeAction = androidx.compose.ui.semantics.SemanticsPropertyKey<() -> Unit>("RetainedPausedResumeAction")
@@ -1699,7 +1701,8 @@ class MainActivity : ComponentActivity() {
                 controller.database.initialChatDisplay(conversation.id, timing), readTiming = timing)
         }
     }
-    internal var paneHistoryIndexReader: (ConversationId, Long?, Boolean) -> IndexedChatHistory = ::createHistoryIndex
+    internal var paneHistoryIndexReader: (ConversationId, Long?, Boolean, ((IndexedChatHistory) -> Unit)?) ->
+        IndexedChatHistory = ::createHistoryIndex
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
         { id -> controller.database.displayMessages(id, limit = ChatHistoryPayload.MAX_ROWS) }
     internal var panePresentationPreparer: (String, PaneConversationSnapshot, () -> Unit) ->
@@ -2928,6 +2931,10 @@ class MainActivity : ComponentActivity() {
                             val reportSwitchProgress: ChatPresentationObserver = remember(switchDrawOwner, pageGeneration) {
                                 { phase, snapshot ->
                                     sidebarSwitchTrace?.presentation(switchDrawOwner, pageGeneration, phase, snapshot)
+                                    if (phase == ChatPresentationPhase.LIST && pageGeneration == editorGeneration) {
+                                        (paneSelectionRequest as? SidebarHistoryLanding)?.takeIf { it.owner == switchDrawOwner }
+                                            ?.measure(snapshot.historyGap)
+                                    }
                                 }
                             }
                             val reportSwitchListDraw: SidebarSwitchListDrawObserver = remember(switchDrawOwner, pageGeneration) {
@@ -6353,7 +6360,8 @@ class MainActivity : ComponentActivity() {
         val last: Long?, val timeline: Long, val timestamps: Boolean)
     private var historyIndexRequest: HistoryIndexRequest? = null
 
-    private fun createHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean = appearance.messageTimestampsEnabled): IndexedChatHistory {
+    private fun createHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
+        onPreview: ((IndexedChatHistory) -> Unit)? = null): IndexedChatHistory {
         val database = controller.database
         val index = database.chatHistoryIndex(id)
         val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
@@ -6382,7 +6390,8 @@ class MainActivity : ComponentActivity() {
             }
             content
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns, checkActive) },
-            prepareMedia = { rows -> prepareArchivedMedia(id, rows, checkActive) }, detail = { position, key ->
+            prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
+            onPreview = onPreview, detail = { position, key ->
             try { runInterruptible(Dispatchers.IO) {
                 val row = index.rows[position]
                 val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible null
@@ -6393,11 +6402,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prepareArchivedMedia(id: ConversationId, rows: List<IndexedChatHistory.Content>,
-        checkActive: () -> Unit): ImageChatHost.QueuedThumbnails {
+        checkActive: () -> Unit, seed: ImageChatHost.QueuedThumbnails?): ImageChatHost.QueuedThumbnails {
         val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
         var remaining = 12 * 1024 * 1024
+        // Never mutate a published map or grant the older batch a second thumbnail budget.
+        if (seed != null) {
+            images.putAll(seed.images)
+            videos.putAll(seed.videos)
+            for (image in images.values) remaining -= image.asAndroidBitmap().allocationByteCount
+            for (video in videos.values) remaining -= video.asAndroidBitmap().allocationByteCount
+        }
         val cancelled = { Thread.currentThread().isInterrupted }
         for (row in rows.asReversed()) for (media in messageMediaSequence(row.turns)) {
             checkActive()
@@ -6460,11 +6476,11 @@ class MainActivity : ComponentActivity() {
         val before = tail.firstOrNull()?.first ?: return
         val existing = indexedHistory
         // The pane owns its staged read until it releases the selection request.
-        if (existing == null && displayWindow != null && paneDisplayPreparationPending(id)) return
+        if (existing?.preview != false && displayWindow != null && paneDisplayPreparationPending(id)) return
         val last = existing?.index?.rows?.lastOrNull()?.seq
         val timeline = controller.timelineVersion
         val timestamps = appearance.messageTimestampsEnabled
-        if (existing?.index?.conversation == id && indexedHistoryData == controller.dataRevision &&
+        if (existing?.index?.conversation == id && !existing.preview && indexedHistoryData == controller.dataRevision &&
             indexedHistoryTimeline == timeline && indexedHistoryTimestamps == timestamps && existing.prefixSize(before) == existing.index.prefixSize(before) &&
             (last == null || before <= last)) return
         val request = HistoryIndexRequest(id, controller.dataRevision, before, tail.lastOrNull()?.first, timeline, timestamps)
@@ -7804,7 +7820,7 @@ class MainActivity : ComponentActivity() {
         if (!initial && deferPaneForSend(id, target, historyPage)) return@guard
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         cancelPaneConversationSelection()
-        val request = Any()
+        val request = SidebarHistoryLanding(id)
         val owner = selected?.id
         val editor = editorGeneration
         trace(HC.HISTORY_HIT_SELECT_BEGIN)
@@ -7867,7 +7883,7 @@ class MainActivity : ComponentActivity() {
                             switchTrace?.stage("old_history_begin", attempt)
                             val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
                             try {
-                                runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }.also {
+                                runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps, null) }.also {
                                     trace(HC.HISTORY_HIT_INDEX_READY, it.index.rows.size.toLong())
                                     switchTrace?.stage("old_history_ready", attempt, "rows=${it.index.rows.size}")
                                 }
@@ -7960,30 +7976,44 @@ class MainActivity : ComponentActivity() {
                     }
                     traceHistoryPublication("recent")
                     val historyTimeline = controller.timelineVersion
-                    val asyncIndex = if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
-                        val before = firstWindow.rows.first().first
-                        try { runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) } }
-                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
-                    } else null
-                    if (asyncIndex != null && asyncIndex.index.conversation == snapshot.conversation.id &&
-                        chatState.conversationKey == id && paneSelectionRequest === request && activityUsable() &&
-                        paneRefreshAllowed() && retainedPage == "chat" && selected?.id == snapshot.conversation.id && editorGeneration == generation &&
-                        revision == currentPaneRevision() && historyTimeline == controller.timelineVersion &&
-                        timestamps == appearance.messageTimestampsEnabled &&
-                        displayWindow === firstWindow && !refreshHistoryLoading) {
-                        indexedHistory = asyncIndex
+                    fun attachHistory(history: IndexedChatHistory) {
+                        // Both stages must belong to the original visit. A running reply may
+                        // have advanced: only splice the archive into the CURRENT live state.
+                        if (paneSelectionRequest !== request || chatState.conversationKey != id ||
+                            history.index.conversation != snapshot.conversation.id || !paneRefreshAllowed() ||
+                            retainedPage != "chat" || selected?.id != snapshot.conversation.id || editorGeneration != generation ||
+                            revision != currentPaneRevision() || historyTimeline != controller.timelineVersion ||
+                            timestamps != appearance.messageTimestampsEnabled || displayWindow !== firstWindow || refreshHistoryLoading) return
+                        indexedHistory = history
                         indexedHistoryData = revision.data
                         indexedHistoryTimeline = historyTimeline
                         indexedHistoryTimestamps = timestamps
-                        // This receipt only attaches an archive. Keep the *current* live rows,
-                        // including any stream updates delivered during the IO read.
-                        chatState = chatState.copy(indexedHistory = asyncIndex,
-                            indexedPrefixSize = asyncIndex.prefixSize(firstWindow?.rows?.firstOrNull()?.first))
-                        traceHistoryPublication("index")
+                        val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)
+                        chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)
+                        val stage = if (history.preview) "near" else "index"
+                        switchTrace?.stage("history_${stage}_attached", attempt, "prefix=$prefix")
+                        traceHistoryPublication(stage)
+                    }
+                    if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
+                        val before = firstWindow.rows.first().first
+                        val selection = this
+                        val offer: ((IndexedChatHistory) -> Unit)? = if (firstWindow.deferredRows == 0) null else { near ->
+                            switchTrace?.stage("history_near_prepared", attempt)
+                            selection.launch {
+                                if (paneSelectionRequest === request) request.offer { attachHistory(near) }
+                            }
+                        }
+                        val full = try {
+                            runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                        // A delayed preview must never shrink the final list, even if both finished in one frame.
+                        request.finish()
+                        if (full != null) attachHistory(full)
                     }
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
-                        indexedHistory?.index?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true &&
+                        indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
+                            ?.rows?.size?.let { it <= 50 } == true &&
                         (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         // The latest run is already published. Older rows cannot delay first content.
                         val expanded = try { withContext(Dispatchers.IO) {

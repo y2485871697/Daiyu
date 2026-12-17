@@ -7,7 +7,10 @@ internal enum class ChatPresentationPhase {
 internal data class ChatPresentationSnapshot(
     val flags: Long, val rows: Int = 0, val width: Int = 0, val height: Int = 0, val missing: Int = 0,
     val epoch: Int = 0, val parent: Long = 0,
-)
+) {
+    val historyGap: Boolean get() = flags and LIST_HISTORY_GAP != 0L
+    companion object { const val LIST_HISTORY_GAP = 1024L }
+}
 
 internal typealias ChatPresentationObserver = (ChatPresentationPhase, ChatPresentationSnapshot) -> Unit
 

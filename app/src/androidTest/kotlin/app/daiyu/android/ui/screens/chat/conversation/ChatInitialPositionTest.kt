@@ -123,7 +123,10 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
     fun testSidebarRunningTailWaitsForLateHistoryBeyondProjectionBudget() =
         checkSidebarPreview(archiveGap = true, lateRunningTail = true)
 
-    private fun checkSidebarPreview(archiveGap: Boolean, lateRunningTail: Boolean = false) {
+    fun testSidebarNearbyRowsStillWaitWhenTheyLeaveSpaceAtTheTop() =
+        checkSidebarPreview(archiveGap = true, shortPreview = true)
+
+    private fun checkSidebarPreview(archiveGap: Boolean, lateRunningTail: Boolean = false, shortPreview: Boolean = false) {
         val source = "# Sidebar preview ${java.util.UUID.randomUUID()}" +
             List(24) { "\n\nRestored paragraph $it." }.joinToString("")
         val entered = CountDownLatch(1)
@@ -135,8 +138,12 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             }
             MarkdownParser.parse(text)
         }
-        val prefix = if (lateRunningTail) 64 else 6
-        val archive = archiveFor(app.daiyu.android.domain.ConversationId("preview"), prefix)
+        val prefix = if (lateRunningTail || shortPreview) 64 else 6
+        var near: IndexedChatHistory? = null
+        val archive = archiveFor(app.daiyu.android.domain.ConversationId("preview"), prefix,
+            if (shortPreview) { rows -> near = rows } else null)
+        var showNear by mutableStateOf(false)
+        val measuredGap = java.util.concurrent.atomic.AtomicBoolean()
         val presented = CopyOnWriteArrayList<String>()
         val placed = java.util.concurrent.atomic.AtomicBoolean()
         var switching by mutableStateOf(false)
@@ -146,10 +153,14 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         CompositionLocalProvider(LocalMarkdownParser provides parser) {
-                            Box(Modifier.size(320.dp, 420.dp)) {
+                            Box(Modifier.size(320.dp, if (shortPreview) 840.dp else 420.dp)) {
                                 val incoming = switching
                                 val page = if (incoming) "new" else "old"
                                 ChatPageHost(page, completeSidebarWindow = incoming && !archiveGap,
+                                    onPresentationProgress = { phase, state ->
+                                        if (phase == app.daiyu.android.diagnostics.ChatPresentationPhase.LIST && incoming &&
+                                            state.rows == 6 && state.historyGap) measuredGap.set(true)
+                                    },
                                     onSidebarSwitchListDraw = { if (incoming) presented += it() }) { _, ready ->
                                     val running = incoming && lateRunningTail
                                     val rows = listOf(ChatTurnUi.User("$page-q", "$page question"),
@@ -159,8 +170,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                                     ChatMessageList(rows, ChatScreenActions(),
                                         scrollRequest = ChatScrollRequest(if (incoming) 2L else 1L,
                                             allowPendingProjection = incoming, bottomAlignRecentWindow = incoming && archiveGap),
-                                        indexedHistory = archive.takeIf { incoming && attached },
-                                        indexedPrefixSize = if (incoming && attached) prefix else 0,
+                                        indexedHistory = if (incoming && attached) archive else near.takeIf { incoming && showNear },
+                                        indexedPrefixSize = if (incoming && attached) prefix else if (incoming && showNear) 4 else 0,
                                         turnExtras = { Box(Modifier.fillMaxWidth().height(48.dp)) },
                                         onViewportReady = { if (incoming && it) placed.set(true) },
                                         onPresentationReady = ready)
@@ -176,6 +187,11 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
             assertTrue("Incoming list never aligned", placed.get())
             if (!archiveGap) assertTrue(entered.await(5, TimeUnit.SECONDS))
+            if (shortPreview) {
+                ui.runOnUiThread { showNear = true }
+                repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+                assertTrue("Expected a measured gap after four nearby rows", measuredGap.get())
+            }
             if (lateRunningTail) {
                 // Two live rows fit with space above. Let the 420 ms projection deadline
                 // and the host's handoff frames pass before publishing the 64-row prefix.
@@ -250,13 +266,14 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
-    private fun archiveFor(id: app.daiyu.android.domain.ConversationId, archived: Int): IndexedChatHistory {
+    private fun archiveFor(id: app.daiyu.android.domain.ConversationId, archived: Int,
+        preview: ((IndexedChatHistory) -> Unit)? = null): IndexedChatHistory {
         val rows = List(archived) { i ->
             app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "archive-$i", "run-$i", "user",
                 0L, emptyList(), "archive-item-$i")
         }
         val index = app.daiyu.android.storage.ChatHistoryIndex(id, rows)
-        return IndexedChatHistory.prepare(index, archived, {}, load = { row ->
+        return IndexedChatHistory.prepare(index, archived, {}, onPreview = preview, load = { row ->
             IndexedChatHistory.Content(listOf(ChatTurnUi.User(row.id, row.id)), emptyList(), emptyMap(), emptyList(), 0L)
         }, detail = { _, _ -> null })
     }

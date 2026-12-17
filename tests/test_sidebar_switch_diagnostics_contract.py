@@ -28,7 +28,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
                   'stage("read"', 'stage("recent_read_begin"', 'read(id)', 'stage("recent_read"',
                   'preparePaneSnapshot(', 'stage("recent_prepared"',
                   'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)',
-                  'val asyncIndex', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) }']
+                  'val full = try', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }']
         offsets = [switch.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn('if (!published) switchTrace?.finish("not_published"', switch)
@@ -201,9 +201,10 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
     def test_switch_history_commits_and_exposed_rows_share_a_private_trace(self):
         source = (SRC / 'MainActivity.kt').read_text().split('fun traceHistoryPublication(stage: String)', 1)[1]
         stages = ['sidebarSwitchTrace !== switchTrace', 'switchTrace.historyPublished(chatState.conversationKey, editorGeneration',
-                  'traceHistoryPublication("recent")', 'val asyncIndex =', 'indexedHistory = asyncIndex',
-                  'chatState = chatState.copy(indexedHistory = asyncIndex,', 'indexedPrefixSize = asyncIndex.prefixSize(',
-                  'traceHistoryPublication("index")', 'displayWindow = expanded.display',
+                  'traceHistoryPublication("recent")', 'fun attachHistory(', 'indexedHistory = history',
+                  'val prefix = history.prefixSize(', 'chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)',
+                  'if (history.preview) "near" else "index"', 'traceHistoryPublication(stage)',
+                  'request.offer { attachHistory(near) }', 'request.finish()', 'attachHistory(full)', 'displayWindow = expanded.display',
                   'publishChat()', 'traceHistoryPublication("expanded")']
         positions = [source.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))

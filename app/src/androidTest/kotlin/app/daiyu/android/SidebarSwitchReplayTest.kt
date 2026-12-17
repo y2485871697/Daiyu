@@ -308,10 +308,10 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     if (trial != null) {
                         // Capture this visit, not mutable target. The natural arm takes
                         // the same probes but never waits. Both call the real readers.
-                        host.paneHistoryIndexReader = { id, beforeRow, timestamps ->
+                        host.paneHistoryIndexReader = { id, beforeRow, timestamps, preview ->
                             check(id.value == visit.owner)
                             trial.index.enter(if (trial.order == Order.LATE_INDEX) trial.drawn else null)
-                            readIndex(id, beforeRow, timestamps)
+                            readIndex(id, beforeRow, timestamps, preview)
                         }
                         host.paneDisplayWindowReader = { id ->
                             check(id.value == visit.owner)

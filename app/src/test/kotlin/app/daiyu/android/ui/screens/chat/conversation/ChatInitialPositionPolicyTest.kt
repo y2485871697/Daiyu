@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ChatHistoryIndex
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -46,5 +49,80 @@ class ChatInitialPositionPolicyTest {
     @Test fun navigationAwayCancelsPendingPlacementWithoutLockingTheReader() {
         assertFalse(retainInitialChatPosition(true, followBottom = false))
         assertFalse(retainInitialChatPosition(false, followBottom = true))
+    }
+
+    @Test fun gapOnlyPublishesOnceInEitherOrderAndNeverAfterTheFullHistory() {
+        for (readyFirst in listOf(false, true)) {
+            val visit = SidebarHistoryLanding("owner")
+            var attached = 0
+            visit.measure(false)
+            if (readyFirst) visit.offer { attached++ } else visit.measure(true)
+            assertEquals(0, attached)
+            if (readyFirst) visit.measure(true) else visit.offer { attached++ }
+            visit.measure(true)
+            visit.offer { attached++ }
+            assertEquals(1, attached)
+        }
+        val filled = SidebarHistoryLanding("owner")
+        filled.measure(true)
+        filled.measure(false)
+        filled.offer { fail("no remaining gap") }
+        filled.finish()
+        filled.measure(true)
+        filled.offer { fail("late preview replaced final rows") }
+    }
+
+    @Test fun nearbyRowsAreReadyBeforeOlderReadsAndRetainTheirKeysAndDetailPositions() {
+        val index = ChatHistoryIndex(ConversationId("chat"), List(102) {
+            ChatHistoryIndex.Row(it + 1L, "$it", "run", "user", 0, emptyList(), "row-$it")
+        })
+        val loads = mutableListOf<Int>()
+        val details = mutableListOf<Int>()
+        lateinit var near: IndexedChatHistory
+        val full = IndexedChatHistory.prepare(index, 100, {}, load = { row ->
+            loads += row.id.toInt()
+            IndexedChatHistory.Content(listOf(ChatTurnUi.User(row.id, row.id)), emptyList(),
+                mapOf(row.key to row.id), emptyList(), 32)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, onPreview = { preview ->
+            near = preview
+            assertTrue(preview.preview)
+            assertEquals(listOf(96, 97, 98, 99), loads)
+            assertEquals(4, preview.prefixSize(101L))
+            assertEquals("96", preview.copyText("row-96"))
+            assertNull(preview.content(4))
+            assertEquals(2, preview.target(ChatScrollRequest(1, listKey = "row-98", viewportOffsetPx = 0), 4))
+            runBlocking { preview.loadToolDetail(2, "step") }
+        }, detail = { position, _ -> details += position; null })
+        assertFalse(full.preview)
+        assertEquals((0..99).toList(), loads.sorted())
+        assertEquals(100, full.prefixSize(101L))
+        for (i in 0..3) {
+            assertSame(near.content(i), full.content(i + 96))
+            assertSame(near.markdown(i), full.markdown(i + 96))
+            assertEquals(96 + i, relocatedArchiveIndex(4, 100, i, near.index.rows[i].key, full))
+        }
+        assertEquals(-1, relocatedArchiveIndex(4, 100, 0, "wrong", full))
+        assertEquals(-1, relocatedArchiveIndex(4, 100, 4, "row-100", full))
+        runBlocking { full.loadToolDetail(98, "step") }
+        assertEquals(listOf(98, 98), details)
+    }
+
+    @Test fun noDuplicateSmallPreviewAndCancellationStopsBeforeOlderRows() {
+        val index = ChatHistoryIndex(ConversationId("chat"), List(10) {
+            ChatHistoryIndex.Row(it + 1L, "$it", "run", "user", 0, emptyList(), "row-$it")
+        })
+        var cancelled = false
+        val loaded = mutableListOf<String>()
+        fun read(count: Int) = IndexedChatHistory.prepare(index, count, checkActive = {
+            if (cancelled) throw java.util.concurrent.CancellationException()
+        }, load = { row ->
+            loaded += row.id
+            IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0)
+        }, onPreview = { cancelled = true }, detail = { _, _ -> null })
+        assertFalse(read(4).preview)
+        assertFalse(cancelled)
+        loaded.clear()
+        try { read(9); fail("read continued after cancellation") }
+        catch (_: java.util.concurrent.CancellationException) { assertEquals(listOf("5", "6", "7", "8"), loaded) }
     }
 }

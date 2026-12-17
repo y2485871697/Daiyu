@@ -32,9 +32,10 @@ class MarkdownEntryContract(unittest.TestCase):
         io = selection.split('withContext(Dispatchers.IO) {', 1)[1].split('                    if (paneSelectionRequest', 1)[0]
         self.assertIn('val readSnapshot = read(id) ?: return@withContext null', io)
         self.assertIn('if ((initial || sidebarSwitch) && target == null && !needsBookmarkIndex && readSnapshot.display != null) null else', ' '.join(io.split()))
-        self.assertIn('runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }', io)
+        self.assertIn('runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps, null) }', io)
         self.assertIn('includeThumbnails = !initial,', io)
-        self.assertIn('indexedHistory?.index?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true', selection)
+        self.assertIn('indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id } '
+                      '?.rows?.size?.let { it <= 50 } == true', ' '.join(selection.split()))
         self.assertIn('runInterruptible(Dispatchers.IO) { createHistoryIndex(id, before, timestamps) }', source)
         self.assertIn('readSnapshot.copy(indexedHistory = indexed, scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch)', ' '.join(io.split()))
         self.assertIn('preparePaneSnapshot(id, snapshot, prepare, revision.data,', io)

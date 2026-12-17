@@ -516,12 +516,12 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         val preparer = activity.panePresentationPreparer
         mainThread {
             fixture.controller.fixtureGatePresentation(failure)
-            activity.paneHistoryIndexReader = { id, before, timestamps ->
+            activity.paneHistoryIndexReader = { id, before, timestamps, preview ->
                 if (id == second.id) {
                     entered.countDown()
                     check(release.await(60, TimeUnit.SECONDS))
                 }
-                reader(id, before, timestamps)
+                reader(id, before, timestamps, preview)
             }
             activity.panePresentationPreparer = { id, snapshot, checkActive ->
                 if (id == second.id.value) prepared.add(checkNotNull(snapshot.display).rows.last().second.status)
@@ -726,6 +726,62 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testShortTailDrawsWithNearRowsWhileOlderArchiveIsBlocked() {
+        val (_, second) = prepareConversations()
+        repeat(26) { seedOlderHistory(second, it) }
+        seedToolHistory(second) // above the neighbour budget: only the final turn is live
+        seedOlderHistory(second, 26)
+        val reader = activity.paneHistoryIndexReader
+        val probe = ChatPageHostProbe.observer
+        val nearReady = CountDownLatch(1)
+        val releaseOlder = CountDownLatch(1)
+        val drawn = AtomicBoolean()
+        mainThread {
+            activity.paneHistoryIndexReader = { id, before, timestamps, preview ->
+                if (id != second.id) reader(id, before, timestamps, preview)
+                else reader(id, before, timestamps) { near ->
+                    checkNotNull(preview)(near)
+                    nearReady.countDown()
+                    check(releaseOlder.await(30, TimeUnit.SECONDS))
+                }
+            }
+            ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
+                if (owner == second.id.value) drawn.set(true)
+            })
+        }
+        try {
+            click(second)
+            assertTrue(nearReady.await(10, TimeUnit.SECONDS))
+            ui.waitUntil(10_000) { drawn.get() }
+            lateinit var near: IndexedChatHistory
+            mainThread {
+                near = checkNotNull(chatState().indexedHistory)
+                assertTrue(near.preview)
+                assertEquals(4, chatState().indexedPrefixSize)
+                assertEquals("switch-tool-answer", near.index.rows[3].id)
+                assertEquals("older-answer-26", chatState().turns.last().id)
+                assertNotNull(pendingSelection())
+            }
+            assertEquals(1L, releaseOlder.count)
+            releaseOlder.countDown()
+            awaitControl("entire archive installed after nearby rows") {
+                pendingSelection() == null && chatState().indexedHistory?.preview == false
+            }
+            mainThread {
+                val full = checkNotNull(chatState().indexedHistory)
+                assertEquals(54, chatState().indexedPrefixSize)
+                assertSame(near.content(3), full.content(53))
+                assertEquals("older-answer-26", chatState().turns.last().id)
+            }
+        } finally {
+            releaseOlder.countDown()
+            mainThread {
+                activity.paneHistoryIndexReader = reader
+                ChatPageHostProbe.observer = probe
+            }
+        }
+    }
+
     fun testSidebarSwitchDrawsRecentPageWhileArchiveIndexIsBlocked() {
         val (_, second, third) = prepareConversations()
         repeat(6) { seedOlderHistory(second, it) }
@@ -736,12 +792,12 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         val reader = activity.paneHistoryIndexReader
         val probe = ChatPageHostProbe.observer
         mainThread {
-            activity.paneHistoryIndexReader = { id, before, timestamps ->
+            activity.paneHistoryIndexReader = { id, before, timestamps, preview ->
                 if (id == second.id) {
                     entered.countDown()
                     check(release.await(30, TimeUnit.SECONDS))
                 }
-                reader(id, before, timestamps)
+                reader(id, before, timestamps, preview)
             }
             ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ -> owners += owner })
         }

@@ -133,7 +133,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
                 log(phase, "historyReady=${bit(1)} retaining=${bit(2)} positionPending=${bit(4)} " +
                     "active=${bit(8)} resumed=${bit(32)} empty=${bit(64)} scrollSettled=${bit(128)} " +
                     "visible=${bit(512)} projectionMissing=${snapshot.missing} rows=${snapshot.rows} " +
-                    "viewport=${snapshot.width}x${snapshot.height}")
+                    "viewport=${snapshot.width}x${snapshot.height} historyGap=${snapshot.historyGap}")
             }
             else -> Unit
         }

@@ -1090,20 +1090,23 @@ private fun ChatMessageListContent(
     SideEffect { sendScroll.begin(userMessageEntrance?.request) }
     val appliedArchivePrefix = remember(listState) { intArrayOf(indexedPrefixSize) }
     SideEffect {
-        val firstArchiveAttach = appliedArchivePrefix[0] == 0 && indexedPrefixSize > 0
+        val previousPrefix = appliedArchivePrefix[0]
         appliedArchivePrefix[0] = indexedPrefixSize
-        if (firstArchiveAttach && !initialPositionPending && !currentRetainingRows &&
+        if (indexedPrefixSize > previousPrefix && !initialPositionPending && !currentRetainingRows &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial)) {
             val firstIndex = listState.firstVisibleItemIndex
             val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstIndex }
-            val liveIndex = anchor?.let { row -> turns.indexOfFirst { it.listKey == row.key } } ?: -1
-            if (liveIndex >= 0) {
+            val archived = relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)
+            val target = if (archived >= 0) archived else anchor?.let { row ->
+                turns.indexOfFirst { it.listKey == row.key }.takeIf { it >= 0 }?.plus(indexedPrefixSize)
+            } ?: -1
+            if (target >= 0 && target != firstIndex) {
                 // A large prefix can move the existing key beyond the lazy list's local lookup.
                 // Relocate that measured row before the next measure can interpret its old index as archive history.
                 if (sendScroll.active()) sendScroll.emit("history_attach", "gesture" to touchEpoch,
-                    "first_index" to firstIndex, "target_index" to indexedPrefixSize + liveIndex,
+                    "first_index" to firstIndex, "target_index" to target,
                     "first_offset_px" to listState.firstVisibleItemScrollOffset, "follow" to followBottom)
-                listState.requestScrollToItem(indexedPrefixSize + liveIndex, listState.firstVisibleItemScrollOffset)
+                listState.requestScrollToItem(target, listState.firstVisibleItemScrollOffset)
             }
         }
     }
@@ -2654,27 +2657,6 @@ private fun ChatMessageListContent(
             }
         }
     }
-    val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
-    val presentationProgress = LocalChatPresentationProgress.current
-    LaunchedEffect(listState, presentationProgress) {
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val missing = layout.visibleItemsInfo.count { item ->
-                currentAssistants[item.key]?.let { !projectionReady(it) } == true
-            }
-            // LIST bits: history/retained/initial/page/presentation/resumed/empty/serial/formatted/items.
-            val flags = (if (currentHistoryReady) 1L else 0L) or (if (currentRetainingRows) 2L else 0L) or
-                (if (initialPositionPending) 4L else 0L) or (if (pageActive) 8L else 0L) or
-                (if (presentationActive) 16L else 0L) or (if (scrollResumed) 32L else 0L) or
-                (if (currentTurns.isEmpty() && currentTailIndex < 0) 64L else 0L) or
-                (if (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) 128L else 0L) or
-                (if (missing == 0) 256L else 0L) or (if (layout.visibleItemsInfo.isNotEmpty()) 512L else 0L)
-            ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)
-        }.collect {
-            presentationTrace.record(ChatPresentationPhase.LIST, it)
-            presentationProgress?.invoke(ChatPresentationPhase.LIST, it)
-        }
-    }
     // Wait only on the incoming, bottom-following visit. A changing stream or a new
     // archive layout must never restart the budget or postpone the old page's release.
     val partialSidebarWindow by rememberUpdatedState(scrollRequest?.bottomAlignRecentWindow == true)
@@ -2688,6 +2670,35 @@ private fun ChatMessageListContent(
         if (partialSidebarWindow) LaunchedEffect(listState) {
             delay(SidebarHistoryGapBudgetMs)
             historyGapWaitExpired = true
+        }
+    }
+    fun needsSidebarHistory(layout: LazyListLayoutInfo): Boolean {
+        if (!partialSidebarWindow || !sidebarLandingOwnsFollow() || historyGapWaitExpired ||
+            currentIndexedHistory?.preview == false) return false
+        // Offsets exclude toolbar padding. Only wait for space actually left above the tail.
+        val first = layout.visibleItemsInfo.firstOrNull() ?: return false
+        return first.index == 0 && first.offset > 1
+    }
+    val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
+    val presentationProgress = LocalChatPresentationProgress.current
+    LaunchedEffect(listState, presentationProgress) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val missing = layout.visibleItemsInfo.count { item ->
+                currentAssistants[item.key]?.let { !projectionReady(it) } == true
+            }
+            // LIST bits: history/retained/initial/page/presentation/resumed/empty/serial/formatted/items/history gap.
+            val flags = (if (currentHistoryReady) 1L else 0L) or (if (currentRetainingRows) 2L else 0L) or
+                (if (initialPositionPending) 4L else 0L) or (if (pageActive) 8L else 0L) or
+                (if (presentationActive) 16L else 0L) or (if (scrollResumed) 32L else 0L) or
+                (if (currentTurns.isEmpty() && currentTailIndex < 0) 64L else 0L) or
+                (if (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) 128L else 0L) or
+                (if (missing == 0) 256L else 0L) or (if (layout.visibleItemsInfo.isNotEmpty()) 512L else 0L) or
+                (if (!initialPositionPending && needsSidebarHistory(layout)) ChatPresentationSnapshot.LIST_HISTORY_GAP else 0L)
+            ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)
+        }.collect {
+            presentationTrace.record(ChatPresentationPhase.LIST, it)
+            presentationProgress?.invoke(ChatPresentationPhase.LIST, it)
         }
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
@@ -2727,11 +2738,7 @@ private fun ChatMessageListContent(
             val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty() && currentTailIndex < 0
             val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)
             if (sidebarLandingOwnsFollow() && !confirmedEmpty) {
-                // Lazy item offsets exclude top padding. A positive first-row offset
-                // is space reserved by Alignment.Bottom, not the toolbar or status bar.
-                val first = layout.visibleItemsInfo.firstOrNull()
-                if (partialSidebarWindow && currentIndexedHistory == null && first != null &&
-                    first.index == 0 && first.offset > 1 && !historyGapWaitExpired) return@snapshotFlow false
+                if (needsSidebarHistory(layout)) return@snapshotFlow false
                 if (!projectionWaitExpired && layout.visibleItemsInfo.any { item ->
                         val reply = currentAssistants[item.key] ?: return@any false
                         reply.status != RunStatus.RUNNING && !reply.isStreaming && !projectionReady(reply)

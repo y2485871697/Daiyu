@@ -201,6 +201,16 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
             assertTrue("Gesture was not delivered: $half -> $first / $grown / $next / $reverse",
                 first.body < half.body - 10f * scale && next.body < grown.body - 20f * scale &&
                     reverse.body > next.body + 15f * scale)
+            val gap = half.row - half.above
+            for (draw in listOf(first, grown, next, reverse)) {
+                assertEquals("Previous message must travel with the reply: $draw", gap, draw.row - draw.above, 1f)
+                assertEquals("Reply must begin at its own row: $draw", draw.row, draw.body, 1f)
+                assertEquals("No inner displacement while the start is visible: $draw", 0f, draw.offset, 1f)
+                assertTrue("First line clipped off: $draw", draw.stripe)
+            }
+            assertEquals("New output moved the reading position", first.above, grown.above, 1f)
+            assertEquals("Continued drag lost or repeated travel", 40f * scale, grown.above - next.above, 2f)
+            assertEquals("Reverse drag lost or repeated travel", 30f * scale, reverse.above - next.above, 2f)
         } finally {
             list.performTouchInput { moveBy(Offset.Zero, delayMillis = 200L); up() }
         }

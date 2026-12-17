@@ -347,6 +347,24 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'body.placeRelative(0, -state.scrollOffset.roundToInt())'):
             self.assertIn(token, viewport)
 
+    def test_visible_reply_start_gives_the_original_scroll_to_the_whole_list(self):
+        source = CHAT.read_text()
+        inner = source.split('val innerScroll = rememberScrollableState', 1)[1].split('val consumed = old', 1)[0]
+        check = inner.split('val old = state.scrollOffset', 1)[1].split('state.scrollOffset = (old - delta)', 1)[0]
+        for gate in ('old.roundToInt() == state.viewportOffset', '!followIntent()', '!state.migrating',
+                     'state.boundaryDelta == 0f', 'rowStartVisible()', 'return@rememberScrollableState 0f'):
+            self.assertIn(gate, check)
+        for op in ('stopScroll(', 'dispatchRawDelta(', 'state.bounded =', 'scrollToItem('):
+            self.assertNotIn(op, check)
+        owner = source.split('rowStartVisible = {', 1)[1].split('relayTopEdge =', 1)[0]
+        self.assertIn('it.key == turn.listKey', owner)
+        self.assertIn('it.offset >= visibleTop(layout)', owner)
+        device = (DEVICE.parent / 'ChatRevisitedAvatarScrollTest.kt').read_text()
+        self.assertIn('testSwipeOnPartlyVisibleReplyKeepsEarlierMessageAndFirstLineTogether', device)
+        self.assertIn('host.captureToImage().toPixelMap()', device)
+        self.assertIn('gap, draw.row - draw.above', device)
+        self.assertIn('draw.stripe', device)
+
     def test_bounded_viewport_preserves_extent_and_aligns_real_content_same_measure(self):
         source = CHAT.read_text()
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]

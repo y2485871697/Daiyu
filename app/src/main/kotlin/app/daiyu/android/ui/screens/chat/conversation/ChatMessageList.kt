@@ -484,6 +484,7 @@ internal fun StreamingTailContainer(
     trackViewport: Boolean = true,
     onContentPositioned: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    rowStartVisible: () -> Boolean = { false },
     relayTopEdge: (Float) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
@@ -493,6 +494,14 @@ internal fun StreamingTailContainer(
     val innerScroll = rememberScrollableState { delta ->
         if (!state.bounded) return@rememberScrollableState 0f
         val old = state.scrollOffset
+        // A reply partway down the list has less room above the composer, not
+        // an independent scroll range. When its body is aligned with the row,
+        // leave the delta to the parent, including reversals and fling frames.
+        // Do not stop the gesture, move the clip, or reset a detached reading anchor.
+        if (old.roundToInt() == state.viewportOffset && !followIntent() &&
+            !state.migrating && state.boundaryDelta == 0f && rowStartVisible()) {
+            return@rememberScrollableState 0f
+        }
         state.scrollOffset = (old - delta).coerceIn(0f, state.maxOffset.toFloat())
         val consumed = old - state.scrollOffset
         val remaining = delta - consumed
@@ -3684,6 +3693,11 @@ private fun ChatMessageListContent(
                         followIntent = { turn.listKey == assistantOwnerKey && followBottom },
                         onContentPositioned = { if (turn.listKey == currentTailKey) scheduleFollowClearance() },
                         modifier = turnModifier,
+                        rowStartVisible = {
+                            val layout = listState.layoutInfo
+                            layout.visibleItemsInfo.lastOrNull { it.key == turn.listKey }
+                                ?.let { it.offset >= visibleTop(layout) } == true
+                        },
                         relayTopEdge = { relayTailTopEdge(turn.listKey, viewportState, it) }, content = turnContent)
                 } else Column(turnModifier) { turnContent() }
             }

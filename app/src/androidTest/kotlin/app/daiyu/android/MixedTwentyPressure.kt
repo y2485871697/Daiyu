@@ -239,6 +239,84 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
     }
 
+    // After all scored windows, compare three independent full-column proofs
+    // on the same live rows in one snapshot. Rotate order per row/pass. Never
+    // carry a match into a later read; also require rejection of changed tails.
+    @android.annotation.TargetApi(35)
+    private fun proofCosts(db: android.database.sqlite.SQLiteDatabase, ids: List<Message>) {
+        val times = LongArray(3)
+        val scratch = ByteArray(65536)
+        val expected = ByteArray(scratch.size)
+        val where = " FROM messages WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' "
+        val after = " AND status='RUNNING' AND error IS NULL AND CAST(protocol AS BLOB)=x'5b5d' " +
+            "AND created_at IS ?4 AND typeof(created_at) IN ('integer','null')"
+        val bound = "SELECT EXISTS(SELECT 1" + where + "AND CAST(blocks AS BLOB)=?5" + after +
+            " AND CAST(history_segments AS BLOB)=?6)"
+        val pull = "SELECT CAST(blocks AS BLOB), CAST(history_segments AS BLOB)" + where + after
+        fun same(stmt: android.database.sqlite.SQLiteRawStatement, col: Int, bytes: ByteArray): Boolean {
+            if (stmt.getColumnLength(col) != bytes.size) return false
+            var start = 0
+            while (start < bytes.size) {
+                val n = minOf(bytes.size-start, scratch.size)
+                check(stmt.readColumnBlob(col, scratch, 0, n, start) == n)
+                if (n == scratch.size) {
+                    bytes.copyInto(expected, 0, start, start+n)
+                    if (!expected.contentEquals(scratch)) return false
+                } else for (j in 0 until n) if (bytes[start+j] != scratch[j]) return false
+                start += n
+            }
+            return true
+        }
+        db.beginTransactionReadOnly()
+        try {
+            ids.forEachIndexed { index, m ->
+                val id = m.id.value
+                val owner = m.conversationId.value
+                val run = m.runId.value
+                val time = m.createdAt
+                fun blob(key: String) = checkNotNull(SQLiteText.withUtf8Bytes(db, "messages", key, "id", id, {}) { it.readBytes() })
+                val b = blob("blocks")
+                val h = blob("history_segments")
+                fun checkPair(which: Int): Boolean {
+                    if (which == 0) return db.compileStatement(bound).use { q ->
+                        q.bindString(1, id); q.bindString(2, owner); q.bindString(3, run)
+                        if (time == null) q.bindNull(4) else q.bindLong(4, time)
+                        q.bindBlob(5, b); q.bindBlob(6, h)
+                        q.simpleQueryForLong() == 1L
+                    }
+                    return db.createRawStatement(if (which == 1) bound else pull).use { q ->
+                        q.bindText(1, id); q.bindText(2, owner); q.bindText(3, run)
+                        if (time == null) q.bindNull(4) else q.bindLong(4, time)
+                        if (which == 1) {
+                            q.bindBlob(5, b); q.bindBlob(6, h)
+                            q.step() && q.getColumnInt(0) == 1
+                        } else q.step() && same(q, 0, b) && same(q, 1, h)
+                    }
+                }
+                repeat(3) { check(checkPair(it)) }
+                repeat(6) { pass ->
+                    repeat(3) { offset ->
+                        val which = (index + pass + offset) % 3
+                        val start = System.nanoTime()
+                        check(checkPair(which))
+                        times[which] += System.nanoTime() - start
+                    }
+                }
+                for (value in listOf(b, h)) {
+                    val at = if (index % 2 == 0) value.lastIndex else value.size / 2
+                    val original = value[at]
+                    value[at] = (original.toInt() xor 1).toByte()
+                    repeat(3) { check(!checkPair(it)) }
+                    value[at] = original
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbproof", "${ids.size * 6}," + times.joinToString(","))
+        })
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         val inputs = List(20) { i ->
@@ -373,6 +451,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 check(pool.awaitTermination(60,TimeUnit.SECONDS) && sampler.awaitTermination(60,TimeUnit.SECONDS))
             }
         }
+        proofCosts(db, inputs.map { it.second })
         SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
         inputs.indices.forEach { i ->
             val expected = value(i,256).message

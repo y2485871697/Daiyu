@@ -98,6 +98,17 @@ class CloudMixedTest(unittest.TestCase):
                     '1,1,3,20,20,2,1,1,2','1,0,3,20,20,2,1,1,1','1,9001,3,20,20,2,1,1,1']:
             self.assertFalse(run([prefix+bad]+data[1:]))
 
+    def test_only_complete_post_score_proof_costs(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbproof='
+        lines = self.sample()
+        good = prefix+'120,123,456,789'
+        proof = []
+        self.assertTrue(parse(lines[:-3]+[good]+lines[-3:], lambda *_: None, proof=proof))
+        self.assertEqual(proof, [120,123,456,789])
+        for bad in [[], [good,good], [prefix+'private'], [prefix+'120,1,2,0'], [prefix+'1,2,3,4']]:
+            self.assertFalse(parse(lines[:-3]+bad+lines[-3:], lambda *_: None, proof=[]))
+        self.assertFalse(parse(lines+[good], lambda *_: None, proof=[]))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

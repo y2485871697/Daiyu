@@ -142,6 +142,7 @@ internal object FullPerformanceDataset {
                         is MessageBlock.Text -> textBytes += utf8Size(block.text)
                         is MessageBlock.Tool -> { check(block.result != null); tools++ }
                         is MessageBlock.Image -> error("unexpected_fixture_image")
+                        is MessageBlock.Video -> error("unexpected_fixture_video")
                     } }
                 }
                 val next = page.first().first

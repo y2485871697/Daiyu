@@ -488,6 +488,82 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
+    // Same recent window, same pointer, same prepared neighbours. The rest of the index is held
+    // until the last move, to distinguish the real start of a conversation from a temporary edge.
+    fun testSidebarFirstDragCanReachPreparedHistory() {
+        val id = app.daiyu.android.domain.ConversationId("edge-drag")
+        lateinit var near: IndexedChatHistory
+        val full = archiveFor(id, 48) { near = it }
+        val recent = listOf(ChatTurnUi.User("edge-q", "Recent"),
+            ChatTurnUi.Assistant("edge-a", status = RunStatus.COMPLETED),
+            ChatTurnUi.Assistant("edge-live", status = RunStatus.RUNNING, isStreaming = true))
+        var visit by mutableStateOf(0)
+        val visits = List(3) { SidebarHistoryLanding("edge-$it") }
+        var archive by mutableStateOf<IndexedChatHistory?>(null)
+        val frames = CopyOnWriteArrayList<String>()
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 320.dp)) {
+                    val page = visit
+                    val landing = visits[page]
+                    ChatPageHost(page, onPresentationProgress = { phase, state ->
+                        if (phase == app.daiyu.android.diagnostics.ChatPresentationPhase.LIST)
+                            landing.measure(state.historyGap)
+                    }, onPresentedDraw = { landing.onDraw { it() } },
+                        onSidebarSwitchListDraw = { frames += "$page ${it()}" }) { _, ready ->
+                        val history = if (page == 0) null else archive
+                        ChatMessageList(if (page == 0) listOf(ChatTurnUi.User("old", "Old page")) else recent,
+                            ChatScreenActions(), scrollRequest = ChatScrollRequest(page.toLong() + 1L,
+                                allowPendingProjection = page != 0, bottomAlignRecentWindow = page != 0),
+                            indexedHistory = history, indexedPrefixSize = history?.index?.rows?.size ?: 0,
+                            turnExtras = { Box(Modifier.fillMaxWidth().height(84.dp)) }, onPresentationReady = ready)
+                    }
+                }
+            }
+        } }
+        ui.onNodeWithText("Old page").assertIsDisplayed()
+        val list = ui.onNodeWithTag("chat-messages")
+        fun read(): ChatListReadingPosition {
+            val position = list.fetchSemanticsNode().config[ChatListMeasurePosition]
+            return ui.runOnIdle { position() }
+        }
+        for (page in 1..2) {
+            val control = page == 1
+            val landing = visits[page]
+            mainThread { archive = null; visit = page }
+            ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") } }
+            val start = read()
+            val height = list.fetchSemanticsNode().boundsInRoot.height
+            assertTrue("Expected short scrollable tail: $start ${frames.last()}", start.index in 0..1 && (start.index > 0 || start.offset > 0))
+            mainThread {
+                if (control) archive = near else landing.offer { archive = near }
+            }
+            ui.waitForIdle()
+            list.performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(center.x, height * .12f))
+                repeat(4) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * .045f), delayMillis = 16L) }
+            }
+            try {
+                val held = read()
+                list.performTouchInput { repeat(9) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * .05f), delayMillis = 16L) } }
+                val end = read()
+                val frame = frames.last()
+                val reached = ui.runOnIdle { archive === near } && end.index < 4 && "follow=false" in frame
+                val summary = "control=$control height=$height start=$start held=$held end=$end reached=$reached $frame"
+                android.util.Log.i("DaiyuFirstDrag", summary)
+                if (control) assertTrue(summary, reached)
+                mainThread { landing.finish(); archive = full }
+                ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") && "total=51 " in it } }
+                val extended = read()
+                if (reached) assertTrue("$summary -> $extended", extended.index == end.index + 44 &&
+                    abs(extended.offset - end.offset) <= 1)
+            } finally {
+                list.performTouchInput { advanceEventTime(180L); up() }
+                ui.waitForIdle()
+            }
+        }
+    }
+
     // Keep a single pointer across the splice. Two independent swipes cannot detect a cancelled drag.
     fun testSidebarFirstDragAcrossArchivePublication() {
         val id = app.daiyu.android.domain.ConversationId("first-drag")
@@ -555,6 +631,40 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         trial(1, 48, early = true)
         trial(2, 48, early = false)
         trial(3, 150, early = false)
+
+        // Move the splice to the other side of UP and drive both flings the same number of frames.
+        fun release(page: Int, early: Boolean) {
+            mainThread { published = if (early) 48 else 0; visit = page }
+            ui.waitUntil(5_000) { frames.any { it.startsWith("$page ") } }
+            val position = list.fetchSemanticsNode().config[ChatListMeasurePosition]
+            val height = list.fetchSemanticsNode().boundsInRoot.height
+            ui.mainClock.autoAdvance = false
+            try {
+                list.performTouchInput {
+                    down(androidx.compose.ui.geometry.Offset(center.x, height * .2f))
+                    repeat(5) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * .065f), delayMillis = 16L) }
+                    up()
+                }
+                fun step(n: Int) = repeat(n) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+                step(3)
+                val from = ui.runOnUiThread { position() }
+                val moving = frames.last()
+                if (!early) ui.runOnUiThread { published = 48 }
+                step(2)
+                val splice = ui.runOnUiThread { position() }
+                step(6)
+                val end = ui.runOnUiThread { position() }
+                val summary = "fling early=$early height=$height from=$from splice=$splice end=$end " +
+                    "travel=${splice.offset - end.offset} before=${"scrolling=true" in moving}"
+                android.util.Log.i("DaiyuFirstDrag", summary)
+                assertTrue(summary, frames.any { it.startsWith("$page ") && "total=50 " in it })
+            } finally {
+                ui.mainClock.autoAdvance = true
+                ui.waitForIdle()
+            }
+        }
+        release(4, early = true)
+        release(5, early = false)
     }
 
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {

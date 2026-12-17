@@ -131,6 +131,17 @@ class CloudMixedTest(unittest.TestCase):
         for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good[:-3]], [good[:-2]+'0']]:
             self.assertFalse(parse(lines[:-2]+bad+lines[-2:], lambda *_: None, writes=[]))
 
+    def test_paired_prefix_control_has_six_complete_passes(self):
+        lines = self.sample()
+        prefix = 'INSTRUMENTATION_STATUS: dbpaired='
+        good = prefix + ','.join(map(str,range(1,37)))
+        values = []
+        self.assertTrue(parse(lines[:-2]+[good]+lines[-2:], lambda *_: None, paired=values))
+        self.assertEqual(list(range(1,37)), values)
+        for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good[:-3]], [good[:-2]+'0']]:
+            self.assertFalse(parse(lines[:-2]+bad+lines[-2:], lambda *_: None, paired=[]))
+        self.assertFalse(parse(lines[:-3]+[good]+lines[-3:], lambda *_: None, paired=[]))
+
     def test_comparison_windows_are_nested_and_numeric(self):
         prefix = 'INSTRUMENTATION_STATUS: dbcompare='
         lines = self.sample()

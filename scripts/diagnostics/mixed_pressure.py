@@ -55,11 +55,18 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbpaired=') and paired is not None:
+            payload = line.split('=', 1)[1]
+            if (paired or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[1-9][0-9]{0,15}(,[1-9][0-9]{0,15}){35}', payload)):
+                failed = 1
+                continue
+            paired.extend(map(int, payload.split(',')))
         if line.startswith('INSTRUMENTATION_STATUS: dbcompare=') and compare is not None:
             payload = line.split('=', 1)[1]
             if (compare or len(rows) != 23 or not validated(rows)
@@ -157,6 +164,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
         failed = 1
     if compare is not None and not compare:
         failed = 1
+    if paired is not None and not paired:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -174,6 +183,7 @@ if __name__ == '__main__':
     pages = []
     writes = []
     compare = []
+    paired = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -188,11 +198,12 @@ if __name__ == '__main__':
             record['db_pages_ns_v1'] = pages
             record['db_writes_ns_v1'] = writes
             record['db_compare_v1'] = compare
+            record['db_paired_ns_v1'] = paired
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired):
         raise SystemExit(1)

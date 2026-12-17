@@ -154,7 +154,11 @@ internal class SQLiteRuntimeStore private constructor(
         }
         recovered = true
     }
-    override fun commitCheckpoint(checkpoint: RunCheckpoint) {
+    override fun commitCheckpoint(checkpoint: RunCheckpoint) = commitCheckpoint(checkpoint, overlapPrefix = true)
+
+    // The paired cloud control disables speculation only. Both cases retain
+    // the same full check, monitor, transaction, CAS and publication path.
+    internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean) {
         val pressure = RuntimeDiagnostics.checkpointPressure
         var checked: CheckpointJsonWriter.PrefixCheck? = null
         withCheckpointMonitor(this, pressure, beforeLock = {
@@ -162,7 +166,7 @@ internal class SQLiteRuntimeStore private constructor(
             // No access to working buffers, DB, transaction or lease state here.
             // Re-read the candidate and message under the original store monitor.
             val m = checkpoint.message
-            if (checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
+            if (overlapPrefix && checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
                 val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
                 if (spelling != null) {
                     val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text

@@ -413,19 +413,20 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         }
         val sizes = longArrayOf(-2000, -4096, -6144)
         val times = LongArray(18)
+        val paired = LongArray(36)
         val pool = Executors.newFixedThreadPool(20)
         try {
             SQLiteRuntimeStore.acquire(database).use { store ->
                 store.recoverPending()
                 qas.forEach { (q, a) -> database.send(q, a) }
                 var rev = 0
-                fun wave(): Long {
+                fun wave(overlap: Boolean = true): Long {
                     val current = ++rev
                     val gate = CyclicBarrier(21)
                     val workers = qas.indices.map { n -> pool.submit {
                         val cp = next(n, current)
                         gate.await(120, TimeUnit.SECONDS)
-                        store.commitCheckpoint(cp)
+                        store.commitCheckpoint(cp, overlapPrefix = overlap)
                     } }
                     val begin = System.nanoTime()
                     gate.await(120, TimeUnit.SECONDS)
@@ -441,6 +442,22 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         check(budget() == sizes[i])
                     }
                 }
+                // Unscored, on the very same lease. Cross all six orderings
+                // with alternating within-pair order. Never select a production
+                // cache policy or feed these timings into the scored windows.
+                val smaller = longArrayOf(-512, -1024, -2000)
+                repeat(6) { pass ->
+                    repeat(3) { pos ->
+                        val i = (pass + if (pass < 3) pos else 2 - pos) % 3
+                        budget(smaller[i])
+                        repeat(2) { turn ->
+                            val mode = (pass + turn) % 2
+                            paired[pass * 6 + i * 2 + mode] = wave(mode == 1)
+                            check(budget() == smaller[i])
+                        }
+                    }
+                }
+                check(rev == 57)
                 for (n in qas.indices) {
                     val cp = next(n, rev)
                     check(SQLiteRuntimeStore.readCheckpointSnapshot(db, cp.message.id.value) == cp)
@@ -448,19 +465,23 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                 }
             }
         } finally {
-            pool.shutdownNow()
-            check(pool.awaitTermination(60, TimeUnit.SECONDS))
-            budget(old)
+            try {
+                pool.shutdownNow()
+                check(pool.awaitTermination(60, TimeUnit.SECONDS))
+            } finally { budget(old) }
         }
         SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
         for (n in qas.indices) {
-            val cp = next(n, 21)
+            val cp = next(n, 57)
             val result = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, cp.message.id.value)).message
             check(result.status == RunStatus.INTERRUPTED && result.blocks == cp.message.blocks &&
                 result.historySegments == cp.message.historySegments)
         }
         instrumentation.sendStatus(2, Bundle().apply {
             putString("dbwrites", times.joinToString(","))
+        })
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbpaired", paired.joinToString(","))
         })
     }
 

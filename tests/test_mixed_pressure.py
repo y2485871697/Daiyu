@@ -121,6 +121,16 @@ class CloudMixedTest(unittest.TestCase):
             self.assertFalse(parse(lines[:-3]+bad+lines[-3:], lambda *_: None, pages=[]))
         self.assertFalse(parse(lines+[good], lambda *_: None, pages=[]))
 
+    def test_write_rounds_require_all_six_permutations(self):
+        lines = self.sample()
+        prefix = 'INSTRUMENTATION_STATUS: dbwrites='
+        good = prefix+','.join(map(str,range(1,19)))
+        result = []
+        self.assertTrue(parse(lines[:-2]+[good]+lines[-2:], lambda *_: None, writes=result))
+        self.assertEqual(result, list(range(1,19)))
+        for bad in [[], [good,good], [prefix+'private'], [good+',9'], [good[:-3]], [good[:-2]+'0']]:
+            self.assertFalse(parse(lines[:-2]+bad+lines[-2:], lambda *_: None, writes=[]))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

@@ -381,6 +381,89 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         } finally { verifier.close(); db.endTransaction() }
     }
 
+    // Independent of the scored run and its recovery. Same writer, payload and
+    // 20-way wave on every pass. Each cache budget occupies every order position.
+    private fun pageWrites(database: ConversationDatabase) {
+        val db = database.writableDatabase
+        fun budget(kib: Long? = null) = run {
+            db.beginTransaction()
+            try {
+                if (kib != null) db.execSQL("PRAGMA main.cache_size=$kib")
+                val actual = db.compileStatement("PRAGMA main.cache_size").use { it.simpleQueryForLong() }
+                if (kib != null) check(kib == actual)
+                db.setTransactionSuccessful()
+                actual
+            } finally { db.endTransaction() }
+        }
+        val old = budget()
+        val qas = List(20) { n ->
+            val owner = database.create("default").id
+            val q = Message(MessageId("pw-q-$n"), owner, RunId("pw-r-$n"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("q", "question")), RunStatus.COMPLETED, createdAt = 12L)
+            q to q.copy(id = MessageId("pw-a-$n"), role = Message.ASSISTANT_ROLE,
+                blocks = emptyList(), status = RunStatus.RUNNING)
+        }
+        val prefix = "x".repeat(1_120_000)
+        fun next(n: Int, revision: Int): RunCheckpoint {
+            val (q, a) = qas[n]
+            val text = listOf(MessageBlock.Text("body", "$n:$prefix" + "增🙂".repeat(revision * 4)))
+            val part = MessageHistorySegment(a.id, a.role, text, createdAt = a.createdAt)
+            return RunCheckpoint(a.copy(blocks = text, historySegments = listOf(part)), listOf(q),
+                ExecutionPhase.BOUNDARY, owner = "pw-$n", revision = revision.toLong())
+        }
+        val sizes = longArrayOf(-2000, -4096, -6144)
+        val times = LongArray(18)
+        val pool = Executors.newFixedThreadPool(20)
+        try {
+            SQLiteRuntimeStore.acquire(database).use { store ->
+                store.recoverPending()
+                qas.forEach { (q, a) -> database.send(q, a) }
+                var rev = 0
+                fun wave(): Long {
+                    val current = ++rev
+                    val gate = CyclicBarrier(21)
+                    val workers = qas.indices.map { n -> pool.submit {
+                        val cp = next(n, current)
+                        gate.await(120, TimeUnit.SECONDS)
+                        store.commitCheckpoint(cp)
+                    } }
+                    val begin = System.nanoTime()
+                    gate.await(120, TimeUnit.SECONDS)
+                    workers.forEach { it.get(180, TimeUnit.SECONDS) }
+                    return System.nanoTime() - begin
+                }
+                repeat(3) { wave() }
+                repeat(6) { pass ->
+                    repeat(3) { pos ->
+                        val i = (pass + if (pass < 3) pos else 2 - pos) % 3
+                        budget(sizes[i])
+                        times[pass * 3 + i] = wave()
+                        check(budget() == sizes[i])
+                    }
+                }
+                for (n in qas.indices) {
+                    val cp = next(n, rev)
+                    check(SQLiteRuntimeStore.readCheckpointSnapshot(db, cp.message.id.value) == cp)
+                    check(database.messages(cp.message.conversationId).last().second == cp.message)
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+            check(pool.awaitTermination(60, TimeUnit.SECONDS))
+            budget(old)
+        }
+        SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
+        for (n in qas.indices) {
+            val cp = next(n, 21)
+            val result = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, cp.message.id.value)).message
+            check(result.status == RunStatus.INTERRUPTED && result.blocks == cp.message.blocks &&
+                result.historySegments == cp.message.historySegments)
+        }
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbwrites", times.joinToString(","))
+        })
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         val inputs = List(20) { i ->
@@ -529,6 +612,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             putString("dbstartup", early.joinToString(","))
         })
         replay(db, probe) { value(it, 256) }
+        pageWrites(database)
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun activityUpdate(text: String) { check(main.post { progress.value = text }) }

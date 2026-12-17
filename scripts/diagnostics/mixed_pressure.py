@@ -55,11 +55,17 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        if line.startswith('INSTRUMENTATION_STATUS: dbwrites=') and writes is not None:
+            payload = line.split('=', 1)[1]
+            if writes or len(rows) != 23 or not re.fullmatch(r'[1-9][0-9]{0,15}(,[1-9][0-9]{0,15}){17}', payload):
+                failed = 1
+                continue
+            writes.extend(map(int, payload.split(',')))
         if line.startswith('INSTRUMENTATION_STATUS: dbpages=') and pages is not None:
             payload = line.split('=', 1)[1]
             if (pages or len(rows) != 22 or not re.fullmatch(
@@ -80,12 +86,12 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
                 failed = 1
                 continue
             row = list(map(int, payload.split(',')))
-            w, count, high, built, writes, readers, end, gc, blocked = row
+            w, count, high, built, saved, readers, end, gc, blocked = row
             # Work counters are sampled separately, so a write can finish between reads.
             if (w != len(startup)+1 or not 0 < end <= rows[0][2] or not blocked <= gc <= rows[-3][9]
                     or (startup and (gc < startup[-1][7] or blocked < startup[-1][8]))
                     or (not count and any(row[2:6])) or (count and not (
-                        0 < high <= rows[-3][8] and (w-1)*20 <= min(built,writes) <= max(built,writes) <= w*20
+                        0 < high <= rows[-3][8] and (w-1)*20 <= min(built,saved) <= max(built,saved) <= w*20
                         and readers <= (20 if w == 1 else 3)))):
                 failed = 1
                 continue
@@ -135,6 +141,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
         failed = 1
     if pages is not None and not pages:
         failed = 1
+    if writes is not None and not writes:
+        failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
     if not passed:
         print("runner flags", ok, tests, finished, oom, failed, int(validated(rows)))
@@ -150,6 +158,7 @@ if __name__ == '__main__':
     startup = []
     proof = []
     pages = []
+    writes = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -162,11 +171,12 @@ if __name__ == '__main__':
             record['db_startup_v1'] = startup
             record['db_proof_ns_v1'] = proof
             record['db_pages_ns_v1'] = pages
+            record['db_writes_ns_v1'] = writes
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes):
         raise SystemExit(1)

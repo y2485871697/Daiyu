@@ -867,6 +867,23 @@ class ContextService internal constructor(private val store: ConversationDatabas
             add(UsageRecord(c.getString(0), c.getString(1), c.getString(2), n(3), n(4), n(5), n(6))) } }
     }
     companion object {
+        // A saturated Android WAL pool can allocate its primary to another
+        // standalone history snapshot, even with a writer already waiting.
+        // Keep long snapshot leases off that last connection on a four-slot
+        // pool. This is an admission bound, not a promise about OEM pool sizes.
+        // Never hold the map lock during admission or a database operation.
+        private val historyLeases = java.util.WeakHashMap<SQLiteDatabase, HistoryLeases>()
+        internal class HistoryLeases {
+            private val available = java.util.concurrent.Semaphore(3, true)
+            fun <T> snapshot(work: () -> T): T {
+                try { available.acquire() } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.util.concurrent.CancellationException().apply { initCause(interrupted) }
+                }
+                try { return work() } finally { available.release() }
+            }
+        }
+
         fun read(db: SQLiteDatabase, id: ConversationId): List<Message> {
             // The keys, every UTF-8 chunk and all proofs must share one snapshot.
             // Do not take the WAL writer connection for a standalone history read.
@@ -877,8 +894,11 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val rows = if (android.os.Build.VERSION.SDK_INT < 35 || !db.isWriteAheadLoggingEnabled) {
                 DatabaseTransactions { db }.run { snapshot() }
             } else {
-                db.beginTransactionReadOnly()
-                try { snapshot().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+                val leases = synchronized(historyLeases) { historyLeases.getOrPut(db) { HistoryLeases() } }
+                leases.snapshot {
+                    db.beginTransactionReadOnly()
+                    try { snapshot().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+                }
             }
             evidence.publish()
             return rows

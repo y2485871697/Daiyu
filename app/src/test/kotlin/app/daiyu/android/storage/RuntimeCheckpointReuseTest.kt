@@ -24,6 +24,35 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun extremeHistoryLeasesReleaseAfterReadFailureAndInterruptedWait() {
+        val leases = app.daiyu.android.context.ContextService.Companion.HistoryLeases()
+        val active = java.util.concurrent.CountDownLatch(3)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val seconds = java.util.concurrent.TimeUnit.SECONDS
+        try {
+            val readers = List(3) { workers.submit { leases.snapshot {
+                active.countDown(); check(finish.await(15, seconds))
+            } } }
+            assertTrue(active.await(5, seconds))
+            val interrupted = workers.submit<Boolean> {
+                Thread.currentThread().interrupt()
+                try { leases.snapshot { false } } catch (_: java.util.concurrent.CancellationException) {
+                    Thread.interrupted()
+                }
+            }
+            assertTrue(interrupted.get(5, seconds))
+            val waiting = workers.submit<Int> { leases.snapshot { 42 } }
+            assertFalse(waiting.isDone)
+            finish.countDown()
+            readers.forEach { it.get(5, seconds) }
+            assertEquals(42, waiting.get(5, seconds).toInt())
+            assertTrue(runCatching { leases.snapshot<Unit> { error("read") } }.isFailure)
+            val all = java.util.concurrent.CyclicBarrier(3)
+            List(3) { workers.submit { leases.snapshot { all.await(5, seconds) } } }.forEach { it.get(8, seconds) }
+        } finally { finish.countDown(); workers.shutdownNow() }
+    }
+
     @Test fun extremePrefixRestoreNeverOverwritesPreviousColumnTail() {
         val codec = PackedSqlBytes.Encoder()
         val slab = ByteArray(512 * 1024)

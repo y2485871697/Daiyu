@@ -7,11 +7,12 @@ import app.daiyu.android.ui.haptics.selectable
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Icon
-import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -51,6 +52,41 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun isStApi(value: String): Boolean = app.daiyu.android.model.catalog.isStModelEndpoint(value)
 
+/** The artwork is 740:320; keep the overlay in its left half on compact as well as wide screens. */
+@Composable
+private fun StInvitation(ready: Boolean, onRegister: () -> Unit) {
+    val capsule = RoundedCornerShape(50)
+    BoxWithConstraints(Modifier.widthIn(max = 380.dp).fillMaxWidth().aspectRatio(740f / 320f)
+        .clip(RoundedCornerShape(20.dp)).background(Color(0xff192654)).testTag("st-invitation")
+        .clickable(enabled = ready, role = Role.Button, onClick = onRegister)) {
+        Image(painterResource(R.drawable.st_invite), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        val w = maxWidth
+        val density = LocalDensity.current
+        fun type(fraction: Float) = with(density) { (w * fraction).toSp() }
+        Column(Modifier.fillMaxSize().padding(start = w * .06f, top = w * .065f, bottom = w * .06f),
+            verticalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("ST API", fontSize = type(.037f), lineHeight = type(.048f), fontWeight = FontWeight.Bold,
+                    letterSpacing = .035.em, color = Color.White)
+                Text("推广", Modifier.padding(start = 8.dp).border(1.dp, Color(0x63c9d6ff), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp), color = Color(0xffdde7ff),
+                    fontSize = type(.0265f), lineHeight = type(.036f))
+            }
+            Text("一个 Key，多种模型", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1,
+                letterSpacing = (-.03).em, fontSize = type(.0535f), lineHeight = type(.072f))
+            Row(Modifier.height(w * .089f).background(Brush.linearGradient(listOf(Color(0x3bc2eaff),
+                Color(0x2e77b1ff), Color(0x4094d9ff))), capsule).border(1.dp, Brush.verticalGradient(
+                    listOf(Color(0xabd6f4ff), Color(0x75b6e3ff))), capsule)
+                .padding(start = w * .041f, end = w * .036f), verticalAlignment = Alignment.CenterVertically) {
+                Text("邀请注册", fontSize = type(.035f), lineHeight = type(.046f), color = Color.White,
+                    letterSpacing = .025.em, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(w * .0195f))
+                Image(painterResource(R.drawable.st_signup_plane), null, Modifier.size(w * .0455f))
+            }
+        }
+    }
+}
+
 @Composable
 internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, onDismiss: () -> Unit,
     onVerified: (String) -> Unit) {
@@ -61,6 +97,10 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
     var visible by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val dark = LocalAppearanceDark.current
+    val accent = if (dark) colors.primary else Color(0xff82718f)
+    val keyTint = if (dark) colors.onSurfaceVariantSummary else Color(0xff827694)
+    var focused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val submit by rememberUpdatedState(onVerified)
     val active by rememberUpdatedState(enabled)
@@ -70,56 +110,53 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
         titleStart = {
             val finishSignup = rememberBottomSheetAction()
             val close by rememberUpdatedState(onDismiss)
-            Row(Modifier.width(66.dp).height(40.dp).testTag("st-back-to-templates")
+            Row(Modifier.width(62.dp).height(31.dp).testTag("st-back-to-templates")
                 .clickable(enabled = !saving, role = Role.Button) { finishSignup { close() } }, verticalAlignment = Alignment.CenterVertically) {
-                Icon(DaiyuIcons.Back, null, Modifier.size(18.dp), tint = colors.primary)
-                Text("模板", color = colors.primary, fontSize = 14.sp)
+                Icon(painterResource(R.drawable.st_signup_back), null, Modifier.padding(start = 3.dp).size(21.dp), tint = accent)
+                Spacer(Modifier.width(3.dp))
+                Text("模板", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
-        }, titleEnd = { Spacer(Modifier.width(66.dp)) }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()) {
-            Box(Modifier.fillMaxWidth().aspectRatio(740f / 320f).clip(RoundedCornerShape(19.dp))
-                .background(Color(0xff192654)).testTag("st-invitation")
-                .clickable(enabled = ready, role = Role.Button) { openRetainedSettingsLink(context, "st_invite") }) {
-                Image(painterResource(R.drawable.st_invite), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                Column(Modifier.align(Alignment.CenterStart).padding(start = 17.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("ST API", fontSize = 20.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("推广", Modifier.padding(start = 8.dp).background(Color(0x30ffffff), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp), color = Color.White, fontSize = 10.sp)
-                    }
-                    Text("一个 Key，多种模型", color = Color(0xffe2eaff), fontSize = 13.sp)
-                    Text("邀请注册  ↗", Modifier.padding(top = 4.dp), color = Color(0xffffda82), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("API Key", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+        }, titleEnd = { Spacer(Modifier.width(62.dp)) }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp).verticalScroll(rememberScrollState()).imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            StInvitation(ready) { openRetainedSettingsLink(context, "st_invite") }
+            Row(Modifier.fillMaxWidth().padding(top = 5.dp).heightIn(min = 38.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("API Key", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
                 Text("清除", Modifier.testTag("st-key-clear").clickable(enabled = ready && input.isNotEmpty()) {
                     input = ""; visible = false; problem = null
-                }.padding(vertical = 12.dp, horizontal = 6.dp), fontSize = 13.sp, color = colors.primary)
+                }.padding(vertical = 8.dp), fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, color = accent)
             }
-            Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(15.dp)).padding(start = 14.dp),
+            val fieldShape = RoundedCornerShape(16.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 51.dp)
+                .background(if (dark) colors.surfaceVariant else Color(0xfff1eef8), fieldShape)
+                .border(1.dp, when { focused -> colors.primary; dark -> keyTint.copy(alpha = .33f)
+                    else -> Color(0xffe9e4f2) }, fieldShape).padding(start = 14.dp, end = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(DaiyuIcons.Key, null, Modifier.size(19.dp), tint = colors.onSurfaceVariantSummary)
+                Icon(painterResource(R.drawable.st_signup_key), null, Modifier.size(20.dp), tint = keyTint)
                 Spacer(Modifier.width(10.dp))
                 BasicTextField(value = input, onValueChange = { value ->
                     if (value.length <= 8192) { input = value; problem = null }
-                }, modifier = Modifier.weight(1f).testTag("st-api-key"), enabled = ready, singleLine = true,
+                }, modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.testTag("st-api-key"), enabled = ready, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                    textStyle = TextStyle(fontSize = 15.sp, color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
+                    textStyle = TextStyle(fontSize = 15.sp, letterSpacing = if (visible) .02.em else .13.em, color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
                     decorationBox = { field -> Box(Modifier.padding(vertical = 14.dp)) {
-                        if (input.isEmpty()) Text("sk-", fontSize = 15.sp, color = colors.onSurfaceVariantSummary)
+                        if (input.isEmpty()) Text("sk-", fontSize = 14.sp, lineHeight = 20.sp, color = keyTint)
                         field()
                     } })
-                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    if (visible) "隐藏密钥" else "显示密钥", Modifier.size(48.dp)
-                        .clickable(enabled = ready && input.isNotEmpty(), role = Role.Button) { visible = !visible }
-                        .padding(14.dp), tint = colors.onSurfaceVariantSummary)
+                Box(Modifier.size(48.dp).clickable(enabled = ready && input.isNotEmpty(), role = Role.Button) {
+                    visible = !visible
+                }, contentAlignment = Alignment.Center) {
+                    if (visible) Icon(Icons.Rounded.VisibilityOff, "隐藏密钥", Modifier.size(21.dp), tint = keyTint)
+                    else Icon(painterResource(R.drawable.st_signup_eye), "显示密钥", Modifier.size(21.dp), tint = keyTint)
+                }
             }
             (problem ?: error)?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariantSummary, fontSize = 13.sp) }
             val canConnect = ready && input.isNotBlank()
-            Row(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(17.dp))
-                .background(colors.primary.copy(alpha = .13f)).testTag("st-connect")
+            val actionShape = RoundedCornerShape(17.dp)
+            Row(Modifier.padding(top = 14.dp, bottom = 1.dp).fillMaxWidth().heightIn(min = 56.dp).clip(actionShape)
+                .background(if (dark) colors.primary.copy(alpha = .13f) else Color(0xffefeaf3))
+                .border(1.dp, if (dark) accent.copy(alpha = .25f) else Color(0xffe4dcec), actionShape).testTag("st-connect")
                 .clickable(enabled = canConnect, role = Role.Button) {
                     val key = input.trim()
                     if (checking || !active) return@clickable
@@ -135,11 +172,19 @@ internal fun StConnectSheet(enabled: Boolean, saving: Boolean, error: String?, o
                         catch (_: Exception) { problem = "暂时无法确认分组，请检查密钥、网络或稍后再试。" }
                         finally { checking = false }
                     }
-                }.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Link, null, Modifier.size(24.dp), tint = colors.primary)
+                }.padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(32.dp).background(if (dark) Color(0xff78688b) else Color(0xff8e7c9e),
+                    RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.st_signup_link), null, Modifier.size(19.dp), tint = Color.White)
+                }
                 Text(when { saving -> "正在保存"; checking -> "正在连接"; else -> "连接并管理模型" },
-                    Modifier.padding(start = 10.dp), fontWeight = FontWeight.Medium, color = colors.onSurface, fontSize = 15.sp)
-                Spacer(Modifier.weight(1f)); Text("·  ✧  ·     →", color = colors.primary, fontSize = 15.sp)
+                    Modifier.padding(start = 11.dp), fontWeight = FontWeight.Medium,
+                    color = if (dark) colors.onSurface else Color(0xff645670), fontSize = 15.sp, lineHeight = 22.sp)
+                Box(Modifier.weight(1f).padding(start = 8.dp, end = 12.dp), contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.st_signup_orbit), null, Modifier.size(100.dp, 54.dp), contentScale = ContentScale.Fit)
+                }
+                Icon(painterResource(R.drawable.st_signup_next), null, Modifier.size(19.dp),
+                    tint = if (dark) accent else Color(0xff75647f))
             }
         }
     }

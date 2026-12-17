@@ -629,10 +629,14 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         val pressedControlActions = remember { mutableStateOf<ComposerControlPress?>(null) }
                         val controlActions = pressedControlActions.value?.actions ?: actions
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                            app.daiyu.android.balance.ui.ProviderBalanceIndicator(
-                                state = balanceState, modifier = Modifier.testTag("chat-composer-provider-balance")
-                                    .widthIn(max = 72.dp), animateChanges = true, iconSize = 16.dp,
-                                textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
+                            val balanceModifier = Modifier.testTag("chat-composer-provider-balance").widthIn(max = 72.dp)
+                            val balanceStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp)
+                            val st = state.stAccount
+                            if (st != null && balanceState != null && !app.daiyu.android.stapi.StPickerAccounts.independent(balanceState)) {
+                                StComposerBalance(st, balanceModifier, balanceStyle)
+                            } else app.daiyu.android.balance.ui.ProviderBalanceIndicator(
+                                state = balanceState, modifier = balanceModifier, animateChanges = true, iconSize = 16.dp,
+                                textStyle = balanceStyle)
                             ChatIconButton(primaryIcon, primaryLabel, {
                                 if (textAction) traceTextAction(tap = true)
                                 if (pendingSendControl) actions.onTogglePendingSend()

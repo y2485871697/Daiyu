@@ -168,12 +168,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.snapshotFlow
+import app.daiyu.android.ui.screens.chat.conversation.StComposerAccount
 
 internal val RetainedPausedResumeAction = androidx.compose.ui.semantics.SemanticsPropertyKey<() -> Unit>("RetainedPausedResumeAction")
 
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as ChatApplication).controller
+    private class ComposerBalances(val runtime: app.daiyu.android.balance.BalanceRuntime, val st: StComposerAccount?)
     private var balanceRuntime by mutableStateOf<app.daiyu.android.balance.BalanceRuntime?>(null)
+    private var stComposerAccount by mutableStateOf<StComposerAccount?>(null)
     private val runningModes by lazy { app.daiyu.android.runningmode.AndroidRunningModeStore.get(this) }
     private val onboarding by lazy { ChatOnboarding(controller.startupContext) }
     private var needsModeChoice = false
@@ -2761,7 +2764,9 @@ class MainActivity : ComponentActivity() {
                 val focus = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
                 val view = LocalView.current
-                val balanceState = balanceRuntime?.state?.collectAsStateWithLifecycle()?.value
+                val balanceState = balanceRuntime?.let { runtime ->
+                    key(runtime) { runtime.state.collectAsStateWithLifecycle().value }
+                }
                 if (retainedPage == "chat") app.daiyu.android.diagnostics.ObserveFrameContext(
                     "chat-session", if (chatState.conversationKey == null) "new" else "selected", chatState.conversationKey)
                 val settingsHomeKey = "settings-home"
@@ -2920,6 +2925,7 @@ class MainActivity : ComponentActivity() {
                                         balanceState = balanceState,
                                         screenControlMode = screenControl.mode(chatState.conversationKey),
                                         composer = projectedVoiceComposer().copy(voiceMode = voiceEntryMode, modelLabel = confirmedModelLabel,
+                                            stAccount = stComposerAccount,
                                             contextFraction = contextUsage.fraction, contextUsageText = contextUsageLabels.first,
                                             contextTokensText = contextUsageLabels.second,
                                             voiceModes = buildSet {
@@ -8601,6 +8607,7 @@ class MainActivity : ComponentActivity() {
             runCatching { app.daiyu.android.model.ReasoningRequestPolicy.requestModel(it.model, it.requestOptions) }.getOrNull()
         }.orEmpty()
         balanceRuntime = null
+        stComposerAccount = null
         paneState = paneState.copy(selectedConversationId = conversation?.id?.value)
         if (initialSelection) {
             restoredSupplementEditor = restoredSupplementEditor?.takeIf {
@@ -10008,6 +10015,7 @@ class MainActivity : ComponentActivity() {
         val balanceProvider = retainBalanceForProvider ?: confirmedGptSpeed?.editor?.slotId
         if (balanceProvider == null || controller.providerBalances.cached(balanceProvider) !== balanceRuntime) {
             balanceRuntime = null
+            stComposerAccount = null
         }
         // Publish the read-back in a later main-loop turn, even if the IO read completes immediately.
         lifecycleScope.launch(Dispatchers.Main) {
@@ -10015,7 +10023,14 @@ class MainActivity : ComponentActivity() {
                 runCatching {
                     val (editor, editing) = controller.conversationModelEditing(conversation)
                     val runtime = controller.providerBalances.get(editor.slotId)
-                    Triple(editor, editing, runtime)
+                    // Local cache only. Publish with the same conversation/editor fence as the model label.
+                    val st = if (editing.credentialUnavailable) null else try {
+                        app.daiyu.android.stapi.StPickerAccounts.observe(editing.settings)?.let {
+                            StComposerAccount(editor.slotId, it)
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                    Triple(editor, editing, ComposerBalances(runtime, st))
                 }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
             if (activityUsable() && modelLabelRead === request && selected?.id == conversation && editorGeneration == generation) {
@@ -10029,7 +10044,8 @@ class MainActivity : ComponentActivity() {
                     }.orEmpty()
                     val configurationChanged = if (previous == null) next != null else !previous.hasSameConfiguration(next)
                     val presentationChanged = confirmedModelLabel != label || confirmedReasoningModel != reasoningModel || previous != next
-                    balanceRuntime = saved?.third
+                    balanceRuntime = saved?.third?.runtime
+                    stComposerAccount = saved?.third?.st
                     confirmedModelLabel = label
                     confirmedReasoningModel = reasoningModel
                     if (previous != next) confirmedGptSpeed = next

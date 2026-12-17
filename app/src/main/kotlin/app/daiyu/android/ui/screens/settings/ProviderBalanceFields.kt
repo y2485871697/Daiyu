@@ -76,6 +76,7 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
     }
     if (isStApi(draft.endpoint)) {
         StBalanceFields(options, enabled, ::change)
+        if (options.stNewApi) BalanceTestControl(enabled, testBalance, test)
         return
     }
     Column(Modifier.fillMaxWidth()) {
@@ -98,23 +99,28 @@ internal fun ProviderBalanceFields(draft: ModelSettingsDraftUi, enabled: Boolean
                 SettingsTextField("结果 JSON 键", options.resultPath, { change(options.copy(resultPath = it)) },
                     hint = "balance", enabled = enabled, embedded = true, inlineLabel = true, compact = true, tag = "provider-balance-result")
             }
-            val canTest = enabled && testBalance != null && !test.running
-            if (test.money == null) ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
-                enabled = canTest, onClick = test.start,
-                modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
-            test.money?.let { money ->
-                Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
-                    .heightIn(min = 48.dp).clickable(enabled = canTest,
-                        role = Role.Button, onClickLabel = "重新测试余额查询", onClick = test.start)
-                    .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    ProviderBalanceAmount(formatBalanceDisplay(money.amount.toPlainString()),
-                        modifier = Modifier.testTag("provider-balance-test-amount"), iconSize = 16.dp,
-                        textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
-                }
-            }
-            test.status?.let { ProviderFormError(it, tag = "provider-balance-test-status") }
+            BalanceTestControl(enabled, testBalance, test)
         }
     }
+}
+
+@Composable
+private fun BalanceTestControl(enabled: Boolean, testBalance: ProviderBalanceTester?, test: ProviderBalanceTestUi) {
+    val canTest = enabled && testBalance != null && !test.running
+    if (test.money == null) ProviderActionButton(text = if (test.running) "正在测试余额查询" else "测试余额查询",
+        enabled = canTest, onClick = test.start,
+        modifier = Modifier.testTag("provider-balance-test").padding(horizontal = 12.dp, vertical = 8.dp))
+    test.money?.let { money ->
+        Box(Modifier.fillMaxWidth().testTag("provider-balance-test-result")
+            .heightIn(min = 48.dp).clickable(enabled = canTest,
+                role = Role.Button, onClickLabel = "重新测试余额查询", onClick = test.start)
+            .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            ProviderBalanceAmount(formatBalanceDisplay(money.amount.toPlainString()),
+                modifier = Modifier.testTag("provider-balance-test-amount"), iconSize = 16.dp,
+                textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
+        }
+    }
+    test.status?.let { ProviderFormError(it, tag = "provider-balance-test-status") }
 }
 
 @Composable

@@ -298,6 +298,7 @@ data class ComposerUi(
     val mediaSubmissionKey: String? = null,
     val presentationOnly: Boolean = false,
     val mainOutputRate: (() -> String)? = null,
+    val stAccount: StComposerAccount? = null,
 )
 
 internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {

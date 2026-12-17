@@ -175,11 +175,14 @@ class MainActivity : ComponentActivity() {
     private val controller get() = (application as ChatApplication).controller
     private var balanceRuntime by mutableStateOf<app.daiyu.android.balance.BalanceRuntime?>(null)
     private val runningModes by lazy { app.daiyu.android.runningmode.AndroidRunningModeStore.get(this) }
-    private var pendingModeIntent: Intent? = null
-    private var waitingForMode = false
+    private val onboarding by lazy { ChatOnboarding(applicationContext) }
+    private var needsModeChoice = false
+    private var guidePending by mutableStateOf(false)
+    private var pendingSetupIntent: Intent? = null
+    private var waitingForSetup = true
     private val pets get() = (application as ChatApplication).pets
     private val openPetSettings: () -> Unit = {
-        if (activityUsable() && runningModes.hasSelection.value) { dismissSidebar(); retainedPage = "pet-settings" }
+        if (activityUsable() && !waitingForSetup) { dismissSidebar(); retainedPage = "pet-settings" }
     }
     private val terminalProvider get() = (application as ChatApplication).terminalProvider
     private var linuxSettingsVisit: Any? = null
@@ -2701,10 +2704,13 @@ class MainActivity : ComponentActivity() {
                 .takeIf { pendingBackupRequest == 105 })
         exportPickerPending = pendingBackupRequest == 105
         if (retainedPage == "child-tasks" || state?.containsKey("task-records-conversation") == true) retainedPage = "chat"
-        if (!runningModes.hasSelection.value) {
+        needsModeChoice = onboarding.needsMode(runningModes.hasSelection.value)
+        // Retain the currently open page on recreation, not on a subsequent launch.
+        guidePending = onboarding.needsGuide || state?.getBoolean("gesture-guide-open") == true
+        waitingForSetup = needsModeChoice || guidePending
+        if (waitingForSetup) {
             retainedPageState = "chat"
-            waitingForMode = true
-            if (state == null) pendingModeIntent = intent
+            if (state == null) pendingSetupIntent = intent
         } else if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
         else if (state != null && retainedPage == "chat" && (intent?.action == Intent.ACTION_MAIN || intent?.action == null)) {
             releaseDialogs.restore(state)
@@ -2729,10 +2735,8 @@ class MainActivity : ComponentActivity() {
                 val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
                 val transparentChatStatus = retainedPage == "chat"
                 val modeChosen by runningModes.hasSelection.collectAsState()
-                // Only the activity which entered first-time setup owes the tutorial. Existing installs
-                // already have a choice; changing modes in settings must not start a new tour.
-                var guidePending by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!modeChosen) }
-                if (modeChosen && !guidePending) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
+                val showModeChoice = needsModeChoice && !modeChosen
+                if (!showModeChoice && !guidePending) app.daiyu.android.ui.screens.settings.StartupReleaseReminder(transparentChatStatus && !sidebarVisible, releaseDialogs)
                 LaunchedEffect(barBackground, transparentChatStatus) {
                     updateSystemBars(barBackground, transparentChatStatus)
                 }
@@ -3808,12 +3812,15 @@ class MainActivity : ComponentActivity() {
                 }
                 ChatThinkingPickerSurface()
                 // Keep one window above the live chat, outside replaceable conversation hosts.
-                if (!modeChosen) FirstChatModeDialog(runningModes)
-                else if (guidePending) FirstGestureGuide { guidePending = false }
-                else if (waitingForMode) LaunchedEffect(Unit) {
-                    waitingForMode = false
-                    val open = pendingModeIntent
-                    pendingModeIntent = null
+                if (showModeChoice) FirstChatModeDialog(runningModes)
+                else if (guidePending) FirstGestureGuide(onShown = onboarding::guideShown) {
+                    onboarding.guideShown()
+                    guidePending = false
+                }
+                else if (waitingForSetup) LaunchedEffect(Unit) {
+                    waitingForSetup = false
+                    val open = pendingSetupIntent
+                    pendingSetupIntent = null
                     if (open?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
                     else offerOpenedBackup(open)
                     consumeOpenedAttachments()
@@ -3824,7 +3831,7 @@ class MainActivity : ComponentActivity() {
         controller.observe(listener)
         refresh()
         // External VIEW/import confirmations belong to the original Activity instance.
-        if (state == null && runningModes.hasSelection.value) offerOpenedBackup(intent)
+        if (state == null && !waitingForSetup) offerOpenedBackup(intent)
         consumeOpenedAttachments()
     }
 
@@ -7040,6 +7047,7 @@ class MainActivity : ComponentActivity() {
             state.putString("supplement-editor-text", supplementEditor.text)
         }
 
+        state.putBoolean("gesture-guide-open", guidePending)
         releaseDialogs.save(state, retainedPage)
         state.putBoolean("terminal-page", retainedPage == "terminal")
         state.putString("terminal-return-page", terminalReturnPage)
@@ -7054,11 +7062,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent); setIntent(intent)
         revokeBackupExportPage()
         cancelDeferredOpenedBackup() // Replacement, including invalid VIEW/other actions, revokes.
-        if (!runningModes.hasSelection.value) {
-            pendingModeIntent = intent
+        if (waitingForSetup) {
+            pendingSetupIntent = intent
             return
         }
-        pendingModeIntent = null
+        pendingSetupIntent = null
         if (intent.action == ChatApplication.OPEN_PET_SETTINGS) {
             dismissSidebar(); retainedPage = "pet-settings"
         } else offerOpenedBackup(intent)
@@ -9210,7 +9218,7 @@ class MainActivity : ComponentActivity() {
         consumeOpenedAttachments()
     } }
     private fun consumeOpenedAttachments() {
-        if (!runningModes.hasSelection.value) return
+        if (waitingForSetup) return
         if (!app.daiyu.android.attachments.OpenedAttachmentInbox.hasPending() || !generationResumed()) return
         if ((!controller.ready || !selectionReady) && controller.problem?.startsWith("会话恢复失败") != true) return
         val batch = app.daiyu.android.attachments.OpenedAttachmentInbox.take() ?: return

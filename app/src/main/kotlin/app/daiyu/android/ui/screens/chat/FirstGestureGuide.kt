@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import app.daiyu.android.ui.components.DaiyuDialog
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.ChatPreviewIcons
@@ -53,7 +55,7 @@ internal val GuideAccent = Color(0xff816695)
 internal val GuideSoft = Color(0xfff3eff6)
 
 @Composable
-internal fun FirstGestureGuide(onFinish: () -> Unit) {
+internal fun FirstGestureGuide(onShown: () -> Unit = {}, onFinish: () -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var replay by remember { mutableIntStateOf(0) }
     val steps = GuideStep.entries
@@ -61,6 +63,9 @@ internal fun FirstGestureGuide(onFinish: () -> Unit) {
     val last = page == steps.lastIndex
     DaiyuDialog(onDismissRequest = onFinish, properties = DialogProperties(
         dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+        // Count an actual foreground presentation, not a queued or failed mode choice.
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) { lifecycle.withResumed { onShown() } }
         Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp).widthIn(max = 384.dp)
             .fillMaxWidth().clip(RoundedCornerShape(31.dp)).background(Color.White)
             .testTag("first-guide").pointerInput(page) {

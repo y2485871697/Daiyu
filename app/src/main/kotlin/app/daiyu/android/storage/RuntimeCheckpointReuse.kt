@@ -211,7 +211,12 @@ internal class RuntimeCheckpointReuse(
             else -> (scanMisses + 1) % (4 * MAX_ENTRIES)
         }
         var reusable = previous
-        while (entries.size >= MAX_ENTRIES || retainedBytes > maxBytes - encoded.size) {
+        // A round-robin of five small streams otherwise evicts the very next proof on
+        // every commit. Bound the small-only cohort by both count and the same byte
+        // budget. A mixed or large cohort keeps its four slots and scan policy.
+        val slots = if (compact && encoded.size <= SMALL_LIMIT &&
+            entries.values.all { it.encoded.size <= SMALL_LIMIT }) SMALL_SLOTS else MAX_ENTRIES
+        while (entries.size >= slots || retainedBytes > maxBytes - encoded.size) {
             // A full uniform set always has room after exactly one replacement.
             val victim = if (scan) entries.keys.last() else entries.keys.first()
             val evicted = checkNotNull(entries.remove(victim)).encoded
@@ -233,6 +238,8 @@ internal class RuntimeCheckpointReuse(
 
     companion object {
         private const val MAX_ENTRIES = 4
+        private const val SMALL_LIMIT = 256 * 1024
+        private const val SMALL_SLOTS = 20
         private val EMPTY = ByteArray(0)
     }
 }

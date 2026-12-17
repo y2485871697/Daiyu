@@ -69,6 +69,31 @@ class RuntimeCheckpointReuseTest {
         }
     }
 
+    @Test fun smallStreamsKeepTwentySqlWitnessesWithoutExpandingTheLease() {
+        val cache = RuntimeCheckpointReuse().apply { enablePacking() }
+        val runs = List(21) { runFor("stream-$it") }
+        val bytes = List(21) { ByteArray(256 * 1024) { offset -> (offset + it).toByte() } }
+        repeat(20) { cache.committed(runs[it], "lease", bytes[it]) }
+        repeat(20) { lane ->
+            val stamp = RuntimeCheckpointStamp.of(runs[lane], "lease")
+            assertSame(bytes[lane], cache.expectedPayload(stamp.message))
+            assertNull(cache.preservation(stamp, false))
+            assertNull(cache.preservation(stamp.copy(revision = 77), true))
+            assertNotNull(cache.preservation(stamp, true))
+        }
+        cache.committed(runs.last(), "lease", bytes.last())
+        assertTrue(cache.expectedPayload("stream-0").isEmpty())
+        cache.committed(runs[0], "lease", ByteArray(256 * 1024 + 1))
+        assertEquals(4, runs.count { cache.expectedPayload(it.message.id.value).isNotEmpty() })
+        cache.clear()
+        assertTrue(runs.all { cache.expectedPayload(it.message.id.value).isEmpty() })
+        val tight = RuntimeCheckpointReuse(300 * 1024).apply { enablePacking() }
+        repeat(5) { tight.committed(runs[it], "lease", bytes[it]) }
+        assertEquals(1, runs.count { tight.expectedPayload(it.message.id.value).isNotEmpty() })
+        tight.committed(runs[4].copy(phase = ExecutionPhase.TERMINAL), "lease", bytes[4])
+        assertTrue(tight.expectedPayload("stream-4").isEmpty())
+    }
+
     @Test fun extremePackedEvidenceRestoresExactBytesAcrossRotationAndDropsOnFailure() {
         val cache = RuntimeCheckpointReuse().apply { enablePacking() }
         val values = List(24) { n -> runFor("packed-$n") }

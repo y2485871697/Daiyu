@@ -15,6 +15,15 @@ import subprocess
 import sys
 
 
+MODEL_DISPLAY_PLATFORM_CLASS = "app.daiyu.android.ProviderConversationIndicatorActivityTest"
+MODEL_DISPLAY_MODULES = (
+    "test_conversation_model_binding_contract", "test_provider_conversation_indicator_contract",
+    "test_chat_gpt_speed_contract", "test_model_selection_switch_state_contract",
+    "test_record_tool_tests_scope", "test_acceptance_tool_receipt",
+    "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
+)
+
+
 FILE_TEXT_PLATFORM_CLASSES = (
     "app.daiyu.android.platform.DocumentTextReadTest",
     "app.daiyu.android.platform.PlatformPermissionBoundaryTest",
@@ -1165,6 +1174,8 @@ SETTINGS_PAGES_MODULES = (
 
 
 def command_for(python, env):
+    if env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") == MODEL_DISPLAY_PLATFORM_CLASS:
+        return [python, "-B", "-m", "unittest", *MODEL_DISPLAY_MODULES, "-v"], "model-display-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(COMPRESSION_HISTORY_CLASSES)):
         return [python, "-B", "-m", "unittest", *COMPRESSION_HISTORY_MODULES, "-v"], "compression-history-targeted"

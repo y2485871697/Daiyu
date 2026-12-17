@@ -86,6 +86,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         }
         check(done.await(45, TimeUnit.SECONDS) && accepted) { "send_failed_$lane" }
         check(session.entered.await(45, TimeUnit.SECONDS)) { "stream_missing_$lane" }
+        sample("catalog_$lane", session.definitions)
         return session
     }
 

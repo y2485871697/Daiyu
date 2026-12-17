@@ -1,5 +1,8 @@
 package app.daiyu.android
 
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.ToolDefinition
+import app.daiyu.android.domain.ReadOnlyTool
 import app.daiyu.android.domain.ModelEvent
 import app.daiyu.android.domain.ModelPort
 import app.daiyu.android.domain.ModelSession
@@ -12,11 +15,22 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class ControlledPerformanceModel : AutoCloseable {
     private val queued = java.util.ArrayDeque<Session>()
     private val sessions = ArrayList<Session>()
-    val port = ModelPort { synchronized(queued) { checkNotNull(queued.pollFirst()) { "synthetic_session_queue_empty" } } }
+    // ChatRunner opens with the frozen catalog. The legacy single-method default
+    // rejects nonempty definitions before the controlled session can emit anything.
+    val port = object : ModelPort {
+        override fun open(history: List<Message>): Session = synchronized(queued) {
+            checkNotNull(queued.pollFirst()) { "synthetic_session_queue_empty" }
+        }
+        override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession =
+            open(history).also { it.definitions = definitions.size }
+        override fun open(history: List<Message>, tools: Set<ReadOnlyTool>): ModelSession =
+            open(history).also { it.definitions = tools.size }
+    }
     fun enqueue(): Session = synchronized(queued) {
         Session().also { sessions.add(it); queued.addLast(it) }
     }
     class Session : ModelSession {
+        var definitions = 0
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)
         val emitted = AtomicInteger()

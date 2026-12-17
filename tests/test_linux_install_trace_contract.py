@@ -56,3 +56,41 @@ class LinuxInstallTraceContract(unittest.TestCase):
         self.assertIn('BasicFileAttributes::class.java, NOFOLLOW_LINKS', observer)
         for effect in ('delete', 'mkdir', 'readBytes(', 'readText(', 'walkFileTree', 'directorySync(', 'publishRequest('):
             self.assertNotIn(effect, observer)
+
+    def test_preflight_tracks_last_check_before_download_without_writing_extra_events(self):
+        coordinator = (INSTALL / 'LinuxInstallCoordinator.kt').read_text().split('private class RootlessInstallTransactions')[1]
+        source = coordinator.split('override fun install(')[1].split('override fun confirmPublishedDurability')[0]
+        source += (INSTALL / 'RootlessLinuxInstaller.kt').read_text().split('fun install(approval:')[1]
+        markers = ('Preflight.REQUEST_JOURNAL', 'installer.rememberRequest(prepared)', 'Preflight.APPROVAL',
+                   'installer.approveDownloadAndInstall(prepared)', 'approval.consume(owner)',
+                   'Preflight.CLEANUP_CHECK', 'check(!pendingCleanups.', 'Preflight.PARENT_DIRECTORY',
+                   'secureDirectory(parent)', 'Preflight.WRITER_LOCK', 'fileOps.createPrivateDirectory(lock)',
+                   'Preflight.TARGET_CHECK', 'check(!exists(prepared.targetRootfs))', 'Preflight.HELPERS',
+                   'validateHelpers(prepared.installation, cancellation)', 'Preflight.STAGING_DIRECTORY',
+                   'fileOps.createPrivateStaging(parent)', 'Step.DOWNLOAD', 'downloader.download(')
+        positions = [source.index(marker) for marker in markers]
+        self.assertEqual(sorted(positions), positions)
+        self.assertNotIn('trace?.enter(', source.split('Preflight.REQUEST_JOURNAL')[1].split('trace?.enter(LinuxInstallTrace.Step.DOWNLOAD)')[0])
+        trace = (INSTALL / 'LinuxInstallTrace.kt').read_text()
+        self.assertIn('if (step == Step.INSTALL) preflight?.let { row.put("preflight", it.name) }', trace)
+
+    def test_chroot_failure_keeps_fixed_components_and_bounded_metadata_only(self):
+        terminal = INSTALL.parent
+        backend = (terminal / 'TerminalBackend.kt').read_text()
+        trust = (terminal / 'ChrootTransportTrust.kt').read_text()
+        trace = (INSTALL / 'LinuxInstallTrace.kt').read_text()
+        self.assertIn('SU("/system/bin/su"), CHROOT("/system/bin/chroot"), ENV("/system/bin/env"), SH("/system/bin/sh")', trust)
+        self.assertIn('requireNotNull(transports[file.path])', backend)
+        self.assertIn('return ChrootTransportTrust.fixedIdentity(component)', backend)
+        self.assertIn('identity(File(component.location), component)', trust)
+        self.assertIn('IllegalStateException("linux_chroot_transport_unavailable")', trust)
+        self.assertIn('errno?.takeIf { it in 1..4095 }', trust)
+        self.assertIn('"linux_chroot_transport_unavailable" -> "CHROOT_TRANSPORT"', trace)
+        for token in ('Check.LSTAT_COMPONENT', 'Check.LSTAT_ANCESTOR', 'Check.LSTAT_LINK_TARGET',
+                      'Check.READLINK', 'Check.FILE_OWNER', 'Check.FILE_WRITABLE', 'Check.EXECUTABLE'):
+            self.assertIn(token, trust)
+        for field in ('"transport_component", transport.component.name', '"transport_check", transport.check.name',
+                      '"transport_errno", it'):
+            self.assertIn('put(' + field + ')', trace)
+        for unsafe in ('.location', 'transport.message', 'transport.toString()', 'transport.cause'):
+            self.assertNotIn(unsafe, trace)

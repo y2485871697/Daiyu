@@ -58,7 +58,9 @@ private class RootlessInstallTransactions(private val installer: RootlessLinuxIn
         installer.prepare(artifact, mirrorId, installation)
     override fun install(prepared: PreparedLinuxInstall, cancellation: LinuxInstallCancellation): LinuxInstallReceipt {
         cancellation.check()
+        cancellation.trace?.preflight = LinuxInstallTrace.Preflight.REQUEST_JOURNAL
         installer.rememberRequest(prepared)
+        cancellation.trace?.preflight = LinuxInstallTrace.Preflight.APPROVAL
         return installer.install(installer.approveDownloadAndInstall(prepared), cancellation)
     }
     override fun confirmPublishedDurability(prepared: PreparedLinuxInstall) = installer.confirmPublishedDurability(prepared)

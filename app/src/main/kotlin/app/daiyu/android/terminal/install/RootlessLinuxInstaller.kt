@@ -1,6 +1,7 @@
 package app.daiyu.android.terminal.install
 
 import android.content.Context
+import app.daiyu.android.terminal.install.LinuxInstallTrace.Preflight
 import app.daiyu.android.terminal.LinuxExecutionMode
 import app.daiyu.android.terminal.requireProotFiles
 import app.daiyu.android.terminal.RootScopeLaunch
@@ -504,15 +505,21 @@ class RootlessLinuxInstaller internal constructor(
         var archive: File? = null
         val lock = File(parent, ".install-lock")
         try {
+            cancellation.trace?.preflight = Preflight.CLEANUP_CHECK
             check(!pendingCleanups.containsKey(prepared.targetRootfs)) { "linux_install_cleanup_pending" }
+            cancellation.trace?.preflight = Preflight.PARENT_DIRECTORY
             secureDirectory(parent)
             // Cross-instance/process writer exclusion, fail-closed after an interrupted owner.
             // The parent can recover a stale lock after inspecting disk state.
+            cancellation.trace?.preflight = Preflight.WRITER_LOCK
             fileOps.createPrivateDirectory(lock)
             lockOwned = true
+            cancellation.trace?.preflight = Preflight.TARGET_CHECK
             check(!exists(prepared.targetRootfs)) { "linux_install_target_exists" }
             cancellation.check()
+            cancellation.trace?.preflight = Preflight.HELPERS
             validateHelpers(prepared.installation, cancellation)
+            cancellation.trace?.preflight = Preflight.STAGING_DIRECTORY
             val stage = fileOps.createPrivateStaging(parent)
             staging = stage
             val download = File(parent, stage.name + ".archive")

@@ -49,14 +49,13 @@ data class RootScopeLaunch internal constructor(val rootfs: File, val su: File, 
         require(!identityProbe || guestWorkingDirectory == "/") { "linux_chroot_probe_cwd_not_supported" }
     }
     companion object {
-        private val transportPaths = listOf("/system/bin/su", "/system/bin/chroot", "/system/bin/env", "/system/bin/sh")
-        internal fun isFixedTransport(file: File): Boolean = file.path in transportPaths
+        private val transports = ChrootTransportTrust.Component.entries.associateBy { it.location }
+        internal fun isFixedTransport(file: File): Boolean = file.path in transports
         internal fun trustedTransportIdentity(file: File): String {
-            require(isFixedTransport(file))
-            return try { ChrootTransportTrust.identity(file) }
-            catch (_: Exception) { throw IllegalStateException("linux_chroot_transport_unavailable") }
+            val component = requireNotNull(transports[file.path])
+            return ChrootTransportTrust.fixedIdentity(component)
         }
-        internal fun requireTrustedTransport(): List<File> = transportPaths.map(::File).also { files ->
+        internal fun requireTrustedTransport(): List<File> = transports.keys.map(::File).also { files ->
             files.forEach { trustedTransportIdentity(it) }
         }
     }

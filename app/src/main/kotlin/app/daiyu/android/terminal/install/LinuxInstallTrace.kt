@@ -1,6 +1,7 @@
 package app.daiyu.android.terminal.install
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.terminal.ChrootTransportTrust
 import app.daiyu.android.terminal.LinuxExecutionMode
 import app.daiyu.android.terminal.PtyStartupFailure
 import app.daiyu.android.terminal.RootStartupStep
@@ -23,6 +24,11 @@ internal class LinuxInstallTrace private constructor(
         VERIFY, EXTRACT, SHELL, PROBE,
         PUBLISH, CONFIRM, CLEANUP, FREEZE, REGISTER, SELECT, COMPLETE
     }
+    // Retain the last checkpoint in memory, without extra writes while acquiring the writer lock.
+    enum class Preflight {
+        REQUEST_JOURNAL, APPROVAL, CLEANUP_CHECK, PARENT_DIRECTORY, WRITER_LOCK, TARGET_CHECK, HELPERS, STAGING_DIRECTORY
+    }
+    var preflight: Preflight? = null
     private val distro = when (distribution) {
         "alpine" -> "ALPINE"
         "debian" -> "DEBIAN"
@@ -115,6 +121,12 @@ internal class LinuxInstallTrace private constructor(
                 val causes = generateSequence(failure) { it.cause }.take(5).toList()
                 val reason = causes.firstNotNullOfOrNull { classify(it) } ?: "OTHER"
                 row.put("reason", reason)
+                if (step == Step.INSTALL) preflight?.let { row.put("preflight", it.name) }
+                causes.filterIsInstance<ChrootTransportTrust.Unavailable>().firstOrNull()?.let { transport ->
+                    row.put("transport_component", transport.component.name)
+                        .put("transport_check", transport.check.name)
+                    transport.errno?.let { row.put("transport_errno", it) }
+                }
                 causes.filterIsInstance<PtyStartupFailure>().firstOrNull()?.diagnostics?.let { startup ->
                     for (key in listOf("session_created", "hello_seen", "scope_seen", "protocol_broken", "root_drained")) {
                         (startup.opt(key) as? Boolean)?.let { row.put(key, it) }
@@ -177,6 +189,13 @@ internal class LinuxInstallTrace private constructor(
                 "linux_install_probe_signalled" -> "PROBE_SIGNAL"
                 "linux_install_probe_timeout" -> "PROBE_TIMEOUT"
                 "linux_install_probe_failed" -> "PROBE_EXIT_OR_UID"
+                "linux_chroot_transport_unavailable" -> "CHROOT_TRANSPORT"
+                "linux_install_wrong_owner" -> "WRONG_OWNER"
+                "linux_install_approval_consumed" -> "APPROVAL_CONSUMED"
+                "linux_install_symlink_path" -> "SYMLINK_PATH"
+                "linux_install_journal_unavailable", "linux_install_journal_limit" -> "JOURNAL"
+                "linux_install_helper_hash" -> "HELPER_HASH"
+                "linux_install_proot_not_executable" -> "HELPER_NOT_EXECUTABLE"
                 "linux_install_target_exists" -> "TARGET_EXISTS"
                 "linux_install_unsupported_catalog_entry" -> "UNSUPPORTED"
                 "linux_selection_admission_revoked", "linux_catalog_admission_revoked" -> "ADMISSION_REVOKED"

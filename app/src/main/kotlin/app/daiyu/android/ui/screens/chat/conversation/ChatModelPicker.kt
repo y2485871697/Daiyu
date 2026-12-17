@@ -234,13 +234,13 @@ private fun ChatModelPickerContent(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("${provider.models.size} 个模型", color = colors.muted, fontSize = 12.sp,
                                             lineHeight = 18.sp, maxLines = 1,
-                                            modifier = Modifier.testTag("chat-model-count:${provider.id}"))
+                                            modifier = Modifier.alignByBaseline().testTag("chat-model-count:${provider.id}"))
                                         if (st != null) {
                                             Text(" · ${st.group}", color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false).testTag("st-group:${provider.id}"))
+                                                modifier = Modifier.weight(1f, fill = false).alignByBaseline().testTag("st-group:${provider.id}"))
                                             Text(" · ${st.ratio}", color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp,
-                                                maxLines = 1, modifier = Modifier.testTag("st-ratio:${provider.id}"))
+                                                maxLines = 1, modifier = Modifier.alignByBaseline().testTag("st-ratio:${provider.id}"))
                                         }
                                     }
                                 }

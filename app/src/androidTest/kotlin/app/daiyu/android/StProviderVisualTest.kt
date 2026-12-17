@@ -118,7 +118,8 @@ class StProviderVisualTest : WiredActivityTestCase() {
 
     fun testPickerKeepsGroupSeparateFromProviderName() {
         val models = listOf(ModelCatalogEntryUi("gpt-6.2-astra"), ModelCatalogEntryUi("gpt-6.2-sol"))
-        val provider = ChatModelProviderUi("st-visual", "ST API", models, stAccount = MutableStateFlow(sample))
+        val account = MutableStateFlow(sample)
+        val provider = ChatModelProviderUi("st-visual", "ST API", models, stAccount = account)
         mainThread {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
@@ -132,10 +133,23 @@ class StProviderVisualTest : WiredActivityTestCase() {
         ui.onNodeWithTag("chat-model-provider-name:st-visual", useUnmergedTree = true).assertTextEquals("ST API")
         fun field(tag: String) = ui.onNodeWithTag("$tag:st-visual", useUnmergedTree = true)
         val count = field("chat-model-count").fetchSemanticsNode().boundsInRoot
-        val group = field("st-group").assertTextEquals(" · pro").fetchSemanticsNode().boundsInRoot
+        field("st-group").assertTextEquals(" · pro")
         val ratio = field("st-ratio").assertTextEquals(" · 1.25×").fetchSemanticsNode().boundsInRoot
         assertTrue(count.top >= field("chat-model-provider-name").fetchSemanticsNode().boundsInRoot.bottom)
-        assertTrue(count.top == group.top && group.top == ratio.top && count.right <= group.left && group.right <= ratio.left)
+        // Latin and CJK glyph metrics may have different tops. Require all three to share a line.
+        fun verifyCaption() {
+            val c = field("chat-model-count").fetchSemanticsNode().boundsInRoot
+            val g = field("st-group").fetchSemanticsNode().boundsInRoot
+            val r = field("st-ratio").fetchSemanticsNode().boundsInRoot
+            val overlap = minOf(c.bottom, g.bottom, r.bottom) - maxOf(c.top, g.top, r.top)
+            assertTrue("second row: $c, $g, $r", overlap > minOf(c.height, g.height, r.height) * .75f &&
+                c.right <= g.left + .5f && g.right <= r.left + .5f && g.width > 0f && r.width >= ratio.width - .5f)
+        }
+        verifyCaption()
+        mainThread { account.value = sample.copy(group = "长分组演示 · 官方直连 · 高倍率专属渠道") }
+        capture("picker-long")
+        verifyCaption()
+        field("st-ratio").assertIsDisplayed().assertTextEquals(" · 1.25×")
         ui.onNodeWithTag("st-group:other", useUnmergedTree = true).assertDoesNotExist()
     }
 

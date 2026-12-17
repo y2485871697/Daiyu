@@ -6586,6 +6586,30 @@ class ChatController internal constructor(private val application:Application,
     }
 
     internal val providerBalances get() = providerBalanceHost()
+    /** A balance sheet owns only the encrypted balance slot, never the connection or registry. */
+    internal fun saveProviderBalance(editor: ProviderEditorSlot, configurationRevision: Long,
+        expected: app.daiyu.android.balance.BalanceConfiguration?,
+        value: app.daiyu.android.balance.BalanceConfiguration, owner: ModelSettingsSaveOwner,
+        completed: (Boolean) -> Unit,
+    ) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        providerConfigurationTask("余额设置未确认，请重新打开详情核对", completed) {
+            check(value.accountId == editor.slotId)
+            val runtime = kotlinx.coroutines.runBlocking { providerBalances.get(editor.slotId) }
+            providers.withEditor(editor) { store ->
+                store.modelCatalog.readConfiguration { revision ->
+                    check(revision == configurationRevision)
+                    check(runtime.store.configurationForEditing() == expected)
+                    owner.commit {
+                        if (value != expected) kotlinx.coroutines.runBlocking { runtime.save(value) }
+                        check(runtime.store.configurationForEditing() == value)
+                    }
+                }
+            }
+            null
+        }
+    }
+
     internal fun saveProviderSettings(editor: ProviderEditorSlot, value: ModelSettings, expected: EditingSettings,
         protocolChangeAuthorized: Boolean, requestOptionsReplacementAuthorized: Boolean, owner: ModelSettingsSaveOwner,
         headersReplacementAuthorized: Boolean = false, providerName: String? = null, providerEnabled: Boolean? = null,

@@ -13,8 +13,10 @@ private val claudeId = Regex("""(?:anthropic/)?claude(?:[-._][^/\s]+)?""", Regex
 private val geminiId = Regex("""(?:models/)?gemini(?:[-._][^/\s]+)?""", RegexOption.IGNORE_CASE)
 private val deepSeekId = Regex("""(?:deepseek/)?deepseek(?:[-._][^/\s]+)?""", RegexOption.IGNORE_CASE)
 
+internal fun isClaudeModelId(id: String): Boolean = claudeId.matches(id)
+
 internal fun isStClaudeOnly(endpoint: String, models: List<SavedCatalogModel<*>>): Boolean =
-    isStModelEndpoint(endpoint) && models.isNotEmpty() && models.all { claudeId.matches(it.id) }
+    isStModelEndpoint(endpoint) && models.isNotEmpty() && models.all { isClaudeModelId(it.id) }
 
 /** Run-only projection. The saved connection remains the default for every other model. */
 internal fun ModelSettings.withStModelProtocol(upstreamProtocol: ProviderProtocol?): ModelSettings {
@@ -22,7 +24,7 @@ internal fun ModelSettings.withStModelProtocol(upstreamProtocol: ProviderProtoco
     val effective = upstreamProtocol ?: run {
         val id = ReasoningRequestPolicy.requestModel(model, requestOptions)
         when {
-            claudeId.matches(id) -> ProviderProtocol.MESSAGES
+            isClaudeModelId(id) -> ProviderProtocol.MESSAGES
             geminiId.matches(id) || deepSeekId.matches(id) -> ProviderProtocol.CHAT_COMPLETIONS
             else -> protocol
         }

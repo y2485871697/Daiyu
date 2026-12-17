@@ -18,6 +18,7 @@ import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.catalog.SavedCatalogModel
 import app.daiyu.android.model.catalog.isStClaudeOnly
+import app.daiyu.android.model.catalog.isClaudeModelId
 import app.daiyu.android.model.catalog.withStModelProtocol
 import app.daiyu.android.stapi.StUsageApi
 import app.daiyu.android.storage.ModelSettings
@@ -204,15 +205,24 @@ class StProviderVisualTest : WiredActivityTestCase() {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
                     ModelSettingsScreen(draft, {}, {}, {}, {}, providerName = "ST API", showCatalog = false,
-                        stClaudeOnly = isStClaudeOnly(endpoint, models.value))
+                        stClaudeOnly = isStClaudeOnly(endpoint, models.value),
+                        hasClaude = models.value.any { isClaudeModelId(it.id) })
                 }
             }
         }
         awaitVisualIdle()
         node("provider-endpoint-select").assertDoesNotExist()
+        reveal("provider-cache-retention", lazyKey = "provider_cache_retention").assertIsDisplayed()
         mainThread { models.value = mixed }
-        awaitUniqueTag("provider-endpoint-select")
-        node("provider-endpoint-select").assertExists()
+        reveal("provider-endpoint-select", lazyKey = "model_connection").assertIsDisplayed()
+        reveal("provider-cache-retention", lazyKey = "provider_cache_retention").assertIsDisplayed().performClick()
+        awaitUniqueTag("provider-cache-retention-menu")
+        node("provider-cache-retention:5m").performClick()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitVisualIdle()
+        mainThread { models.value = listOf(mixed.last()) }
+        reveal("provider-balance-open", lazyKey = "provider_balance").assertIsDisplayed()
+        node("provider-cache-retention").assertDoesNotExist()
     }
 
     fun testStAutomaticBalanceDistinguishesAccountFromTokenQuota() {
@@ -371,6 +381,7 @@ class StProviderVisualTest : WiredActivityTestCase() {
         node("provider-balance-preset:auto").assertIsSelected()
         node("provider-balance-token").assertDoesNotExist()
         node("provider-balance-test").assertDoesNotExist()
+        ui.onNodeWithText("自动使用当前 API Key 查询余额。").assertDoesNotExist()
         capture("balance-auto")
         node("provider-balance-preset:new_api").performClick()
         awaitUniqueTag("provider-balance-token")

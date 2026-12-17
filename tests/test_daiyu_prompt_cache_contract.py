@@ -10,7 +10,7 @@ class DaiyuPromptCacheContractTest(unittest.TestCase):
   self.assertNotIn('RequestBodyFieldsEditor(',s)
   self.assertIn('item(key = "provider_cache_retention")',s)
   self.assertIn('DaiyuPromptCacheFields(draft, enabled, changeDraft)',s)
-  self.assertIn('!speechOnly && draft.protocol == ProviderProtocol.MESSAGES',s)
+  self.assertIn('!speechOnly && (draft.protocol == ProviderProtocol.MESSAGES || hasClaude)',s)
  def test_cache_has_its_own_section_instead_of_belonging_to_headers(self):
   s=(U/'ModelSettingsScreen.kt').read_text()
   header=s.split('item(key = "provider_headers") {',1)[1].split('if (!speechOnly &&',1)[0]
@@ -24,6 +24,7 @@ class DaiyuPromptCacheContractTest(unittest.TestCase):
   s=(U/'DaiyuPromptCacheFields.kt').read_text()
   for text in ['缓存保留时长','不保留','5分钟','1小时','ProviderChoiceRow(']:self.assertIn(text,s)
   self.assertNotIn('summary =',s)
+  self.assertIn('ProviderOptionIcon(DaiyuIcons.Timestamp)',s)
   self.assertIn('draft.copy(promptCacheRetention =',s)
  def test_options_have_daiyu_identity_and_legacy_default(self):
   e=(M/'model/DaiyuPromptCacheRetention.kt').read_text()

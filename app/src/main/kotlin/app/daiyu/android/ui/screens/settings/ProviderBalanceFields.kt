@@ -48,7 +48,7 @@ private fun StBalanceFields(options: BalanceOption, enabled: Boolean, change: (B
             SettingsTextField("访问令牌", options.accessToken, { change(options.copy(accessToken = it.trim())) },
                 hint = "输入独立访问令牌", password = true, enabled = enabled, embedded = true, inlineLabel = true,
                 compact = true, tag = "provider-balance-token")
-        } else SettingsNote("自动使用当前 API Key 查询余额。")
+        }
     }
 }
 

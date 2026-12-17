@@ -87,6 +87,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     stSlotId: String? = null,
     stBalance: kotlinx.coroutines.flow.StateFlow<app.daiyu.android.balance.BalanceState>? = null,
     beforeModels: (() -> Unit)? = null,
+    onSaveBalance: ((ModelSettingsDraftUi) -> Unit)? = null,
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
     var state by remember(persistence) { mutableStateOf(CatalogImportSession.State()) }
@@ -189,6 +190,10 @@ internal fun <T> ProviderCatalogSettingsScreen(
     val claudeOnly = remember(draft.endpoint, catalogSnapshot) {
         app.daiyu.android.model.catalog.isStClaudeOnly(draft.endpoint, catalogSnapshot?.models.orEmpty())
     }
+    // A change to retention itself makes the form dirty, not the local model list.
+    val hasClaude = remember(catalogSnapshot) {
+        catalogSnapshot?.models.orEmpty().any { app.daiyu.android.model.catalog.isClaudeModelId(it.id) }
+    }
     val tabs: LazyListScope.() -> Unit = {
         if (twoTabs) item(key = "provider-tabs") {
             ProviderSettingsTabs(modelTab, (modelDeletionEnabled || configurationSavePending) && !state.saving,
@@ -227,6 +232,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
             pageTitle = pageTitle, headerContent = tabs, showCatalog = !twoTabs, providerName = providerName,
             listState = configurationListState, speechOnly = speechOnly,
             stClaudeOnly = twoTabs && catalogConnectionSaved && claudeOnly,
+            hasClaude = hasClaude, onSaveBalance = onSaveBalance,
             onManageLocalModels = localModelActions?.let { { session.invalidate(); selectedModelIds.value = null; managingLocal = true } },
             engineeringUi = engineeringUi,
             testConnection = testConnection?.let { test -> { value, cancelled, deliver ->

@@ -124,7 +124,7 @@ internal val RetainedProviderChoice = SemanticsPropertyKey<() -> Unit>("Retained
 internal fun ProviderChoiceRow(title: String, value: String, tag: String, enabled: Boolean,
     choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null,
     busy: Boolean = false, dismissOnSelection: Boolean = false, fieldStyle: Boolean = false,
-    onSelect: (Int) -> Unit) {
+    leading: (@Composable () -> Unit)? = null, onSelect: (Int) -> Unit) {
     var expanded by remember(tag) { mutableStateOf(false) }
     var menuVisit by remember(tag) { mutableStateOf(0L) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -156,6 +156,7 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
             Row(trigger.heightIn(min = 64.dp)
                 .clickable(enabled = enabled && !busy, onClick = open).padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                leading?.invoke()
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MiuixTheme.textStyles.body1)
                     summary?.let { Text(it, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary) }

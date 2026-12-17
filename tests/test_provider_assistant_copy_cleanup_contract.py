@@ -41,7 +41,7 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
         self.assertNotIn('不是请求头', inline)
         self.assertIn('可覆盖 User-Agent；认证与传输请求头由系统管理。', inline)
         page = source("ui/screens/settings/ModelSettingsScreen.kt")
-        self.assertIn('if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention")', page)
+        self.assertIn('if (!speechOnly && (draft.protocol == ProviderProtocol.MESSAGES || hasClaude)) item(key = "provider_cache_retention")', page)
         cache = page.split('item(key = "provider_cache_retention")', 1)[1].split('if (providerName != null)', 1)[0]
         self.assertIn('DaiyuPromptCacheFields(draft, enabled, changeDraft)', cache)
         self.assertNotIn('RequestBodyFieldsEditor(', page)

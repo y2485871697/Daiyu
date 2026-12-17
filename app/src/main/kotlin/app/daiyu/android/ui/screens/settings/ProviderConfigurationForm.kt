@@ -60,6 +60,8 @@ internal class ProviderConfigurationForm(
     val oauthLoginRunning: Boolean = false,
     val deleteEnabled: Boolean = enabled,
     val stClaudeOnly: Boolean = false,
+    val hasClaude: Boolean = app.daiyu.android.model.catalog.isClaudeModelId(draft.model),
+    val onSaveBalance: ((ModelSettingsDraftUi) -> Unit)? = null,
 ) {
     @Composable
     fun Content() {
@@ -91,7 +93,7 @@ internal class ProviderConfigurationForm(
                 catalogForDraft = catalogForDraft, catalogEnabled = catalogEnabled, enabled = enabled || savePending,
                 engineeringUi = engineeringUi, testConnection = testConnection,
                 onManageLocalModels = onManageLocalModels, pageTitle = pageTitle, headerContent = headerContent,
-                stClaudeOnly = stClaudeOnly,
+                stClaudeOnly = stClaudeOnly, hasClaude = hasClaude, onSaveBalance = onSaveBalance,
                 showCatalog = showCatalog, providerName = providerName, testBalance = testBalance,
                 onDelete = onDelete, deleteEnabled = deleteEnabled, speechOnly = speechOnly, onOAuthLogin = onOAuthLogin,
                 oauthLoginRunning = oauthLoginRunning, saveSucceeded = saveSucceeded, hasChanges = hasChanges,

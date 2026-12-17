@@ -41,7 +41,7 @@ private class ProviderDetail(
     val editor: ProviderEditorSlot, val name: String, val providerEnabled: Boolean, val editing: EditingSettings,
     val configurationRevision: Long,
     val persistence: SavedModelCatalogPersistence<CatalogModelParameters>, val catalogIdentity: String?,
-    val balanceConfiguration: app.daiyu.android.balance.BalanceConfiguration?,
+    initialBalance: app.daiyu.android.balance.BalanceConfiguration?,
     val registry: ProviderRegistrySnapshot,
 ) {
     var boundModelId by mutableStateOf<String?>(null)
@@ -54,9 +54,17 @@ private class ProviderDetail(
     fun revoke() { live.set(false); saveOwner.revoke(); balanceTestJob?.cancel(); balanceTestJob = null }
     fun resume() { saveOwner = ModelSettingsSaveOwner(); live.set(true) }
     var draft by mutableStateOf(editing.settings.providerDraft().copy(providerName = name, providerEnabled = providerEnabled,
-        balanceConfiguration = balanceConfiguration,
-        balanceOption = balanceConfiguration?.option ?: app.daiyu.android.balance.BalanceOption(enabled = balanceConfiguration != null)))
-    val baseline = draft
+        balanceConfiguration = initialBalance,
+        balanceOption = initialBalance?.option ?: app.daiyu.android.balance.BalanceOption(enabled = initialBalance != null)))
+    var baseline = draft
+        private set
+    val balanceConfiguration get() = baseline.balanceConfiguration
+
+    fun acceptBalance(value: app.daiyu.android.balance.BalanceConfiguration) {
+        val options = checkNotNull(value.option)
+        baseline = baseline.copy(balanceConfiguration = value, balanceOption = options)
+        draft = draft.copy(balanceConfiguration = value, balanceOption = options)
+    }
 }
 private class PausedProviderDraft(
     val editor: ProviderEditorSlot, val editing: EditingSettings, val configurationRevision: Long,
@@ -684,6 +692,40 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 d.balanceTestJob?.cancel(); d.balanceTestJob = null; d.error = null
                 d.pageUi.configurationSaved.value = false; d.draft = it
             } }
+            val saveBalance: (ModelSettingsDraftUi) -> Unit = applyBalance@{ value ->
+                if (!live() || !configurationEnabled || busy != null || controller.dataBusy || d.draft !== draft ||
+                    draft.copy(balanceOption = value.balanceOption) != value || draft.balanceOption == value.balanceOption) return@applyBalance
+                // Never send an independent token to a different host, or persist a draft model key.
+                if (draft.endpoint.trim() != saved.endpoint.trim() || draft.apiKey != saved.apiKey || d.editing.credentialUnavailable) {
+                    d.error = "请先保存或还原 Base URL 和 API Key，再修改余额查询。"
+                    return@applyBalance
+                }
+                val config = runCatching {
+                    checkNotNull(value.providerBalanceConfiguration(d.editor.slotId)).also { it.validateProviderBinding() }
+                }.getOrNull()
+                if (config == null || config.option == null) {
+                    d.error = "余额设置未保存，请检查输入。"
+                    return@applyBalance
+                }
+                d.balanceTestJob?.cancel(); d.balanceTestJob = null; d.error = null
+                val ticket = Any(); busy = ticket
+                try {
+                    controller.saveProviderBalance(d.editor, d.configurationRevision, d.balanceConfiguration, config, d.saveOwner) { success ->
+                        if (busy === ticket) busy = null
+                        if (visit.get() && detail === d && d.draft === draft) {
+                            if (success) {
+                                d.acceptBalance(config)
+                                pausedDraft?.takeIf { it.pageUi === d.pageUi }?.let {
+                                    pausedDraft = PausedProviderDraft(d.editor, d.editing, d.configurationRevision, d.draft, config, d.pageUi)
+                                }
+                            } else if (live()) d.error = "余额设置未确认，请重新打开详情核对。"
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (busy === ticket) busy = null
+                    if (live()) d.error = "当前无法保存余额设置。"
+                }
+            }
             val balanceTest: ProviderBalanceTester = { value, requestCancelled, deliver ->
                 val configuration = runCatching { value.providerBalanceConfiguration(d.editor.slotId) }.getOrNull()?.takeIf { runCatching { it.validateProviderBinding(); it.queryEnabled }.getOrDefault(false) }
                 if (!live() || !configurationEnabled || busy != null || controller.dataBusy || d.draft !== draft || draft.copy(balanceOption = value.balanceOption) != value || requestCancelled() || configuration == null) false
@@ -786,7 +828,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     engineeringUi = engineeringUi, testConnection = connection,
                     credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
                     headersUnavailable = d.editing.headersUnavailable,
-                    catalogEnabled = false, errorText = d.error?.takeIf { d.live.get() }, testBalance = balanceTest, onDelete = delete,
+                    catalogEnabled = false, errorText = d.error?.takeIf { d.live.get() }, testBalance = balanceTest, onSaveBalance = saveBalance, onDelete = delete,
                     listState = d.pageUi.configurationListState,
                     speechOnly = app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(d.editing.settings.endpoint)))
             } else ProviderCatalogSettingsScreen(draft, change, save, { back() }, d.catalogIdentity, d.persistence,
@@ -810,7 +852,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
                 credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
                 headersUnavailable = d.editing.headersUnavailable,
-                testConnection = connection, localModelActions = actions, testBalance = balanceTest,
+                testConnection = connection, localModelActions = actions, testBalance = balanceTest, onSaveBalance = saveBalance,
                 onDelete = delete, pageUi = d.pageUi, modelScrollBehavior = modelScrollBehavior,
                 configurationContent = configurationContent, configurationSavePending = configurationSavePending,
                 configurationHasChanges = dirty, configurationSaveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),

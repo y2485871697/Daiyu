@@ -158,6 +158,8 @@ internal fun ModelSettingsScreen(
     hasChanges: Boolean = true,
     deleteEnabled: Boolean = enabled,
     stClaudeOnly: Boolean = false,
+    hasClaude: Boolean = app.daiyu.android.model.catalog.isClaudeModelId(draft.model),
+    onSaveBalance: ((ModelSettingsDraftUi) -> Unit)? = null,
 ) {
     val oauthOnly = draft.oauth != null || onOAuthLogin != null
     val latestDraft by rememberUpdatedSettingsDraft(draft)
@@ -321,7 +323,7 @@ internal fun ModelSettingsScreen(
                         trailing = { ProviderValue(if (draft.customHeaders.isBlank()) "未设置" else "已设置") })
                 }
             }
-            if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention") {
+            if (!speechOnly && (draft.protocol == ProviderProtocol.MESSAGES || hasClaude)) item(key = "provider_cache_retention") {
                 if (providerName == null) {
                     SettingsSectionTitle("自定义请求体")
                     SettingsCard { DaiyuPromptCacheFields(draft, enabled, changeDraft) }
@@ -425,7 +427,11 @@ internal fun ModelSettingsScreen(
                 IconButton(enabled = canApply, onClick = {
                     if (canApply && latestEnabled && latestDraft === draft && advanced == title) {
                         advanced = null
-                        changeDraft(temporary)
+                        if (headers || onSaveBalance == null) changeDraft(temporary)
+                        else {
+                            connection.cancel(); balance.cancel()
+                            onSaveBalance(temporary)
+                        }
                     }
                 }, modifier = Modifier.testTag("provider-advanced-apply")) {
                     DaiyuIcon(DaiyuIcons.Check, "应用", size = 23.dp,

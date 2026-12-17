@@ -122,6 +122,33 @@ class BalanceProductionActivityTest : WiredActivityTestCase() {
         assertComposerMoney()
     }
 
+    fun testBalanceSheetCommitsWithoutProviderSaveAndKeepsOtherEditsDirty() {
+        val settings = fixture.settings.load()
+        val registry = fixture.controller.providers.snapshot()
+        val revision = runtime.state.value.revision
+        openModels()
+        openProviderAdvanced("provider-balance-open")
+        node("provider-balance-preset:new_api").performClick()
+        node("provider-balance-token").scrollToVisible().performTextReplacement("fixture-independent")
+        closeProviderAdvanced(apply = true)
+        ui.waitUntil(5_000) { runtime.state.value.revision != revision && fixture.controller.providerConfigurationAvailable() }
+        providerSave().assertIsNotEnabled()
+        val first = checkNotNull(runtime.store.configurationForEditing())
+        assertTrue(first.queryEnabled && first.option?.accessToken == "fixture-independent")
+        assertEquals(ProviderRegistry.PRIMARY, first.accountId)
+        reveal("provider-name").performTextReplacement("Uncommitted name")
+        openProviderAdvanced("provider-balance-open")
+        node("provider-balance-preset:new_api").assertIsSelected()
+        node("settings-switch:余额").scrollToVisible().performClick()
+        closeProviderAdvanced(apply = true)
+        ui.waitUntil(5_000) { !runtime.state.value.queryEnabled && fixture.controller.providerConfigurationAvailable() }
+        reveal("provider-name").assertTextContains("Uncommitted name")
+        providerSave().assertIsEnabled()
+        assertEquals(settings, fixture.settings.load())
+        assertEquals(registry, fixture.controller.providers.snapshot())
+        assertEquals(0, draftCalls.get())
+    }
+
     fun testProviderDraftUsesProviderBoundInjectedQueryWithoutSavingOrReplacingComposerMoney() {
         val savedBalance = runtime.store.configurationForEditing()
         val revision = runtime.state.value.revision

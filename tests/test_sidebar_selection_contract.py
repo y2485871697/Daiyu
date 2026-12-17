@@ -20,7 +20,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('controller.database.draft(id, draft)', select)
         self.assertIn('selections[id] = selectionStart to selectionEnd', select)
         self.assertIn('selected = conversation; selectionReady = true; draft = targetDraft', select)
-        self.assertIn('val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true, bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0)', ' '.join(select.split()))
+        self.assertIn('val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true, bottomAlignRecentWindow = (initialSelection || prepared?.sidebarSwitch == true) && (prepared?.display?.deferredRows ?: 0) > 0)', ' '.join(select.split()))
 
     def test_selection_feedback_precedes_async_history_and_keeps_pending_highlight(self):
         host = (SRC / 'MainActivity.kt').read_text()

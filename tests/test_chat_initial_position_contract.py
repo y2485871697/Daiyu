@@ -65,12 +65,23 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('releaseRead.count != 0L', device)
         self.assertIn('assertIsDisplayed().assertIsNotEnabled()', device)
 
+    def test_recreated_partial_window_keeps_bottom_without_overriding_bookmarks(self):
+        host = HOST.read_text()
+        select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun compressionSendBlocked', 1)[0]
+        self.assertLess(select.index('val initialSelection = !selectionReady'), select.index('selectionReady = true'))
+        landing = ' '.join(select.split('val landing = ', 1)[1].split('//', 1)[0].split())
+        self.assertTrue(landing.startswith('prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest('))
+        self.assertIn('allowPendingProjection = prepared?.sidebarSwitch == true,', landing)
+        self.assertIn('bottomAlignRecentWindow = (initialSelection || prepared?.sidebarSwitch == true) && (prepared?.display?.deferredRows ?: 0) > 0', landing)
+        chat = ' '.join(CHAT.read_text().split())
+        self.assertIn('verticalArrangement = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) '
+                      'Arrangement.spacedBy(ChatTurnSpacing, Alignment.Bottom) else Arrangement.spacedBy(ChatTurnSpacing)', chat)
+
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()
         select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
         self.assertLess(select.index('refresh()'), select.index('val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial)'))
         self.assertIn('ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,', select)
-        self.assertIn('bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0', select)
         self.assertIn('chatState = chatState.copy(scrollRequest = landing)', select)
         self.assertIn('else publishChat(rowsChanged = false, scrollRequest = landing)', select)
         self.assertNotIn('publishChat(); jumpToBottom()', select)

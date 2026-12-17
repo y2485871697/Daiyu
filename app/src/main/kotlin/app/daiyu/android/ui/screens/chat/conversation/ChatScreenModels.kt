@@ -78,7 +78,7 @@ data class ChatScrollRequest(
     val historyTrace: Long = -1,
     /** Passive restore of a measured list slot, not a search/highlight request. */
     val viewportOffsetPx: Int? = null,
-    /** Keep the same edge for this sidebar visit, including the asynchronous archive splice. */
+    /** Keep partial history bottom-aligned through archive loading on initial mount or sidebar entry. */
     val bottomAlignRecentWindow: Boolean = false,
 )
 

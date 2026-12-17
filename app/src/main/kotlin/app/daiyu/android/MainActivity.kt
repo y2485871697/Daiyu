@@ -7883,7 +7883,7 @@ class MainActivity : ComponentActivity() {
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size} deferred=${readSnapshot.display?.deferredRows ?: 0}")
                         phase = "prepare"
                         if (initial && revisionRetries == 0) logChatRestore("prepare",
-                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
+                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size} deferred=${readSnapshot.display?.deferredRows ?: 0}")
                         val context = coroutineContext
                         // A normal sidebar selection or mount can present the recent window first.
                         // Exact navigation may need the archived position before handing off.
@@ -8572,7 +8572,7 @@ class MainActivity : ComponentActivity() {
         imageHost.enter(conversation?.id?.value, prepared?.preparedThumbnails)
         videoHost.enter(conversation?.id?.value)
         draftRevision = maxOf(draftRevision + 1, imageHost.session.attachments.state.value.draft.revision)
-        val restoringSupplement = !selectionReady
+        val initialSelection = !selectionReady
         initialChatReadFailed = false
         selected = conversation; selectionReady = true; draft = targetDraft
         questionCards = emptyMap()
@@ -8585,7 +8585,7 @@ class MainActivity : ComponentActivity() {
         }.orEmpty()
         balanceRuntime = null
         paneState = paneState.copy(selectedConversationId = conversation?.id?.value)
-        if (restoringSupplement) {
+        if (initialSelection) {
             restoredSupplementEditor = restoredSupplementEditor?.takeIf {
                 it.conversationId == conversation?.id?.value && it.text == draft
             }
@@ -8615,9 +8615,12 @@ class MainActivity : ComponentActivity() {
         val beforeRefresh = chatState.contentRevision
         val selectionGeneration = editorGeneration
         refresh()
+        // A recreated Activity also publishes the recent window before older rows arrive.
+        // Share its bottom edge, not the sidebar's permission to draw unfinished projections.
         val landing = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
             ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true,
-                bottomAlignRecentWindow = prepared?.sidebarSwitch == true && (prepared.display?.deferredRows ?: 0) > 0)
+                bottomAlignRecentWindow = (initialSelection || prepared?.sidebarSwitch == true) &&
+                    (prepared?.display?.deferredRows ?: 0) > 0)
         // refresh() just projected this owner synchronously. Only the fresh landing is
         // missing; do not rebuild its live overlay, question cards and receipt readers.
         if (prepared?.sidebarSwitch == true && selectionGeneration == editorGeneration &&

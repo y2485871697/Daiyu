@@ -72,9 +72,30 @@ jobs:
           }
           GRADLE
           ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
-          ./gradlew --no-daemon --no-configuration-cache --no-build-cache --console=plain \
-            -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/lookup.init.gradle" \
-            :app:testDebugUnitTest --tests "${PROBE}Test"
+          # A throttled Maven Central can fail even for a single JVM fixture. Only
+          # dependency resolution in the offline stage may fall back, never the POST.
+          preflight() {
+            ./gradlew --no-daemon --no-configuration-cache --no-build-cache --console=plain \
+              -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/lookup.init.gradle" \
+              "$@" :app:testDebugUnitTest --tests "${PROBE}Test"
+          }
+          if ! preflight 2>&1 | tee "$RUNNER_TEMP/lookup-build.log"; then
+            grep -Fq 'https://repo.maven.apache.org/maven2/' "$RUNNER_TEMP/lookup-build.log" || exit 1
+            grep -Fq 'Received status code 429' "$RUNNER_TEMP/lookup-build.log" || exit 1
+            cat > "$RUNNER_TEMP/central.init.gradle" <<'MIRROR'
+          gradle.settingsEvaluated { settings ->
+              settings.dependencyResolutionManagement.repositories.withType(
+                  org.gradle.api.artifacts.repositories.MavenArtifactRepository
+              ).configureEach { repo ->
+                  if (repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2')
+                  }
+              }
+          }
+          MIRROR
+            preflight -I "$RUNNER_TEMP/central.init.gradle"
+          fi
+          rm -f "$RUNNER_TEMP/lookup-build.log"
           python3 - <<'PY'
           import os, xml.etree.ElementTree as ET
           suite = ET.parse('app/build/test-results/testDebugUnitTest/TEST-' + os.environ['PROBE'] + 'Test.xml').getroot()

@@ -81,9 +81,13 @@ class StProviderVisualTest : WiredActivityTestCase() {
         assertEquals(original, node("provider-management").fetchSemanticsNode().id)
         node("template:st").performClick()
         awaitUniqueTag("st-api-key")
-        awaitVisualIdle()
+        // Test dismissal of the sheet, not dismissal of a pending input method on older devices.
+        awaitDialogTouchReady(node("st-api-key"))
+        dismissIme()
+        awaitDialogImeFrame(node("st-api-key"), visible = false)
+        awaitDialogTouchReady(node("st-back-to-templates"))
         androidx.test.espresso.Espresso.pressBack()
-        awaitUniqueTag("provider-library")
+        awaitUniqueTag("provider-library") { "activityFocused=${activity.hasWindowFocus()}" }
         awaitVisualIdle()
         node("st-api-key").assertDoesNotExist()
         assertEquals(original, node("provider-management").fetchSemanticsNode().id)
@@ -119,7 +123,9 @@ class StProviderVisualTest : WiredActivityTestCase() {
             }
         }
         awaitUniqueTag("catalog-model-upstream-format")
+        awaitDialogEnter(node("catalog-model-upstream-format"))
         node("catalog-model-upstream-format").scrollToVisible()
+        awaitNodeTouchReady(node("catalog-model-upstream-format"))
         capture("editor", "catalog-model-dialog")
         ui.onNodeWithText("ST API 专属设置").assertIsDisplayed()
     }

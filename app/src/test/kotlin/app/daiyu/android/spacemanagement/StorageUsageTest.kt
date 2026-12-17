@@ -1,7 +1,5 @@
 package app.daiyu.android.spacemanagement
 
-import app.daiyu.android.attachments.AttachmentCopies
-import app.daiyu.android.attachments.CopyStamp
 import app.daiyu.android.terminal.TerminalApplicationState
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,68 +27,13 @@ class StorageUsageTest {
         assertEquals(5_000L, testScheduler.currentTime)
     }
 
-    private fun privateCopies(base: File) = AttachmentCopies(base) { f, dir ->
-        require(!Files.isSymbolicLink(f.toPath()) && (if (dir) f.isDirectory else f.isFile))
-        val inode = (Files.getAttribute(f.toPath(), "unix:ino") as Number).toLong()
-        CopyStamp(1L, inode, 0L, f.lastModified(), f.length(), if (dir) 0L else f.length())
-    }
-
-    private fun publish(base: File, name: String = java.util.UUID.randomUUID().toString()): File {
-        val dir = File(base, "opened-attachments/$name").apply { check(mkdirs()) }
-        File(dir, "content").writeText("abc")
-        File(dir, "metadata.json").writeText("""{"name":"同名.txt","mime":"text/plain","size":3}""")
-        return dir
-    }
-
-    @Test fun copySelectionIsByIdentityNotNameAndNeverExpandsAfterPreview() = runTest {
-        val base = Files.createTempDirectory("attachment-selection").toFile()
-        try {
-            val one = publish(base)
-            val two = publish(base)
-            val staging = publish(base, ".${java.util.UUID.randomUUID()}")
-            val store = privateCopies(base)
-            val list = store.scan()
-            assertEquals(2, list.size)
-            val later = publish(base)
-            val selected = list.single { it.id == one.name }
-            val total = list.sumOf { it.bytes }
-            val usage = UsageSnapshot(mapOf(Space.COPIES to mapOf("附件副本" to total)), null, false,
-                null, emptyList(), copies = list)
-            assertEquals(total, usage.available)
-            assertEquals(total, usage.total)
-            assertEquals(Space.COPIES, storagePart("files/opened-attachments/${one.name}/content").first)
-            assertEquals(Space.WORK, storagePart("files/workspace/opened-attachments/x").first)
-            assertTrue(store.remove(setOf(selected)))
-            assertFalse(one.exists())
-            assertTrue(listOf(two, later, staging).all { File(it, "content").readText() == "abc" })
-            assertFalse(store.remove(setOf(selected)))
-        } finally { base.deleteRecursively() }
-    }
-
-    @Test fun changedIncompleteOrRedirectedCopiesAreNotRemoved() = runTest {
-        val base = Files.createTempDirectory("attachment-stale").toFile()
-        try {
-            val store = privateCopies(base)
-            val good = publish(base)
-            val changed = publish(base)
-            val before = store.scan().toSet()
-            File(changed, "content").writeText("changed")
-            assertFalse(store.remove(before))
-            assertTrue(File(good, "content").isFile)
-            val bad = publish(base)
-            File(bad, "metadata.json").writeText("not-json")
-            val extra = publish(base)
-            File(extra, "unrelated").writeText("keep")
-            val outside = File(base, "original").apply { writeText("abc") }
-            val redirected = File(publish(base), "content")
-            check(redirected.delete())
-            Files.createSymbolicLink(redirected.toPath(), outside.toPath())
-            val only = store.scan().single()
-            assertEquals(good.name, only.id)
-            assertFalse(store.remove(setOf(only.copy(id = "../original"))))
-            assertEquals("abc", outside.readText())
-            assertTrue(File(extra, "unrelated").exists())
-        } finally { base.deleteRecursively() }
+    @Test fun oldCopiesAreCountedOnceButNeverOfferedForManualRemoval() {
+        val (space, title) = storagePart("files/opened-attachments/id/content")
+        assertEquals(Space.CHAT, space)
+        val usage = UsageSnapshot(mapOf(space to mapOf(title to 123L)), null, false, null, emptyList())
+        assertEquals(0L, usage.available)
+        assertEquals(123L, usage.total)
+        assertEquals(Space.WORK, storagePart("files/workspace/opened-attachments/x").first)
     }
 
     @Test fun categoriesAreRootedAndDisjoint() {

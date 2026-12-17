@@ -7,8 +7,6 @@ import android.os.storage.StorageManager
 import android.system.Os
 import android.system.OsConstants
 import app.daiyu.android.ChatApplication
-import app.daiyu.android.attachments.AttachmentCopies
-import app.daiyu.android.attachments.AttachmentCopy
 import app.daiyu.android.attachments.OpenedFileStore
 import app.daiyu.android.terminal.LinuxBackupProcess
 import app.daiyu.android.terminal.LinuxStorage
@@ -28,14 +26,13 @@ import kotlinx.coroutines.sync.withLock
 
 internal enum class Space(val title: String) {
     LINUX("Linux 工具环境"), CHAT("会话与上下文"), CACHE("应用缓存"), WORK("工作区"),
-    COPIES("附件副本"), MEDIA("图片与视频"), TERMINAL("终端记录"), OTHER("应用及其他")
+    MEDIA("图片与视频"), TERMINAL("终端记录"), OTHER("应用及其他")
 }
 internal enum class Reclaim(val title: String) { TEMP("Linux 临时文件"), DELIVERY("文件交付缓存"), APT("APT 软件包缓存") }
 internal data class UsageSnapshot(
     val parts: Map<Space, Map<String, Long>>, val system: Long?, val partial: Boolean,
     val linux: LinuxStorage?, val deliveries: List<CacheEntry>,
     val linuxError: String? = null, val incomplete: Set<Space> = emptySet(),
-    val copies: List<AttachmentCopy> = emptyList(),
 ) {
     val sizes = parts.mapValues { it.value.values.sum() }
     val total = sizes.values.sum()
@@ -43,8 +40,7 @@ internal data class UsageSnapshot(
         Reclaim.DELIVERY to deliveries.sumOf { it.bytes }, Reclaim.APT to (linux?.proof?.get(1)?.toLong() ?: 0L))
     fun selectable(kind: Reclaim) = suggestions.getValue(kind) > 0 &&
         (kind == Reclaim.DELIVERY || (linux != null && linux.blocked == null))
-    val copyBytes = copies.sumOf { it.bytes }
-    val available = copyBytes + Reclaim.entries.filter(::selectable).sumOf { suggestions.getValue(it) }
+    val available = Reclaim.entries.filter(::selectable).sumOf { suggestions.getValue(it) }
 }
 
 internal fun storageFailure(reason: String?): String = when (reason) {
@@ -88,7 +84,7 @@ internal fun storagePart(path: String): Pair<Space, String> {
                 path.endsWith(".apk", ignoreCase = true) -> "安装包"
                 else -> "项目文件"
             }
-            OpenedFileStore.COPY_DIRECTORY -> Space.COPIES to Space.COPIES.title
+            OpenedFileStore.COPY_DIRECTORY -> Space.CHAT to "历史附件"
             "neutral-context-blobs" -> Space.CHAT to "上下文数据"
             "media-video-assets" -> Space.MEDIA to "视频"
             "media-message-images", "media-screen-images", "media-draft-images" -> Space.MEDIA to "图片"
@@ -194,18 +190,12 @@ internal object StorageUsage {
             }
         }
         add(Space.OTHER, "应用本体", system?.appBytes ?: File(context.applicationInfo.sourceDir).length())
-        val copies = try { AttachmentCopies(context.filesDir).scan() }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { incomplete += Space.COPIES; emptyList() }
         UsageSnapshot(parts, system?.let { it.appBytes + it.dataBytes }, partial || incomplete.isNotEmpty(), guest,
-            StorageCaches.delivery(context.cacheDir), linuxError, incomplete.toSet(), copies)
+            StorageCaches.delivery(context.cacheDir), linuxError, incomplete.toSet())
     }
 
-    suspend fun clean(context: Context, snapshot: UsageSnapshot, selected: Set<Reclaim>,
-        copies: Set<AttachmentCopy>): Boolean = gate.withLock {
-        require(selected.isNotEmpty() || copies.isNotEmpty())
-        require(selected.all(snapshot::selectable) && snapshot.copies.toSet().containsAll(copies))
-        if (copies.isNotEmpty() && !AttachmentCopies(context.filesDir).remove(copies)) return@withLock false
+    suspend fun clean(context: Context, snapshot: UsageSnapshot, selected: Set<Reclaim>): Boolean = gate.withLock {
+        require(selected.isNotEmpty() && selected.all(snapshot::selectable))
         val mask = (if (Reclaim.TEMP in selected) 1 else 0) + (if (Reclaim.APT in selected) 2 else 0)
         if (mask != 0) linux(context, checkNotNull(snapshot.linux), mask)
         Reclaim.DELIVERY !in selected || StorageCaches.removeDelivery(context.cacheDir, snapshot.deliveries)

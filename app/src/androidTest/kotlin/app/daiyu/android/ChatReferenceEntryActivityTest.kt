@@ -173,7 +173,7 @@ class ChatReferenceEntryActivityTest : WiredActivityTestCase() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 if (intent.action !in setOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE)) return null
                 assertEquals(readFlags, intent.flags and readFlags)
-                assertEquals(0, intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                assertTrue(intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
                 launches.incrementAndGet()
                 return result()
             }

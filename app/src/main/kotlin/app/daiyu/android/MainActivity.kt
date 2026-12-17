@@ -1395,9 +1395,13 @@ class MainActivity : ComponentActivity() {
         if (request.editVisit != null) publishChat(rowsChanged = false)
         lifecycleScope.launch {
             try {
-                val description = withContext(Dispatchers.IO) {
+                var missingPath = false
+                val details = withContext(Dispatchers.IO) {
+                    val path = platformSaf.path(uri, request.tree)
+                    if (path == null) { missingPath = true; return@withContext null }
                     if (data == null || !platformSaf.acceptChat(data, request.tree)) return@withContext null
-                    app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, request.tree)
+                    val label = app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, request.tree)
+                    app.daiyu.android.references.TerminalReference.format(uri, path, request.tree, label, platformSaf.canWrite(uri))
                 }
                 if (chatReferencePick !== request || !request.live || !generationResumed() || !voiceForeground ||
                     !chatReferenceAvailable() || !chatReferenceMatches(request)) {
@@ -1408,14 +1412,11 @@ class MainActivity : ComponentActivity() {
                     }
                     referenceTrace(request.tree, EntryPhase.APPLY_BLOCKED, reason); return@launch
                 }
-                if (description == null) {
+                if (details == null) {
                     referenceTrace(request.tree, EntryPhase.GRANT_NOT_SAVED)
-                    toast("文件只读授权未保存，请重新选择"); return@launch
+                    toast(if (missingPath) "无法取得本地路径，请从手机存储中选择文件或目录" else "文件授权未保存，请重新选择")
+                    return@launch
                 }
-                val reference = "${if (request.tree) "目录" else "文件"}引用（未读取）：$raw"
-                val instructions = if (request.tree) "用 list_files 按需列举，勿自动读取全部文件。"
-                    else "用 file_metadata 查看元数据；用 read_text_file 按行或 query 检索，按 next_offset_bytes 续读；勿每轮展开全文。不支持的文档格式应明确说明。"
-                val details = "$reference\n附件信息（按需读取）：$description；$instructions"
                 val next = if (request.text.isEmpty()) details else "${request.text}\n$details"
                 val editor = inlineMessageEditor
                 if (request.editVisit != null && editor?.visit === request.editVisit) {

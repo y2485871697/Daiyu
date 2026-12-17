@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.platform.PlatformSafGrants
 import app.daiyu.android.references.PromptReferences
+import app.daiyu.android.references.TerminalReference
 import org.json.JSONArray
 
 /** The committed user messages and both kinds of draft are authoritative, including forks and edits.
@@ -31,6 +32,7 @@ internal object ChatGrantReferences {
     internal fun retained(db: SQLiteDatabase, candidates: Set<String>, editing: String? = null): Set<String> {
         check(db.inTransaction())
         val keep = mutableSetOf<String>()
+        val tags = candidates.associateBy { TerminalReference.tag(it) }
         val trees = candidates.filter { DocumentsContract.isTreeUri(Uri.parse(it)) }
         fun reference(raw: String) {
             if (raw in candidates) keep += raw
@@ -38,8 +40,11 @@ internal object ChatGrantReferences {
             for (tree in trees) if (raw.startsWith("$tree/document/")) keep += tree
         }
         fun inspect(text: String) {
-            if (!text.contains("content://")) return
+            if (!text.contains("content://") && !text.contains(TerminalReference.MARK)) return
             for (line in text.lineSequence()) {
+                if (line.startsWith(PromptReferences.ATTACHMENT_INFO) && line.contains(TerminalReference.MARK)) {
+                    tags[line.substringAfterLast(TerminalReference.MARK).trim()]?.let { keep += it }
+                }
                 val attachment = PromptReferences.attachment(line, null)
                 if (attachment != null) reference(attachment.value)
                 else locator.findAll(line).forEach { hit ->
@@ -51,7 +56,7 @@ internal object ChatGrantReferences {
         editing?.let(::inspect)
         fun scan(table: String, column: String, condition: String = "1") {
             if (keep.size == candidates.size) return
-            db.rawQuery("SELECT id FROM $table WHERE $condition AND instr($column,'content:')>0", null).use { rows ->
+            db.rawQuery("SELECT id FROM $table WHERE $condition AND (instr($column,'content:')>0 OR instr($column,'共享标识：')>0)", null).use { rows ->
                 while (keep.size < candidates.size && rows.moveToNext()) {
                     val value = checkNotNull(SQLiteText.read(db, table, column, "id", rows.getString(0)))
                     if (column == "draft") inspect(value) else {

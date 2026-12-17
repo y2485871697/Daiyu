@@ -156,11 +156,11 @@ class PlatformProductionSettingsTest {
         catch (_: IllegalArgumentException) { }
     }
 
-    @Test fun safPickerAndResultRequireExactContentPersistentReadWithoutTakingWrite() {
+    @Test fun safPickerRequestsWriteAndAcceptsExactPersistentReadFallback() {
         for (tree in listOf(true, false)) {
             val picker = PlatformSettingsAccess.pickerIntent(tree)
             assertEquals(if (tree) Intent.ACTION_OPEN_DOCUMENT_TREE else Intent.ACTION_OPEN_DOCUMENT, picker.action)
-            assertEquals(0, picker.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            assertTrue(picker.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
             val uri = Uri.parse(if (tree) "content://fixture/tree/selected" else "content://fixture/document/selected")
             val result = result(uri)
             assertEquals(uri, PlatformSettingsAccess.acceptedUri(result, tree))

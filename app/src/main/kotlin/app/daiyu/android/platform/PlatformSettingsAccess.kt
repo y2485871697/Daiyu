@@ -68,10 +68,10 @@ internal object PlatformSettingsAccess {
 
     fun pickerIntent(tree: Boolean): Intent = Intent(if (tree) Intent.ACTION_OPEN_DOCUMENT_TREE else Intent.ACTION_OPEN_DOCUMENT).apply {
         if (!tree) { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
     }
 
-    /** A result never becomes an ambient filesystem grant, write grant or ancestor-tree grant. */
+    /** A result never becomes an ambient filesystem grant or ancestor-tree grant. */
     fun acceptedUri(data: Intent, tree: Boolean): Uri? {
         val uri = data.data ?: return null
         if (uri.toString().length > 2048) return null // Same bound as the existing Catalog URI schema.
@@ -84,14 +84,32 @@ internal object PlatformSettingsAccess {
     }
 }
 
-/** A single system read permission can back both a manual share and a chat reference. */
+/** A single system permission can back both a manual share and a chat reference. */
 internal class PlatformSafGrants internal constructor(private val preferences: android.content.SharedPreferences,
     private val persistedReads: () -> List<Uri>, private val takeRead: (Uri) -> Unit,
-    private val releaseRead: (Uri) -> Unit) {
+    private val releaseRead: (Uri) -> Unit,
+    private val takeWrite: (Uri) -> Unit = {},
+    private val writable: (Uri) -> Boolean = { false },
+    private val resolvePath: (Uri, Boolean) -> String? = { _, _ -> null }) {
     constructor(context: Context) : this(context.getSharedPreferences("platform-read-saf", Context.MODE_PRIVATE),
         { context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri } },
         { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
-        { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) })
+        { uri ->
+            val write = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+            context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
+        },
+        { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) },
+        { uri -> context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission } },
+        { uri, tree -> app.daiyu.android.references.TerminalReference.resolve(context, uri, tree) })
+
+    fun path(uri: Uri, tree: Boolean): String? = resolvePath(uri, tree)
+
+    fun canWrite(uri: Uri) = runCatching { writable(uri) }.getOrDefault(false)
+    private fun requestWrite(uri: Uri, flags: Int) {
+        val needed = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (flags and needed == needed && !canWrite(uri)) runCatching { takeWrite(uri) }
+    }
 
     private companion object {
         // The pre-release registry contains chat picks. Only an explicit share promotes a URI.
@@ -124,6 +142,7 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
             if (existing) {
                 // Do not adopt unrelated system grants into the chat cleanup set.
                 if (!registered) return false
+                requestWrite(uri, flags)
             } else if (!save(Intent().setData(uri).setFlags(flags), tree = false, manual = false)) return false
             receiving.getOrPut(raw) { PendingRead(0, !existing && !registered) }.count++
             revision++
@@ -157,7 +176,10 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
             revision++
             val saved = preferences.edit().putStringSet(MANUAL, if (shared) shares + raw else shares - raw)
                 .putStringSet(CHAT, if (shared) chats - raw else chats + raw).commit()
-            if (saved) receiving[raw]?.rollback = false
+            if (saved) {
+                receiving[raw]?.rollback = false
+                requestWrite(uri, data.flags)
+            }
             if (!saved && !alreadyGranted) releaseRead(uri)
             saved
         } catch (_: RuntimeException) { false }

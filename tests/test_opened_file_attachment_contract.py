@@ -56,9 +56,13 @@ class OpenedFileAttachmentContract(unittest.TestCase):
             self.assertIn(token, body)
         for token in ["controller.send", "sendImageDraft(", "importUserBackup"]: self.assertNotIn(token, body)
         self.assertGreaterEqual(main.count("consumeOpenedAttachments()"),5)
-    def test_temporary_permission_is_copied_not_faked_as_persisted(self):
+    def test_external_files_are_resolved_without_copy_or_faked_grants(self):
         receiver = (ROOT / "app/src/main/kotlin/app/daiyu/android/attachments/OpenAttachmentActivity.kt").read_text()
         self.assertIn("store.import(", receiver)
+        store = (ROOT / "app/src/main/kotlin/app/daiyu/android/attachments/OpenedFileStore.kt").read_text()
+        self.assertIn("TerminalReference.resolve(", store)
+        self.assertNotIn(".mkdir", store)
+        self.assertNotIn(".outputStream(", store)
         self.assertIn("linkedSetOf<Uri>()", receiver)
         self.assertNotIn("takePersistableUriPermission", receiver)
         self.assertNotIn("FLAG_GRANT_WRITE_URI_PERMISSION",receiver)

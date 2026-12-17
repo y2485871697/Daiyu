@@ -1,9 +1,10 @@
 package app.daiyu.android.ui.screens.settings
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -19,7 +20,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.attachments.AttachmentCopy
 import app.daiyu.android.spacemanagement.*
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.components.UsageDivider
@@ -35,15 +35,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Space, order: Int, days: Int,
-    chosen: Set<Reclaim>, copies: Set<AttachmentCopy>, dismiss: () -> Unit, change: (StoragePanel) -> Unit, select: (Set<Reclaim>) -> Unit,
-    sort: (Int) -> Unit, period: (Int) -> Unit, selectCopies: (Set<AttachmentCopy>) -> Unit, confirm: () -> Unit) {
-    if (panel == StoragePanel.COPIES) {
-        CopyPicker(data?.copies.orEmpty(), copies, dismiss) {
-            selectCopies(it); change(StoragePanel.REVIEW)
-        }
-        return
-    }
-    val bytes = copies.sumOf { it.bytes } + chosen.sumOf { data?.suggestions?.get(it) ?: 0L }
+    chosen: Set<Reclaim>, dismiss: () -> Unit, change: (StoragePanel) -> Unit, select: (Set<Reclaim>) -> Unit,
+    sort: (Int) -> Unit, period: (Int) -> Unit, confirm: () -> Unit) {
+    val bytes = chosen.sumOf { data?.suggestions?.get(it) ?: 0L }
     val title = if (panel == StoragePanel.DETAIL) detail.title else panel.title
     ChatSelectionSheet(title, onDismiss = dismiss, showCloseButton = false, titleFontSize = 20.sp,
         titleTextAlign = TextAlign.Start, titleEnd = {
@@ -74,14 +68,6 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                             Spacer(Modifier.height(12.dp))
                             if (chosen.isNotEmpty()) Details(chosen.map { it.title to data.suggestions.getValue(it) })
                         }
-                        if (copies.isNotEmpty()) {
-                            item {
-                                Text("附件副本 · ${copies.size} 个", Modifier.padding(vertical = 8.dp), fontSize = 16.sp)
-                                Text("只删除所选副本，不删除原文件。相关会话或草稿将无法再读取这些副本。",
-                                    fontSize = 14.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
-                            items(copies.toList(), key = { it.id }) { CopyLine(it) }
-                        }
                     }
                 } else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("storage-panel:${panel.name}"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -104,9 +90,8 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                         }
                         StoragePanel.REVIEW -> if (data != null) {
                             Column(Modifier.fillMaxWidth().settingsOptionCardSurface()) {
-                                CopySuggestion(data, copies, selectCopies) { change(StoragePanel.COPIES) }
-                                Reclaim.entries.forEach { kind ->
-                                    UsageDivider()
+                                Reclaim.entries.forEachIndexed { index, kind ->
+                                    if (index > 0) UsageDivider()
                                     val checked = kind in chosen
                                     val value = data.suggestions.getValue(kind)
                                     val enabled = data.selectable(kind)
@@ -134,7 +119,7 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                                 }
                             }
                         }
-                        StoragePanel.COPIES, StoragePanel.CONFIRM -> Unit
+                        StoragePanel.CONFIRM -> Unit
                     }
                 }
             }
@@ -178,5 +163,17 @@ private fun Options(values: List<String>, index: Int, choose: (Int) -> Unit) {
                 if (i == index) DaiyuIcon(DaiyuIcons.Check, null, size = 20.dp, tint = DaiyuPalette.switchTrack)
             }
         }
+    }
+}
+
+@Composable
+internal fun StorageCheck(checked: Boolean, partial: Boolean = false) {
+    val shape = RoundedCornerShape(8.dp)
+    val tint = DaiyuPalette.switchTrack
+    Box(Modifier.size(22.dp).then(if (checked || partial) Modifier.background(tint, shape)
+        else Modifier.border(1.5.dp, MiuixTheme.colorScheme.onSurfaceVariantSummary, shape)),
+        contentAlignment = Alignment.Center) {
+        if (partial) Box(Modifier.size(12.dp, 2.dp).background(Color.White))
+        else if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = Color.White, size = 17.dp)
     }
 }

@@ -158,7 +158,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
                     lifecycle.withResumed {
                         if (current() && epoch.get() == admittedEpoch) {
                             grants = values; loaded = true
-                            notice = if (accepted) "已添加只读共享${if (tree) "目录" else "文件"}" else "未取得有效的持久只读授权，请重新选择"
+                            notice = if (accepted) "已添加共享${if (tree) "目录" else "文件"}" else "未取得有效的持久授权，请重新选择"
                         }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
@@ -182,11 +182,20 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         if (!sharingCurrent() || busy || privateOccupied || !loaded) return
         val available = uri in grants || listing?.files?.any { it.uri == uri } == true
         if (!available) return
-        try {
-            checkNotNull(context.getSystemService(ClipboardManager::class.java))
-                .setPrimaryClip(ClipData.newPlainText("文件引用", uri.toString()))
-            notice = "已复制文件引用"
-        } catch (_: Exception) { notice = "文件引用未复制" }
+        val admitted = epoch.get()
+        val tree = DocumentsContract.isTreeUri(uri) && uri.pathSegments.size == 2
+        scope.launch {
+            val path = withContext(Dispatchers.IO) {
+                app.daiyu.android.references.TerminalReference.resolve(context, uri, tree)
+            }
+            if (!sharingCurrent() || epoch.get() != admitted || !loaded) return@launch
+            if (path == null) { notice = "该来源没有可用的本地路径"; return@launch }
+            try {
+                checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                    .setPrimaryClip(ClipData.newPlainText("本地路径", path))
+                notice = "已复制本地路径"
+            } catch (_: Exception) { notice = "本地路径未复制" }
+        }
     }
     val revoke = revoking
     if (revoke != null) app.daiyu.android.ui.components.DaiyuConfirmDialog(
@@ -261,7 +270,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         rootfsPanel?.content?.invoke(this)
         if (showShared) {
         item(key = "sharing") {
-            if (!integratedLinux) SettingsNote("选择要共享的目录或文件，访问只读。Linux 目录挂载在 Linux 工具环境中单独配置。")
+            if (!integratedLinux) SettingsNote("默认申请读写，实际权限由文件来源决定。复制本地路径后可在 Android 终端使用。")
             SettingsCard {
                 SettingsRow("共享目录", onClick = { pick(true) }, tag = "workspace-pick-directory")
                 SettingsRow("共享文件", onClick = { pick(false) }, tag = "workspace-pick-file")
@@ -289,7 +298,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
             }
             result.files.forEachIndexed { index, file ->
                 item(key = "file:${shownTree}:${file.uri}") {
-                    SettingsCard { SettingsRow(file.name, summary = if (integratedLinux) null else if (file.directory) "子目录 · 点击复制引用" else "点击复制文件引用",
+                    SettingsCard { SettingsRow(file.name, summary = if (integratedLinux) null else if (file.directory) "子目录 · 点击复制路径" else "点击复制文件路径",
                         tag = "workspace-file:$index", onClick = { copy(file.uri) }) }
                 }
             }
@@ -317,7 +326,7 @@ private fun WorkspaceGrantRow(uri: Uri, index: Int, onBrowse: () -> Unit, onCopy
         uri.lastPathSegment.orEmpty().substringBeforeLast('/', "").substringAfterLast('/').substringAfterLast(':')
             .filterNot { it.isISOControl() }.take(80)
     }
-    val subtitle = if (tree) "目录 · 查看文件" else if (parent.isBlank()) "只读文件" else "$parent · 只读"
+    val subtitle = if (tree) "目录 · 查看文件" else if (parent.isBlank()) "共享文件" else "$parent · 文件"
     SettingsCard {
         Row(Modifier.fillMaxWidth().testTag("workspace-grant:$index").padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {

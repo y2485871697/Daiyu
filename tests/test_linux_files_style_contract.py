@@ -127,13 +127,13 @@ class LinuxFilesStyleContract(unittest.TestCase):
             self.assertNotIn(name, components)
         private = read('PrivateWorkspacePanel.kt')
         standalone = private.split('if (!compact) {', 1)[1].split('        notice?.let', 1)[0]
-        description = '应用专属目录，与只读共享和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。'
+        description = '应用专属目录，与共享目录和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。'
         self.assertIn(description, standalone)
         self.assertEqual(private.count(description), 1)
         self.assertNotIn('导入单文件上限', private)
         self.assertNotIn('256 MiB', private)
         shared = read('WorkspaceSettingsScreen.kt')
-        self.assertIn('if (!integratedLinux) SettingsNote("选择要共享的目录或文件，访问只读。Linux 目录挂载在 Linux 工具环境中单独配置。")', shared)
+        self.assertIn('if (!integratedLinux) SettingsNote("默认申请读写，实际权限由文件来源决定。复制本地路径后可在 Android 终端使用。")', shared)
         self.assertIn('summary = if (integratedLinux) null else', shared)
         rootfs = read('LinuxRootfsPanel.kt')
         self.assertNotIn('Rootfs 仅供只读浏览', rootfs)

@@ -104,3 +104,51 @@ class ChatGrantLifecycleTest : InstrumentationTestCase() {
         }
     }
 }
+
+/** Standalone on-device check: exercise the built classes with isolated data, no installation. */
+object TerminalShareDeviceCheck {
+    @JvmStatic fun main(args: Array<String>) {
+        val root = java.io.File(args.single()).canonicalFile
+        check(root.isDirectory && root.name.startsWith("dy-share-test-") && root.list()?.isEmpty() == true)
+        val paths = app.daiyu.android.references.TerminalReference
+        val dir = checkNotNull(paths.checked(root, "项目 + 100%"))
+        val child = checkNotNull(paths.checked(root, "项目 + 100%/子目录/子层/原 件.txt"))
+        val file = java.io.File(child)
+        check(file.parentFile!!.mkdirs())
+        file.writeText("original")
+        val uri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Aexample")
+        val other = Uri.parse("content://com.android.externalstorage.documents/document/primary%3Aother")
+        val folder = paths.format(uri, dir, true, "项目", true)
+        val single = paths.format(other, child, false, "原 件.txt", false)
+        check(!folder.contains("content://") && !single.contains("content://"))
+        check(single.contains("只读") && folder.contains("读写原件"))
+        val document = app.daiyu.android.references.PromptReferences.attachment(single.substringBefore('\n'), null)!!
+        check(document.value == child)
+        val directory = app.daiyu.android.references.PromptReferences.attachment(folder.substringBefore('\n'), null)!!
+        val nested = java.io.File(directory.value, "子目录/子层/原 件.txt")
+        nested.writeText("changed"); check(file.readText() == "changed")
+        for (bad in listOf("../outside", "/elsewhere", "x/../y", "Android/data/app", "a\nb")) check(paths.checked(root, bad) == null)
+        for (tree in listOf(true, false)) {
+            val picker = app.daiyu.android.platform.PlatformSettingsAccess.pickerIntent(tree)
+            check(picker.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
+            check(picker.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        }
+        println("PASS paths, nested write, file, read-only, invalid names, picker flags")
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE composer(id INTEGER PRIMARY KEY, draft TEXT)")
+            db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY, draft TEXT)")
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY, role TEXT, blocks TEXT)")
+            val keys = setOf(uri.toString(), other.toString())
+            fun keep() = DatabaseTransactions { db }.run { ChatGrantReferences.retained(it, keys) }
+            db.execSQL("INSERT INTO composer VALUES(1,?)", arrayOf(single))
+            val body = JSONArray().put(JSONObject().put("type", "text").put("text", folder)).toString()
+            for (owner in listOf("a", "b")) db.execSQL("INSERT INTO messages VALUES(?,'user',?)", arrayOf(owner, body))
+            check(keep() == keys)
+            db.delete("messages", "id='a'", null); check(keep() == keys)
+            db.delete("messages", null, null); check(keep() == setOf(other.toString()))
+            db.delete("composer", null, null); check(keep().isEmpty())
+            check(file.readText() == "changed")
+        }
+        println("PASS SQLite draft, shared references, last release, original retained")
+    }
+}

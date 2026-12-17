@@ -53,8 +53,14 @@ class OpenedFileReceiverTest : InstrumentationTestCase() {
         store = OpenedFileStore(context)
     }
     override fun tearDown() { try { directory.deleteRecursively() } finally { super.tearDown() } }
-    private fun imported() = store.import(sourceUri, null, 1024, CancellationSignal())
-    fun testTemporarySourceCopySurvivesRevocationAndStoreReopen() {
+    private fun imported(): OpenedFileStore.Document {
+        val id = UUID.randomUUID().toString()
+        val folder = File(directory, "opened-attachments/$id").apply { check(mkdirs()) }
+        source.copyTo(File(folder, "content"))
+        File(folder, "metadata.json").writeText("""{"name":"中文附件.txt","mime":"text/plain"}""")
+        return store.document(Uri.parse("content://${context.packageName}.opened.attachments/$id"))
+    }
+    fun testHistoricalCopySurvivesSourceRevocationAndStoreReopen() {
         val bytes = source.readBytes(); val document = imported()
         denied = true; source.delete()
         val reopened = OpenedFileStore(context)
@@ -70,15 +76,12 @@ class OpenedFileReceiverTest : InstrumentationTestCase() {
         ParcelFileDescriptor.AutoCloseInputStream(provider.openFile(document.uri, "r")).use { assertTrue(bytes.contentEquals(it.readBytes())) }
         assertTrue(runCatching { provider.openFile(document.uri, "rw") }.isFailure)
     }
-    fun testCopyFailureAndCancellationPublishNoDocument() {
-        assertTrue(runCatching { store.import(sourceUri, null, 1, CancellationSignal()) }.isFailure)
-        assertTrue(File(directory, "opened-attachments").listFiles().orEmpty().isEmpty())
-        val cancelled = CancellationSignal().apply { cancel() }
-        assertTrue(runCatching { store.import(sourceUri, null, 1024, cancelled) }.isFailure)
-        assertTrue(File(directory, "opened-attachments").listFiles().orEmpty().isEmpty())
-        denied = true
-        assertTrue(runCatching { imported() }.isFailure)
-        assertTrue(File(directory, "opened-attachments").listFiles().orEmpty().isEmpty())
+    fun testPrivateSourceAndCancellationNeverCreateACopy() {
+        val registry = PlatformSafGrants(instrumentation.targetContext)
+        for (signal in listOf(CancellationSignal(), CancellationSignal().apply { cancel() })) {
+            assertTrue(runCatching { store.import(sourceUri, null, signal, registry, 0) }.isFailure)
+            assertFalse(File(directory, "opened-attachments").exists())
+        }
     }
     fun testOwnedResolverRejectsTraversalForeignAuthorityAndIncompleteFiles() {
         val document = imported()
@@ -113,67 +116,13 @@ class OpenedFileReceiverTest : InstrumentationTestCase() {
         } finally { OpenedAttachmentInbox.take() }
     }
 
-    fun testShareUsesExactReadOrCopiesWithoutPublishingPartialFile() {
-        val key = "share-test-${UUID.randomUUID()}"
-        val reads = mutableSetOf<Uri>()
-        val registry = PlatformSafGrants(context.getSharedPreferences(key, Context.MODE_PRIVATE),
-            { reads.toList() }, { reads.add(it) }, { reads.remove(it) })
-        try {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-            denied = true // opening the byte stream would fail; a durable reference needs metadata only
-            val direct = store.import(sourceUri, null, Long.MAX_VALUE, CancellationSignal(), registry, flags)
-            assertEquals(sourceUri, direct.uri)
-            assertFalse(File(directory, "opened-attachments").exists())
-            assertTrue(registry.shared().isEmpty())
-            assertTrue(registry.collectChatReads { emptySet() })
-            assertTrue(sourceUri in reads)
-            store.finish(listOf(direct), false, registry)
-            assertTrue(reads.isEmpty())
-            denied = false
-            val signal = CancellationSignal()
-            val cancelled = runCatching {
-                store.import(sourceUri, null, Long.MAX_VALUE, signal, registry) { bytes, _ -> if (bytes > 0) signal.cancel() }
-            }
-            assertTrue(cancelled.isFailure)
-            assertTrue(store.candidates().isEmpty())
-            val copy = store.import(sourceUri, null, Long.MAX_VALUE, CancellationSignal(), registry)
-            assertTrue(store.owns(copy.uri))
-            assertTrue(store.candidates().isEmpty())
-            store.finish(listOf(copy), true, registry)
-            val legacy = imported()
-            val snapshot = store.candidates()
-            assertEquals(setOf(copy.uri.toString(), legacy.uri.toString()), snapshot)
-            assertTrue(store.discardUnused(snapshot - legacy.uri.toString()))
-            assertTrue(store.owns(legacy.uri)); assertFalse(store.owns(copy.uri)); assertTrue(source.isFile)
-        } finally { context.deleteSharedPreferences(key) }
-    }
-
-    fun testStreamingBeyondFormerBatchLimitChecksSpaceAndProgress() {
-        val length = 256L * 1024 * 1024 + 1
-        var left = length
-        val input = object : java.io.InputStream() {
-            override fun read(): Int = error("must stream")
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                check(len > 0)
-                if (left == 0L) return -1
-                val count = minOf(len.toLong(), left).toInt()
-                left -= count
-                return count
-            }
-        }
-        val sink = object : java.io.OutputStream() {
-            override fun write(b: Int) = error("must stream")
-            override fun write(b: ByteArray, off: Int, len: Int) = Unit
-        }
-        var progress = 0L
-        var checks = 0
-        val space = AttachmentSpace { checks++; length }
-        assertEquals(length, copyOpenedFile(input, sink, Long.MAX_VALUE, space::beforeWrite, { progress = it }) { false })
-        assertEquals(length, progress); assertTrue(checks > 1)
-        var free = 128L * 1024 * 1024
-        val low = AttachmentSpace { free }
-        low.beforeWrite(1024L * 1024)
-        free = 64L * 1024 * 1024
-        assertTrue(runCatching { low.beforeWrite(1024L * 1024 + 1) }.exceptionOrNull() is InsufficientAttachmentSpace)
+    fun testLegacyCleanupRemovesOnlyUnusedCopiesAndEmptyRoot() {
+        val retained = imported(); val unused = imported()
+        val snapshot = store.candidates()
+        assertEquals(setOf(retained.uri.toString(), unused.uri.toString()), snapshot)
+        assertTrue(store.discardUnused(snapshot - retained.uri.toString()))
+        assertTrue(store.owns(retained.uri)); assertFalse(store.owns(unused.uri)); assertTrue(source.isFile)
+        assertTrue(store.discardUnused(store.candidates()))
+        assertFalse(File(directory, "opened-attachments").exists())
     }
 }

@@ -62,7 +62,8 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
         val fixturePrefs = "attachment-test-${directory.name}"
         val persisted = CopyOnWriteArrayList<Uri>()
         val fixtureGrants = PlatformSafGrants(context.getSharedPreferences(fixturePrefs, 0),
-            { persisted.toList() }, { assertTrue(persisted.addIfAbsent(it)) }, { persisted.remove(it); Unit })
+            { persisted.toList() }, { assertTrue(persisted.addIfAbsent(it)) }, { persisted.remove(it); Unit },
+            resolvePath = { _, folder -> if (folder) "/storage/emulated/0/Documents/test" else "/storage/emulated/0/Documents/$name" })
         // A synthetic picker result cannot create an Android system grant; substitute only the grant backend.
         // MainActivity still launches/settles the real contracts and persists the normal draft references.
         val grantsField = MainActivity::class.java.getDeclaredField("platformSaf\$delegate").apply { isAccessible = true }
@@ -83,14 +84,13 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
                 launches += action
                 val read = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 assertEquals(read, intent.flags and read)
-                assertEquals(0, intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                assertTrue(intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
                 return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(selected).addFlags(read))
             }
         }
         instrumentation.addMonitor(picker)
         val model = fixture.session(holdSeconds = 120)
         val since = System.currentTimeMillis()
-        var acceptedCopy: OpenedFileStore.Document? = null
         val store = OpenedFileStore(context)
         try {
             if (sameOwner) node("chat-send").assertIsEnabled().performClick() else startRun(running, parallel)
@@ -144,8 +144,8 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             assertEquals(listOf(uri, tree), persisted.toList())
             assertEquals(setOf(uri, tree), fixtureGrants.grants().toSet())
             val afterPickers = draftOf(target)
-            assertTrue(afterPickers.startsWith("$body\n文件引用（未读取）：$uri\n"))
-            assertTrue(afterPickers.contains("\n目录引用（未读取）：$tree\n"))
+            assertTrue(afterPickers.startsWith("$body\n文件引用（未读取）：/storage/emulated/0/Documents/$name\n"))
+            assertTrue(afterPickers.contains("\n目录引用（未读取）：/storage/emulated/0/Documents/test\n"))
             mainThread {
                 activity.startActivity(Intent(Intent.ACTION_SEND).setClass(activity, OpenAttachmentActivity::class.java)
                     .setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
@@ -160,8 +160,7 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             val reference = draft.lineSequence().last { it.startsWith("文件引用（未读取）：") }
             val copyUri = Uri.parse(reference.substringAfter('：'))
             val copied = store.document(copyUri)
-            acceptedCopy = copied
-            assertFalse(uri == copyUri)
+            assertEquals(uri, copyUri)
             assertEquals(name, copied.name)
             assertEquals("$afterPickers\n${copied.reference()}", draft)
             assertDraft(body)
@@ -198,7 +197,6 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             RuntimeDiagnostics.enabled = originalDiagnostics
             mainThread { grantsField.set(activity, oldGrantDelegate) }
             context.deleteSharedPreferences(fixturePrefs)
-            acceptedCopy?.let(store::remove)
             directory.deleteRecursively()
         }
     }

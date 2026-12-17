@@ -353,7 +353,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
             Column {
                 if (!compact) {
                     SettingsSectionTitle("私有工作区")
-                    SettingsNote("应用专属目录，与只读共享和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。")
+                    SettingsNote("应用专属目录，与共享目录和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。")
                     SettingsCard { SettingsRow("导入文件", tag = "workspace-private-import", onClick = importFile) }
                 }
                 notice?.let { SettingsNote(it) }

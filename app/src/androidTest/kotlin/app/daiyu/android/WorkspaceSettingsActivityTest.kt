@@ -83,7 +83,7 @@ class WorkspaceSettingsActivityTest : WiredActivityTestCase() {
                 if (intent.action !in setOf(Intent.ACTION_OPEN_DOCUMENT_TREE, Intent.ACTION_OPEN_DOCUMENT)) return null
                 assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
                 assertTrue(intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0)
-                assertEquals(0, intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                assertTrue(intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
                 launches.incrementAndGet()
                 return if (intent.action == Intent.ACTION_OPEN_DOCUMENT_TREE) Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
                 else Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.parse("file:///invalid")))
@@ -97,7 +97,7 @@ class WorkspaceSettingsActivityTest : WiredActivityTestCase() {
             workspaceClick("workspace-pick-directory")
             ui.waitUntil(5_000) { launches.get() == 1 }; ui.waitForIdle()
             workspaceClick("workspace-pick-file")
-            ui.waitUntil(5_000) { ui.onAllNodesWithText("未取得有效的持久只读授权，请重新选择").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("未取得有效的持久授权，请重新选择").fetchSemanticsNodes().isNotEmpty() }
             assertEquals(2, launches.get()); assertEquals(before, registry.grants())
             assertEquals(0, fixture.opens.get())
         } finally { instrumentation.removeMonitor(monitor) }

@@ -1,0 +1,92 @@
+name: 代鱼参数查询云端复现
+run-name: 代鱼参数查询 ${{ inputs.mode }} ${{ inputs.expected_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 固定 main 完整提交 SHA
+        type: string
+        required: true
+      mode:
+        description: offline 不联网查询；once 仅一次真实 Responses 查询（可能计费）
+        type: choice
+        options: [offline, once]
+        default: offline
+permissions:
+  contents: read
+concurrency:
+  group: media-lookup-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      SKIP_JDK_VERSION_CHECK: 'true'
+      PROBE: app.daiyu.android.model.generation.CloudLookupProbe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: 核对固定提交
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            27
+          check-latest: true
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 无密钥编译并执行单次请求、来源不符和无搜索回执预检
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/lookup.init.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { t ->
+                      if (t.name == 'testDebugUnitTest') {
+                          t.doFirst {
+                              new File(System.getenv('RUNNER_TEMP'), 'lookup.cp').text = t.classpath.asPath
+                          }
+                      }
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
+          ./gradlew --no-daemon --no-configuration-cache --no-build-cache --console=plain \
+            -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/lookup.init.gradle" \
+            :app:testDebugUnitTest --tests "${PROBE}Test"
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          suite = ET.parse('app/build/test-results/testDebugUnitTest/TEST-' + os.environ['PROBE'] + 'Test.xml').getroot()
+          assert [int(suite.get(k,0)) for k in ('tests','failures','errors','skipped')] == [1,0,0,0]
+          PY
+          printf '%s\n' '-cp' "$(cat "$RUNNER_TEMP/lookup.cp")" > "$RUNNER_TEMP/lookup.args"
+          java "@$RUNNER_TEMP/lookup.args" "$PROBE" offline
+      - name: 仅一次真实查询（不启动 Gradle、不上传回执）
+        if: inputs.mode == 'once' && github.run_attempt == '1'
+        timeout-minutes: 8
+        env:
+          ONCE_KEY: ${{ secrets.DAIYU_LOOKUP_ONCE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          test -n "$ONCE_KEY" || { echo 'Missing temporary Actions secret; no request.'; exit 1; }
+          key="$ONCE_KEY"
+          unset ONCE_KEY
+          ulimit -c 0
+          printf '%s' "$key" | java "@$RUNNER_TEMP/lookup.args" "$PROBE" once 2>/dev/null

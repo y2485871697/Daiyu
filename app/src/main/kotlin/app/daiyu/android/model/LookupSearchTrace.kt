@@ -11,7 +11,8 @@ internal class LookupSearchTrace {
         CONTENT, TEXT, ANNOTATIONS, CITATION_FIELDS, CITATION_TYPE, CITATION_RANGE, CITATION_URL, CITATION_TITLE,
         EMPTY_ANSWER, ANSWER_RULES, ANSWER_OPTIONS, ANSWER_SOURCE_MISSING, ANSWER_SOURCE_MISMATCH, ANSWER_SOURCE_UNSAFE,
         ANSWER_SOURCE_REFERENCE, ANSWER_SOURCE_TOPIC,
-        ANSWER_CITATION_INVALID, ANSWER_CITATION_MISSING, ANSWER_CITATION_AMBIGUOUS, ANSWER_CITATION_PATH_MISMATCH;
+        ANSWER_CITATION_INVALID, ANSWER_CITATION_MISSING, ANSWER_CITATION_AMBIGUOUS, ANSWER_CITATION_PATH_MISMATCH,
+        ANSWER_PAGE_INVALID, ANSWER_PAGE_MISSING, ANSWER_PAGE_AMBIGUOUS;
 
         val label: String get() = when (this) {
             EMPTY_ANSWER -> "空的查询结果"
@@ -38,7 +39,10 @@ internal class LookupSearchTrace {
     var completed = 0
     var terminalItems = 0
     var receipts = 0
-    enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH }
+    enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH, DOMAIN_PAGE }
+    enum class ParameterFields { NONE, OPTIONS, PARAMETERS, MIXED }
+    var parameterFields: ParameterFields? = null
+    var pageLinksMatched: Int? = null
     var sourceForm: SourceForm? = null
     var sameTitleLinks: Int? = null
     var sourceCount: Int? = null
@@ -73,6 +77,8 @@ internal class LookupSearchTrace {
             }
             if (excludedPages > 0) out.put("excluded_pages", excludedPages)
             if (skippedAnnotations > 0) out.put("skipped_annotations", skippedAnnotations)
+            parameterFields?.let { out.put("parameter_fields", it.name) }
+            pageLinksMatched?.let { out.put("matched_page_links", it) }
             sourceForm?.let { out.put("source_form", it.name) }
             sameTitleLinks?.let { out.put("same_title_links", it) }
             sourceDifference?.let { out.put("source_difference", it.name) }

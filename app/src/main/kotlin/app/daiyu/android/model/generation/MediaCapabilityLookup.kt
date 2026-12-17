@@ -47,12 +47,10 @@ internal object MediaCapabilityLookup {
             只查 $mode。核对同一型号、版本、变体和输入方式。命名空间可辅助定位，不能据此替换型号。无法判明别名时返回 {}。
             优先找同一份原厂参数表或接口定义，尽量完整提取各项取值、范围和联动限制。无需穷举组合。只有部分参数也要返回，不能因缺少完整示例而返回空对象。
             仅输出一个 JSON 对象，必填 source 和 parameters，可选 allow、defaults。用本次搜索的原生正文引用标注文档，引用标记不写进 JSON。
-            正文只引用实际提供这些参数的那一页原厂文档，不把搜索候选、相似型号或其他页面作为依据。
-            source 默认只写 {"title":"原生正文引用的原始完整标题"}。只从这一条引用逐字复制标题，不翻译、不缩写、不改标点和大小写。
-            不要返回网址字符串，不要凭记忆补写域名或链接。网址由客户端从本次正文引用取得。同一网址重复出现仍算一个。
-            只有同一完整标题对应多个不同网址时，才增加 "domain" 字段，逐字复制所依据引用的完整域名，含子域名，不含协议、端口或路径。
-            同域同标题只有一个引用网址时不要写路径。仅在同域同标题仍有多个网址时才增加 "path" 字段，逐字复制域名后的 / 到末尾，保留大小写、末尾斜杠和 #锚点。
-            不使用首页、重定向、查询参数或短链。无法准确识别正文引用时不要编造来源。
+            由你阅读原厂文档并选定一页，先核对它明确支持目标型号和本次输入方式，再从这页提取参数。正文只引用选定页。不要列候选、合并不同页面或让用户选文档。
+            source 写成 {"domain":"选定页的完整域名","page":"选定页路径末段"}。两项从同一条原生正文引用逐字复制。不要返回网址字符串或靠记忆补写。域名保留子域名，不含协议、端口或路径。
+            page 从路径最后一个非空段开头复制到网址末尾，不带开头的 /，保留大小写、扩展名、末尾斜杠和 #锚点。同域末段相同则向前多复制目录段，直到唯一。不要用标题或引用序号代替页面。
+            输出前核对 domain 和 page 共同指向你实际采用的那一页。不要用首页、重定向、查询参数或短链。不能确定就不猜。
             parameters 是对象：ratios 为比例字符串数组（$format），resolutions 为分辨率字符串数组（数字K、数字p或宽x高）。$duration
             只填文档明确给出的字段，至少一项。各数组非空、不重复。defaults 对象仅写文档明示且属于上述取值的 $defaults 中已知的字段，仅供展示。
             allow 是可选的允许组数组。每组沿用 parameters 的字段格式，必须包含 $required，取值必须是 parameters 的子集。
@@ -329,6 +327,13 @@ internal object MediaCapabilityLookup {
                         GrokVideoReference.accepts(link, hasImage) } catch (_: java.net.URISyntaxException) { false }
                 }
                 throw MediaLookupFailure("未找到确切依据，查询模型未返回${mediaInputMode(video, hasImage)}参数")
+            }
+            // Presence is not validity: source checks precede the independent parameter validator.
+            trace?.parameterFields = when {
+                root.has("parameters") && root.has("options") -> LookupSearchTrace.ParameterFields.MIXED
+                root.has("parameters") -> LookupSearchTrace.ParameterFields.PARAMETERS
+                root.has("options") -> LookupSearchTrace.ParameterFields.OPTIONS
+                else -> LookupSearchTrace.ParameterFields.NONE
             }
             val match = sources.match(root.opt("source")) { sensitive(it, settings) }
             val url = match.url

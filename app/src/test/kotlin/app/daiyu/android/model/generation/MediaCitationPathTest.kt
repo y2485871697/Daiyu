@@ -117,6 +117,58 @@ class MediaCitationPathTest {
         assertFalse(listOf(title, domain, "missing.org", "hidden").any { it in trace.json().toString() })
     }
 
+    private fun page(value: String) = JSONObject().put("domain", domain).put("page", value)
+
+    @Test fun modelSelectsOneOfTwoIdenticallyTitledPagesAmong21CitationsInAllModes() {
+        val links = JSONArray()
+        repeat(15) { links.put(link("https://$domain/models/other-$it", if (it == 0) title else "Guide $it")) }
+        repeat(6) { links.put(link(url)) }
+        checkReceipt(links, page("prism-8/#Output"), 16, null)
+        checkReceipt(links, page("missing/#Output"), 16, null, mismatch = true)
+    }
+
+    @Test fun modelMustNameEnoughPathSegmentsWithoutGuessingOrReordering() {
+        for (reverse in listOf(true, false)) {
+            val trace = LookupSearchTrace()
+            val sources = MediaLookupSources(trace)
+            val second = "https://$domain/legacy/prism-8/#Output"
+            val docs = listOf(url, second, url, "https://$domain/models/not-prism-8/#Output",
+                "https://elsewhere.org/models/prism-8/#Output", "https://$domain/page#foo/models/prism-8/")
+            for (u in if (reverse) docs.reversed() else docs) sources.add(link(u), MediaLookupSources.Origin.CITATION)
+            fun denied(ref: JSONObject) {
+                assertTrue(runCatching { sources.match(ref) { "private-value" in it } }.exceptionOrNull() is MediaLookupFailure)
+            }
+            denied(page("prism-8/#Output"))
+            assertEquals(2, trace.pageLinksMatched)
+            assertEquals(LookupSearchTrace.Check.ANSWER_PAGE_AMBIGUOUS, trace.check)
+            val match = sources.match(page("models/prism-8/#Output")) { false }
+            assertEquals(url, match.url); assertTrue(match.byCitation)
+            assertEquals(second, sources.match(page("legacy/prism-8/#Output")) { false }.url)
+            for (wrong in listOf("prism-8/", "prism-8#Output", "prism-8/#output", "PRISM-8/#Output",
+                    "8/#Output", "models/prism-8/", "../prism-8/#Output", "/models/prism-8/#Output",
+                    "", "private-value", "prism-8/?q=secret", "models//prism-8/#Output")) denied(page(wrong))
+            denied(page("models/prism-8/#Output").put("title", title))
+            denied(page("models/prism-8/#Output").put("path", path))
+            denied(page("models/prism-8/#Output").put("domain", "example.org"))
+            denied(selector().put("page", JSONObject.NULL))
+            sources.add(link("https://$domain/models/prism-8/?private=secret#Output"), MediaLookupSources.Origin.CITATION)
+            denied(page("models/prism-8/#Output"))
+            assertEquals(LookupSearchTrace.Check.ANSWER_PAGE_AMBIGUOUS, trace.check)
+            assertFalse(listOf(title, domain, "prism-8", "secret", "Output").any { it in trace.json().toString() })
+        }
+    }
+
+    @Test fun selectedPageNeverBorrowsSearchOrPageEvidence() {
+        val sources = MediaLookupSources(null)
+        for (origin in listOf(MediaLookupSources.Origin.SEARCH, MediaLookupSources.Origin.PAGE)) {
+            sources.add(link(url), origin)
+            assertTrue(runCatching { sources.match(page("prism-8/#Output")) { false } }.isFailure)
+        }
+        sources.add(link(url, ""), MediaLookupSources.Origin.CITATION)
+        val match = sources.match(page("prism-8/#Output")) { false }
+        assertTrue(match.byCitation); assertEquals(url, match.url); assertEquals("", match.title)
+    }
+
     @Test fun responses23Citations16LinksResolveOnlyTheExactReviewedPathInAllModes() {
         val links = JSONArray()
         repeat(15) { links.put(link("https://$domain/models/other-$it", if (it == 0) title else "Guide $it")) }
@@ -170,9 +222,8 @@ class MediaCitationPathTest {
             val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", response) + "\n\n")
             val snapshot = MediaCapabilityLookup.textSnapshot(settings, ReasoningEffort.DEFAULT)
             val prompt = MediaCapabilityLookup.instructions(video, image)
-            assertTrue("只有一个引用网址时不要写路径" in prompt && "\"path\"" in prompt)
-            val default = prompt.substringAfter("source 默认只写").substringBefore("。")
-            assertTrue("\"title\"" in default && "\"domain\"" !in default && "\"path\"" !in default)
+            assertTrue("选定一页" in prompt && "\"domain\"" in prompt && "\"page\"" in prompt)
+            assertTrue("向前多复制目录段" in prompt && "source 默认只写" !in prompt)
             assertTrue("不要返回网址字符串" in prompt && "完整 HTTPS URL 字符串" !in prompt)
             val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
                 listOf(MessageBlock.Text("input", "fixture")), RunStatus.COMPLETED)
@@ -187,11 +238,14 @@ class MediaCitationPathTest {
             else assertEquals(sameTitle, log.getInt("same_title_links"))
             val form = when {
                 ref !is JSONObject -> "URL"
+                ref.has("page") -> "DOMAIN_PAGE"
                 ref.has("path") -> "DOMAIN_TITLE_PATH"
                 ref.has("domain") -> "DOMAIN_TITLE"
                 else -> "TITLE"
             }
             assertEquals(form, log.getString("source_form"))
+            assertEquals("PARAMETERS", log.getString("parameter_fields"))
+            if (form == "DOMAIN_PAGE") assertEquals(if (mismatch) 0 else 1, log.getInt("matched_page_links"))
             assertFalse(listOf(title, domain, "prism-8").any { it in log.toString() })
             assertEquals(1, requests)
             if (mismatch) {
@@ -200,6 +254,8 @@ class MediaCitationPathTest {
                     assertEquals("ANSWER_SOURCE_MISMATCH", log.getString("validation_site"))
                     assertEquals("HOST", log.getString("source_difference"))
                     assertFalse("missing.org" in log.toString() + result.exceptionOrNull()?.message)
+                } else if (form == "DOMAIN_PAGE") {
+                    assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
                 } else {
                     assertEquals("ANSWER_CITATION_PATH_MISMATCH", log.getString("validation_site"))
                     assertEquals("PATH", log.getString("source_difference"))

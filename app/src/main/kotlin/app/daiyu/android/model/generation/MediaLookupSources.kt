@@ -14,6 +14,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
     enum class Origin { SEARCH, PAGE, CITATION }
     class Match(val url: String, val title: String, val byCitation: Boolean)
     private val titles = mutableMapOf<String, String>()
+    private val citedUrls = mutableSetOf<String>()
     private val citations = mutableSetOf<Pair<String, String>>()
     val keys: Set<String> get() = titles.keys
 
@@ -21,7 +22,10 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         val url = item.opt(key) as? String ?: return
         val title = (item.opt("title") as? String).orEmpty()
         // Keep all distinct typed links for ambiguity checks, even those too long to accept.
-        if (origin == Origin.CITATION && title.isNotBlank()) citations.add(url to title)
+        if (origin == Origin.CITATION) {
+            citedUrls.add(url)
+            if (title.isNotBlank()) citations.add(url to title)
+        }
         if (url.length > 2048) { trace?.let { it.skippedLongLinks++ }; return }
         trace?.let {
             when (origin) {
@@ -36,7 +40,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
 
     fun match(source: Any?, sensitive: (String) -> Boolean): Match {
         trace?.check = Check.ANSWER_SOURCE_MISSING
-        if (source is JSONObject) return citation(source, sensitive)
+        if (source is JSONObject) return if (source.has("page")) selectedPage(source, sensitive) else citation(source, sensitive)
         val url = (source as? String)?.takeIf { it.isNotBlank() }
             ?: throw MediaLookupFailure("查询结果缺少有效的来源链接（source）")
         trace?.sourceForm = SourceForm.URL
@@ -49,6 +53,42 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
             throw MediaLookupFailure("来源与回执不一致：${difference.hint}（${titles.size} 个链接）", Code.LOOKUP_SOURCE)
         }
         return Match(url, title, false)
+    }
+
+    // The model names its page, not a position in a provider-specific list. Compare complete
+    // trailing path segments on the exact cited host. Never construct a URL or rank candidates.
+    private fun selectedPage(source: JSONObject, sensitive: (String) -> Boolean): Match {
+        trace?.sourceForm = SourceForm.DOMAIN_PAGE
+        trace?.check = Check.ANSWER_PAGE_INVALID
+        val domain = source.opt("domain") as? String
+        val page = source.opt("page") as? String
+        if (source.length() != 2 || domain == null || domain.length !in 4..253 || sensitive(domain) ||
+            page == null || page.length !in 1..1024 || sensitive(page) || page.startsWith('/') ||
+            !page.matches(Regex("[A-Za-z0-9._~/-]+(#[A-Za-z0-9._~/-]+)?")) ||
+            page.substringBefore('#').removeSuffix("/").split('/').any { it.isEmpty() || it == "." || it == ".." })
+            throw MediaLookupFailure("选定页必须只含完整域名和原始路径末段", Code.LOOKUP_SOURCE)
+        val suffix = "/" + page.substringBefore('#')
+        val fragment = if ('#' in page) page.substringAfter('#') else null
+        val matches = citedUrls.filter { link ->
+            val uri = try { URI(link) } catch (_: URISyntaxException) { return@filter false }
+            if (uri.host != domain) return@filter false
+            // Do not match a suffix inside a fragment, or ignore an extra fragment. Count
+            // conflicting unsafe/query variants before applying the ordinary URL safety gate.
+            uri.rawPath.endsWith(suffix) && uri.rawFragment == fragment
+        }
+        trace?.pageLinksMatched = matches.size
+        if (matches.isEmpty()) {
+            trace?.check = Check.ANSWER_PAGE_MISSING
+            throw MediaLookupFailure("查询模型选定的页面与正文引用不符，未采用", Code.LOOKUP_SOURCE)
+        }
+        if (matches.size != 1) {
+            trace?.check = Check.ANSWER_PAGE_AMBIGUOUS
+            throw MediaLookupFailure("查询模型未区分 ${matches.size} 个同路径末段的页面，未采用", Code.LOOKUP_SOURCE)
+        }
+        val url = matches.single()
+        // A search hit's title must never supply the topic of a citation without a title.
+        val title = citations.filter { it.first == url }.singleOrNull()?.second.orEmpty()
+        return Match(url, title, true)
     }
 
     private fun citation(source: JSONObject, sensitive: (String) -> Boolean): Match {
@@ -94,8 +134,7 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         }
         if (matches.size != 1) {
             trace?.check = Check.ANSWER_CITATION_AMBIGUOUS
-            val field = if (domain == null) "域名" else "路径"
-            throw MediaLookupFailure("正文引用有多个同名链接（${matches.size} 个），查询模型未指明$field", Code.LOOKUP_SOURCE)
+            throw MediaLookupFailure("查询模型未区分多个同名页面（${matches.size} 个），未采用", Code.LOOKUP_SOURCE)
         }
         val (url, citedTitle) = matches.single()
         return Match(url, citedTitle, true)

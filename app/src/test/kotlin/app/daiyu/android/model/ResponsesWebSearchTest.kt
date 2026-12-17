@@ -273,7 +273,7 @@ class ResponsesWebSearchTest {
                 .open(listOf(user()), emptyList<ToolDefinition>())
             val result = runBlocking { MediaCapabilityLookup.readResult(session, snapshot, t.host, t.model, video, config,
                 image, protocol = t.protocol, cacheKey = t.cacheKey) {} }
-            assertTrue(result.byCitation && "\"domain\"" in prompt && "\"title\"" in prompt)
+            assertTrue(result.byCitation && "\"domain\"" in prompt && "\"page\"" in prompt)
             assertNull(result.verifiedOnly())
             assertEquals(doc, result.source)
             val trace = requireNotNull(snapshot.requestOptions.lookupTrace).json()

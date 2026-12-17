@@ -450,6 +450,12 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             derivedStateOf {
                 if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
                 else {
+                    // Without a different fallback the two branches below return the
+                    // same native input. Avoid a coordinate walk and a paragraph layout
+                    // per settled cell. Actual placement, clipping and paint receipts
+                    // still check the current viewport and native layout independently.
+                    val fallback = frame.committed?.layoutInput?.text
+                    if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText
                     val coordinates = frame.coordinates?.takeIf { it.isAttached }
                     val available = clearance.availableHeight(coordinates)
                     if (available == Float.POSITIVE_INFINITY) latestCandidateText
@@ -460,7 +466,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                         } else null
                         // Prepare the native input before placement; only the real layout and draw publish it.
                         if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText
-                        else frame.committed?.layoutInput?.text ?: latestCandidateText
+                        else fallback
                     }
                 }
             }

@@ -26,10 +26,10 @@ internal class ControlledPerformanceModel : AutoCloseable {
         override fun open(history: List<Message>, tools: Set<ReadOnlyTool>): ModelSession =
             open(history).also { it.definitions = tools.size }
     }
-    fun enqueue(): Session = synchronized(queued) {
-        Session().also { sessions.add(it); queued.addLast(it) }
+    fun enqueue(parts: List<String> = emptyList()): Session = synchronized(queued) {
+        Session(parts).also { sessions.add(it); queued.addLast(it) }
     }
-    class Session : ModelSession {
+    class Session(private val parts: List<String> = emptyList()) : ModelSession {
         var definitions = 0
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)
@@ -40,7 +40,7 @@ internal class ControlledPerformanceModel : AutoCloseable {
             try {
                 while (cancelled.count != 0L) {
                     val index = emitted.incrementAndGet()
-                    sink(ModelEvent.TextDelta("body", "synthetic-$index "))
+                    sink(ModelEvent.TextDelta("body", if (parts.isEmpty()) "synthetic-$index " else parts[(index - 1) % parts.size]))
                     if (cancelled.await(INTERVAL_MS, TimeUnit.MILLISECONDS)) break
                 }
             } finally { drained.countDown() }

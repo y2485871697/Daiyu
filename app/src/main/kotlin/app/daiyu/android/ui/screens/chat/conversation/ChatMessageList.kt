@@ -2275,6 +2275,7 @@ private fun ChatMessageListContent(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 topEdge.postScroll(consumed.y, available.y, source == NestedScrollSource.UserInput)
+                ChatGeometryTrace.replayScroll?.invoke(consumed.y, source == NestedScrollSource.UserInput)
                 traceHandoffScroll("post", available, source, consumedY = consumed.y)
                 traceBottomEdge("post", available, source, consumedY = consumed.y)
                 return Offset.Zero

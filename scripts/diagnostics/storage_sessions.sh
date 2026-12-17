@@ -9,9 +9,12 @@ timeout 120 adb install -t performance-delivery/tests/platform-test.apk
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
 outcome=0
-timeout 1000 adb shell am instrument -w -r -e dbSessions 5 -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
+timeout 1000 adb shell am instrument -w -r -e dbSessions 5 -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" || outcome=$?
 adb logcat -d -v raw DaiyuDbReplay:I '*:S' | grep '^{' > db-replay/stages.jsonl || true
+if [[ "${DB_RICH:-false}" == true ]]; then
+  adb logcat -d -v raw DaiyuMotion:I '*:S' | grep '^{' > db-replay/motion.jsonl || true
+fi
 grep -E '^(OK \(|INSTRUMENTATION_CODE:|INSTRUMENTATION_STATUS_CODE:|[[:space:]]*at app\.daiyu\.android\.[A-Za-z]+\.|[a-zA-Z0-9.]+(Error|Exception):)' "$report" | cut -c1-180 || true
 test "$outcome" = 0
 grep -q '^OK (1 test)' "$report"
@@ -23,3 +26,20 @@ if [[ "${DB_STORAGE_ONLY:-false}" == true ]]; then
 fi
 grep -q '"stage":"switch"' db-replay/stages.jsonl
 adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/. db-replay/
+if [[ "${DB_RICH:-false}" == true ]]; then
+  python3 - <<'PYTHON'
+import json, pathlib
+root = pathlib.Path('db-replay')
+report, = [p for p in root.glob('*.jsonl') if p.name not in ('stages.jsonl', 'motion.jsonl')]
+with report.open() as f:
+    meta = json.loads(next(f))
+    frames = [json.loads(line)['metrics'] for line in f]
+assert meta['synthetic_data'] and not meta['production_delivery'] and meta['collector_overflow_count'] == 0
+assert len(frames) == meta['frame_count'] and meta['environment']['rich'] is True
+rows = meta['environment']['motion']
+idx = meta['metric_names'].index('intended_vsync_timestamp_ns')
+for row in rows:
+    assert any(row['start_ns'] <= frame[idx] < row['end_ns'] for frame in frames)
+print('numeric_motion_samples', len(rows), len(frames), meta['framework_dropped_reports'])
+PYTHON
+fi

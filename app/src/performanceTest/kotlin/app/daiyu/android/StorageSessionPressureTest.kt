@@ -48,8 +48,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             historySegments = listOf(MessageHistorySegment(message.id, message.role, blocks, protocol)))
     }
 
-    private fun seed(database: ConversationDatabase, lane: Int): Conversation {
+    private var rich = false
+    private fun seed(database: ConversationDatabase, lane: Int, dir: File): Conversation {
         val c = database.create("default")
+        val files = if (rich) RichReplayData.files(dir, lane) else null
         val db = database.writableDatabase
         db.beginTransaction()
         try {
@@ -60,7 +62,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val text = "**记录 $key**\n\n|键|值|\n|---|---|\n|序号|$i|\n\n```kt\nval n = $i\n```\n\n".repeat(6)
                 val answer = user.copy(id = MessageId("a-$key"), role = Message.ASSISTANT_ROLE,
                     blocks = listOf(MessageBlock.Text("a", text)))
-                val row = if (i in 49..54) receipt(answer, lane * 6 + i - 49) else answer
+                val row = if (i in 49..54) receipt(answer, lane * 6 + i - 49)
+                    else if (files != null) RichReplayData.answer(answer, lane, i, files) else answer
                 db.insertOrThrow("messages", null, ContextService.messageValues(user))
                 db.insertOrThrow("messages", null, ContextService.messageValues(row))
             }
@@ -73,7 +76,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         lane: Int): ControlledPerformanceModel.Session {
         val prompt = "数据库并发 $lane"
         f.database.draft(c.id, prompt)
-        val session = model.enqueue()
+        val session = if (rich) model.enqueue(RichReplayData.stream(lane)) else model.enqueue()
         val ticket = ChatController.TextSendTicket()
         val done = CountDownLatch(1)
         var accepted = false
@@ -112,6 +115,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val storageOnly = (args.getString("dbStorageOnly") ?: "false").toBooleanStrict()
         val motion = (args.getString("dbMotion") ?: "false").toBooleanStrict()
         require(!motion || !storageOnly)
+        rich = (args.getString("dbRich") ?: "false").toBooleanStrict()
         val lanes = checkNotNull(args.getString("dbSessions")).toInt()
         require(lanes in setOf(5, 10, 15, 20))
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
@@ -136,7 +140,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             until("controller_ready") { main { controller.ready } }
             check(main { controller.problem == null })
             sample(if (storageOnly) "storage_setup" else "setup", lanes)
-            val conversations = List(lanes) { lane -> seed(f.database, lane).also { sample("seed", lane + 1) } }
+            val conversations = List(lanes) { lane -> seed(f.database, lane, f.context.filesDir).also { sample("seed", lane + 1) } }
             screen?.let(::finish); screen = null
             main { application.controller = controller }
             val activity = if (storageOnly) null else launch().also { screen = it }
@@ -160,8 +164,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val baseline = admissions()
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
-                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames)) else null
+                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich) else null
                 replay = motionRun
+                if (rich) sample("rich_v1", lanes)
                 sample("begin", lanes)
                 // Use the asynchronous pane loader rather than the synchronous fixture shortcut.
                 val select = if (storageOnly) null else MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
@@ -193,7 +198,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             } finally { replay?.close(); frames?.close() }
             frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                 JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
-                    .put("motion", replay?.intervals).put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
+                    .put("rich", rich).put("motion", replay?.intervals).put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             replay?.verify()
             owners.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }

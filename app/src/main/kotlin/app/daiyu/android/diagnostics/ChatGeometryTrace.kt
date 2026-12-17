@@ -7,6 +7,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** Main-thread, bounded geometry metadata. Rows never contain conversation or tool data. */
 internal object ChatGeometryTrace {
     @Volatile var sink: ((JSONObject) -> Unit)? = null
+    // Numeric test taps only. No additional production log rows or gesture decisions.
+    @Volatile internal var replayScroll: ((Float, Boolean) -> Unit)? = null
+    @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
     private const val MAX_ROWS_PER_SECOND = 240
     private const val MAX_DETAIL_ROWS_PER_SECOND = 1500
     private var windowStartNs = 0L

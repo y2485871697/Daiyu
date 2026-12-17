@@ -524,8 +524,11 @@ jobs:
       fail-fast: false
       matrix:
         storage_only: ['false', 'true']
+        include:
+          - storage_only: rich
     env:
-      DB_STORAGE_ONLY: ${{ matrix.storage_only }}
+      DB_STORAGE_ONLY: ${{ matrix.storage_only == 'true' && 'true' || 'false' }}
+      DB_RICH: ${{ matrix.storage_only == 'rich' && 'true' || 'false' }}
     if: inputs.mode == 'performance' && inputs.database_replay && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 30

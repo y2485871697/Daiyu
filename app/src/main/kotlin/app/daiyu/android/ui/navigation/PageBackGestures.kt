@@ -729,6 +729,8 @@ internal fun PageBackGestureHost(
                                         screensPerSecond <= -1f -> false
                                         else -> dx >= threshold
                                     }
+                                    app.daiyu.android.diagnostics.ChatGeometryTrace.replayRelease?.invoke(
+                                        dx / gestureWidth, screensPerSecond, commit)
                                     if (!commit) cancelVelocity = screensPerSecond
                                     if (commit && state.alive) state.dispatchBack(screensPerSecond) { currentBack() }
                                 }

@@ -60,10 +60,31 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         repeat(64) { reading()?.let { return it } }
         error("unstable footprint")
     }
+    // Same sampler and same score. Only the sampler writes these rows; consume
+    // after termination. Counts near a sample describe overlap, not attribution.
+    private val startup = Array(16) { LongArray(9) }
+    private val currentWave = AtomicInteger(-1)
+    private val built = AtomicInteger()
+    private val active = AtomicInteger()
     private fun sample() {
+        val wave = currentWave.get()
         val bytes = reading() ?: return
         peak.accumulateAndGet(bytes) { a, b -> maxOf(a,b) }
         accepted.incrementAndGet()
+        if (wave in startup.indices) {
+            val ready = built.get()
+            val done = writes.get()
+            val reading = active.get()
+            if (currentWave.get() != wave) return
+            val row = startup[wave]
+            row[1]++
+            if (bytes > row[2]) {
+                row[2] = bytes
+                row[3] = ready.toLong()
+                row[4] = done.toLong()
+                row[5] = reading.toLong()
+            }
+        }
     }
     private fun emit(vararg counters: Long) {
         instrumentation.sendStatus(2, Bundle().apply { putString("mixed20", counters.joinToString(",")) })
@@ -83,8 +104,10 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         val reserve = ByteArray(excess.toInt())
         for (page in reserve.indices step 4096) reserve[page] = 1
         val base = instrumentation.targetContext
+        val run = InstrumentationRegistry.getArguments().getString("dbround") ?: "1"
+        check(run == "1" || run == "2" || run == "3")
         val isolated = object : ContextWrapper(base) {
-            override fun getDatabasePath(name: String): File = base.getDatabasePath("mixed20-$name")
+            override fun getDatabasePath(name: String): File = base.getDatabasePath("mixed20-$run-$name")
         }
         check(!isolated.getDatabasePath("conversations.db").exists())
         val activity = instrumentation.startActivitySync(Intent(base, MainActivity::class.java)
@@ -243,7 +266,6 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         val previous = RuntimeDiagnostics.enabled
         val times = LongArray(5120)
         val readTimes = LongArray(720)
-        val active = AtomicInteger()
         val streams = Array(20) { StringBuilder() }
         SQLiteRuntimeStore.acquire(database).use { store ->
             store.recoverPending()
@@ -273,6 +295,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                     // seven waves, keeping other conversations resident during each replacement.
                     val lanes = (0..19).filter { w == 0 || (w in 1..245 && (w-1)%7 == it%7) }
                     val gate = CyclicBarrier(20+lanes.size)
+                    if (w in startup.indices) currentWave.set(w)
                     val tasks = lanes.map { i -> pool.submit {
                         gate.await(120,TimeUnit.SECONDS)
                         retained[i] = null
@@ -299,6 +322,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                             }
                         }
                         val cp = value(i,w+1,streams[i].toString())
+                        if (w in startup.indices) built.incrementAndGet()
                         val begin = System.nanoTime()
                         val concurrent = active.get() > 0
                         store.commitCheckpoint(cp)
@@ -307,6 +331,14 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         writes.incrementAndGet()
                     } }
                     tasks.forEach { it.get(240,TimeUnit.SECONDS) }
+                    if (w in startup.indices) {
+                        currentWave.set(-1)
+                        val row = startup[w]
+                        row[0] = (w + 1).toLong()
+                        row[6] = used()
+                        row[7] = gc() - startGc
+                        row[8] = blocking() - startBlocking
+                    }
                     if (w < 3 || (w+1)%16 == 0) window(w+1)
                 }
                 check(retained.all { it?.size == 8 } && reads.get()==720 && writes.get()==5120 && overlap.get()>0)
@@ -349,6 +381,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             check(database.messages(expected.conversationId).last().second==saved)
         }
         emit(4,20,used(),accepted.get(),invalid.get(),*intervals)
+        for (early in startup) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbstartup", early.joinToString(","))
+        })
         replay(db, probe) { value(it, 256) }
     }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())

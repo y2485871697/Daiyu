@@ -81,6 +81,23 @@ class CloudMixedTest(unittest.TestCase):
                     '0,1,0,0,0,0,0,0,0,private', '0,1,0,0,0,0,0,0,0,12345678901234567']:
             run([prefix+bad]+data[1:], False)
 
+    def test_startup_is_numeric_complete_and_separate_from_scored_peak(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbstartup='
+        data = [prefix + f'{i},10,39999,{20*i},{20*i-1},2,27000,{i},0' for i in range(1,17)]
+        def run(rows):
+            recorded = []
+            lines = self.sample()
+            passed = parse(lines[:-2]+rows+lines[-2:], lambda *_: None, startup=recorded)
+            self.assertNotIn('private', repr(recorded))
+            return passed
+        self.assertTrue(run(data))
+        self.assertTrue(run([prefix+'1,0,0,0,0,0,27000,1,0']+data[1:]))
+        for bad in [[], data[:-1], data[::-1], data+data[:1], data+[prefix+'private']]:
+            self.assertFalse(run(bad))
+        for bad in ['1,1,40001,20,0,0,1,1,0','1,1,3,21,20,0,1,1,0','1,1,3,20,20,21,1,1,0',
+                    '1,1,3,20,20,2,1,1,2','1,0,3,20,20,2,1,1,1','1,9001,3,20,20,2,1,1,1']:
+            self.assertFalse(run([prefix+bad]+data[1:]))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()
@@ -97,5 +114,5 @@ class CloudMixedTest(unittest.TestCase):
         self.assertIn('mixed20 cloud-only',text)
         self.assertNotIn('tee ', text)
         flow = Path('.github/workflows/cloud-pressure.yml').read_text().split('  mixed:\n')[1]
-        for token in ['verify_smoke_source.py','verify_certificate','sha256sum -c','api-level: 35','heap-size: 512M','path: mixed20.json']:
+        for token in ['verify_smoke_source.py','verify_certificate','sha256sum -c','api-level: 35','heap-size: 512M','mixed20.json','mixed20-2.json','mixed20-3.json','MIXED_ROUNDS: ${{ inputs.mixed_rounds }}']:
             self.assertIn(token, flow)

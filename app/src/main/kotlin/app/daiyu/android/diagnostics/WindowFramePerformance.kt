@@ -251,7 +251,9 @@ internal class WindowFramePerformance private constructor(
         catch (_: RuntimeException) { /* Window may already have been removed by the platform. */ }
         handler?.post { session.batch.flush("window_detached"); session.incident.flush() }
     }
-    // Main-thread staging: use one writer task for a short burst rather than flooding its bounded queue.
+    // The geometry sink can also be called from reply workers. Guard epoch,
+    // admission and detach together: a detached batch belongs only to the writer.
+    private val geometryLock = Any()
     private var geometryRows = ArrayList<org.json.JSONObject>(48)
     private var geometryEpoch = -1L
     private val geometryFlush = Runnable { flushGeometry() }
@@ -268,7 +270,7 @@ internal class WindowFramePerformance private constructor(
             org.json.JSONObject().put("kind", "chat_geometry").put("event", "background_reply_lifecycle")
                 .put("phase", phase).put("at_ns", System.nanoTime()).put("time_ms", System.currentTimeMillis())) }
     }
-    private fun flushGeometry() {
+    private fun flushGeometry(): Unit = synchronized(geometryLock) {
         geometryScheduler.removeCallbacks(geometryFlush)
         if (geometryRows.isEmpty()) return
         val batch = geometryRows
@@ -276,7 +278,7 @@ internal class WindowFramePerformance private constructor(
         log.appendRows(geometryEpoch, batch)
     }
 
-    private fun queueGeometry(epoch: Long, row: org.json.JSONObject) {
+    private fun queueGeometry(epoch: Long, row: org.json.JSONObject): Unit = synchronized(geometryLock) {
         if (row.optString("event") == "delivery_html_preview") htmlOpen.mark(epoch, row)
         if (geometryEpoch != epoch) flushGeometry()
         geometryEpoch = epoch

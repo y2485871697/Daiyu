@@ -585,7 +585,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     fun captureEpoch(): Long? = epoch.takeIf { enabled }
     fun append(expectedEpoch: Long, row: JSONObject) = appendRows(expectedEpoch, listOf(row))
 
-    /** The caller transfers ownership of the batch; each row retains its original JSONL format. */
+    /** Snapshot the list before handoff. Published JSON rows remain caller-frozen. */
     fun appendRows(expectedEpoch: Long, rows: List<JSONObject>) {
         if (rows.isEmpty()) return
         synchronized(lock) {
@@ -594,13 +594,14 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 { work -> Thread(work, "daiyu-frame-log").apply { isDaemon = true } }).also {
                 it.allowCoreThreadTimeOut(true); executor = it
             }
+            val owned = rows.toTypedArray()
             try {
                 worker.execute {
                     synchronized(fileLock) write@{
                         if (expectedEpoch != epoch) return@write
-                        val batch = if (rows.size > 1) PrimaryBatch() else null
+                        val batch = if (owned.size > 1) PrimaryBatch() else null
                         try {
-                            rows.forEach { row ->
+                            owned.forEach { row ->
                                 try {
                                     val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
                                     if (row.optString("kind") == "html_open_work") {

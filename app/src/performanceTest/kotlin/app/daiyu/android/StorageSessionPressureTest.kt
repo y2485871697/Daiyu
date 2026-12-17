@@ -110,6 +110,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         // Explicit storage-only mode for lab devices that do not permit an Activity.
         // Never switch modes after a launch failure, and never count it as a frame sample.
         val storageOnly = (args.getString("dbStorageOnly") ?: "false").toBooleanStrict()
+        val motion = (args.getString("dbMotion") ?: "false").toBooleanStrict()
+        require(!motion || !storageOnly)
         val lanes = checkNotNull(args.getString("dbSessions")).toInt()
         require(lanes in setOf(5, 10, 15, 20))
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
@@ -139,6 +141,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             main { application.controller = controller }
             val activity = if (storageOnly) null else launch().also { screen = it }
             val frames = activity?.let { SyntheticFrameCollector(instrumentation, it.window) }
+            var replay: ComplexMotionReplay? = null
             val sessions = ArrayList<ControlledPerformanceModel.Session>()
             val owners = ArrayList<Message>()
             val rates = linkedSetOf<Float>()
@@ -157,6 +160,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val baseline = admissions()
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
+                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames)) else null
+                replay = motionRun
                 sample("begin", lanes)
                 // Use the asynchronous pane loader rather than the synchronous fixture shortcut.
                 val select = if (storageOnly) null else MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
@@ -165,7 +170,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 var switches = 0
                 while (System.nanoTime() < end || switches < lanes) {
                     val c = conversations[switches % lanes]
-                    if (activity == null) {
+                    if (motionRun != null && activity != null) {
+                        rates.add(main { activity.window.decorView.display.refreshRate })
+                        motionRun.cycle(c, switches)
+                        check(main { controller.preferences.getString("selected", null) == c.id.value })
+                    } else if (activity == null) {
                         val window = f.database.displayMessages(c.id)
                         check(window.rows.last().second.id == owners[switches % lanes].id)
                         Thread.sleep(1000)
@@ -181,10 +190,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
                 check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
                 if (frames != null) check(frames.frameCount > before && frames.overflow == 0L)
-            } finally { frames?.close() }
+            } finally { replay?.close(); frames?.close() }
             frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                 JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
-                    .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
+                    .put("motion", replay?.intervals).put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
+            replay?.verify()
             owners.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
             owners.forEach { owner ->

@@ -14,6 +14,19 @@ class FramePerformanceLogTest {
         try { work(directory, FramePerformanceLog(directory, 2048)) } finally { directory.deleteRecursively() }
     }
     private fun row(n: Int) = JSONObject().put("page", "chat").put("sample", n)
+    @Test fun queuedBatchCannotChangeWhenProducerReusesItsList() = fixture { _, log ->
+        log.setEnabled(true)
+        val guard = FramePerformanceLog::class.java.getDeclaredField("fileLock").apply { isAccessible = true }
+        val rows = ArrayList(List(12) { row(it) })
+        synchronized(checkNotNull(guard.get(log))) {
+            log.appendRows(checkNotNull(log.captureEpoch()), rows)
+            rows.clear()
+            rows.add(row(999))
+        }
+        val result = log.export().getJSONArray("windows")
+        assertEquals((0..11).toList(), (0 until result.length()).map { result.getJSONObject(it).getInt("sample") })
+    }
+
     @Test fun stationaryTailJumpSurvivesRotationWithoutPairingAcrossGesturesPagesOrEpochs() = fixture { _, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

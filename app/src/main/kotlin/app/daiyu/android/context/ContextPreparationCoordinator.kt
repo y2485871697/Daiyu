@@ -2,6 +2,7 @@ package app.daiyu.android.context
 
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.domain.context.CompressionPolicy
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
@@ -183,11 +184,21 @@ class ContextPreparationCoordinator(
     }
 }
 
-/** 复制消息及历史片段中的列表并设为不可修改，避免后续修改影响已冻结的上下文。 */
+// captureOriginals runs before the physical snapshot. ArrayList(view) here would
+// pin the escaped protocol (and any inflated body) for the whole run. Only these
+// two final, read-only views own their data; never borrow other caller lists.
+private fun frozenBlocks(blocks: List<MessageBlock>): List<MessageBlock> =
+    if (blocks is SharedReceiptProtocol.ToolList) blocks else immutable(blocks)
+
+private fun frozenProtocol(items: List<String>): List<String> =
+    if (items is SharedReceiptProtocol) items else immutable(items)
+
 internal fun freezeContextMessages(messages: List<Message>): List<Message> = immutable(messages.map { message ->
-    message.copy(blocks = immutable(message.blocks), protocolItems = immutable(message.protocolItems), reportedReasoning = immutable(message.reportedReasoning),
+    message.copy(blocks = frozenBlocks(message.blocks), protocolItems = frozenProtocol(message.protocolItems),
+        reportedReasoning = immutable(message.reportedReasoning),
         historySegments = immutable(message.historySegments.map { segment ->
-            segment.copy(blocks = immutable(segment.blocks), protocolItems = immutable(segment.protocolItems), reportedReasoning = immutable(segment.reportedReasoning))
+            segment.copy(blocks = frozenBlocks(segment.blocks), protocolItems = frozenProtocol(segment.protocolItems),
+                reportedReasoning = immutable(segment.reportedReasoning))
         }))
 })
 

@@ -75,13 +75,20 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             if (System.nanoTime() >= deadline) {
                 if (label == "motion_focus_not_restored") main {
                     val roots = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                    // Failure-only diagnostics. No titles, text, other apps, or focus changes.
+                    val other = roots.firstOrNull { it !== host.window.decorView && it.hasWindowFocus() }
+                    val params = other?.layoutParams as? android.view.WindowManager.LayoutParams
                     val power = host.getSystemService(android.os.PowerManager::class.java)
                     android.util.Log.i("DaiyuMotion", JSONObject().put("kind", "focus_timeout")
                         .put("interactive", power?.isInteractive == true)
                         .put("resumed", host.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED)
                         .put("attached", host.window.decorView.isAttachedToWindow)
                         .put("focused", host.hasWindowFocus()).put("own_roots", roots.size)
-                        .put("other_own_focus", roots.any { it !== host.window.decorView && it.hasWindowFocus() }).toString())
+                        .put("other_own_focus", other != null).put("other_type", params?.type ?: -1)
+                        .put("other_width", other?.width ?: -1).put("other_height", other?.height ?: -1)
+                        .put("other_dim", ((params?.flags ?: 0) and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
+                        .put("other_decor", other != null && other.javaClass == host.window.decorView.javaClass)
+                        .toString())
                 }
                 error(label)
             }

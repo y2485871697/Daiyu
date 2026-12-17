@@ -3,7 +3,7 @@ package app.daiyu.android
 import app.daiyu.android.storage.inlineVideoInputs
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.DatabaseTransactions
-import app.daiyu.android.context.SharedReceiptProtocol
+import app.daiyu.android.context.freezeContextMessages
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.video.VideoAssetStore
 import app.daiyu.android.model.ProviderSnapshot
@@ -35,23 +35,8 @@ internal class ControllerVideoHistorySnapshot internal constructor(
         conversation == other.conversation && exists == other.exists && rows == other.rows
 }
 
-// A running message-reference reader holds this snapshot for the whole run, even for text
-// sends. Copying a compact receipt with toList() eagerly pins the full escaped wire string.
-// Only these two final, immutable views are safe to retain. Every other list is caller-owned.
-private fun frozenBlocks(blocks: List<MessageBlock>): List<MessageBlock> =
-    if (blocks is SharedReceiptProtocol.ToolList) blocks else Collections.unmodifiableList(blocks.toList())
-
-private fun frozenProtocol(items: List<String>): List<String> =
-    if (items is SharedReceiptProtocol) items else Collections.unmodifiableList(items.toList())
-
-internal fun physicalVideoHistoryCopy(rows: List<Message>): List<Message> = Collections.unmodifiableList(rows.map { row ->
-    row.copy(blocks = frozenBlocks(row.blocks),
-        protocolItems = frozenProtocol(row.protocolItems),
-        historySegments = Collections.unmodifiableList(row.historySegments.map { segment ->
-            segment.copy(blocks = frozenBlocks(segment.blocks),
-                protocolItems = frozenProtocol(segment.protocolItems))
-        }))
-})
+// The reference reader and the earlier send preparation must freeze the same way.
+internal fun physicalVideoHistoryCopy(rows: List<Message>): List<Message> = freezeContextMessages(rows)
 
 /** Read synchronously on the parent's existing worker. Use assertCurrent IN the acceptance
  * transaction, immediately before database.send, not in a preceding read-only transaction.

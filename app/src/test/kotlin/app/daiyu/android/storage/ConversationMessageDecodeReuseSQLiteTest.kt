@@ -1221,9 +1221,10 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(listOf(user, next.message, extra), rows())
     }
 
-    private fun nativeHistoryMessage(): Message {
+    private fun nativeHistoryMessage(randomPadding: Boolean = false): Message {
         val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE6sAAAAASUVORK5CYII=")
         val padding = ByteArray(1_000_000)
+        if (randomPadding) java.util.Random(37L).nextBytes(padding)
         val type = "raNd".toByteArray(Charsets.US_ASCII)
         val crc = java.util.zip.CRC32().apply { update(type); update(padding) }.value.toInt()
         val chunk = java.io.ByteArrayOutputStream().apply {
@@ -1418,6 +1419,22 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(ascii, evidence.restoreBody(saved, true))
     }
 
+    @Test fun sendFreezeKeepsRandomReceiptLazyThroughPhysicalAndLogicalHistory() {
+        val original = nativeHistoryMessage(randomPadding = true)
+        database.save(original)
+        val row = app.daiyu.android.context.ContextService.read(database.writableDatabase, original.conversationId).last()
+        assertTrue(row.protocolItems is app.daiyu.android.context.SharedReceiptProtocol)
+        val captured = app.daiyu.android.context.freezeContextMessages(listOf(row))
+        val retained = app.daiyu.android.ControllerVideoHistorySnapshot(row.conversationId, true, captured).rows.single()
+        assertSame(row.protocolItems, retained.protocolItems)
+        assertSame(row.historySegments.single().protocolItems, retained.historySegments.single().protocolItems)
+        val logical = app.daiyu.android.context.freezeContextMessages(MessageHistory.expand(captured))
+        val input = app.daiyu.android.context.freezeContextMessages(logical)
+        assertSame(row.historySegments.single().protocolItems, input.single().protocolItems)
+        assertEquals(original, retained)
+        assertEquals(MessageHistory.expand(listOf(original)), input)
+    }
+
     @Test fun physicalSnapshotsKeepLazyReceiptViewsButNeverBorrowMutableLists() {
         val original = nativeHistoryMessage()
         val compact = app.daiyu.android.context.SharedReceiptProtocol.compact(original)
@@ -1425,7 +1442,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val packed = checkNotNull(view.packed(compact, PackedSqlBytes.Encoder()))
         for (source in listOf(compact, packed)) {
             val snapshot = app.daiyu.android.ControllerVideoHistorySnapshot(
-                source.conversationId, true, listOf(source))
+                source.conversationId, true, app.daiyu.android.context.freezeContextMessages(listOf(source)))
             val frozen = snapshot.retaining(snapshot.rows).rows.single()
             assertNotSame(source, frozen)
             assertSame(source.protocolItems, frozen.protocolItems)
@@ -1442,8 +1459,14 @@ class ConversationMessageDecodeReuseSQLiteTest {
         val segments = mutableListOf(original.historySegments.single().copy(protocolItems = items, blocks = blocks))
         val outer = mutableListOf(original.copy(protocolItems = items, blocks = blocks, historySegments = segments))
         val frozen = app.daiyu.android.physicalVideoHistoryCopy(outer)
-        items.clear(); blocks.clear(); segments.clear(); outer.clear()
+        val notes = mutableListOf(ReportedReasoning("item", "sample"))
+        val prepared = app.daiyu.android.context.freezeContextMessages(listOf(outer.single().copy(
+            reportedReasoning = notes, historySegments = listOf(segments.single().copy(reportedReasoning = notes)))))
+        items.clear(); blocks.clear(); segments.clear(); outer.clear(); notes.clear()
         assertEquals(listOf(original), frozen)
+        val expected = listOf(ReportedReasoning("item", "sample"))
+        assertEquals(original.copy(reportedReasoning = expected, historySegments = listOf(
+            original.historySegments.single().copy(reportedReasoning = expected))), prepared.single())
     }
 
     @Test fun extremeReceiptSpellingIsExactWithoutTheOriginalOrItsLists() {

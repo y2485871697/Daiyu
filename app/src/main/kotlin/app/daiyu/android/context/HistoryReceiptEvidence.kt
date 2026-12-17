@@ -48,15 +48,14 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val total = columns.sumOf { it.size }
         // SQLiteRawStatement binds each BLOB immediately. Use a single loan
         // across all three columns and pass each exact logical byte count.
-        // Limit native binding to the low Java headroom case. Reserve all
-        // three native copies, not just the largest temporary array. In the
-        // ordinary case prefer the pooled statement and its exact-size loans.
+        // Reserve all three native copies, but avoid three exact Java loans
+        // even with plenty of headroom: receipt lengths vary across rows.
         val largest = columns.maxOf { it.size }
         if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null && total <= 6 * 1024 * 1024 &&
-            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes in largest.toLong() until total.toLong() &&
+            app.daiyu.android.storage.HistoryMemoryBudget.current().mutationBytes >= largest &&
             combined.tryAcquire(total)) {
             try {
-                return buffer(largest) { scratch ->
+                return buffer(largest, allowLarger = true) { scratch ->
                     db.createRawStatement(COMPARE_RECEIPT).use { query ->
                         query.bindText(1, id.value); query.bindText(2, owner.value)
                         columns.forEachIndexed { i, bytes ->
@@ -123,16 +122,36 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             c.role != row.role || c.status != row.status.name || c.createdAt != time || c.error != null ||
             c.protocol != "[]" || c.blocks.isNotEmpty() || c.history.isNotEmpty()) return null
         cancelled()
-        val same = buffer(pair.body.size) { body ->
+        val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
+            "AND role='assistant' AND status='RUNNING' AND error IS NULL AND created_at IS ? " +
+            "AND typeof(created_at) IN ('integer','null') AND CAST(protocol AS BLOB)=x'5b5d' " +
+            "AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)"
+        val size = maxOf(pair.body.size, pair.history.size)
+        val total = pair.body.size + pair.history.size
+        val same = if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
+            total <= 6 * 1024 * 1024 && combined.tryAcquire(total)) {
+            try {
+                buffer(size, allowLarger = true) { bytes ->
+                    db.createRawStatement(sql).use { query ->
+                        query.bindText(1, id.value); query.bindText(2, owner.value); query.bindText(3, run.value)
+                        if (time == null) query.bindNull(4) else query.bindLong(4, time)
+                        pair.body.restorePrefix(bytes)
+                        query.bindBlob(5, bytes, 0, pair.body.size)
+                        cancelled()
+                        pair.history.restorePrefix(bytes)
+                        query.bindBlob(6, bytes, 0, pair.history.size)
+                        cancelled()
+                        check(query.step())
+                        query.getColumnInt(0) == 1
+                    }
+                }
+            } finally { combined.release(total) }
+        } else buffer(pair.body.size) { body ->
             pair.body.restore(body)
             cancelled()
             buffer(pair.history.size) { history ->
                 pair.history.restore(history)
                 cancelled()
-                val sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND run_id=? " +
-                    "AND role='assistant' AND status='RUNNING' AND error IS NULL AND created_at IS ? " +
-                    "AND typeof(created_at) IN ('integer','null') AND CAST(protocol AS BLOB)=x'5b5d' " +
-                    "AND CAST(blocks AS BLOB)=? AND CAST(history_segments AS BLOB)=?)"
                 db.rawQueryWithFactory({ _, driver, table, q ->
                     q.bindString(1, id.value); q.bindString(2, owner.value); q.bindString(3, run.value)
                     if (time == null) q.bindNull(4) else q.bindLong(4, time)
@@ -240,21 +259,42 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             }
         }
         fun clear(db: SQLiteDatabase) { synchronized(lock) { stores.remove(db); scratch.clear() } }
+        // Every ASCII code unit is its own UTF-8 byte, including embedded NUL.
+        // A non-ASCII unit (even an unpaired surrogate) requires the full round trip.
+        internal fun packBody(text: String, encoder: PackedSqlBytes.Encoder): PackedSqlBytes? {
+            require(text.length in 524288..2097152)
+            buffer(text.length) { bytes ->
+                for (i in text.indices) {
+                    val c = text[i].code
+                    if (c > 127) return@buffer
+                    bytes[i] = c.toByte()
+                }
+                return encoder.pack(bytes, 128 * 1024)
+            }
+            val raw = text.toByteArray(Charsets.UTF_8)
+            val packed = encoder.pack(raw, 128 * 1024) ?: return null
+            return packed.takeIf { String(raw, Charsets.UTF_8) == text }
+        }
         // Only the temporary byte array is shared. The returned immutable
         // String never aliases the buffer, which is wiped on every exit.
         internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size) { bytes ->
             packed.restore(bytes)
             String(bytes, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
         }
-        private inline fun <T> buffer(size: Int, work: (ByteArray) -> T): T {
+        private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
             val raw = synchronized(lock) {
-                val i = scratch.indexOfLast { it.size == size }
+                var i = scratch.indexOfLast { it.size == size }
+                if (i < 0 && allowLarger) {
+                    // Only length-bounded native binds may see a larger wiped slab.
+                    for (k in scratch.indices) if (scratch[k].size in size..(size + 65536) &&
+                        (i < 0 || scratch[k].size < scratch[i].size)) i = k
+                }
                 if (i < 0) null else scratch.removeAt(i)
             } ?: ByteArray(size)
             try { return work(raw) } finally {
                 raw.fill(0)
                 synchronized(lock) {
-                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + size > BUFFER_LIMIT) scratch.removeAt(0)
+                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) scratch.removeAt(0)
                     if (scratch.size < 24) scratch.add(raw)
                 }
             }

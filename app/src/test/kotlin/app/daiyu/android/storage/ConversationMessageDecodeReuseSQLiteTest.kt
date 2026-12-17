@@ -1404,6 +1404,20 @@ class ConversationMessageDecodeReuseSQLiteTest {
         } finally { pool.shutdownNow() }
     }
 
+    @Test fun receiptPackingSurvivesSameSizeLoansAndRejectsLossyUnicode() {
+        val encoder = PackedSqlBytes.Encoder()
+        val evidence = app.daiyu.android.context.HistoryReceiptEvidence
+        val base = "abc".repeat(180000)
+        val ascii = "\u0000" + base + "\u007f"
+        val saved = checkNotNull(evidence.packBody(ascii, encoder))
+        val unicode = base + "🙂"
+        val other = checkNotNull(evidence.packBody(unicode, encoder))
+        assertNull(evidence.packBody(base + "x\ud800", encoder))
+        assertEquals(ascii, evidence.restoreBody(saved, true))
+        assertEquals(unicode, evidence.restoreBody(other, false))
+        assertEquals(ascii, evidence.restoreBody(saved, true))
+    }
+
     @Test fun extremeReceiptSpellingIsExactWithoutTheOriginalOrItsLists() {
         val seed = nativeHistoryMessage()
         val retained = app.daiyu.android.context.SharedReceiptProtocol.compact(seed)

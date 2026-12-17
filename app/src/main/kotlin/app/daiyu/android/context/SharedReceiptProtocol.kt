@@ -37,9 +37,7 @@ internal class SharedReceiptProtocol private constructor(
         companion object {
             fun make(text: String, encoder: PackedSqlBytes.Encoder): Body? {
                 if (text.length !in 524288..2097152) return null
-                val raw = text.toByteArray(Charsets.UTF_8)
-                val data = encoder.pack(raw, 128 * 1024) ?: return null
-                if (String(raw, Charsets.UTF_8) != text) return null
+                val data = HistoryReceiptEvidence.packBody(text, encoder) ?: return null
                 return Body(data, text)
             }
         }

@@ -846,6 +846,27 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
 
 // The paired remount probe also runs the original constraint-based plan in the same window.
 internal val LocalShareTableInlineWidth = staticCompositionLocalOf { true }
+// The paired cold-entry test can keep the previous per-row plan for a settled last reply.
+internal val LocalCompactSettledTable = staticCompositionLocalOf { true }
+
+// One id per actual table layout, not per effect key. No source, owner or row keys.
+private class TableMeasureProbe {
+    val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
+    private var measured = false
+    val modifier = Modifier.layout { child, constraints ->
+        val first = !measured && !isLookingAhead
+        val start = if (first) System.nanoTime() else 0L
+        val result = child.measure(constraints)
+        if (first) {
+            measured = true
+            val elapsed = System.nanoTime() - start
+            app.daiyu.android.diagnostics.ChatGeometryTrace.sample("markdown_table_first_measure",
+                "layout" to id, "measure_us" to elapsed / 1_000L,
+                "width_px" to result.width, "height_px" to result.height)
+        }
+        layout(result.width, result.height) { result.placeRelative(0, 0) }
+    }
+}
 
 /** Header widths and row-major reveal offsets do not move when body rows are appended. */
 @Composable
@@ -885,7 +906,9 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     val gridInset = with(LocalDensity.current) { gridStroke.toDp() }
     val innerShape = RoundedCornerShape((8.dp - gridInset).coerceAtLeast(0.dp))
     val headerBackground = MiuixTheme.colorScheme.surfaceVariant
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    val probe = if (trace.active) remember { TableMeasureProbe() } else null
+    BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
         val minimumWidth = minimumWidths.fold(0.dp) { total, width -> total + width }
         val extra = if (constraints.hasBoundedWidth)
             (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
@@ -912,18 +935,23 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
         val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
         val session = LocalReplySegments.current
-        val restored = identity != null && session != null && table.headerVisible && table.widthHeader == null &&
-            (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0) && LocalReplyPlayback.current == null &&
-            LocalRestoredBodyInk.current != null && LocalMarkdownInk.current === LocalRestoredBodyInk.current
+        // A settled last reply is not an archive, even on a cold switch back to it.
+        // LocalTableSelection certifies a complete, admitted projection; the ink must
+        // independently attest its exact, static baseline (not just a terminal status).
+        val baseline = LocalRestoredBodyInk.current
+        val complete = identity != null && session != null && table.headerVisible && table.widthHeader == null &&
+            baseline != null && LocalMarkdownInk.current === baseline
+        val restored = complete && (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0) &&
+            LocalReplyPlayback.current == null
+        val compact = restored || (complete && LocalCompactSettledTable.current)
         // With no row measurements, every slot would immediately subcompose. Measure the
         // real rows directly instead. Keep the chosen tree stable through selection and resize.
-        val direct = remember(session, identity, restored) {
-            restored && session != null && identity != null && !session.sizes.hasTableRows(identity, outerWidth)
+        val direct = remember(session, identity, compact) {
+            compact && session != null && identity != null && !session.sizes.hasTableRows(identity, outerWidth)
         }
-        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
-        if (trace.active && selection != null) DisposableEffect(identity, session, direct) {
+        if (probe != null && selection != null) DisposableEffect(identity, session, direct, compact) {
             trace.sample("history_table_mount", "rows" to table.rows.size, "columns" to table.header.size,
-                "restored" to restored, "direct" to direct)
+                "layout" to probe.id, "restored" to restored, "compact" to compact, "direct" to direct)
             onDispose { }
         }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
@@ -942,7 +970,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,
                         firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset,
-                        modifier = record, restored = restored)
+                        modifier = record, restored = compact)
                 }
                 if (!direct && segment != null && selection != null) {
                     ReplySegmentSlot(segment, force = selection.value, content = render)

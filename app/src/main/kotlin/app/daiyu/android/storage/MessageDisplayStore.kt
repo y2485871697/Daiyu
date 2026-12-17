@@ -31,15 +31,17 @@ internal object MessageDisplayStore {
         // CAST to BLOB can materialize large columns. Size only the candidate tail
         // on first entry, not all 50 rows used to locate run boundaries.
         val bytesSql = if (latestRunOnly) "0" else ChatHistoryPayload.DISPLAY_BYTES_SQL
+        timing?.startMetadata()
         val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${bytesSql} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Metadata(c.getLong(0), c.getString(1), c.getString(2),
                 c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.let { if (newer) it else it.asReversed() }
         }
+        timing?.scanned(metadata.size)
         // Keep the newest answered run and every later user row, not the entire page for an unanswered tail.
         val inScope = if (!latestRunOnly) metadata else {
             val assistant = metadata.indexOfLast { it.role == Message.ASSISTANT_ROLE }
-            if (assistant < 0) metadata.withDisplaySizes(db) else {
+            if (assistant < 0) metadata.withDisplaySizes(db, timing) else {
                 val run = metadata[assistant].run
                 var first = assistant
                 while (first > 0 && metadata[first - 1].run == run) first--
@@ -47,7 +49,7 @@ internal object MessageDisplayStore {
                 first = minOf(first, (metadata.size - minimumTailRows).coerceAtLeast(0))
                 while (first > 0 && metadata[first - 1].run == metadata[first].run) first--
                 val candidates = metadata.subList(first, metadata.size)
-                val sized = candidates.withDisplaySizes(db)
+                val sized = candidates.withDisplaySizes(db, timing)
                 // Admit contiguous whole turns from newest to oldest. Never skip a
                 // heavy turn to show an older one, or charge the mandatory tail twice.
                 var start = requiredStart - first
@@ -69,7 +71,7 @@ internal object MessageDisplayStore {
         val nearest = if (newer) inScope else inScope.asReversed()
         val ids = nearest.takeWhile { remaining -= it.bytes; remaining >= 0 }.let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
-        timing?.apply { metadataUs += lap() }
+        timing?.finishMetadata()
         val rows = ids.map { row ->
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             fun decodePayload(value: JSONObject): MessageDisplayRow {
@@ -182,13 +184,15 @@ internal object MessageDisplayStore {
     private data class Metadata(val seq: Long, val id: String, val run: String, val role: String,
         val status: String, val time: Long?, val hasError: Boolean, val cached: Boolean, val bytes: Long)
 
-    private fun List<Metadata>.withDisplaySizes(db: SQLiteDatabase): List<Metadata> {
+    private fun List<Metadata>.withDisplaySizes(db: SQLiteDatabase, timing: RecentReadTiming?): List<Metadata> {
         if (isEmpty()) return this
+        timing?.startSizes()
         val placeholders = joinToString(",") { "?" }
         val bytes = db.rawQuery("SELECT id,${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE id IN ($placeholders)",
             map { it.id }.toTypedArray()).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
         }
+        timing?.sized(bytes.size)
         return map { it.copy(bytes = bytes.getValue(it.id)) }
     }
 

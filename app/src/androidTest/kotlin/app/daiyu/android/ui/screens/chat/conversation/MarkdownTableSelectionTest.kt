@@ -60,7 +60,8 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
             .config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() > 0f)
     }
 
-    private fun mount(segmented: Boolean, assistant: Boolean, source: String = body, restored: Boolean = false) {
+    private fun mount(segmented: Boolean, assistant: Boolean, source: String = body,
+        restored: Boolean = false, earlier: Boolean = restored) {
         var viewport: LayoutCoordinates? = null
         val segments = if (segmented) ReplySegments { viewport } else null
         val blocks = MarkdownParser.parse(source)
@@ -74,7 +75,7 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
                         // The 320px instrumentation window is 320dp at its native density. Forcing
                         // 2.625 here shrinks it to 122dp, putting the cell below the viewport:
                         // performScrollTo on a cell addresses its horizontal scroll parent first.
-                        CompositionLocalProvider(LocalReplySegments provides segments, LocalEarlierHistory provides restored) {
+                        CompositionLocalProvider(LocalReplySegments provides segments, LocalEarlierHistory provides earlier) {
                             key(generation.intValue) {
                                 Column(Modifier.size(366.dp, 610.dp).testTag("table-press-viewport")
                                     .onPlaced { viewport = it }.verticalScroll(rememberScrollState())) {
@@ -182,6 +183,123 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         val styled = textLeaf(label).fetchSemanticsNode().config[SemanticsProperties.Text].single()
         assertTrue(styled.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
         checkPress("cold-restored-styled", label, segmented = true, afterTable = false)
+    }
+
+    fun testSettledLastTableKeepsSelectionAcrossMeasuredReturn() {
+        val label = "版本三（当前安装）"
+        val events = CopyOnWriteArrayList<JSONObject>()
+        ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in listOf("history_table_mount", "markdown_table_first_measure")) events += row
+        }.use {
+            mount(segmented = true, assistant = false, restored = true, earlier = false,
+                source = body.replace(label, "**$label**"))
+            fun verify(direct: Boolean): Long {
+                val mount = events.last { it.getString("event") == "history_table_mount" }
+                assertFalse(mount.getBoolean("restored"))
+                assertTrue(mount.getBoolean("compact"))
+                assertEquals(direct, mount.getBoolean("direct"))
+                val id = mount.getLong("layout")
+                val span = events.single { it.getString("event") == "markdown_table_first_measure" && it.getLong("layout") == id }
+                assertTrue(span.getLong("measure_us") > 0L)
+                assertFalse(events.toString().contains(label))
+                val styled = textLeaf(label).fetchSemanticsNode().config[SemanticsProperties.Text].single()
+                assertTrue(styled.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
+                return id
+            }
+            val cold = verify(true)
+            remount()
+            assertTrue(cold != verify(false))
+        }
+        checkPress("settled-return-cell", label, segmented = true, afterTable = false)
+    }
+
+    fun testTwoSettledTablesPairedColdEntryKeepsNativeLayouts() {
+        // Synthetic geometry from a completed last reply. Alternate AB/BA, always using
+        // an empty size cache. The diagnostic timer surrounds the entire table measure.
+        val probe = "Words crossing a column boundary 行内换行 example"
+        val dimensions = listOf(10 to 2, 3 to 3)
+        val source = dimensions.mapIndexed { tableIndex, (rows, columns) ->
+            fun line(r: Int) = (1..columns).joinToString("|", "|", "|") { c ->
+                when {
+                    r < 0 -> "---"
+                    tableIndex == 0 && r == 1 && c == 1 -> "**$probe**"
+                    c == 2 -> "`code$r`"
+                    else -> "第$r 行第$c 列"
+                }
+            }
+            (listOf(line(0), line(-1)) + (1..rows).map(::line)).joinToString("\n")
+        }.joinToString("\n\n")
+        val blocks = MarkdownParser.parse(source)
+        val projection = MarkdownProjection(listOf(source), mapOf(source to blocks), defaultMarkdownParser)
+        val index = mutableIntStateOf(-1)
+        fun compact(i: Int) = i % 4 == 1 || i % 4 == 2
+        val events = CopyOnWriteArrayList<JSONObject>()
+        val previous = ScrollTextTiming.active
+        ChatGeometryTrace.observe { row ->
+            when (row.optString("event")) {
+                "history_table_mount", "markdown_table_first_measure" -> events += row
+            }
+        }.use {
+            try {
+                mainThread {
+                    activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                        AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                            val trial = index.intValue
+                            if (trial >= 0) key(trial) {
+                                val segments = androidx.compose.runtime.remember { ReplySegments { null } }
+                                CompositionLocalProvider(LocalReplySegments provides segments,
+                                    LocalCompactSettledTable provides compact(trial)) {
+                                    val reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", source)),
+                                        projection, streaming = false, terminal = true, streamSnapshot = true)
+                                    Column(Modifier.size(310.dp, 500.dp).verticalScroll(rememberScrollState())) {
+                                        RevealedMessageMarkdown(source, blocks, reveal, "final", bodyPaintFeedback = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ui.waitForIdle()
+                var reference: TextLayoutResult? = null
+                var heights: List<Int>? = null
+                for (trial in 0 until 16) {
+                    val timing = ScrollTextTiming()
+                    val start = System.nanoTime()
+                    mainThread { events.clear(); ScrollTextTiming.active = timing; index.intValue = trial }
+                    ui.waitForIdle()
+                    ui.onAllNodesWithTag("markdown-table", useUnmergedTree = true).assertCountEquals(2)
+                    val sample = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
+                    val count = checkNotNull(sample.measureCounts)[0]
+                    assertEquals(0L, sample.totals.last())
+                    assertTrue("missing native layouts: $count", count >= 34)
+                    val mounts = events.filter { it.getString("event") == "history_table_mount" }
+                    assertEquals(dimensions, mounts.map { it.getInt("rows") to it.getInt("columns") })
+                    val measures = mounts.map { mount ->
+                        assertEquals(compact(trial), mount.getBoolean("direct"))
+                        assertEquals(compact(trial), mount.getBoolean("compact"))
+                        assertFalse(mount.getBoolean("restored"))
+                        events.single { it.getString("event") == "markdown_table_first_measure" &&
+                            it.getLong("layout") == mount.getLong("layout") }
+                    }
+                    val elapsed = measures.sumOf { it.getLong("measure_us") }
+                    assertTrue(elapsed > 0L)
+                    val actualHeights = measures.map { it.getInt("height_px") }
+                    if (heights == null) heights = actualHeights
+                    assertEquals(heights, actualHeights)
+                    val results = mutableListOf<TextLayoutResult>()
+                    textLeaf(probe).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
+                    val actual = results.single()
+                    assertTrue(actual.lineCount > 1)
+                    if (reference == null) reference = actual
+                    val ref = checkNotNull(reference)
+                    assertEquals(ref.layoutInput.text, actual.layoutInput.text)
+                    assertEquals(ref.size, actual.size)
+                    assertEquals(ref.lineCount, actual.lineCount)
+                    repeat(ref.lineCount) { assertEquals(ref.getLineEnd(it), actual.getLineEnd(it)) }
+                    android.util.Log.i("SettledTablePair", "trial=$trial compact=${compact(trial)} first=$count us=$elapsed")
+                }
+            } finally { mainThread { ScrollTextTiming.active = previous } }
+        }
     }
 
     fun testRestoredTableBurstMeasuresEveryColdCellWithAndWithoutWarmup() {

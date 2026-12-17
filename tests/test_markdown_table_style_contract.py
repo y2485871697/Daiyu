@@ -32,7 +32,7 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertLess(inset, inner)
         self.assertLess(inner, scroll)
         self.assertNotIn("clipToBounds()", self.table)
-        self.assertIn("BoxWithConstraints(Modifier.fillMaxWidth())", self.table)
+        self.assertIn("BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier))", self.table)
         self.assertIn("Column(Modifier.fillMaxWidth().testTag(\"markdown-table\")", self.table)
         self.assertIn("minimumWidths.fold(0.dp)", self.table)
         self.assertIn("(maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size", self.table)

@@ -13,6 +13,33 @@ internal class RecentReadTiming {
     var lookupUs = 0L
     var memoryHit = false
     var metadataUs = 0L
+    var metadataCpuUs = 0L
+    var scanUs = 0L
+    var scanRows = 0
+    var sizesUs = 0L
+    var sizesRows = 0
+    private var metadataCpuStart = 0L
+    private var subStart = 0L
+
+    // These spans are nested inside metadataUs. Do not advance the outer lap clock.
+    fun startMetadata() {
+        metadataCpuStart = android.os.Debug.threadCpuTimeNanos()
+        subStart = System.nanoTime()
+    }
+    fun scanned(count: Int) {
+        scanUs = (System.nanoTime() - subStart) / 1_000L
+        scanRows = count
+    }
+    fun startSizes() { subStart = System.nanoTime() }
+    fun sized(count: Int) {
+        sizesUs = (System.nanoTime() - subStart) / 1_000L
+        sizesRows = count
+    }
+    fun finishMetadata() {
+        val end = android.os.Debug.threadCpuTimeNanos()
+        metadataCpuUs = if (metadataCpuStart > 0L && end >= metadataCpuStart) (end - metadataCpuStart) / 1_000L else -1L
+        metadataUs += lap()
+    }
     var hitUs = 0L
     var rebuildUs = 0L
     var hits = 0

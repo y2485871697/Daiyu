@@ -158,6 +158,20 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                 assertEquals(expectedWrites, read.getLong("image_write_attempts"))
                 assertEquals(expectedWrites, read.getLong("video_write_attempts"))
                 assertTrue(read.getLong("read_us") >= read.getLong("begin_us"))
+                val metadata = read.getLong("metadata_us")
+                val scan = read.getLong("scan_us")
+                val sizes = read.getLong("sizes_us")
+                assertTrue(scan >= 0L && sizes >= 0L && scan + sizes <= metadata)
+                assertTrue(read.getLong("metadata_cpu_us") >= -1L)
+                val rows = read.getInt("scan_rows")
+                val sized = read.getInt("sizes_rows")
+                assertTrue(sized in 0..rows)
+                if (read.getBoolean("memory_hit")) {
+                    assertEquals(0, rows)
+                    assertEquals(0L, metadata)
+                } else if (target == second) {
+                    assertTrue(sized >= read.getInt("hit_rows") + read.getInt("rebuild_rows"))
+                }
                 assertFalse(read.toString().contains(target.id.value))
                 assertFalse(read.toString().contains(draft))
                 if (target == second) {

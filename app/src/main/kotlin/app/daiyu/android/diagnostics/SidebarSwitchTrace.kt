@@ -80,6 +80,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             "draft_wait_us" to timing.draftUs, "conversation_us" to timing.conversationUs,
             "open_us" to timing.openUs, "begin_us" to timing.beginUs, "lookup_us" to timing.lookupUs,
             "memory_hit" to timing.memoryHit, "metadata_us" to timing.metadataUs,
+            "metadata_cpu_us" to timing.metadataCpuUs, "scan_us" to timing.scanUs, "scan_rows" to timing.scanRows,
+            "sizes_us" to timing.sizesUs, "sizes_rows" to timing.sizesRows,
             "hit_rows" to timing.hits, "hit_us" to timing.hitUs,
             "rebuild_rows" to timing.rebuilds, "rebuild_us" to timing.rebuildUs,
             "finish_us" to timing.finishUs, "end_us" to timing.endUs,

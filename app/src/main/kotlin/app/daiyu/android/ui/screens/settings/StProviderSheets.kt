@@ -234,7 +234,7 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
                 val first = StAccountService.refresh(apiKey, automatic)
                 unavailable = false
                 // A single automatic recheck per visible session, still gated by the service (including 429).
-                if (automatic && first.balanceIssue in setOf(StBalanceIssue.MISSING, StBalanceIssue.EMPTY)) {
+                if (automatic && first.balance == null) {
                     StAccountService.recheckDelay(apiKey)?.let { remaining ->
                         delay(remaining)
                         StAccountService.refresh(apiKey)
@@ -252,6 +252,7 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
             independent && amount == null -> StBalanceEvent.CARD_INDEPENDENT_EMPTY
             independent -> StBalanceEvent.CARD_INDEPENDENT_AVAILABLE
             amount == null -> when (info.balanceIssue) {
+                StBalanceIssue.NOT_ENABLED -> StBalanceEvent.CARD_AUTO_NOT_ENABLED
                 StBalanceIssue.MISSING -> StBalanceEvent.CARD_AUTO_MISSING
                 StBalanceIssue.EMPTY -> StBalanceEvent.CARD_AUTO_NULL_QUOTA
                 StBalanceIssue.BAD_FORMAT -> StBalanceEvent.CARD_AUTO_FORMAT
@@ -279,7 +280,12 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
         if (showBalance) Column(horizontalAlignment = Alignment.End) {
             Text("账户余额", fontSize = 11.sp, color = Color(0xff696b83))
             val missing = !independent && amount == null && info?.balanceIssue != null
-            Text(amount ?: if (missing) "查看原因" else "—", color = Color(0xff35374d),
+            val status = when {
+                !missing -> "—"
+                info?.balanceIssue == StBalanceIssue.NOT_ENABLED -> "未开启查询"
+                else -> "查看原因"
+            }
+            Text(amount ?: status, color = Color(0xff35374d),
                 fontSize = if (missing) 12.sp else 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Text("›", color = Color(0xff696b83), fontSize = 20.sp)
@@ -298,6 +304,11 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("st_account_ui", 0) }
     val scope = rememberCoroutineScope()
+    val subtitle = when {
+        !showBalance || amount != null -> "ST API · $host"
+        !independent && info?.balanceIssue == StBalanceIssue.NOT_ENABLED -> "未开启账户余额查询"
+        else -> "余额暂不可用"
+    }
     ChatSelectionSheet("账户信息", onDismiss, showCloseButton = false) {
         val pager = rememberPagerState(initialPage = prefs.getInt("scene", 0).coerceIn(scenes.indices)) { scenes.size }
         LaunchedEffect(pager.settledPage) { prefs.edit().putInt("scene", pager.settledPage).apply() }
@@ -310,7 +321,7 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
                         verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("账户余额（元）", color = scene.ink.copy(alpha = .84f), fontSize = 13.sp)
                         Text(if (showBalance) amount ?: "—" else "—", color = scene.ink, fontSize = 27.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (showBalance && amount == null) "余额暂不可用" else "ST API · $host", color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, color = scene.ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -335,15 +346,16 @@ internal fun StAccountSheet(info: StAccountInfo?, caption: String, host: String,
                 StAccountRow("令牌额度", info?.quota)
                 if (showBalance && !independent && amount == null && info?.balanceIssue != null) {
                     val detail = when (info.balanceIssue) {
+                        StBalanceIssue.NOT_ENABLED -> "接口提示未开启账户余额查询。若这把密钥已开启「允许查询用户额度」并保存，请向 ST 反馈：/api/usage/token/ 返回成功，但缺少 data.user_quota。"
                         StBalanceIssue.MISSING -> stMissingQuotaDetail(info.quotaEvidence)
-                        StBalanceIssue.EMPTY -> "ST 返回的账户额度为空。可切换到 NewAPI 查询。"
+                        StBalanceIssue.EMPTY -> "ST 返回的账户额度为空，不能据此判断余额为零。"
                         StBalanceIssue.BAD_FORMAT -> "ST 返回的账户余额格式无法识别。"
                         StBalanceIssue.DENIED -> "ST 拒绝了本次余额查询。"
                         StBalanceIssue.LIMITED -> "ST 已限制查询频率，稍后会自动重试。"
                         else -> "暂时无法读取 ST 账户余额。"
                     }
-                    if (info.balanceIssue == StBalanceIssue.MISSING) {
-                        LaunchedEffect(info.quotaEvidence) {
+                    if (info.balanceIssue == StBalanceIssue.MISSING || info.balanceIssue == StBalanceIssue.NOT_ENABLED) {
+                        LaunchedEffect(info.balanceIssue, info.quotaEvidence) {
                             RuntimeDiagnostics.stBalance(RuntimeDiagnostics.currentEpoch(), when (info.quotaEvidence) {
                                 StQuotaEvidence.TOKEN_ONLY -> StBalanceEvent.SHEET_TOKEN_ONLY
                                 StQuotaEvidence.CACHE_HINT -> StBalanceEvent.SHEET_CACHE_HINT

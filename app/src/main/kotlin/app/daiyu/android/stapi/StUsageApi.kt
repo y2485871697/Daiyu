@@ -82,19 +82,29 @@ internal object StUsageApi {
         val result = parseToken(BalanceJsonSyntax(text), info)
         if (result.first.balanceIssue != StBalanceIssue.MISSING) return result
         val evidence = try {
-            val data = JSONObject(text).optJSONObject("data")
+            val root = JSONObject(text)
+            val data = root.optJSONObject("data")
             when {
                 data == null -> StQuotaEvidence.OTHER_SHAPE
                 data.has("user_quota") -> StQuotaEvidence.PARSER_MISMATCH
                 result.second == StBalanceEvent.MISSING_QUOTA_ALLOWED -> StQuotaEvidence.ALLOWED
                 result.second == StBalanceEvent.MISSING_QUOTA_DISABLED -> StQuotaEvidence.DISABLED
-                data.opt("object") != "token_usage" || data.opt("unlimited_quota") !is Boolean ||
-                    !data.has("total_available") -> StQuotaEvidence.OTHER_SHAPE
+                root.opt("code") != true || root.opt("success") == false -> StQuotaEvidence.OTHER_SHAPE
+                data.has("object") && data.opt("object") != "token_usage" -> StQuotaEvidence.OTHER_SHAPE
+                data.opt("object") != "token_usage" && data.opt("unlimited_quota") !is Boolean &&
+                    data.opt("total_available") !is Number -> StQuotaEvidence.OTHER_SHAPE
                 cacheHint -> StQuotaEvidence.CACHE_HINT
                 else -> StQuotaEvidence.TOKEN_ONLY
             }
         } catch (_: Exception) { StQuotaEvidence.UNVERIFIED }
-        return result.first.copy(quotaEvidence = evidence) to result.second
+        // ST's model-key contract: code=true + token data with the whole user_quota object
+        // omitted signals unavailable permission. A null object, numeric zero, unexpected shape
+        // or explicit allow=true is NOT this signal. Never infer a value from the token quota.
+        val issue = when (evidence) {
+            StQuotaEvidence.TOKEN_ONLY, StQuotaEvidence.DISABLED -> StBalanceIssue.NOT_ENABLED
+            else -> StBalanceIssue.MISSING
+        }
+        return result.first.copy(balanceIssue = issue, quotaEvidence = evidence) to result.second
     }
 
     internal fun parseToken(json: BalanceJsonSyntax, info: StAccountInfo): Pair<StAccountInfo, StBalanceEvent> {

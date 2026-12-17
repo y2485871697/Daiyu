@@ -68,7 +68,7 @@ internal object StPickerAccounts {
                     } ?: return@launch
                     // Neither network nor encrypted cache I/O runs under the provider registry lock.
                     val auto = !independent(balances.get(provider.slotId).state.value)
-                    StAccountService.refresh(key, auto && showBalance(context, provider.slotId))
+                    StAccountService.refresh(key, auto && showBalance(context, provider.slotId), background = true)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { /* A single unavailable account cannot prevent local selection. */ }
             }

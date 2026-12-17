@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 /** Transient, closed classifications of the current response. Never store the response or a key identifier. */
 enum class StQuotaEvidence { TOKEN_ONLY, CACHE_HINT, ALLOWED, DISABLED, OTHER_SHAPE, PARSER_MISMATCH, UNVERIFIED }
 
-enum class StBalanceIssue { MISSING, EMPTY, BAD_FORMAT, DENIED, LIMITED, UNAVAILABLE }
+enum class StBalanceIssue { NOT_ENABLED, MISSING, EMPTY, BAD_FORMAT, DENIED, LIMITED, UNAVAILABLE }
 
 /** Display values only; neither credentials nor raw HTTP diagnostics enter the UI. */
 data class StAccountInfo(
@@ -41,13 +41,23 @@ object StAccountService {
     // An authenticated response missing the account field is not a successful balance sample.
     // Retry only on demand (including the visible card); never shorten a transport cooldown.
     internal fun tokenInterval(issue: StBalanceIssue?): Long = when (issue) {
-        StBalanceIssue.MISSING, StBalanceIssue.EMPTY -> RETRY
+        StBalanceIssue.NOT_ENABLED, StBalanceIssue.MISSING, StBalanceIssue.EMPTY -> RETRY
         else -> BALANCE_TTL
+    }
+
+    // A foreground transition or registry change can wake the entire provider list. Do not turn
+    // a single visible-card recheck into a minute-by-minute poll of every permission miss.
+    internal fun tokenDue(record: StCacheRecord, now: Long, background: Boolean): Boolean {
+        if (record.tokenDueAt > now || record.limitedUntil > now) return false
+        if (background && record.info?.balanceIssue == StBalanceIssue.NOT_ENABLED && record.tokenDueAt > 0) {
+            return now - record.tokenDueAt >= BALANCE_TTL - RETRY
+        }
+        return true
     }
 
     // Coming back from the console must not restart a full minute on a cached miss.
     internal fun remainingRecheck(record: StCacheRecord, now: Long): Long? {
-        if (record.info?.balanceIssue !in setOf(StBalanceIssue.MISSING, StBalanceIssue.EMPTY)) return null
+        if (tokenInterval(record.info?.balanceIssue) != RETRY) return null
         return (maxOf(record.tokenDueAt, record.limitedUntil) - now).coerceAtLeast(0L)
     }
 
@@ -77,8 +87,8 @@ object StAccountService {
     /** Admission requires an actual successful group check, never a stale fallback. */
     suspend fun lookup(key: String): StAccountInfo = query(key, admission = true)
 
-    suspend fun refresh(key: String, allowBalance: Boolean = true): StAccountInfo =
-        query(key, admission = false, allowBalance = allowBalance)
+    suspend fun refresh(key: String, allowBalance: Boolean = true, background: Boolean = false): StAccountInfo =
+        query(key, admission = false, allowBalance = allowBalance, background = background)
 
     /** Local only. The picker receives a read-only flow, not a key, digest or network callback. */
     internal suspend fun observe(key: String): StateFlow<StAccountInfo?>? {
@@ -109,7 +119,7 @@ object StAccountService {
         }
     }
 
-    private suspend fun query(key: String, admission: Boolean, allowBalance: Boolean = true): StAccountInfo {
+    private suspend fun query(key: String, admission: Boolean, allowBalance: Boolean = true, background: Boolean = false): StAccountInfo {
         require(valid(key)) { "请输入完整的 sk- 密钥" }
         val epoch = RuntimeDiagnostics.currentEpoch()
         fun trace(event: StBalanceEvent) = RuntimeDiagnostics.stBalance(epoch, event)
@@ -127,7 +137,7 @@ object StAccountService {
                 if (admission && previous !== before && previous.retryAt > now) error(account.lastError ?: UNAVAILABLE)
                 val checkGroup = if (admission) previous.groupAt == before.groupAt || previous.info == null else
                     (previous.info == null || now - previous.groupAt !in 0L until GROUP_TTL) && previous.retryAt <= now
-                val checkToken = allowBalance && previous.tokenDueAt <= now
+                val checkToken = allowBalance && tokenDue(previous, now, background)
                 if (!checkToken) trace(when {
                     !allowBalance -> StBalanceEvent.BALANCE_DISABLED
                     previous.info?.balance == null -> StBalanceEvent.COOLDOWN_EMPTY

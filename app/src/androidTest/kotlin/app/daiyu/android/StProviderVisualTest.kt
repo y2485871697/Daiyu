@@ -248,11 +248,18 @@ class StProviderVisualTest : WiredActivityTestCase() {
         assertNull(missing.balance)
         assertEquals("无限额", missing.quota)
         assertEquals(StQuotaEvidence.TOKEN_ONLY, missing.quotaEvidence)
+        assertEquals(StBalanceIssue.NOT_ENABLED, missing.balanceIssue)
+        assertEquals(StBalanceIssue.NOT_ENABLED, StUsageApi.parseTokenResponse(
+            """{"code":true,"data":{"unlimited_quota":true,"total_available":0}}""", sample).first.balanceIssue)
+        assertEquals(StBalanceIssue.EMPTY, StUsageApi.parseTokenResponse(
+            """{"code":true,"data":{"user_quota":null,"unlimited_quota":true}}""", sample).first.balanceIssue)
+        assertEquals(StBalanceIssue.MISSING, StUsageApi.parseTokenResponse(body, sample, true).first.balanceIssue)
         assertEquals(StQuotaEvidence.CACHE_HINT, StUsageApi.parseTokenResponse(body, sample, true).first.quotaEvidence)
         fun withFields(fields: String) = body.dropLast(2) + "," + fields + "}}"
         for ((value, evidence) in listOf(true to StQuotaEvidence.ALLOWED, false to StQuotaEvidence.DISABLED)) {
             val flagged = StUsageApi.parseTokenResponse(withFields("\"allow_user_quota_query\":$value"), missing).first
             assertEquals(evidence, flagged.quotaEvidence)
+            assertEquals(if (value) StBalanceIssue.MISSING else StBalanceIssue.NOT_ENABLED, flagged.balanceIssue)
             assertNull(flagged.balance)
         }
         val success = StUsageApi.parseTokenResponse(withFields(""""user_quota":{"total_available":3750000}"""), missing).first
@@ -268,6 +275,14 @@ class StProviderVisualTest : WiredActivityTestCase() {
 
     fun testStVisibleRecheckUsesRemainingCooldownOnReturn() {
         val miss = StCacheRecord(info = sample.copy(balance = null, balanceIssue = StBalanceIssue.MISSING), tokenDueAt = 61_000L)
+        val blocked = miss.copy(info = sample.copy(balance = null, balanceIssue = StBalanceIssue.NOT_ENABLED))
+        assertEquals(1_000L, StAccountService.remainingRecheck(blocked, 60_000L))
+        assertFalse(StAccountService.tokenDue(blocked, 60_999L, background = false))
+        assertTrue(StAccountService.tokenDue(blocked, 61_000L, background = false))
+        assertFalse(StAccountService.tokenDue(blocked, 600_999L, background = true))
+        assertTrue(StAccountService.tokenDue(blocked, 601_000L, background = true))
+        assertFalse(StAccountService.tokenDue(blocked.copy(limitedUntil = 901_000L), 601_000L, background = false))
+        assertTrue(StAccountService.tokenDue(miss, 61_000L, background = true))
         assertEquals(60_000L, StAccountService.remainingRecheck(miss, 1_000L))
         assertEquals(1_000L, StAccountService.remainingRecheck(miss, 60_000L))
         assertEquals(0L, StAccountService.remainingRecheck(miss, 62_000L))
@@ -291,6 +306,7 @@ class StProviderVisualTest : WiredActivityTestCase() {
             }
             val missing = sample.copy(balance = null, balanceIssue = StBalanceIssue.MISSING)
             val records = mapOf("missing" to app.daiyu.android.stapi.StCacheRecord(info = missing, tokenDueAt = 123),
+                "disabled" to StCacheRecord(info = missing.copy(balanceIssue = StBalanceIssue.NOT_ENABLED)),
                 "available" to app.daiyu.android.stapi.StCacheRecord(info = sample))
             cache().save { records }
             var restored = false
@@ -313,9 +329,13 @@ class StProviderVisualTest : WiredActivityTestCase() {
         val tag = "st-account-balance-reason"
         awaitUniqueTag(tag)
         node(tag).assertTextContains("ST 未返回账户余额", substring = true)
-        mainThread { account.value = account.value.copy(quotaEvidence = StQuotaEvidence.TOKEN_ONLY) }
-        node(tag).assertTextContains("token_usage 缺少 user_quota", substring = true)
-        mainThread { account.value = account.value.copy(quotaEvidence = StQuotaEvidence.ALLOWED) }
+        mainThread { account.value = account.value.copy(balanceIssue = StBalanceIssue.NOT_ENABLED, quotaEvidence = StQuotaEvidence.TOKEN_ONLY) }
+        node(tag).assertTextContains("未开启账户余额查询", substring = true)
+        node(tag).assertTextContains("缺少 data.user_quota", substring = true)
+        mainThread { independent.value = true }
+        node(tag).assertDoesNotExist()
+        ui.onNodeWithText("未开启账户余额查询").assertDoesNotExist()
+        mainThread { independent.value = false; account.value = account.value.copy(balanceIssue = StBalanceIssue.MISSING, quotaEvidence = StQuotaEvidence.ALLOWED) }
         node(tag).assertTextContains("已标记允许查询", substring = true)
         mainThread { independent.value = true }
         node(tag).assertDoesNotExist()

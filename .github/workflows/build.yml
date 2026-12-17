@@ -18,6 +18,10 @@ on:
           - release
         default: compile
         required: true
+      database_replay:
+        description: 仅 performance，追加 API 34 模拟器五路数据库会话回放
+        type: boolean
+        default: false
       jank_diagnostics:
         description: 仅compile诊断Release，自动帧留证及shell profileable（非普通交付）
         type: boolean
@@ -737,3 +741,56 @@ jobs:
           name: ${{ inputs.mode == 'daily' && '代鱼日常Release证据' || inputs.mode == 'candidate' && '代鱼定向候选证据' || '代鱼启动证据' }}-API${{ matrix.api }}-分片${{ matrix.shard }}${{ inputs.smoke_classes != '' && '-filtered' || '' }}
           path: smoke/
           if-no-files-found: ignore
+  database-replay:
+    needs: synthetic
+    if: inputs.mode == 'performance' && inputs.database_replay && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 代鱼Release性能测试包
+          path: performance-delivery
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: 核对同次隔离包并准备临时模拟器
+        run: |
+          set -euo pipefail
+          (cd performance-delivery && sha256sum -c SHA256SUMS)
+          python3 -B -m unittest discover -s tests -p test_synthetic_package.py
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools"
+          test -x "$tools/16111833/bin/avdmanager"
+          rm -rf "$tools/latest"
+          ln -s "$tools/16111833" "$tools/latest"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libpulse0
+          adb start-server
+      - name: API 34 五路数据库会话回放（仅云端模拟器）
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disk-size: 8192M
+          ram-size: 4096M
+          heap-size: 512M
+          cores: 4
+          emulator-options: -memory 4096 -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none -no-snapshot -no-metrics -feature -Uwb -qemu -chardev netsim,id=uwb -device virtserialport,chardev=uwb,name=uwb
+          emulator-boot-timeout: 240
+          script: bash scripts/diagnostics/storage_sessions.sh
+      - name: 只归档合成回放的数值和阶段
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: database-sessions-api34
+          path: db-replay/*.jsonl
+          if-no-files-found: warn

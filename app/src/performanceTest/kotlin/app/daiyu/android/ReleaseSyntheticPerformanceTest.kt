@@ -606,7 +606,7 @@ class ReleaseSyntheticPerformanceTest : InstrumentationTestCase() {
     }
 }
 
-private class PerformanceFixture(private val base: Context, id: String, createController: Boolean = true,
+internal class PerformanceFixture(private val base: Context, id: String, createController: Boolean = true,
     diagnosticsEnabled: Boolean = false,
     controlledModel: ControlledPerformanceModel? = null,
     private val onConstructionCleanupFailure: () -> Unit = {}) : AutoCloseable {

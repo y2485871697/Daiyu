@@ -1,0 +1,194 @@
+package app.daiyu.android
+
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Debug
+import android.test.InstrumentationTestCase
+import android.util.Base64
+import androidx.test.platform.app.InstrumentationRegistry
+import app.daiyu.android.context.ContextService
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.domain.*
+import app.daiyu.android.storage.ConversationDatabase
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Random
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+/** Disposable Release only. Real database, controller and chat window; no external provider or tool. */
+@Suppress("DEPRECATION")
+class StorageSessionPressureTest : InstrumentationTestCase() {
+    private fun <T> main(action: () -> T) = syntheticMain(instrumentation, action)
+    private fun until(label: String, ready: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+        while (!ready()) { check(System.nanoTime() < deadline) { label }; Thread.sleep(25) }
+    }
+
+    private fun receipt(message: Message, n: Int): Message {
+        val random = Random(n.toLong())
+        val pixels = IntArray(600 * 560) { random.nextInt() or -0x1000000 }
+        val png = Bitmap.createBitmap(pixels, 600, 560, Bitmap.Config.ARGB_8888)
+        val output = ByteArrayOutputStream()
+        try { check(png.compress(Bitmap.CompressFormat.PNG, 100, output)) } finally { png.recycle() }
+        check(output.size() >= 1_000_000)
+        val args = "{\"operation\":\"screenshot\"}"
+        val result = JSONObject().put("observation_id", "synthetic-$n").put("width", 600).put("height", 560)
+            .put("mime_type", "image/png").put("data_base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)).toString()
+        val call = "screen-$n"
+        val blocks = listOf(MessageBlock.Tool(ToolInvocation(ToolCallId(call), "screen", args), result))
+        val protocol = listOf(JSONObject().put("type", "function_call").put("call_id", call).put("name", "screen")
+            .put("arguments", args).toString(), JSONObject().put("type", "function_call_output").put("call_id", call)
+            .put("output", result).toString())
+        return message.copy(blocks = blocks, protocolItems = protocol,
+            historySegments = listOf(MessageHistorySegment(message.id, message.role, blocks, protocol)))
+    }
+
+    private fun seed(database: ConversationDatabase, lane: Int): Conversation {
+        val c = database.create("default")
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            repeat(56) { i ->
+                val key = "$lane-$i"
+                val user = Message(MessageId("q-$key"), c.id, RunId("r-$key"), Message.USER_ROLE,
+                    listOf(MessageBlock.Text("q", "数据库回放 $key")), RunStatus.COMPLETED)
+                val text = "**记录 $key**\n\n|键|值|\n|---|---|\n|序号|$i|\n\n```kt\nval n = $i\n```\n\n".repeat(6)
+                val answer = user.copy(id = MessageId("a-$key"), role = Message.ASSISTANT_ROLE,
+                    blocks = listOf(MessageBlock.Text("a", text)))
+                val row = if (i in 49..54) receipt(answer, lane * 6 + i - 49) else answer
+                db.insertOrThrow("messages", null, ContextService.messageValues(user))
+                db.insertOrThrow("messages", null, ContextService.messageValues(row))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return c
+    }
+
+    private fun start(f: PerformanceFixture, c: Conversation, model: ControlledPerformanceModel,
+        lane: Int): ControlledPerformanceModel.Session {
+        val prompt = "数据库并发 $lane"
+        f.database.draft(c.id, prompt)
+        val session = model.enqueue()
+        val ticket = ChatController.TextSendTicket()
+        val done = CountDownLatch(1)
+        var accepted = false
+        main {
+            check(f.controller.sendText(c, lane + 1L, 1, prompt, ticket) {
+                f.controller.acknowledgeTextSend(ticket)
+                accepted = it is ChatController.TextSendResult.Accepted
+                done.countDown()
+            }) { "busy_$lane" }
+        }
+        check(done.await(45, TimeUnit.SECONDS) && accepted) { "send_failed_$lane" }
+        check(session.entered.await(45, TimeUnit.SECONDS)) { "stream_missing_$lane" }
+        return session
+    }
+
+    private fun sample(stage: String, count: Int) {
+        val rt = Runtime.getRuntime()
+        val row = JSONObject().put("stage", stage).put("count", count).put("ns", System.nanoTime())
+            .put("used", rt.totalMemory() - rt.freeMemory()).put("cap", rt.maxMemory())
+        for (key in listOf("gc-count", "blocking-gc-count", "bytes-allocated", "gc-time", "blocking-gc-time")) {
+            row.put(key, Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        }
+        RuntimeDiagnostics.checkpointPressure?.appendTo(row)
+        android.util.Log.i("DaiyuDbReplay", row.toString())
+    }
+
+    fun testParallelStorageSessions() {
+        val target = instrumentation.targetContext
+        check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
+        check(Build.VERSION.SDK_INT >= 29 && target.applicationInfo.isProfileableByShell)
+        check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        val args = InstrumentationRegistry.getArguments()
+        val lanes = checkNotNull(args.getString("dbSessions")).toInt()
+        require(lanes in setOf(5, 10, 15, 20))
+        val seconds = (args.getString("dbSeconds") ?: "120").toInt()
+        require(seconds in 120..1800)
+        val application = target.applicationContext as ChatApplication
+        val original = main { application.controller }
+        val id = UUID.randomUUID().toString()
+        val model = ControlledPerformanceModel()
+        val previous = RuntimeDiagnostics.enabled
+        fun launch() = instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        fun finish(screen: MainActivity) {
+            main { screen.finish() }
+            until("activity_destroy") { main { screen.isDestroyed } }
+        }
+        var screen: MainActivity? = launch()
+        var fixture: PerformanceFixture? = null
+        try {
+            until("original_ready") { main { original.ready } }
+            val f = PerformanceFixture(target, id, diagnosticsEnabled = true, controlledModel = model).also { fixture = it }
+            val controller = f.controller
+            until("controller_ready") { main { controller.ready } }
+            check(main { controller.problem == null })
+            sample("setup", lanes)
+            val conversations = List(lanes) { lane -> seed(f.database, lane).also { sample("seed", lane + 1) } }
+            finish(checkNotNull(screen)); screen = null
+            main { application.controller = controller }
+            val activity = launch().also { screen = it }
+            val frames = SyntheticFrameCollector(instrumentation, activity.window)
+            val sessions = ArrayList<ControlledPerformanceModel.Session>()
+            val owners = ArrayList<Message>()
+            val rates = linkedSetOf<Float>()
+            try {
+                frames.scenario("db_admission")
+                conversations.forEachIndexed { lane, c ->
+                    sessions.add(start(f, c, model, lane))
+                    owners.add(checkNotNull(controller.activeFor(c.id)))
+                    sample("entered", sessions.size)
+                }
+                val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
+                check(expected.size == lanes && controller.activeRunOwners() == expected)
+                val initial = sessions.map { it.emitted.get() }
+                val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+                fun admissions() = JSONObject().also { pressure.appendTo(it) }.getLong("cp_admitted_total")
+                val baseline = admissions()
+                val before = frames.frameCount
+                frames.scenario("db_switch")
+                sample("begin", lanes)
+                // Use the asynchronous pane loader rather than the synchronous fixture shortcut.
+                val select = MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
+                    .apply { isAccessible = true }
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds.toLong())
+                var switches = 0
+                while (System.nanoTime() < end || switches < lanes) {
+                    val c = conversations[switches % lanes]
+                    rates.add(main { select.invoke(activity, c.id.value); activity.window.decorView.display.refreshRate })
+                    Thread.sleep(1000)
+                    until("selection_missing") { main { controller.preferences.getString("selected", null) == c.id.value } }
+                    check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 }) { "lost_session" }
+                    sample("switch", ++switches)
+                }
+                sample("end", switches)
+                check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
+                check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
+                check(frames.frameCount > before && frames.overflow == 0L)
+            } finally { frames.close() }
+            frames.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
+                JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
+                    .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
+            owners.forEach { owner -> main { check(controller.stop(owner)) } }
+            until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
+            owners.forEach { owner ->
+                val saved = f.database.messages(owner.conversationId, limit = 1).last().second
+                check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
+            }
+            sample("persisted", owners.size)
+        } finally {
+            try { fixture?.stopController() } finally {
+                model.close()
+                screen?.let(::finish)
+                main { application.controller = original }
+                try { fixture?.close() } finally { RuntimeDiagnostics.enabled = previous }
+            }
+        }
+    }
+}

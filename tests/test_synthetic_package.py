@@ -173,6 +173,7 @@ class SyntheticPackageTests(unittest.TestCase):
                           ('ReleaseSyntheticPerformanceTest.kt',
                            'testCollectRawFramesAndSyntheticInputUpperBounds'),
                           ('ReleaseSyntheticPerformanceTest.kt',
-                           'testCollectFullScaleScrollInputAndBackendMigration')], entries)
+                           'testCollectFullScaleScrollInputAndBackendMigration'),
+                          ('StorageSessionPressureTest.kt', 'testParallelStorageSessions')], entries)
         self.assertIn('args.getString("daiyuFullPerformance") == "true"', entry)
         self.assertIn('explicit_full_performance_opt_in_required', entry)

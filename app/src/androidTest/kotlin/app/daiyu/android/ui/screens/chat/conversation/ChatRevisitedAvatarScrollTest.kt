@@ -94,31 +94,43 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
             val before = paints.size
             val beforeHandoff = handoffs.size
             val listHeightPx = list.fetchSemanticsNode().boundsInRoot.height
-            list.performTouchInput {
-                if (crossAfterRelease) {
-                    // Short travel (less than the reply's inner range), high release velocity.
-                    down(Offset(center.x, height * .35f))
-                    repeat(4) { moveBy(Offset(0f, height * .045f), delayMillis = 8) }
-                    up()
-                } else {
-                    swipeWithVelocity(Offset(center.x, height * .06f), Offset(center.x, height * .94f),
-                        endVelocity = listHeightPx * 7f, durationMillis = 100)
+            // Auto-advancing to idle can run the entire fling between two Android draws.
+            // Deliver the same gesture but allow a window traversal at each fling step.
+            ui.mainClock.autoAdvance = false
+            try {
+                list.performTouchInput {
+                    if (crossAfterRelease) {
+                        // Short travel (less than the reply's inner range), high release velocity.
+                        down(Offset(center.x, height * .35f))
+                        repeat(4) { moveBy(Offset(0f, height * .045f), delayMillis = 8) }
+                        up()
+                    } else {
+                        swipeWithVelocity(Offset(center.x, height * .06f), Offset(center.x, height * .94f),
+                            endVelocity = listHeightPx * 7f, durationMillis = 100)
+                    }
                 }
+                repeat(36) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                }
+            } finally {
+                ui.mainClock.autoAdvance = true
             }
             ui.waitForIdle()
             val crossing = handoffs.drop(beforeHandoff).firstOrNull { it.remainderPx > 0 }
                 ?: throw AssertionError("The downward swipe did not cross the upper boundary of the inner reply")
             assertTrue("Expected a non-cancelling nested relay: $crossing", crossing.relayed)
             assertEquals("The anchor rebase must not consume or replay the pending delta", crossing.beforePx, crossing.afterPx)
+            val frames = paints.drop(before).filter { it.owner == crossing.owner }
+            val after = frames.filterNot { it.bounded }
+            android.util.Log.i("DaiyuAvatarRelay", "release=$crossAfterRelease handoff=$crossing " +
+                "before=${frames.size - after.size} after=${after.size} origins=${after.take(12).map { it.originPx }}")
             if (crossAfterRelease) {
                 assertFalse("This regression must cross the boundary only after release", crossing.pressed)
-                ui.waitUntil(5_000) {
-                    val frames = paints.drop(before).filter { it.owner == crossing.owner && !it.bounded }
-                    frames.size > 1 && frames.last().originPx - frames.first().originPx > listHeightPx * .12f
-                }
+                assertTrue("Expected the released fling to continue into history: $frames",
+                    after.size > 1 && after.last().originPx - after.first().originPx > listHeightPx * .12f)
                 return
             }
-            val frames = paints.drop(before).filter { it.owner == crossing.owner }
             val unwrap = frames.indexOfFirst { !it.bounded }
             assertTrue("Need painted frames before and after the inner scroll unwrap: $frames", unwrap > 0)
             val aroundHandoff = frames.drop((unwrap - 1).coerceAtLeast(0)).take(5)

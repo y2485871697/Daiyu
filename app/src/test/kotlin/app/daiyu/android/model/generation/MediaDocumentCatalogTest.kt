@@ -126,7 +126,39 @@ class MediaDocumentCatalogTest {
         val doc = "#### POST /v1/image_to_video - model `gen7.5`\n- `ratio` (string, required) - one of `1280:720`, `720:1280`.\n- `duration` (integer, required) - 2-10."
         val rf = MediaDocumentSections.read(MediaDocumentCatalog.RUNWAY, run, doc)
         val selection = body(true).toString().replace("16:9", "1280:720").replace("720p", "1280x720")
-        assertTrue(rf.supports(JSONObject(selection), run)); assertFalse(rf.supports(JSONObject(selection.replace("1280x720", "720x1280")), run))
+        assertTrue(rf.supports(JSONObject(selection), run))
+        // The geometry validator rejects a swapped orientation before document lookup.
+        assertThrows(IllegalArgumentException::class.java) {
+            rf.supports(JSONObject(selection.replace("1280x720", "720x1280")), run)
+        }
+        // Same shape but not the documented size for this ratio. Both axes exist independently.
+        val twoSizes = MediaDocumentSections.read(MediaDocumentCatalog.RUNWAY, run,
+            doc.replace("`720:1280`", "`1920:1080`"))
+        assertFalse(twoSizes.supports(JSONObject(selection.replace("1280x720", "1920x1080")), run))
         assertTrue(runCatching { MediaDocumentSections.read(MediaDocumentCatalog.RUNWAY, run.copy(hasImage = false), doc) }.isFailure)
+    }
+
+    @Test fun noModelRequestForUnknownPublisherWrongVersionOrMissingModeConfiguration() {
+        val edit = "https://docs.grok.com/developers/model-capabilities/images/editing.md"
+        val cases = listOf(
+            Triple("unknown/image-7", emptyList<String>(), ""),
+            Triple("google/gemini-7-flash-image-lite", listOf(index, imageUrl), images),
+            Triple("xai/grok-imagine-image-7", listOf("https://docs.grok.com/llms.txt", edit),
+                "# Image editing\n`grok-imagine-image-7`\n## Related\nSee text-to-image settings")
+        )
+        for ((model, expected, page) in cases) {
+            val seen = mutableListOf<String>()
+            val failure = assertThrows(MediaLookupFailure::class.java) {
+                runBlocking {
+                    MediaCapabilityLookup.query(settings, model, "relay.example.org", false, true, "responses",
+                        http = GenerationHttp { request ->
+                            seen.add(request.url)
+                            response(if (seen.size == 1) "- [Guide](${expected.last()})" else page)
+                        }, createPort = { _, _ -> throw AssertionError("unexpected model request") })
+                }
+            }
+            assertEquals(app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.LOOKUP_DOCUMENT, failure.code)
+            assertEquals(expected, seen)
+        }
     }
 }

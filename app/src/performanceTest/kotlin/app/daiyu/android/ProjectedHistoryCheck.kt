@@ -99,6 +99,40 @@ internal object ProjectedHistoryCheck {
         cache.clear()
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "physical_array_verified").put("count", 11).toString())
         writer.clear(); reference.clear()
+        rotation(owner)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
+    }
+
+    private fun rotation(owner: Message) {
+        val first = RunCheckpoint(owner, emptyList(), ExecutionPhase.STREAMING, owner = "writer", revision = 1L)
+        val second = first.copy(message = owner.copy(id = MessageId("alternate"), runId = RunId("second")))
+        val a = owner.id.value
+        val b = second.message.id.value
+        fun verifyRoom(bytes: Int, extra: Boolean) {
+            val pool = RuntimeCheckpointReuse(bytes).apply { enablePacking() }
+            val one = ByteArray(640 * 1024) { 41 }
+            val two = ByteArray(704 * 1024) { 42 }
+            pool.committed(first, "rotate", one)
+            pool.committed(second, "rotate", two)
+            val ra = pool.expectedPayload(a)
+            val rb = pool.expectedPayload(b)
+            check(ra !== one && rb !== two && ra.contentEquals(one) && rb.contentEquals(two))
+            val restored = pool.expectedPayload(a)
+            check((restored === ra) == extra && restored.contentEquals(one))
+            if (extra) check(pool.availableForRows() == 10 * 1024 * 1024)
+            check(pool.takeRetired(one.size - 1) == null)
+            val oa = pool.takeRetired(one.size)
+            check(if (extra) oa === one else oa == null)
+            check(pool.takeRetired(one.size) == null && pool.takeRetired(two.size) === two)
+            one.fill(0); two.fill(0)
+            check(pool.expectedPayload(b).let { it.size == two.size && it.all { v -> v == 42.toByte() } })
+            check(pool.expectedPayload(a).let { it.size == one.size && it.all { v -> v == 41.toByte() } })
+            pool.clear()
+            check(pool.expectedPayload(a).isEmpty() && pool.expectedPayload(b).isEmpty())
+            check(pool.takeRetired(one.size) == null && pool.takeRetired(two.size) == null)
+        }
+        verifyRoom(16 * 1024 * 1024, true)
+        verifyRoom(3 * 1024 * 1024, false)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "rotation_verified").put("count", 2).toString())
     }
 }

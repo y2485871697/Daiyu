@@ -142,6 +142,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val plan = MixedVisitPlan.select(args.getString("dbVisitProfile"), lanes, sendPressure, seconds)
+        args.getString("privateChatDigest")?.let { hash ->
+            check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
+            check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
+            runPrivate(PrivateChatReplay(hash), checkNotNull(plan))
+            return
+        }
         val archiveLoad = args.getString("dbArchiveLoad")
         require(archiveLoad == null || archiveLoad == "roundtrip206_v1" && plan != null)
         val visitHeap = org.json.JSONArray()
@@ -402,6 +408,97 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 screen?.let(::finish)
                 main { application.controller = original }
                 try { fixture?.close() } finally { RuntimeDiagnostics.enabled = previous }
+            }
+        }
+    }
+    // Supplement only: no seed(), no archive substitution, no synthetic acceptance artifact.
+    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan) {
+        val target = instrumentation.targetContext
+        val app = target.applicationContext as ChatApplication
+        val original = main { app.controller }
+        val saved = RuntimeDiagnostics.enabled
+        val model = ControlledPerformanceModel(true, true)
+        var fixture: PerformanceFixture? = null
+        var host: MainActivity? = null
+        var phase = "import"
+        fun log(value: String) { android.util.Log.i("DyPrivate", value) }
+        try {
+            until("original_ready") { main { original.ready } }
+            val f = PerformanceFixture(target, UUID.randomUUID().toString(), diagnosticsEnabled = true,
+                controlledModel = model, privateHistory = input).also { fixture = it }
+            val ctl = f.controller
+            phase = "ready"
+            until("controller_ready") { main { ctl.ready } }
+            check(main { ctl.problem == null })
+            val history = f.context.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)
+            ChatOnboarding(history) { true }.guideShown()
+            check(f.context.getSharedPreferences("release-reminders", 0).edit().putBoolean("auto_check_releases", false).commit())
+            val chats = input.owners(f.database)
+            main { app.controller = ctl }
+            val activity = (instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
+            main { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+            until("private_focus") { main { activity.hasWindowFocus() } }
+            val sessions = ArrayList<ControlledPerformanceModel.Session>()
+            val owners = ArrayList<Message>()
+            val live = SendHistoryPressure.HeapInterval()
+            val evidence = JSONObject()
+            val collector = SyntheticFrameCollector(instrumentation, activity.window)
+            var paint: WorkflowPaintProbe? = null
+            var motion: ComplexMotionReplay? = null
+            live.start()
+            try {
+                collector.scenario("private_admission")
+                chats.forEachIndexed { lane, c ->
+                    phase = "send_$lane"
+                    sessions.add(start(f, c, model, lane))
+                    owners.add(checkNotNull(ctl.activeFor(c.id)))
+                    log("entered=${owners.size}")
+                }
+                val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
+                check(expected.size == 20 && ctl.activeRunOwners() == expected)
+                val initial = sessions.map { checkNotNull(it.stream).completed.get() }
+                val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
+                val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
+                collector.scenario("private_cards")
+                val startNs = System.nanoTime()
+                val peaks = org.json.JSONArray()
+                for ((i, lane) in plan.order.withIndex()) {
+                    phase = "visit_$i"
+                    live.beginVisit()
+                    try { driver.cycle(chats[lane], i, lane) } finally { peaks.put(live.endVisit(i, lane)) }
+                    check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
+                    val row = probe.rows.getJSONObject(i)
+                    log("visit=$i lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
+                }
+                phase = "progress"
+                val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                val delta = sessions.mapIndexed { i, s -> checkNotNull(s.stream).completed.get() - initial[i] }
+                log("elapsed=$ms flows=${delta.joinToString(",")} frames=${collector.frameCount} lost=${collector.droppedReports}")
+                check(ms >= 120000 && delta.all { it > 0 })
+                check(collector.frameCount > 0 && collector.overflow == 0L && collector.droppedReports == 0L)
+                plan.verify(probe.rows, driver.popupRows, peaks)
+            } finally {
+                live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
+                paint?.let { main { it.close() } }; motion?.close(); collector.close()
+            }
+            phase = "drain"
+            owners.forEach { owner -> main { check(ctl.stop(owner)) } }
+            until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
+            phase = "budget"
+            check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
+            phase = "draw"
+            checkNotNull(motion).verify(); checkNotNull(paint).verify(plan)
+            log("private_pass=1")
+        } catch (failure: Exception) {
+            log("failed=$phase type=${failure.javaClass.simpleName}")
+            throw IllegalStateException("private_replay_$phase")
+        } finally {
+            try { fixture?.stopController() } finally {
+                model.close()
+                host?.let { a -> main { a.finish() }; until("private_destroy") { main { a.isDestroyed } } }
+                main { app.controller = original }
+                try { fixture?.close() } finally { RuntimeDiagnostics.enabled = saved }
             }
         }
     }

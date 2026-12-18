@@ -1,0 +1,94 @@
+package app.daiyu.android
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.domain.Conversation
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ConversationDatabase
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+/** Explicit local-only input. Nothing in the bundle belongs to a build artifact,
+ * the regular benchmark, the default database, or an external storage directory. */
+internal class PrivateChatReplay(private val digest: String) {
+    private val tables = listOf("conversation_folders", "conversations", "messages", "context_archives",
+        "context_branches", "context_usage", "chat_timeline_events", "assistant_reply_identities",
+        "conversation_output_times", "context_ui_state", "message_display", "child_tasks", "neutral_assets")
+    private val roots = setOf("media-message-images", "media-video-assets", "media-screen-images",
+        "media-draft-images", "neutral-context-blobs")
+    private fun report(stage: String, count: Long) = android.util.Log.i("DyPrivate", "$stage=$count")
+
+    fun load(base: Context, context: Context, store: ConversationDatabase) {
+        check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
+        check(digest.matches(Regex("[0-9a-f]{64}")))
+        val bundle = File(base.noBackupFilesDir, "private-$digest.zip")
+        check(bundle.isFile && bundle.canonicalFile == bundle.absoluteFile)
+        val bytes = ByteArray(128 * 1024)
+        val sha = MessageDigest.getInstance("SHA-256")
+        bundle.inputStream().use { input -> while (true) {
+            val n = input.read(bytes); if (n < 0) break; sha.update(bytes, 0, n)
+        } }
+        check(sha.digest().joinToString("") { "%02x".format(it) } == digest)
+        val source = File(context.cacheDir, "private.sqlite")
+        var entries = 0L; var total = 0L
+        ZipInputStream(bundle.inputStream().buffered(131072)).use { zip -> while (true) {
+            val entry = zip.nextEntry ?: break
+            val name = entry.name
+            check(!entry.isDirectory && ++entries <= 100000 && name.length <= 512)
+            val file = if (name == "history.sqlite") source else {
+                check(name.substringBefore('/') in roots && name.split('/').all {
+                    it != "." && it != ".." && it.matches(Regex("[A-Za-z0-9_.-]+")) })
+                File(context.filesDir, name)
+            }
+            check(file.canonicalFile == file.absoluteFile && !file.exists())
+            val parent = checkNotNull(file.parentFile); check(parent.isDirectory || parent.mkdirs())
+            file.outputStream().use { out -> while (true) {
+                val n = zip.read(bytes); if (n < 0) break
+                total += n; check(total <= 16L * 1024 * 1024 * 1024); out.write(bytes, 0, n)
+            } }
+            zip.closeEntry()
+        } }
+        check(source.isFile); report("files", entries - 1)
+        val db = store.writableDatabase
+        fun scalar(sql: String) = db.compileStatement(sql).use { it.simpleQueryForLong() }
+        check(scalar("SELECT count(*) FROM conversations") == 0L)
+        // Only attach a data-only snapshot prepared locally. No secrets/config,
+        // tool dispatch ledger, pending sends or checkpoints enter the test DB.
+        db.execSQL("ATTACH DATABASE ? AS incoming", arrayOf(source.path))
+        try {
+            check(scalar("PRAGMA incoming.user_version") == 36L)
+            check(scalar("SELECT count(*) FROM incoming.sqlite_master WHERE type NOT IN ('table','index')") == 0L)
+            db.beginTransaction()
+            try {
+                for (table in tables) {
+                    val fields = db.rawQuery("PRAGMA incoming.table_info($table)", null).use { cursor ->
+                        buildList { while (cursor.moveToNext()) add(cursor.getString(1)) }
+                    }
+                    check(fields.isNotEmpty() && fields.all { it.matches(Regex("[a-z0-9_]+")) })
+                    val names = fields.joinToString(",") { "`$it`" }
+                    db.execSQL("INSERT OR REPLACE INTO main.$table ($names) SELECT $names FROM incoming.$table")
+                    val count = scalar("SELECT count(*) FROM main.$table")
+                    check(count == scalar("SELECT count(*) FROM incoming.$table")); report(table, count)
+                }
+                check(scalar("SELECT count(*) FROM main.messages a JOIN incoming.messages b ON a.id=b.id WHERE a.seq=b.seq AND a.conversation_id=b.conversation_id AND a.role=b.role AND a.run_id=b.run_id AND a.status=b.status AND a.created_at IS b.created_at AND a.error IS b.error AND CAST(a.blocks AS BLOB)=CAST(b.blocks AS BLOB) AND CAST(a.protocol AS BLOB)=CAST(b.protocol AS BLOB) AND CAST(a.history_segments AS BLOB)=CAST(b.history_segments AS BLOB)") == scalar("SELECT count(*) FROM incoming.messages"))
+                check(scalar("SELECT count(*) FROM child_tasks WHERE status NOT IN ('COMPLETED','FAILED','STOPPED','UNKNOWN','INTERRUPTED')") == 0L)
+                check(scalar("SELECT count(*) FROM conversations WHERE workspace_binding IS NOT NULL OR assistant_id IS NOT 'default'") == 0L)
+                // Never resume a physical owner from the source device.
+                report("interrupted", db.compileStatement("UPDATE messages SET status='INTERRUPTED' WHERE status='RUNNING'").use { it.executeUpdateDelete() }.toLong())
+                check(scalar("SELECT count(*) FROM runtime_checkpoints") == 0L)
+                db.rawQuery("PRAGMA main.foreign_key_check", null).use { check(!it.moveToFirst()) }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        } finally { store.close() }
+        check(source.delete()); report("import_ok", 1)
+    }
+
+    fun owners(store: ConversationDatabase): List<Conversation> {
+        val ids = store.readableDatabase.rawQuery("SELECT conversation_id FROM messages GROUP BY conversation_id ORDER BY sum(length(CAST(blocks AS BLOB))+length(CAST(protocol AS BLOB))+length(CAST(history_segments AS BLOB))) DESC, conversation_id LIMIT 20", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(ConversationId(cursor.getString(0))) }
+        }
+        check(ids.distinct().size == 20)
+        return ids.map { checkNotNull(store.visibleConversation(it)) }
+    }
+}

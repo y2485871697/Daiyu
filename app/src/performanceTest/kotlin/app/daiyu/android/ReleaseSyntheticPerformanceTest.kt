@@ -609,6 +609,7 @@ class ReleaseSyntheticPerformanceTest : InstrumentationTestCase() {
 internal class PerformanceFixture(private val base: Context, id: String, createController: Boolean = true,
     diagnosticsEnabled: Boolean = false,
     controlledModel: ControlledPerformanceModel? = null,
+    privateHistory: PrivateChatReplay? = null,
     private val onConstructionCleanupFailure: () -> Unit = {}) : AutoCloseable {
     private val prefix = "performance-$id-"
     private val keyAlias = "app.daiyu.android.synthetic.performance.$id"
@@ -647,6 +648,10 @@ internal class PerformanceFixture(private val base: Context, id: String, createC
             val application = FixtureApplication(isolated)
             context = application
             database = ConversationDatabase(application)
+            if (privateHistory != null) {
+                check(createController && controlledModel?.workflow == true && controlledModel.expanded)
+                privateHistory.load(base, application, database)
+            }
             if (createController) {
                 val surfaces = TaskSurfaceStore(object : TaskSurfacePersistence {
                     private var record: String? = null

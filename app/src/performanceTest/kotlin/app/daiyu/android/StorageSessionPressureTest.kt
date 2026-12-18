@@ -434,7 +434,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val history = f.context.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)
             ChatOnboarding(history) { true }.guideShown()
             check(f.context.getSharedPreferences("release-reminders", 0).edit().putBoolean("auto_check_releases", false).commit())
+            phase = "selection"
             val chats = input.owners(f.database)
+            phase = "launch"
             main { app.controller = ctl }
             val activity = (instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
@@ -449,11 +451,22 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             var motion: ComplexMotionReplay? = null
             live.start()
             try {
+                log("cap=${Runtime.getRuntime().maxMemory()}")
                 collector.scenario("private_admission")
                 chats.forEachIndexed { lane, c ->
                     phase = "send_$lane"
-                    sessions.add(start(f, c, model, lane))
-                    owners.add(checkNotNull(ctl.activeFor(c.id)))
+                    log("admitting=$lane")
+                    live.beginVisit()
+                    try {
+                        sessions.add(start(f, c, model, lane))
+                        owners.add(checkNotNull(ctl.activeFor(c.id)))
+                    } finally {
+                        val interval = live.endVisit(lane, lane)
+                        log("admit_low=${interval.getLong("min_bytes")}")
+                        log("admit_high=${interval.getLong("max_bytes")}")
+                        log("admit_heap=${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }}")
+                        log("flow_total=${sessions.sumOf { it.stream?.completed?.get()?.toLong() ?: 0L }}")
+                    }
                     log("entered=${owners.size}")
                 }
                 val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()

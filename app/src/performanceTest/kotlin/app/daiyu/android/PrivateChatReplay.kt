@@ -24,7 +24,12 @@ internal class PrivateChatReplay(private val digest: String) {
         check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
         report("step", 2L)
         check(digest.matches(Regex("[0-9a-f]{64}")))
-        val bundle = File(base.noBackupFilesDir, "private-$digest.zip")
+        // Android may expose different absolute names for the same user-0 data root.
+        // Resolve that root only. No redirected descendants (including the bundle).
+        val root = base.dataDir.canonicalFile
+        val inbox = File(root, "no_backup")
+        check(inbox == base.noBackupFilesDir.canonicalFile && inbox.isDirectory)
+        val bundle = File(inbox, "private-$digest.zip")
         report("step", 3L)
         report("regular", if (bundle.isFile) 1L else 0L)
         report("readable", if (bundle.canRead()) 1L else 0L)
@@ -39,7 +44,16 @@ internal class PrivateChatReplay(private val digest: String) {
         report("step", 5L)
         check(sha.digest().joinToString("") { "%02x".format(it) } == digest)
         report("step", 6L)
-        val source = File(context.cacheDir, "private.sqlite")
+        val cache = File(root, "cache")
+        check(cache == base.cacheDir.canonicalFile)
+        val isolated = checkNotNull(context.cacheDir.parentFile)
+        check(isolated.name.matches(Regex("performance-fixture-[0-9a-f-]{36}")))
+        val fixture = File(cache, isolated.name)
+        check(fixture == isolated.canonicalFile)
+        val scratch = File(fixture, "cache")
+        val files = File(fixture, "files")
+        check(scratch == context.cacheDir.canonicalFile && files == context.filesDir.canonicalFile)
+        val source = File(scratch, "private.sqlite")
         var entries = 0L; var total = 0L
         report("step", 7L)
         ZipInputStream(bundle.inputStream().buffered(131072)).use { zip -> while (true) {
@@ -50,10 +64,11 @@ internal class PrivateChatReplay(private val digest: String) {
             val file = if (name == "history.sqlite") source else {
                 check(name.substringBefore('/') in roots && name.split('/').all {
                     it != "." && it != ".." && it.matches(Regex("[A-Za-z0-9_.-]+")) })
-                File(context.filesDir, name)
+                File(files, name)
             }
             check(file.canonicalFile == file.absoluteFile && !file.exists())
             val parent = checkNotNull(file.parentFile); check(parent.isDirectory || parent.mkdirs())
+            check(file.canonicalFile == file && file.createNewFile())
             file.outputStream().use { out -> while (true) {
                 val n = zip.read(bytes); if (n < 0) break
                 total += n; check(total <= 16L * 1024 * 1024 * 1024); out.write(bytes, 0, n)

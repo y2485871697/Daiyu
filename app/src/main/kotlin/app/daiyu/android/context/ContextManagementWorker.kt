@@ -17,7 +17,6 @@ internal data class ContextManagementOwner(val conversationId: ConversationId, v
 internal data class ContextManagementSelection(
     val binding: SummaryModelBinding?,
     val protocol: ProviderProtocol,
-    val priorities: List<SummaryPriority> = emptyList(),
 )
 
 internal data class ManualSummaryCandidate(val descriptor: SummaryProfileDescriptor, val endpoint: ProviderProtocol?)
@@ -140,10 +139,7 @@ internal class ContextManagementWorker(
         }
 
     private fun describeSelection(lease: ContextManagementLease, selection: ContextManagementSelection): List<ManualSummaryCandidate> {
-        if (selection.binding != null && selection.priorities.isNotEmpty()) {
-            require(selection.binding == selection.priorities.first().binding)
-            return describeQueue(lease, selection.priorities).also { require(it.isNotEmpty()) { "压缩模型不可用" } }
-        }
+        checkLease(lease)
         return listOf(ManualSummaryCandidate(profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null }))
     }
 

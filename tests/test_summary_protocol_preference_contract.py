@@ -71,12 +71,29 @@ class SummaryProtocolPreferenceContract(unittest.TestCase):
         text = (ROOT / "ui/screens/chat/context/ContextManagementPanel.kt").read_text()
         self.assertIn("fun from(saved: ManualCompressionSettings)", text)
         self.assertIn("saved.protocol", text)
-        self.assertIn("ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,\n                    priorities = if (draft.customModel) draft.priorities else emptyList())", text)
-        self.assertIn("ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol, draft.priorities)", text)
+        self.assertIn("ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)", text)
+        self.assertIn("ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol)", text)
         self.assertIn("if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))", text)
         self.assertNotIn("ProductionCompressionSettingsStore", text)
         self.assertNotIn("ModelPriorityPage", text)
         self.assertNotIn("PriorityModelPicker", text)
+
+    def test_manual_sheet_has_no_queue_import_or_hidden_fallback(self):
+        dialog = (ROOT / "ui/screens/chat/context/CompressionConversationDialog.kt").read_text()
+        panel = (ROOT / "ui/screens/chat/context/ContextManagementPanel.kt").read_text()
+        storage = (ROOT / "context/ManualCompressionSettings.kt").read_text()
+        worker = (ROOT / "context/ContextManagementWorker.kt").read_text()
+        for token in ("从设置导入模型优先级", "compression-dialog-import", "onImportQueue", "importPriorities", "draft.priorities"):
+            self.assertNotIn(token, dialog + panel + storage)
+        self.assertNotIn("ProductionCompressionSettingsStore", storage)
+        self.assertNotIn("selection.priorities", worker)
+        self.assertNotIn(".putPriorities(", storage)
+        self.assertIn("json.readPriorities().firstOrNull()", storage)
+        self.assertIn("require(binding == first.binding)", storage)
+        self.assertIn("first.endpoint ?: protocol", storage)
+        self.assertIn('if (draft.customModel) item("model")', dialog)
+        self.assertIn('if (draft.customModel) item("protocols")', dialog)
+        self.assertIn('onChange(draft.copy(protocol = protocol))', dialog)
 
     def test_summary_transformation_is_opt_in_and_reuses_the_existing_protocol_rules(self):
         text = (ROOT / "context/CatalogSummaryExecutionPolicy.kt").read_text()

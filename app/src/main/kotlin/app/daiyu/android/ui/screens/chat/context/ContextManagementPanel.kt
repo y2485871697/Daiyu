@@ -1,12 +1,6 @@
 package app.daiyu.android.ui.screens.chat.context
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
-import app.daiyu.android.context.ManualCompressionSettingsStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -48,14 +42,14 @@ internal class ContextManagementPresentation {
 
 /** The sheet remembers only its own confirmed choices. A stored ticket is not execution consent. */
 internal data class CompressionDialogSeed(val draft: CompressionDialogDraft, val binding: SummaryModelBinding?) {
-    fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol, draft.priorities)
+    fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol)
 
     companion object {
         fun from(saved: ManualCompressionSettings): CompressionDialogSeed {
             val binding = saved.binding
             val target = binding?.let(CatalogSummaryBindings::decode)
             return CompressionDialogSeed(CompressionDialogDraft(saved.customModel, saved.modelLabel,
-                target?.let { "${it.editor.slotId}/${it.localIdentity}" }, saved.protocol, saved.priorities), binding)
+                target?.let { "${it.editor.slotId}/${it.localIdentity}" }, saved.protocol), binding)
         }
     }
 }
@@ -75,9 +69,6 @@ internal fun ContextManagementRoute(
     onConfirmed: (CompressionDialogSeed) -> Unit = {},
 ) {
     val state = adapter?.state?.collectAsState()?.value
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    var importing by remember(adapter) { mutableStateOf(false) }
     LaunchedEffect(adapter, state?.compressionAccepted) {
         if (state?.compressionAccepted == true && isCurrent()) onClose()
     }
@@ -100,7 +91,7 @@ internal fun ContextManagementRoute(
         return
     }
     val operation = state?.operation
-    val canEdit = draft != null && !importing && adapter != null && state?.confirmingCompression != true &&
+    val canEdit = draft != null && adapter != null && state?.confirmingCompression != true &&
         state?.compressionAccepted != true && operation == null
     if (presentation.choosingModel && draft != null) {
         SettingsModelPicker("压缩模型", source, draft.modelKey,
@@ -108,7 +99,7 @@ internal fun ContextManagementRoute(
             onSelect = select@ { choice ->
                 if (!isCurrent() || adapter == null) return@select
                 adapter.dismissCompression()
-                presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key, priorities = emptyList()),
+                presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key),
                     CatalogSummaryBindings.encode(ProviderCatalogRunTarget(choice.provider,
                         choice.selection.providerIdentity, choice.selection.expectedRevision,
                         choice.selection.record.settings.localIdentity, choice.selection.record.id, choice.protocol)))
@@ -126,26 +117,6 @@ internal fun ContextManagementRoute(
                     presentation.retain(draft, binding)
                     presentation.choosingModel = true
                 }
-            }, onImportQueue = importQueue@ {
-                if (!isCurrent() || !canEdit || importing || adapter == null || draft == null) return@importQueue
-                adapter.dismissCompression()
-                importing = true
-                scope.launch {
-                    try {
-                        val rows = withContext(Dispatchers.IO) {
-                            runCatching { ManualCompressionSettingsStore(context).importPriorities() }.getOrNull()
-                        }
-                        if (!isCurrent() || presentation.draft !== draft || adapter.state.value.compressionAccepted) return@launch
-                        val first = rows?.firstOrNull()
-                        if (first == null) {
-                            presentation.notice = if (rows == null) "读取压缩模型失败" else "请先在上下文压缩设置中添加模型"
-                        } else {
-                            presentation.retain(draft.copy(modelLabel = "${first.name}（共 ${rows.size} 个模型）",
-                                modelKey = first.key, priorities = rows), first.binding)
-                            presentation.notice = null
-                        }
-                    } finally { importing = false }
-                }
             }, onDismiss = dismiss, onConfirm = confirm@ {
                 if (!isCurrent() || !canEdit || adapter == null || draft == null) return@confirm
                 if (draft.customModel && binding == null) {
@@ -153,8 +124,7 @@ internal fun ContextManagementRoute(
                     return@confirm
                 }
                 if (state?.requiresRefresh == true || adapter.state.value.compressionAccepted) return@confirm
-                val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,
-                    priorities = if (draft.customModel) draft.priorities else emptyList())
+                val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)
                 if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))
                 else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，请稍后再压缩"
             }, enabled = canEdit,

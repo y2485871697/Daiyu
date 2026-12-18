@@ -103,7 +103,7 @@ internal class ControlledContextManagementAdapter(
         }
     }
 
-    override fun selectCompression(selection: ContextManagementSelection): Boolean = selectCompressionLegacy(selection.copy(priorities = selection.priorities.toList()))
+    override fun selectCompression(selection: ContextManagementSelection): Boolean = selectCompressionLegacy(selection)
 
     override fun submitCompression(selection: ContextManagementSelection?): Boolean {
         val state = mutable.value
@@ -111,8 +111,7 @@ internal class ControlledContextManagementAdapter(
         val expected = if (selection == null) {
             state.snapshot?.takeIf { it.configuration?.contextWindowTokens != null } ?: return false
         } else null
-        val decision = admission.submitCompression(state.owner, expected,
-            selection?.copy(priorities = selection.priorities.toList()))
+        val decision = admission.submitCompression(state.owner, expected, selection)
         if (decision != CompressionAdmission.ACCEPTED) {
             mutable.value = state.copy(notice = decision.notice)
             return false

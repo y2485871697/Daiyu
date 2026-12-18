@@ -59,6 +59,8 @@ internal class PrivateChatReplay(private val digest: String) {
     fun load(base: Context, context: Context, store: ConversationDatabase) {
         report("step", 1L)
         check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
+        ProjectedHistoryCheck.verifyLogicalTail()
+        report("logical_checked", 1L)
         checkSharing()
         report("step", 2L)
         check(digest.matches(Regex("[0-9a-f]{64}")))

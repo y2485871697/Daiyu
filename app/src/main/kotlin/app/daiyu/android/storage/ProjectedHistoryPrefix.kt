@@ -98,7 +98,7 @@ internal class ProjectedHistoryPrefix private constructor(
         fun finish(at: Int) {
             check(begin >= 0 && at > begin)
             if (reused) check(at - begin == checkNotNull(old).length)
-            result = ProjectedHistoryPrefix(input.context == null, checkNotNull(witnesses), cost, begin, at - begin)
+            result = ProjectedHistoryPrefix(!input.usesProjectedHistory, checkNotNull(witnesses), cost, begin, at - begin)
         }
         // Only cold candidates are inspected. Long strings can affect the global pool
         // and its reference paths, even if this particular revision has no duplicates.
@@ -114,11 +114,11 @@ internal class ProjectedHistoryPrefix private constructor(
             }
             return true
         }
-        // With no context window, Runner stores the complete physical array. Cache only
+        // Only unprojected histories have a complete physical array. Cache only
         // the exact validated array, not a prefix. Any new row, reordered supplement,
         // nested mutation, changing elapsed time or pool-eligible string disqualifies it.
         fun physicalArray(checkpoint: RunCheckpoint, encode: (List<Message>) -> JSONArray): JSONArray {
-            check(checkpoint === input && checkpoint.context == null && array == null)
+            check(checkpoint === input && !checkpoint.usesProjectedHistory && array == null)
             val history = input.history
             if (reused && old != null && old.matches(history)) {
                 MessageHistory.validate(history)
@@ -217,7 +217,7 @@ internal class ProjectedHistoryPrefix private constructor(
     companion object {
         fun plan(input: RunCheckpoint, prior: ProjectedHistoryPrefix?, previous: () -> ByteArray): Plan? {
             if (input.message.status != RunStatus.RUNNING || input.history.size < 8) return null
-            if (prior != null && prior.physical == (input.context == null) && prior.matches(input.history)) {
+            if (prior != null && prior.physical == (!input.usesProjectedHistory) && prior.matches(input.history)) {
                 val raw = previous()
                 if (prior.start >= 0 && prior.length > 0 && prior.start <= raw.size - prior.length)
                     return Plan(input, prior, raw)

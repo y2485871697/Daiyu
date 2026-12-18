@@ -59,10 +59,12 @@ internal object RunCheckpointCodec {
                 else rows.forEach { put(encodeRow(it)) }
             }
         }
-        val version = if (value.context?.meter != null) 11 else if (value.context?.capacity != null) 10 else if (value.context != null) 9 else if (value.usage.any { it.snapshot.cacheCreationTokens != null }) 8 else if (value.transport == null) 6 else 7
+        // v12 is specifically the no-window logical archive tail. Do not invent
+        // a meter, infer provenance from duplicate IDs or relax physical decoding.
+        val version = if (value.logicalTail) 12 else if (value.context?.meter != null) 11 else if (value.context?.capacity != null) 10 else if (value.context != null) 9 else if (value.usage.any { it.snapshot.cacheCreationTokens != null }) 8 else if (value.transport == null) 6 else 7
         return JSONObject().put("version", version).put("message", messages(listOf(value.message)))
             // Runtime context is a logical projection: several segments may share one physical message ID.
-            .put("history", if (value.context != null) projectedHistory(value.history)
+            .put("history", if (value.usesProjectedHistory) projectedHistory(value.history)
                 else projection?.physicalArray(value, ::messages) ?: messages(value.history))
             .put("phase", value.phase.name)
             .put("tools", JSONArray().apply { value.tools.forEach { record -> put(JSONObject()
@@ -108,7 +110,7 @@ internal object RunCheckpointCodec {
         require(parsed is JSONObject && parser.nextClean() == '\u0000')
         val value = CheckpointStringPool.unpack(parsed, MAX_BYTES)
         val version = integer(value, "version")
-        require(version in 1L..11L)
+        require(version in 1L..12L)
         val keys = arrayOf("version", "message", "history", "phase", "tools", "outputs", "supplements", "round",
             "request_unconfirmed", "message_reconciled", "owner", "revision")
         val recoveryOwner = if (value.has("recovery_source_owner")) string(value, "recovery_source_owner") else null
@@ -121,10 +123,10 @@ internal object RunCheckpointCodec {
             6L -> keys + arrayOf("pending", "request", "usage", "usage_requests")
             7L -> keys + arrayOf("pending", "request", "usage", "usage_requests", "transport")
             else -> keys + arrayOf("pending", "request", "usage", "usage_requests") +
-                (if (version >= 9) arrayOf("context") else emptyArray()) +
+                (if (version in 9L..11L) arrayOf("context") else emptyArray()) +
                 (if (value.has("transport")) arrayOf("transport") else emptyArray()) }) +
             if (recoveryOwner == null) emptyArray() else arrayOf("recovery_source_owner")))
-        val context = if (version < 9) null else {
+        val context = if (version !in 9L..11L) null else {
             val row = value.getJSONObject("context")
             fields(row, *(arrayOf("input", "calibration", "pressure", "summaries", "compactions") +
                 (if (row.has("capacity")) arrayOf("capacity") else emptyArray()) +
@@ -201,7 +203,7 @@ internal object RunCheckpointCodec {
         val outputs = value.getJSONArray("outputs")
         require(tools.length() <= 10_000 && outputs.length() <= 10_000)
         val round = integer(value, "round"); require(round in 0..Int.MAX_VALUE.toLong())
-        return Decoded(RunCheckpoint(message, if (context != null) projectedHistory() else messages("history"), ExecutionPhase.valueOf(string(value, "phase")),
+        return Decoded(RunCheckpoint(message, if (context != null || version == 12L) projectedHistory() else messages("history"), ExecutionPhase.valueOf(string(value, "phase")),
             (0 until tools.length()).map { i -> val t = tools.getJSONObject(i)
                 fields(t, "id", "name", "arguments", "disposition", "result")
                 ToolRecord(ToolInvocation(ToolCallId(string(t, "id")), string(t, "name"), string(t, "arguments")),
@@ -209,7 +211,7 @@ internal object RunCheckpointCodec {
             (0 until outputs.length()).map { i -> val o = outputs.getJSONObject(i)
                 fields(o, "id", "output"); ToolOutput(ToolCallId(string(o, "id")), string(o, "output")) },
             messages("supplements"), round.toInt(), boolean(value, "request_unconfirmed"), boolean(value, "message_reconciled"),
-            string(value, "owner"), integer(value, "revision"), pending, request, usage, usageRequests, transport, context).also(::validate), recoveryOwner)
+            string(value, "owner"), integer(value, "revision"), pending, request, usage, usageRequests, transport, context, logicalTail = version == 12L).also(::validate), recoveryOwner)
     }
     private fun validate(value: RunCheckpoint) {
         require(value.owner.isNotBlank() && value.owner.length <= 200 && value.revision in 1 until Long.MAX_VALUE)
@@ -259,6 +261,17 @@ internal object RunCheckpointCodec {
         }
         require((m.status == RunStatus.RUNNING) == (value.phase != ExecutionPhase.TERMINAL))
         require(value.history.all { it.conversationId == m.conversationId })
+        if (value.logicalTail) {
+            require(value.context == null)
+            MessageHistory.validate(value.history)
+            // Repeated IDs are legal only for flattened assistant occurrences.
+            val seen = HashMap<Pair<RunId, MessageId>, Boolean>()
+            for (row in value.history) {
+                val flat = row.role == Message.ASSISTANT_ROLE && row.historySegments.isEmpty()
+                val prior = seen.put(row.runId to row.id, flat)
+                require(prior == null || (prior && flat))
+            }
+        }
         require(value.supplements.map { it.id }.distinct().size == value.supplements.size)
         require(value.supplements.all { it.conversationId == m.conversationId && it.runId == m.runId &&
             it.id != m.id && it.role == Message.USER_ROLE && it.status == RunStatus.COMPLETED &&

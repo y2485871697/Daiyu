@@ -48,7 +48,7 @@ internal fun estimateSendContextTokens(policy: CompressionPolicy, messages: List
     else estimateTokens(messages) + videoTokens.values.sum()
 
 data class PreparedContext(val messages: List<Message>, val estimatedTokens: Long, val archiveId: String?,
-    val videoTokens: Map<String, Long> = emptyMap())
+    val videoTokens: Map<String, Long> = emptyMap(), val logicalTail: Boolean = false)
 data class ArchivePage(val messages: List<Message>, val nextOffset: Int?, val total: Int,
     val videoSidecars: Map<String, String> = emptyMap())
 class ContextCapacityExceededException(val estimatedTokens: Long, val budgetTokens: Long) :
@@ -269,10 +269,13 @@ class ContextService internal constructor(private val store: ConversationDatabas
             while (c.moveToNext()) {
                 val locator = c.getString(4)
                 val reference = SummaryReference.from(locator)
+                val logicalTail: Boolean
                 val tail = if (reference != null) {
+                    logicalTail = reference == SummaryReference.LOGICAL
                     reference.match(original, c.getLong(1), c.getString(2))?.tail ?: continue
                 } else {
                     val document = blobs.forConversation(id.value).readArchive(locator, original)
+                    logicalTail = document.logicalPrefixCount != null
                     fitArchive(id, original, c.getInt(1), c.getString(2), document)?.tail ?: continue
                 }
                 if (keepUser != null && MessageHistory.expand(tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue
@@ -281,7 +284,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 val messages = system + summaryMessage(id, c.getString(0), c.getString(3)) + tail
                 val videos = videos(tail)
                 return PreparedContext(messages, if (estimate) estimateTokens(messages) + videos.values.sum() else 0L,
-                    c.getString(0), videos)
+                    c.getString(0), videos, logicalTail)
             }
         }
         val videos = videos(original)

@@ -5378,6 +5378,7 @@ class ChatController internal constructor(private val application:Application,
                     conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission, preflightSmallerWindow = contextStart?.windowShrank == true,
+                    logicalArchiveTail = preparedContext.history.logicalTail,
                     onStreamOutput = outputRate::accept,
                     onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },
                     onWorkflowClosureRequested = { synchronized(this) { notifyChanged() } },

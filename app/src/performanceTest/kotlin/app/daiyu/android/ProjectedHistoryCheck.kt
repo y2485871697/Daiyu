@@ -14,6 +14,25 @@ import app.daiyu.android.ui.screens.chat.conversation.segmentNearViewport
 
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
+    fun verifyLogicalTail() {
+        val id = ConversationId("tail-test")
+        val owner = Message(MessageId("current"), id, RunId("live"), Message.ASSISTANT_ROLE,
+            emptyList(), RunStatus.RUNNING)
+        val fragments = List(10) { i -> Message(MessageId("shared"), id, RunId("past"),
+            Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("item$i", "part-$i")), RunStatus.COMPLETED) }
+        val cp = RunCheckpoint(owner, fragments, ExecutionPhase.STREAMING, owner = "writer",
+            revision = 1L, logicalTail = true)
+        val encoded = RunCheckpointCodec.encode(cp)
+        check(JSONObject(encoded).getInt("version") == 12 && RunCheckpointCodec.decode(encoded) == cp)
+        check(runCatching { RunCheckpointCodec.encode(cp.copy(logicalTail = false)) }.isFailure)
+        check(runCatching { RunCheckpointCodec.decode(JSONObject(encoded).put("version", 6).toString()) }.isFailure)
+        check(runCatching { RunCheckpointCodec.encode(cp.copy(history = fragments.map { it.copy(role = Message.USER_ROLE) })) }.isFailure)
+        val physical = cp.copy(logicalTail = false, history = fragments.take(1))
+        check(RunCheckpointCodec.decode(RunCheckpointCodec.encode(physical)) == physical)
+        val metered = cp.copy(logicalTail = false, context = RunContextCheckpoint())
+        check(RunCheckpointCodec.decode(RunCheckpointCodec.encode(metered)) == metered)
+    }
+
     fun verify() {
         verifyHistoryFrames()
         verifyExactRanges()

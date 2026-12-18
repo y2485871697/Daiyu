@@ -437,7 +437,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     if (message.status != RunStatus.RUNNING) ExecutionPhase.TERMINAL else execution.phase,
                     records.values.toList(), outputs, supplements.toList(), round, requestUnconfirmed,
                     owner = owner, revision = revision + 1,
-                    pending = if (message.status == RunStatus.RUNNING) pendingCheckpoint else null, request = request, usage = usageSnapshot, usageRequests = usageRequests, transport = transportCheckpoint, context = contextState)
+                    pending = if (message.status == RunStatus.RUNNING) pendingCheckpoint else null, request = request, usage = usageSnapshot, usageRequests = usageRequests, transport = transportCheckpoint, context = contextState,
+                    logicalTail = contextRuntime == null && options.logicalArchiveTail)
             }
         }
         fun checkpoint(next: RunCheckpoint = snapshot()) {

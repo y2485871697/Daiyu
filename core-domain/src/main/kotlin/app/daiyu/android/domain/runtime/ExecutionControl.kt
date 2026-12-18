@@ -53,8 +53,12 @@ data class RunCheckpoint(
     /** Actual admitted main requests, including ones that never reported Usage. Not snapshots. */
     val usageRequests: List<RequestCheckpoint> = emptyList(),
     val transport: TransportCheckpoint? = null,
-    val context: RunContextCheckpoint? = null
-)
+    val context: RunContextCheckpoint? = null,
+    /** A validated logical archive tail without a live context meter. */
+    val logicalTail: Boolean = false,
+) {
+    val usesProjectedHistory: Boolean get() = context != null || logicalTail
+}
 
 /** save must durably commit before returning if durable=true. Implement with a transaction/WAL. */
 interface RuntimeStore {
@@ -181,6 +185,7 @@ class RunnerOptions(
     val compactBeforeCompletion: Boolean = true,
     /** Check the outgoing history once before opening a smaller main-model window. */
     val preflightSmallerWindow: Boolean = false,
+    val logicalArchiveTail: Boolean = false,
     /** Display-only stream, usage and tool markers, after commit. Interruptions invalidate timing. */
     val onStreamOutput: ((requestId: String, event: ModelEvent, interrupted: Boolean) -> Unit)? = null,
 ) {

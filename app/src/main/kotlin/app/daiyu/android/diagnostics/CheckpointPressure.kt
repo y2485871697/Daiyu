@@ -26,6 +26,31 @@ internal class CheckpointPressure {
         enum class Step { START, READ, FREEZE, REVISION, EFFECTIVE, MEDIA, REFERENCES, IMAGES,
             TOOLS, ADMIT, VERIFY_REVISION, VERIFY_ROWS, INSERT, COMMITTED, INSTALL }
         @Volatile private var step = Step.START
+        // Independent, nested samples. INSTALL remains inclusive. Only the worker
+        // starting this send can advance the first-slice detail; no ID is logged.
+        enum class Startup { QUEUED, SLICE, FIRST_WAIT, FIRST_ENCODE, FIRST_SQL, FIRST_TAIL, FIRST_DONE, MODEL, NEXT }
+        private val detail = java.util.concurrent.atomic.AtomicLongArray(Startup.entries.size)
+        private val since = java.util.concurrent.atomic.AtomicLongArray(Startup.entries.size)
+        private val worker = ThreadLocal<Boolean>()
+        @Volatile private var current = -1
+        fun start(next: Startup) {
+            if (next != Startup.QUEUED && worker.get() != true) return
+            if (step != Step.INSTALL || next.ordinal <= current) return
+            observe()
+            since.set(next.ordinal, System.nanoTime())
+            current = next.ordinal
+            observe()
+        }
+        fun <T> firstSlice(work: () -> T): T {
+            worker.set(true)
+            try {
+                start(Startup.SLICE)
+                return work()
+            } finally { worker.remove() }
+        }
+        fun startupReport() = JSONObject().apply {
+            for (s in Startup.entries) put(s.name, org.json.JSONArray().put(since.get(s.ordinal)).put(detail.get(s.ordinal)))
+        }
         private val peaks = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
         // A process-wide heap sample overlapping a phase is not causal attribution.
         // Never retain a thread, request, or history reference for attribution.
@@ -36,8 +61,13 @@ internal class CheckpointPressure {
         }
         fun observe() {
             val slot = step.ordinal
+            val sub = current
             val rt = Runtime.getRuntime()
             val used = rt.totalMemory() - rt.freeMemory()
+            if (sub >= 0 && slot == Step.INSTALL.ordinal) while (true) {
+                val previous = detail.get(sub)
+                if (previous >= used || detail.compareAndSet(sub, previous, used)) break
+            }
             while (true) {
                 val last = peaks.get(slot)
                 if (used <= last || peaks.compareAndSet(slot, last, used)) return

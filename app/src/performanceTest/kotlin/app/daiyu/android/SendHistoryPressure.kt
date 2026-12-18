@@ -212,6 +212,7 @@ internal object SendHistoryPressure {
             val phases = reads.phasePeaks()
             val high = CheckpointPressure.SendWindow.Step.entries.maxOf { phases.getLong(it.name) }
             evidence.put("phases", phases).put("verified_rows", reads.verifiedRows.get())
+                .put("startup_detail", reads.startupReport())
             evidence.put("stage", "resend_measure").put("before", evidence.getLong("used"))
                 .put("used", maxOf(high, reads.peak.get(), timer.peak.get())).put("row_peak", reads.peak.get())
                 .put("reads", reads.reads.get()).put("rows", reads.rows.get()).put("samples", timer.samples.get())

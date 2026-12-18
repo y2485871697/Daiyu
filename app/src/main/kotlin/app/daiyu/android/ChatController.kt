@@ -5643,6 +5643,7 @@ class ChatController internal constructor(private val application:Application,
         }
         imageAttempt?.accepted(saved)
         heapWindow?.enter(SendHeapStep.INSTALL)
+        heapWindow?.start(app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Startup.QUEUED)
         imageSendTimings?.reached(ImageSendMilestone.RECEIPT_READY)
         nativeVideo?.first?.accepted(user.takeUnless { reuseStoredUser },
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
@@ -5715,7 +5716,8 @@ class ChatController internal constructor(private val application:Application,
                         val interrupted=assistant.copy(status=RunStatus.INTERRUPTED)
                         database.save(interrupted)
                         RunSlice.Completed(interrupted)
-                    } else owned.startSlice(assistant, firstHistory.take())
+                    } else if (heapWindow == null) owned.startSlice(assistant, firstHistory.take())
+                    else heapWindow.firstSlice { owned.startSlice(assistant, firstHistory.take()) }
                 }
                 notifyChanged();true
             }

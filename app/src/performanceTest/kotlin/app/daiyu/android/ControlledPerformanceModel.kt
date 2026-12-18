@@ -1,6 +1,8 @@
 package app.daiyu.android
 
 import app.daiyu.android.domain.Message
+import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Startup
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.ToolDefinition
 import app.daiyu.android.domain.ReadOnlyTool
 import app.daiyu.android.domain.ModelEvent
@@ -20,6 +22,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
     val port = object : ModelPort {
         override fun open(history: List<Message>): Session = synchronized(queued) {
             checkNotNull(queued.pollFirst()) { "synthetic_session_queue_empty" }.also { session ->
+                RuntimeDiagnostics.checkpointPressure?.sendWindow?.start(Startup.MODEL)
                 session.archiveSeen = history.any { it.id.value == "summary-send-archive-3" } &&
                     history.none { it.id.value.startsWith("a-send-pressure-") }
             }
@@ -41,6 +44,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
         val emitted = AtomicInteger()
         private val cancelled = CountDownLatch(1)
         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+            RuntimeDiagnostics.checkpointPressure?.sendWindow?.start(Startup.NEXT)
             entered.countDown()
             if (stream != null) {
                 synchronized(this) {

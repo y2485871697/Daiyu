@@ -3,6 +3,7 @@ package app.daiyu.android.storage
 import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.withCheckpointMonitor
+import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Startup
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.CheckpointPreservation
@@ -160,6 +161,7 @@ internal class SQLiteRuntimeStore private constructor(
     // the same full check, monitor, transaction, CAS and publication path.
     internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean) {
         val pressure = RuntimeDiagnostics.checkpointPressure
+        if (checkpoint.revision == 1L) pressure?.sendWindow?.start(Startup.FIRST_WAIT)
         var checked: CheckpointJsonWriter.PrefixCheck? = null
         withCheckpointMonitor(this, pressure, beforeLock = {
             // Only read a published immutable spelling from the synchronized map.
@@ -187,6 +189,8 @@ internal class SQLiteRuntimeStore private constructor(
     private fun commit(input: RunCheckpoint, supplement: Message?, pressure: CheckpointPressure?,
         checked: CheckpointJsonWriter.PrefixCheck? = null) {
         available(); check(recovered)
+        val first = if (input.revision == 1L) pressure?.sendWindow else null
+        first?.start(Startup.FIRST_ENCODE)
         val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) { CheckpointPreservation.freeze(input) }
         require(checkpoint.usage.all { it.source == UsageRequestSource.MAIN || it.source == UsageRequestSource.SUMMARY }) {
             "additional_usage_must_not_modify_parent_checkpoint"
@@ -213,6 +217,7 @@ internal class SQLiteRuntimeStore private constructor(
             lateinit var encoded: ByteArray
             lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)
+            first?.start(Startup.FIRST_SQL)
             // Message columns use this writer too; snapshot the padding before their writes.
             if (checkpointJsonWriter.recycledFragmentBytes > 0 && RuntimeDiagnostics.enabled) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,
@@ -286,6 +291,7 @@ internal class SQLiteRuntimeStore private constructor(
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 }
                 pressure?.written(writeStart)
+                first?.start(Startup.FIRST_TAIL)
                 if (pressure != null) RecentReadTiming.overlap(db, 1, priorStart)
                 finishStart = pressure?.mark() ?: 0L
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
@@ -320,6 +326,7 @@ internal class SQLiteRuntimeStore private constructor(
                 app.daiyu.android.context.HistoryReceiptEvidence.attach(committedPool, messageDecodeReuse)
             }
             pressure?.published(publishStart)
+            first?.start(Startup.FIRST_DONE)
             }
             if (output.reusedWitness) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE,

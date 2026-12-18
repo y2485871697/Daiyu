@@ -447,6 +447,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             check(f.context.getSharedPreferences("release-reminders", 0).edit().putBoolean("auto_check_releases", false).commit())
             phase = "selection"
             val chats = input.owners(f.database)
+            ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"
             main { app.controller = ctl }
             val activity = (instrumentation.startActivitySync(Intent(target, MainActivity::class.java)

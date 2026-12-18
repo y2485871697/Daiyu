@@ -153,13 +153,14 @@ internal class ContextMessageColumns(
         if (candidate.any { it.length >= 64 * 1024 } && matches("protocol", JSONArray(candidate),
                 candidate.any { it.length >= SQLiteText.CHUNK_BYTES / 2 })) return candidate
         return read("protocol") { reader ->
+            val reuse = RowProtocolReuse(candidate)
             reader.beginArray()
             val items = buildList<String> {
                 while (reader.hasNext()) {
                     cancelled()
                     require(reader.peek() == JsonToken.STRING)
                     val item = reader.nextString()
-                    add(candidate.getOrNull(size)?.takeIf { it == item } ?: item)
+                    add(reuse.select(size, item))
                 }
             }
             reader.endArray()

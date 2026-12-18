@@ -19,9 +19,47 @@ internal class PrivateChatReplay(private val digest: String) {
         "media-draft-images", "neutral-context-blobs")
     private fun report(stage: String, count: Long) = android.util.Log.i("DyPrivate", "$stage=$count")
 
+    // Count only shifted, shared identities. No estimate of allocated bytes,
+    // no materialization of lazy protocol views, and no cross-row retention.
+    fun measureSharing(rows: List<app.daiyu.android.domain.Message>) {
+        var units = 0L
+        for (row in rows) {
+            if (row.protocolItems is app.daiyu.android.context.SharedReceiptProtocol ||
+                row.historySegments.any { it.protocolItems is app.daiyu.android.context.SharedReceiptProtocol }) continue
+            val leaves = java.util.IdentityHashMap<String, Int>()
+            var at = 0
+            for (segment in row.historySegments) if (segment.role == app.daiyu.android.domain.Message.ASSISTANT_ROLE) {
+                for (item in segment.protocolItems) {
+                    if (item.length >= 4096) leaves[item] = at
+                    at++
+                }
+            }
+            if (leaves.isEmpty()) continue
+            row.protocolItems.forEachIndexed { index, item ->
+                val ordinal = leaves[item]
+                if (ordinal != null && ordinal != index) units += item.length
+            }
+        }
+        report("shifted_shared_units", units)
+    }
+
+    private fun checkSharing() {
+        val a = "Aa".repeat(2048)
+        val b = "BB".repeat(2048)
+        check(a != b && a.hashCode() == b.hashCode())
+        val source = listOf("user", a, "tail")
+        val reuse = app.daiyu.android.context.RowProtocolReuse(source)
+        val copy = String(a.toCharArray())
+        check(copy !== a && reuse.select(0, copy) === a && reuse.select(3, copy) === a)
+        check(reuse.select(1, b) === b && reuse.select(0, b) === b)
+        check(app.daiyu.android.context.RowProtocolReuse(emptyList()).select(0, copy) === copy)
+        report("shared_checked", 1L)
+    }
+
     fun load(base: Context, context: Context, store: ConversationDatabase) {
         report("step", 1L)
         check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
+        checkSharing()
         report("step", 2L)
         check(digest.matches(Regex("[0-9a-f]{64}")))
         // Android may expose different absolute names for the same user-0 data root.

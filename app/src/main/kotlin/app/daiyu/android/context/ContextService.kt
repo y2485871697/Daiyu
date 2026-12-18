@@ -65,6 +65,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
     internal var onCompression: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {}
 
     internal fun timeline(id: ConversationId, displayAnchors: Set<String>? = null, includeLegacy: Boolean = true) = transactions.run { db ->
+        app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.TIMELINE)
         // Most conversations have no timeline evidence. Do not decode their entire message
         // history merely to validate anchors for an empty display-only result. Keep this
         // probe in the same snapshot as the existing event/archive and anchor validation.

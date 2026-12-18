@@ -17,6 +17,7 @@ internal object ConversationOutputTimes {
     }
 
     fun read(db: SQLiteDatabase): Map<String, Long?> {
+        app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.OUTPUT_TIMES)
         check(db.inTransaction())
         val cached = db.rawQuery("SELECT c.id,t.conversation_id,t.created_at FROM conversations c " +
             "LEFT JOIN conversation_output_times t ON t.conversation_id=c.id WHERE c.id NOT GLOB 'voice-call-*'", null).use { rows ->

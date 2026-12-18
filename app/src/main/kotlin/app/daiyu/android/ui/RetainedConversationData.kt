@@ -78,6 +78,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
     // Sidebar display needs only text blocks, not provider protocol, receipts or expanded history.
     private fun latestPreview(id: ConversationId, index: Int, previous: PaneSnapshot?, proofs: PreviewProofs?): String =
         DatabaseTransactions { database.readableDatabase }.run { db ->
+            app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.PREVIEW)
             // Read the tail identity and its trigger-backed revision in the same transaction as
             // the payload. A title, run status or list position is not a message change witness.
             val source = db.rawQuery("SELECT m.id,r.revision FROM messages m LEFT JOIN chat_row_revision r " +

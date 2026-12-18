@@ -52,6 +52,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
+        app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.ACTION)
         val binding = binding(db, id)
         val projection = readActionProjection(db, id, branchOnly)
         val history = projection.rows

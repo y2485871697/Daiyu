@@ -52,6 +52,7 @@ internal class ContextHistoryRows(
     }
 
     fun all(frozen: List<Message>? = null): List<Message> {
+        app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.HISTORY)
         var adjacent = emptyList<MessageHistorySegment>()
         // The writer publishes a new spelling at every commit. Check the hot
         // tail against this snapshot immediately after reading the keys, not

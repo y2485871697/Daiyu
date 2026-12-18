@@ -230,6 +230,7 @@ internal class SQLiteRuntimeStore private constructor(
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION, checkpoint.revision, output.size.toLong()) {
             transactions.run { db ->
                 committedPool = db
+                app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.CHECKPOINT)
                 val decodeReuse = messageDecodeReuse
                 val m = checkpoint.message
                 pressure?.beforeRows(enterStart)

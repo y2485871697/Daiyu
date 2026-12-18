@@ -2547,6 +2547,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() != Looper.getMainLooper())
         synchronized(this) { check(!closed && ready && !recoveryFailed) }
         return app.daiyu.android.context.DatabaseTransactions { database.readableDatabase }.run { db ->
+            app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.USAGE)
             ConversationUsageStore.read(db, conversation.value)
                 ?: app.daiyu.android.data.repository.RecordedUsageProjection(
                     RecordedUsageReader.readAttributed(db, conversation)).conversationUsage
@@ -3673,6 +3674,7 @@ class ChatController internal constructor(private val application:Application,
     private fun committedScreenshotOnWorker(owner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi,
         callId: String): app.daiyu.android.domain.runtime.ToolRecord? {
         return DatabaseTransactions { database.readableDatabase }.run { db ->
+            app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.SCREENSHOT)
             val snapshot = SQLiteRuntimeStore.readCheckpointSnapshot(db, owner.messageId)
                 ?: return@run null
             val message = database.storedMessage(db, ConversationId(owner.conversationId), owner.messageId)

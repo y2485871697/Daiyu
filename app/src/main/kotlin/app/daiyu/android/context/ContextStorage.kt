@@ -30,10 +30,14 @@ class DatabaseTransactions(val database: () -> SQLiteDatabase) {
         val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
         db.beginTransaction()
         val held = if (probe) System.nanoTime() else 0L
-        try { val result = block(db); db.setTransactionSuccessful(); return result }
-        finally {
-            if (probe) app.daiyu.android.storage.RecentReadTiming.overlap(db, 0, held)
-            db.endTransaction()
+        try {
+            if (probe) app.daiyu.android.storage.RecentReadTiming.startService()
+            val result = block(db)
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            try { if (probe) app.daiyu.android.storage.RecentReadTiming.endService(db, held) }
+            finally { db.endTransaction() }
         }
     }
 }

@@ -110,6 +110,14 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     list.findRootCoordinates() === here.findRootCoordinates() && list.size.height > 0
                 val top = if (attached) checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
                 val height = if (attached) checkNotNull(list).size.height else 0
+                // Test the last edge once in the same placement pass. Edges are
+                // strictly increasing, so every preceding row also clears both
+                // cutoffs. A partial table still takes the exact per-row path.
+                if (attached && top.isFinite() && top + edges.last() < -margin - 1f &&
+                    (guard == null || guard.whollyAboveViewport(here, edges.last()))) {
+                    ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
+                    return@layout
+                }
                 var mounted = 0
                 var changed = false
                 for (i in 0 until count) {

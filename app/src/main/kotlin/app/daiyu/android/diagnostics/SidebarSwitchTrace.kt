@@ -82,7 +82,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             log("recent_cost", "attempt=$attempt draft=$draftUs conversation=$conversationUs open=$openUs " +
                 "begin=$beginUs tracked=$tracked service=$serviceUs checkpoint=$checkpointUs archive=$archiveUs " +
                 "lookup=$lookupUs memory=$memoryHit metadata=$metadataUs scan=$scanUs sizes=$sizesUs " +
-                "hits=$hits hit=$hitUs rebuilds=$rebuilds rebuild=$rebuildUs finish=$finishUs end=$endUs total=$totalUs")
+                "hits=$hits hit=$hitUs rebuilds=$rebuilds rebuild=$rebuildUs finish=$finishUs end=$endUs total=$totalUs ${sources()}")
         }
         if (!ChatGeometryTrace.active) return
         ChatGeometryTrace.sample("sidebar_switch_read", "switch" to token, "attempt" to attempt,

@@ -13,7 +13,9 @@ internal class RecentReadTiming {
     // Overlap within the same pool; the checkpoint span is nested in the service span.
     // No stack sampling, pool identifiers, locks or SQL retained after the wait.
     private class Wait(val pool: Any, val start: Long, val totals: LongArray)
-    private val totals = LongArray(3)
+    internal enum class Source { OTHER, OUTPUT_TIMES, PREVIEW, TIMELINE, HISTORY, ACTION, CHECKPOINT, USAGE, SCREENSHOT }
+    private val totals = LongArray(3 + Source.entries.size)
+    fun sources() = Source.entries.joinToString(" ") { "tx_${it.name}=${totals[it.ordinal + 3] / 1_000}" }
     var tracked = false
         private set
     val serviceUs get() = totals[0] / 1_000
@@ -26,6 +28,23 @@ internal class RecentReadTiming {
     }
     companion object {
         private val waiting = java.util.concurrent.atomic.AtomicReference<Wait?>()
+        // Only the first marker of the top-level transaction labels its lifetime.
+        // The marker never holds a database, a row or a caller.
+        private val source = ThreadLocal<Source>()
+        fun startService() { source.set(Source.OTHER) }
+        fun tag(kind: Source) {
+            if (app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && source.get() == Source.OTHER)
+                source.set(kind)
+        }
+        fun endService(pool: Any, started: Long) {
+            val kind = source.get() ?: Source.OTHER
+            source.remove()
+            val current = waiting.get() ?: return
+            if (current.pool !== pool) return
+            val elapsed = (System.nanoTime() - maxOf(current.start, started)).coerceAtLeast(0L)
+            current.totals[0] += elapsed
+            current.totals[kind.ordinal + 3] += elapsed
+        }
         fun overlap(pool: Any, kind: Int, started: Long) {
             if (started == 0L) return
             val current = waiting.get() ?: return

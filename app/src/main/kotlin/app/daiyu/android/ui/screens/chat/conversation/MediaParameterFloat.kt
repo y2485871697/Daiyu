@@ -173,7 +173,9 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     fun clear() { confirmed = null; ratio = null; resolution = null; duration = null }
     fun confirm(option: MediaOption) {
         if (pending != null || querying || caps?.contains(option) != true) return
-        ratio = option.ratio; resolution = option.resolution; duration = option.duration
+        // A fixed size has no independent ratio filter, including when reopening a prior choice.
+        ratio = if (caps?.fixedSizeOnly == true) null else option.ratio
+        resolution = option.resolution; duration = option.duration
         confirmed = MediaSelection(target, option); prior = option; expanded = false; error = null
         prefs.edit().putString("last:$key", option.encode().toString()).apply()
     }
@@ -298,7 +300,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
                 s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
-                caps?.groupCount == 0 -> "查看参数范围"
+                caps?.viewOnly == true -> "查看参数范围"
                 selected != null -> selected.summary
                 caps != null -> "选择生成参数"
                 else -> "查找${s.title}参数"
@@ -306,7 +308,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             val subtitle = when {
                 busy -> "查阅原厂目录和文档，提取参数"
                 s.error != null -> s.error.orEmpty()
-                caps?.groupCount == 0 -> "未查到明确搭配，仅供查看"
+                caps?.viewOnly == true -> "未查到明确搭配，仅供查看"
                 reference -> warning
                 selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
@@ -357,12 +359,13 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 caps.defaultHint?.let { hint ->
                     Text("文档默认值（未代选）：$hint", color = colors.toolbar, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
-                if (caps.groupCount == 0) Text("只查到单项参数，未查到明确搭配，不能确认。可在来源中重新查找。",
+                if (caps.viewOnly) Text("只查到单项参数，未查到明确搭配，不能确认。可在来源中重新查找。",
                     color = colors.selectionContent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 if (axes.ratios.isNotEmpty()) MediaOptions("画面比例", axes.ratios, s.ratio,
                     MediaOption.FOLLOW_IMAGE !in axes.ratios, enabled, { caps.available(it, s.resolution, s.duration) }
                 ) { s.confirmed = null; s.ratio = it }
-                if (axes.resolutions.isNotEmpty()) MediaOptions("分辨率", axes.resolutions, s.resolution, false, enabled,
+                val sizeLabel = if (caps.fixedSizeOnly) s.choice?.let { "图片尺寸 · ${it.ratio}" } ?: "图片尺寸（宽 × 高）" else "分辨率"
+                if (axes.resolutions.isNotEmpty()) MediaOptions(sizeLabel, axes.resolutions, s.resolution, false, enabled,
                     { caps.available(s.ratio, it, s.duration) }) { s.confirmed = null; s.resolution = it }
                 if (axes.durations.isNotEmpty()) MediaOptions("视频时长", axes.durations.sorted().map { "$it 秒" },
                     s.duration?.let { "$it 秒" }, false, enabled, { caps.available(s.ratio, s.resolution, it.substringBefore(' ').toInt()) }
@@ -392,7 +395,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
             val disclosure = "重新查找仅将原厂配置章节、型号和生成方式交给查询模型，不发送图片或生成接口地址。"
-            Text("${caps.groupCount} 组可用搭配规则，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
+            val count = if (caps.fixedSizeOnly) "${caps.parameters.resolutions.size} 个固定尺寸" else "${caps.groupCount} 组可用搭配规则"
+            Text("$count，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
                 onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)

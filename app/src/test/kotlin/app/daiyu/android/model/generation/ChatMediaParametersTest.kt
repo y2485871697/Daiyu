@@ -227,6 +227,43 @@ class ChatMediaParametersTest {
         }
     }
 
+    @Test fun reviewedPixelSizesRestoreChooseAndReachHostedImageToolWithoutInventingAxes() {
+        val config = settings.copy(model = "gpt-image-2.6-flare")
+        val raw = """{"source":"https://developers.openai.com/api/docs/guides/image-generation.md","parameters":{"resolutions":["1024x1024","1536x1024","1024x1536"]}}"""
+        for (edit in listOf(false, true)) {
+            val target = checkNotNull(MediaTarget.from("slot", config, edit))
+            val data = MediaCapabilities.parse(raw, target)
+            val declined = MediaLookupEvidence(target, data, byCitation = false, document = true)
+            assertNull(declined.verifiedOnly()); assertNull(declined.resolve(target, false)); assertNull(declined.resolve(target, true))
+            val accepted = checkNotNull(MediaLookupEvidence(target, data, false, true).resolve(target, true))
+            val caps = MediaCapabilities.parse(accepted.encode(), target)
+            assertTrue(caps.fixedSizeOnly); assertFalse(caps.viewOnly)
+            assertTrue(caps.parameters.ratios.isEmpty()); assertFalse(JSONObject(caps.encode()).has("allow"))
+            assertEquals(0, caps.groupCount); assertNull(caps.choice(null, null, null))
+            for ((size, ratio) in listOf("1024x1024" to "1:1", "1536x1024" to "3:2", "1024x1536" to "2:3")) {
+                assertTrue(caps.available(null, size, null))
+                val chosen = checkNotNull(caps.choice(null, size, null))
+                assertEquals(MediaOption(ratio, size, size = size), chosen)
+                assertTrue(MediaOption.read(chosen.encode(), false) in caps)
+                if (edit) continue // Selection is shared; the transport fixture is text-only.
+                val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+                    listOf(MessageBlock.Text("t", "fixture")), RunStatus.COMPLETED)
+                val session = SessionGatewayContext(user.conversationId, outputImageSize = chosen.size)
+                val bytes = ByteArrayOutputStream()
+                var posts = 0
+                ResponsesModel(config, { posts++; connection(bytes) }, null, sessionContext = session)
+                    .open(listOf(MediaSelection(target, chosen).project(user))).next(emptyList()) {}
+                assertEquals(1, posts)
+                val tool = JSONObject(bytes.toString("UTF-8")).getJSONArray("tools").getJSONObject(0)
+                assertEquals("image_generation", tool.getString("type")); assertEquals(size, tool.getString("size"))
+            }
+            assertFalse(caps.available("3:2", "1024x1536", null))
+            assertNull(caps.choice("1:1", "1536x1024", null)); assertNull(caps.choice(null, "512x512", null))
+            assertNull(caps.choice(null, "1024x1024", 1))
+            assertFalse(MediaOption("3:2", "1536x1024", size = "1024x1536") in caps)
+        }
+    }
+
     private fun connection(bytes: ByteArrayOutputStream) = object : HttpsURLConnection(URL(settings.endpoint)) {
             override fun connect() = Unit
             override fun disconnect() = Unit

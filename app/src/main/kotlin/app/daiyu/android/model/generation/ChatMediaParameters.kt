@@ -44,6 +44,18 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
         const val FOLLOW_IMAGE = "跟随原图"
         private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
         private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?[kK]|[1-9][0-9]{1,4}[pP]")
+        // Width and height are one atomic choice. The reduced fraction describes its geometry,
+        // not an extra selectable ratio, an inferred tier or a new source claim.
+        fun fixedImageSize(value: String): MediaOption? {
+            if (!pixels.matches(value)) return null
+            val (width, height) = value.split('x').map(String::toInt)
+            tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
+            val divisor = gcd(width, height)
+            val ratio = "${width / divisor}:${height / divisor}"
+            return try { read(MediaOption(ratio, value, size = value).encode(), video = false) }
+            catch (_: IllegalArgumentException) { null }
+        }
+
         fun read(row: JSONObject, video: Boolean, followImage: Boolean = false): MediaOption {
             val ratio = row.getString("ratio")
             if (followImage) {
@@ -77,12 +89,18 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
 
 internal data class MediaCapabilities private constructor(
     val source: String, val options: List<MediaOption>, private val rules: MediaCapabilityRules? = null,
+    private val fixedSizes: Map<String, MediaOption> = emptyMap(),
 ) {
     val parameters = rules?.parameters ?: MediaAxes(options.map { it.ratio }.distinct(),
         options.map { it.resolution }.distinct(), options.mapNotNull { it.duration }.distinct())
     val defaultHint get() = rules?.defaultHint
     val groupCount get() = rules?.allowed?.size ?: options.size
-    fun available(ratio: String?, resolution: String?, duration: Int?) = rules?.allowed?.any {
+    val fixedSizeOnly get() = fixedSizes.isNotEmpty()
+    val viewOnly get() = groupCount == 0 && !fixedSizeOnly
+    fun available(ratio: String?, resolution: String?, duration: Int?) = if (fixedSizeOnly) {
+        duration == null && fixedSizes.values.any { (ratio == null || ratio == it.ratio) &&
+            (resolution == null || resolution == it.resolution) }
+    } else rules?.allowed?.any {
         it.axes.matches(ratio, resolution, duration)
     } ?: options.any {
         (ratio == null || it.ratio == ratio) && (resolution == null || it.resolution == resolution) &&
@@ -90,7 +108,11 @@ internal data class MediaCapabilities private constructor(
     }
 
     fun choice(ratio: String?, resolution: String?, duration: Int?): MediaOption? {
-        if (ratio == null || resolution == null) return null
+        if (resolution == null) return null
+        if (fixedSizeOnly) return fixedSizes[resolution]?.takeIf {
+            duration == null && (ratio == null || ratio == it.ratio)
+        }
+        if (ratio == null) return null
         if (rules == null) return options.singleOrNull {
             it.ratio == ratio && it.resolution == resolution && it.duration == duration
         }
@@ -120,7 +142,14 @@ internal data class MediaCapabilities private constructor(
                 val rules = MediaCapabilityRules.read(obj, video, target?.hasImage == true)
                 if (upstream) require(GrokVideoReference.validAxes(requireNotNull(target).hasImage, rules.parameters) &&
                     rules.allowed.none { it.size != null })
-                return MediaCapabilities(source, emptyList(), rules)
+                // Preserve the reviewed document and cache exactly. Do not synthesize allow groups
+                // from independent axes, incomplete video inventories, mixed tiers or defaults.
+                val axes = rules.parameters
+                val sizes = if (!video && rules.allowed.isEmpty() && axes.ratios.isEmpty()) {
+                    axes.resolutions.mapNotNull { MediaOption.fixedImageSize(it) }
+                        .takeIf { it.size == axes.resolutions.size }.orEmpty().associateBy { it.resolution }
+                } else emptyMap()
+                return MediaCapabilities(source, emptyList(), rules, sizes)
             }
             require(obj.length() == 2)
             val rows = obj.getJSONArray("options")

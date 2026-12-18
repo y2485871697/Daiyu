@@ -86,6 +86,28 @@ class MediaCapabilityRulesTest {
         assertTrue(runCatching { MediaCapabilities.parse(valid, target.copy(video = false)) }.isFailure)
     }
 
+    @Test fun fixedSizesMustBeTheOnlyImageAxisAndNeverFillGapsInRules() {
+        val img = target.copy(video = false)
+        val pixel = """{"resolutions":["1200x900"]}"""
+        val caps = MediaCapabilities.parse(answer(pixel), img)
+        assertEquals(MediaOption("4:3", "1200x900", size = "1200x900"), caps.choice(null, "1200x900", null))
+        for (partial in listOf(pixel.replace("1200x900", "2K"),
+                """{"resolutions":["1200x900","2K"]}""",
+                """{"ratios":["4:3"],"resolutions":["1200x900"]}""")) {
+            val restricted = MediaCapabilities.parse(answer(partial), img)
+            assertTrue(restricted.viewOnly); assertFalse(restricted.available(null, null, null))
+            assertNull(restricted.choice(null, "1200x900", null))
+        }
+        val inventory = """{"ratios":["4:3"],"resolutions":["1200x900","1600x1200"]}"""
+        val allowed = """{"ratios":["4:3"],"resolutions":["1200x900"]}"""
+        val limited = MediaCapabilities.parse(answer(inventory, allowed), img)
+        assertNull(limited.choice("4:3", "1600x1200", null)); assertNull(limited.choice(null, "1200x900", null))
+        assertNotNull(limited.choice("4:3", "1200x900", null))
+        val movie = MediaCapabilities.parse(answer(pixel), target)
+        assertTrue(movie.viewOnly); assertFalse(movie.available(null, null, null))
+        assertNull(movie.choice(null, "1200x900", null))
+    }
+
     @Test fun fixedPixelsAndInputFollowingDoNotMix() {
         val image = target.copy(video = false, hasImage = true)
         val fixed = """{"ratios":["3:2"],"resolutions":["2K"]}"""

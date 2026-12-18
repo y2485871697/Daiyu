@@ -8,10 +8,13 @@ import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.RunCheckpointCodec
 import app.daiyu.android.storage.RuntimeCheckpointReuse
 import org.json.JSONObject
+import app.daiyu.android.ui.screens.chat.conversation.pinnedWindow
+import app.daiyu.android.ui.screens.chat.conversation.segmentNearViewport
 
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
     fun verify() {
+        verifyPinnedWindows()
         ReferenceHandoffCheck.verify()
         verifyRunningBuckets()
         verifyEscapeIndex()
@@ -104,6 +107,36 @@ internal object ProjectedHistoryCheck {
         writer.clear(); reference.clear()
         rotation(owner)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
+    }
+
+    // Compare actual row identities to the old linear scan on the test device.
+    private fun verifyPinnedWindows() {
+        var cases = 0
+        for (count in listOf(129, 385, 513)) {
+            val edges = IntArray(count + 1)
+            for (i in 0 until count) edges[i + 1] = edges[i] + 42 + (i * 17) % 103
+            fun verify(top: Float, height: Int) {
+                val span = pinnedWindow(edges, top, height, 216)
+                var position = 0
+                for (i in 0 until count) {
+                    if (i == count - 1 || segmentNearViewport(top + edges[i], edges[i + 1] - edges[i], height, 216)) {
+                        check(position < span.size && span.row(position) == i)
+                        position++
+                    }
+                }
+                check(position == span.size && span.row(position - 1) == count - 1)
+                cases++
+            }
+            verify(Float.NaN, 2300); verify(Float.POSITIVE_INFINITY, 2300); verify(0f, 0)
+            for (i in listOf(0, 1, count / 2, count - 1, count)) {
+                for (delta in listOf(-.25f, 0f, .25f)) {
+                    verify(-216f - edges[i] + delta, 2300)
+                    verify(2516f - edges[i] + delta, 2300)
+                }
+            }
+        }
+        check(cases == 99)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "pinned_window_verified").put("count", cases).toString())
     }
 
     private fun verifyRunningBuckets() {

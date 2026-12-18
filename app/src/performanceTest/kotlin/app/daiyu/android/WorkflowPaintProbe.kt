@@ -30,6 +30,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var bodyStart = 0
     private var phaseStart = ""
     private var tickStart = 0
+    private var checkpointStart = LongArray(3)
     private var sinkStart = 0L
     private var windowStart = 0L
     private val ink = mutableMapOf<Long, Int>()
@@ -91,6 +92,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
         windowStart = System.nanoTime(); sinkStart = stream.sinkNs()
+        checkpointStart = stream.checkpointClock.snapshot()
         phaseStart = stream.phase; tickStart = stream.bodyTicks
         readyStart = stream.terminalReady.get(); dispatchStart = stream.dispatched.get(); producedStart = stream.produced.get()
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
@@ -185,9 +187,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         allDetails = allDetails or details
         transitions += animated; autoFollow += following; thoughtProgress += advancing
         statusChanges += changed.size; activities = activities or states; receipts = receipts or received; png = png || image
+        val checkpoint = stream.checkpointClock.snapshot()
         val sink = stream.sinkNs() - sinkStart
         val window = System.nanoTime() - windowStart
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
+            .put("sink_checkpoint_wait_ns", checkpoint[0] - checkpointStart[0])
+            .put("sink_checkpoint_held_ns", checkpoint[1] - checkpointStart[1])
+            .put("sink_checkpoint_calls", checkpoint[2] - checkpointStart[2])
             .put("phase_start", phaseStart).put("phase_end", stream.phase)
             .put("body_ticks", stream.bodyTicks - tickStart).put("sink_ns", sink).put("window_ns", window)
             .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)

@@ -62,6 +62,36 @@ internal class CheckpointPressure {
         }
     }
     @Volatile internal var sendWindow: SendWindow? = null
+    // Isolated replay only. A synchronous event may straddle either window edge.
+    // Track just numeric durations on its delivering thread, never thread/owner IDs.
+    internal class EventClock {
+        private var enteredAt = 0L
+        private var acquiredAt = 0L
+        private var waitNs = 0L
+        private var heldNs = 0L
+        private var count = 0L
+        @Synchronized fun enter() {
+            enteredAt = System.nanoTime()
+            count++
+        }
+        @Synchronized fun acquired() {
+            acquiredAt = System.nanoTime()
+            waitNs += acquiredAt - enteredAt
+            enteredAt = 0L
+        }
+        @Synchronized fun end() {
+            val now = System.nanoTime()
+            if (enteredAt != 0L) waitNs += now - enteredAt
+            if (acquiredAt != 0L) heldNs += now - acquiredAt
+            enteredAt = 0L; acquiredAt = 0L
+        }
+        @Synchronized fun snapshot(): LongArray {
+            val now = System.nanoTime()
+            return longArrayOf(waitNs + (if (enteredAt == 0L) 0L else now - enteredAt),
+                heldNs + (if (acquiredAt == 0L) 0L else now - acquiredAt), count)
+        }
+    }
+    val replayEvent = ThreadLocal<EventClock>()
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()
@@ -213,13 +243,17 @@ internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: Checkpoint
         pressure.entering()
         System.nanoTime()
     }
+    val clock = pressure?.replayEvent?.get()
+    clock?.enter()
     try { beforeLock() } catch (failure: Throwable) {
+        clock?.end()
         pressure?.abandoned()
         throw failure
     }
     return synchronized(monitor) {
         pressure?.acquired(System.nanoTime() - started)
         val acquired = pressure?.mark() ?: 0L
-        try { work() } finally { pressure?.held(acquired) }
+        clock?.acquired()
+        try { work() } finally { clock?.end(); pressure?.held(acquired) }
     }
 }

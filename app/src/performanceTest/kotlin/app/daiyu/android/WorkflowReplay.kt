@@ -90,6 +90,7 @@ internal object WorkflowReplay {
         val thinking = AtomicInteger()
         @Volatile var phase = "initial"
         @Volatile var bodyTicks = 0
+        val checkpointClock = app.daiyu.android.diagnostics.CheckpointPressure.EventClock()
         private var spent = 0L
         private var enteredAt = 0L
         // A window can cut through a blocked synchronous sink. Include only its overlap,
@@ -97,7 +98,10 @@ internal object WorkflowReplay {
         @Synchronized fun sinkNs(): Long = spent + if (enteredAt == 0L) 0L else System.nanoTime() - enteredAt
         private fun deliver(event: ModelEvent, sink: (ModelEvent) -> Unit) {
             synchronized(this) { enteredAt = System.nanoTime() }
+            val trace = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.replayEvent
+            trace?.set(checkpointClock)
             try { sink(event) } finally {
+                trace?.remove()
                 synchronized(this) { spent += System.nanoTime() - enteredAt; enteredAt = 0L }
             }
         }

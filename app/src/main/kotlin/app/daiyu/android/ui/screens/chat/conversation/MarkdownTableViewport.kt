@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,53 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
     }
 }
 
+/** A contiguous native row span plus the mandatory last row, exactly once. */
+internal class PinnedWindow(val first: Int, val end: Int, private val count: Int) {
+    val size = end - first + if (end == count && first < end) 0 else 1
+    fun row(position: Int): Int = if (position < end - first) first + position else count - 1
+}
+
+internal fun pinnedWindow(edges: IntArray, top: Float, height: Int, margin: Int): PinnedWindow {
+    val count = edges.lastIndex
+    if (!top.isFinite() || height <= 0) return PinnedWindow(0, count, count)
+    // Use the original float addition order at both open boundaries. Search only
+    // strict, positive row boundaries from tableBoundaries.
+    var low = 0
+    var high = count
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        val h = edges[mid + 1] - edges[mid]
+        if (top + edges[mid] + h > -margin.toFloat()) high = mid else low = mid + 1
+    }
+    val first = low
+    high = count
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (top + edges[mid] < height.toFloat() + margin) low = mid + 1 else high = mid
+    }
+    return PinnedWindow(first, low, count)
+}
+
+// Cache only the current composable lambda, never a Measurable, Placeable or a
+// coordinate. Keep the same slot and row keys when long press expands selection.
+private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
+    private var previous: PinnedWindow? = null
+    private var render: (@Composable () -> Unit)? = null
+    fun rows(window: PinnedWindow): @Composable () -> Unit {
+        val old = previous
+        if (old != null && old.first == window.first && old.end == window.end) return checkNotNull(render)
+        val next: @Composable () -> Unit = {
+            repeat(window.size) { position ->
+                val index = window.row(position)
+                key(index) { content(index) }
+            }
+        }
+        previous = window
+        render = next
+        return next
+    }
+}
+
 /** Place the real native rows immediately, including on placement-only scrolling.
  * No effect, previous-frame offset, guessed spacer or synthetic paint receipt.
  * A row below a live typing cursor's viewport can still hold publication: only
@@ -79,6 +127,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val boundaries = tableBoundaries(table, columns)
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     val count = table.rows.size + 1
+    val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
+        remember(count, content) { PinnedBatch(content) } else null
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
@@ -97,7 +147,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
                 replay.tableDecision(reason, count)
             }
-            val all = List(count) { native(it) }
+            val all = if (batch == null) List(count) { native(it) } else {
+                val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
+                check(rows.size == count)
+                rows.map { it.measure(incoming) }
+            }
             layout(all.maxOf { it.width }, all.sumOf { it.height }) {
                 var y = 0
                 all.forEach { it.placeRelative(0, y); y += it.height }
@@ -117,6 +171,25 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last()))) {
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
+                    return@layout
+                }
+                if (batch != null) {
+                    val span = pinnedWindow(edges, top, height, margin)
+                    val rows = subcompose(PinnedBatch::class, batch.rows(span))
+                    check(rows.size == span.size)
+                    var changed = false
+                    for (position in rows.indices) {
+                        val i = span.row(position)
+                        val row = rows[position].measure(incoming)
+                        if (row.height != edges[i + 1] - edges[i] || row.width != width) changed = true
+                        row.placeRelative(0, edges[i])
+                    }
+                    if (changed) mismatch.value = true
+                    ScrollTextTiming.replay?.let { timing ->
+                        timing.tablePlacement(count, span.size, changed, false)
+                        timing.tableDecision(28)
+                        timing.tableDecision(29, span.size)
+                    }
                     return@layout
                 }
                 var mounted = 0

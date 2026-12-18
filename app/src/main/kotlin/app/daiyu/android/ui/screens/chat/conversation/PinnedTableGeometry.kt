@@ -64,3 +64,55 @@ internal class PinnedTableGeometry {
         if (!mismatch) last = entry else if (last === entry) last = null
     }
 }
+
+/** Two independent publications in one list. Never publish a skipped or partially
+ * mounted table. The array identity is only a validation stamp; layout always
+ * reads the observable state, including on the first measure after remount. */
+internal class ShortTableGeometry {
+    class Entry(val input: PinnedTableInput, val edges: State<IntArray>)
+    class Verified(val entry: Entry, private val generation: IntArray) {
+        fun agrees(edges: IntArray) = generation === edges
+    }
+    private var recent: Verified? = null
+    private var previous: Verified? = null
+
+    fun find(input: PinnedTableInput): Verified? = recent?.takeIf { it.entry.input.matches(input) }
+        ?: previous?.takeIf { it.entry.input.matches(input) }
+
+    fun placed(entry: Entry, edges: IntArray, mounted: Int, mismatch: Boolean) {
+        // Placement-only scroll normally needs no key comparison or allocation.
+        val current = when {
+            recent?.entry === entry -> recent
+            previous?.entry === entry -> previous
+            else -> null
+        }
+        if (!mismatch && mounted != edges.lastIndex && (current == null || current.agrees(edges))) return
+        val old = current ?: find(entry.input)
+        if (mismatch || mounted != edges.lastIndex) {
+            // A font change can invalidate a publication while the table is detached.
+            if (old == null) return
+            if (old === recent) recent = previous
+            previous = null
+            return
+        }
+        if (old != null && old.agrees(edges)) {
+            if (old === recent) return
+            previous = recent
+            recent = old
+        } else {
+            if (old == null || old !== recent) previous = recent
+            recent = Verified(entry, edges)
+        }
+    }
+
+    companion object {
+        // Called only for plainWindowRows with resolved positive inner widths.
+        fun freeze(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>, inset: Int,
+            environment: TableEnvironment,
+        ): PinnedTableInput? {
+            if (table.rows.size !in 3..127 || (table.rows.size + 1) * columns.size !in 1..512) return null
+            return PinnedTableInput.freeze(table, columns, inset, environment)
+                ?.takeIf { input -> input.cells.sumOf { it.length } <= 8192 }
+        }
+    }
+}

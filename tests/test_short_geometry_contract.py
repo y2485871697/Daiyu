@@ -1,0 +1,97 @@
+"""Source wiring only; native validation and replay evidence require the performance APK."""
+from pathlib import Path
+import unittest
+
+SRC = Path(__file__).resolve().parents[1] / 'app/src'
+MAIN = SRC / 'main/kotlin/app/daiyu/android'
+UI = MAIN / 'ui/screens/chat/conversation'
+PERF = SRC / 'performanceTest/kotlin/app/daiyu/android'
+
+
+class ShortGeometryContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.message = (UI / 'MessageMarkdown.kt').read_text()
+        cls.viewport = (UI / 'MarkdownTableViewport.kt').read_text()
+        cls.geometry = (UI / 'PinnedTableGeometry.kt').read_text()
+        cls.short = cls.geometry.split('internal class ShortTableGeometry {', 1)[1]
+
+    def test_static_plain_admission_only_and_no_short_batch(self):
+        gate = self.message.split('val canWindow =', 1)[1].split('if (table.rows.size >= 128)', 1)[0]
+        for token in ('cellOffsets == null', 'table.headerVisible', 'table.widthHeader == null',
+                      'plainWindowRows(table)', 'visibility.value >= end', 'val windowed = fullyShown',
+                      'val stableShort = windowed && table.rows.size in 3..127 && (compact || pinned)',
+                      'guard == null && playback == null && paintOffset >= 0',
+                      'paintOffset.toLong() + end <= it.baselineEnd', 'it.staticBaseline(it.baselineEnd, null)',
+                      '!it.hasRemaining'):
+            self.assertIn(token, gate)
+        self.assertIn('guard, playback, pinned, stableShort)', self.message)
+        self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
+        self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
+        self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
+
+    def test_two_bounded_viewport_publications_share_the_exact_key_not_the_long_slot(self):
+        self.assertIn('val shortGeometry = ShortTableGeometry()', self.viewport)
+        self.assertEqual(2, self.short.count('private var '))
+        for token in ('table.rows.size !in 3..127', 'columns.size !in 1..512', 'PinnedTableInput.freeze(',
+                      'input.cells.sumOf { it.length } <= 8192', 'it.entry.input.matches(input)'):
+            self.assertIn(token, self.short)
+        for token in ('columns == other.columns && cells == other.cells', 'inset == other.inset',
+                      'TableCellMetrics(checkNotNull(it.innerPx), it.header, it.body)',
+                      'density === other.density', 'resolver === other.resolver', 'direction == other.direction',
+                      'scale == other.scale', 'pixels == other.pixels', 'config == other.config'):
+            self.assertIn(token, self.geometry)
+        for token in ('hashCode(', 'Placeable', 'LayoutCoordinates', 'TextLayoutResult', 'tableDecision('):
+            self.assertNotIn(token, self.short)
+
+    def test_font_recompute_is_not_a_hit_or_an_array_shortcut(self):
+        self.assertIn('measurer: TextMeasurer) = derivedStateOf', self.viewport)
+        lookup = self.viewport.split('private class ShortBoundaries', 1)[1].split('private class TableBoundaries', 1)[0]
+        self.assertIn('active?.let { return it.edges.value }', lookup)
+        self.assertIn('pinnedEdges(input, measurer)', lookup)
+        self.assertLess(lookup.index('val edges = entry.edges.value'), lookup.index('shortGeometryLookup(old?.agrees(edges) == true)'))
+        self.assertIn('generation === edges', self.short)
+        self.assertNotIn('tableDecision(', lookup)
+
+    def test_only_complete_native_placement_can_publish_and_selection_stays_eager(self):
+        rows = self.viewport.split('SubcomposeLayout { incoming ->', 1)[1]
+        eager, window = rows.split('val edges = boundaries.edges.value', 1)
+        self.assertIn('mismatch.value || selection.value', eager)
+        self.assertIn('List(count) { native(it) }', eager)
+        self.assertIn('subcompose(index) { content(index) }.single().measure(incoming)', eager)
+        native = window.split('var mounted = 0', 1)[1]
+        order = ['pinEndpoint && i == count - 1', 'val row = native(i)', 'mounted++',
+                 'row.height != h || row.width != width', 'row.placeRelative(0, edges[i])',
+                 'boundaries.short?.placed(edges, mounted, changed)', 'if (changed) mismatch.value = true']
+        positions = [native.index(item) for item in order]
+        self.assertEqual(sorted(positions), positions)
+        invalid, publish = self.short.split('if (mismatch || mounted != edges.lastIndex) {', 1)[1].split('if (old != null && old.agrees(edges))', 1)
+        self.assertIn('previous = null', invalid)
+        self.assertIn('return', invalid)
+        self.assertIn('recent = Verified(entry, edges)', publish)
+        self.assertNotIn('baselineDraw(', self.viewport)
+        self.assertIn('drawContent()\n                ink.baselineDraw(inkOffset, text.length)', self.message)
+
+    def test_separate_measurement_and_check_groups(self):
+        timing = (MAIN / 'diagnostics/ScrollTextTiming.kt').read_text()
+        replay = (PERF / 'ComplexMotionReplay.kt').read_text()
+        self.assertIn('private val tableWork = LongArray(38)', timing)
+        self.assertIn('tableWork[5 + reason]', timing)
+        self.assertIn('private val shortGeometry = LongArray(2)', timing)
+        self.assertIn('tableDecision(if (old != null) 30 else 31)', self.viewport)
+        self.assertEqual(2, replay.count('timing?.shortGeometrySnapshot()'))
+        self.assertLess(replay.index('.put("table_decisions", decisions)'), replay.index('row.put("short_geometry"'))
+        self.assertIn('.put("hit", (shortAfter[0] - shortBefore[0])', replay)
+        self.assertIn('.put("miss", (shortAfter[1] - shortBefore[1])', replay)
+        long, short = (PERF / 'PinnedGeometryCheck.kt').read_text().split('private fun verifyShort()', 1)
+        self.assertIn('check(count == 20)', long)
+        self.assertIn('"pinned_geometry_verified"', long)
+        self.assertIn('verifyShort()', long)
+        self.assertIn('check(count == 27)', short)
+        self.assertIn('"short_geometry_verified"', short)
+        self.assertIn('!hit.agrees(fresh)', short)
+        self.assertIn('slot.placed(first, fresh, 1, true)', short)
+
+
+if __name__ == '__main__':
+    unittest.main()

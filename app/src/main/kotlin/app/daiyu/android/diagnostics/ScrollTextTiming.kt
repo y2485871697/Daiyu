@@ -65,6 +65,12 @@ internal class ScrollTextTiming {
         if (guarded) tableWork[4] += (rows - mounted).toLong()
     }
     fun tableWorkSnapshot(): LongArray = synchronized(tableWork) { tableWork.copyOf() }
+    // Separate replay group: first actual window lookup per short-table mount/input.
+    private val shortGeometry = LongArray(2)
+    fun shortGeometryLookup(hit: Boolean) = synchronized(shortGeometry) {
+        shortGeometry[if (hit) 0 else 1] += 1L
+    }
+    fun shortGeometrySnapshot() = synchronized(shortGeometry) { shortGeometry.copyOf() }
     private val starts = LongArray(512)
     private val ends = LongArray(starts.size)
     private val kinds = IntArray(starts.size)

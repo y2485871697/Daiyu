@@ -1005,6 +1005,12 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val pinned = historyEndpoint && playback == null && guard == null &&
             checkNotNull(currentInk).let { it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining }
         val windowed = fullyShown && (compact || pinned || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        // Earlier cells may also window during a live reply. Only borrow geometry for
+        // a static baseline using the same fully admitted native plain-cell path.
+        val stableShort = windowed && table.rows.size in 3..127 && (compact || pinned) &&
+            guard == null && playback == null && paintOffset >= 0 && checkNotNull(currentInk).let {
+                paintOffset.toLong() + end <= it.baselineEnd && it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining
+            }
         if (table.rows.size >= 128) ScrollTextTiming.replay?.let { replay ->
             // No content, ids, coordinates or additional playback state reads.
             val reason = when {
@@ -1041,7 +1047,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 // ClearanceText still acknowledges each real native draw, including the last.
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                        guard, playback, pinned) { rowIndex ->
+                        guard, playback, pinned, stableShort) { rowIndex ->
                         val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,

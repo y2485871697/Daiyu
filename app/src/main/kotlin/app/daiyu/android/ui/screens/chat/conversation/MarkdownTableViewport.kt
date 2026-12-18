@@ -28,6 +28,7 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 
 internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
     val geometry = PinnedTableGeometry()
+    val shortGeometry = ShortTableGeometry()
 }
 internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
 internal val LocalTableHistory = staticCompositionLocalOf { false }
@@ -78,11 +79,35 @@ private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = deriv
     }
 }
 
-private class TableBoundaries(val edges: State<IntArray>, val entry: PinnedTableGeometry.Entry? = null)
+// Resolve once on actual window measurement, not on composition, selection or
+// lookahead. A changed derived value is a fresh computation, not a cache hit.
+private class ShortBoundaries(private val slot: ShortTableGeometry, private val input: PinnedTableInput,
+    private val measurer: TextMeasurer,
+) : State<IntArray> {
+    private var active: ShortTableGeometry.Entry? = null
+    override val value: IntArray
+        get() {
+            active?.let { return it.edges.value }
+            val old = slot.find(input)
+            val entry = old?.entry ?: ShortTableGeometry.Entry(input, pinnedEdges(input, measurer))
+            val edges = entry.edges.value
+            active = entry
+            ScrollTextTiming.replay?.shortGeometryLookup(old?.agrees(edges) == true)
+            return edges
+        }
+
+    fun placed(edges: IntArray, mounted: Int, mismatch: Boolean) {
+        slot.placed(checkNotNull(active), edges, mounted, mismatch)
+    }
+}
+
+private class TableBoundaries(val edges: State<IntArray>, val entry: PinnedTableGeometry.Entry? = null,
+    val short: ShortBoundaries? = null,
+)
 
 @Composable
 private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>,
-    slot: PinnedTableGeometry?,
+    slot: PinnedTableGeometry?, shortSlot: ShortTableGeometry?,
 ): TableBoundaries {
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
@@ -101,6 +126,19 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
                 ScrollTextTiming.replay?.tableDecision(if (old != null) 30 else 31)
                 val entry = old ?: PinnedTableGeometry.Entry(input, pinnedEdges(input, measurer))
                 TableBoundaries(entry.edges, entry)
+            }
+        }
+        if (result != null) return result
+    }
+    if (shortSlot != null) {
+        val resolver = LocalFontFamilyResolver.current
+        val direction = LocalLayoutDirection.current
+        val config = android.content.res.Configuration(LocalConfiguration.current)
+        val result = remember(shortSlot, table, columns, measurer, inset, config, density.density, density.fontScale) {
+            val input = ShortTableGeometry.freeze(table, columns, inset, TableEnvironment(density, resolver, direction, config))
+            if (input == null) null else {
+                val short = ShortBoundaries(shortSlot, input, measurer)
+                TableBoundaries(short, short = short)
             }
         }
         if (result != null) return result
@@ -171,12 +209,13 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
 @Composable
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
     viewport: MarkdownTableViewport, selection: State<Boolean>, guard: StreamingTextClearance?,
-    playback: ReplyPlayback?, pinEndpoint: Boolean, content: @Composable (Int) -> Unit,
+    playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
-    val boundaries = tableBoundaries(table, columns, if (batch != null) viewport.geometry else null)
+    val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
+    val boundaries = tableBoundaries(table, columns, if (batch != null) viewport.geometry else null, shortSlot)
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
@@ -263,6 +302,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (row.height != h || row.width != width) changed = true
                     row.placeRelative(0, edges[i])
                 }
+                boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
                 ScrollTextTiming.replay?.tablePlacement(count, mounted, changed, guard != null)
             }

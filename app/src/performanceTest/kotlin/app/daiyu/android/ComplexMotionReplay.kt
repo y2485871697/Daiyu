@@ -125,6 +125,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val owned = timing != null && ScrollTextTiming.replay === timing
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
+        val shortStart = timing?.shortGeometrySnapshot()
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
         val start = System.nanoTime()
@@ -138,6 +139,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val textEnd = timing?.completedWork()
         val drawEnd = timing?.draws?.completedWork()
         val tableEnd = timing?.tableWorkSnapshot()
+        val shortEnd = timing?.shortGeometrySnapshot()
         val costEnd = timing?.tableClockSnapshot()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
@@ -185,6 +187,11 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             }
             // placements, candidate rows, mounted rows, size mismatches, guarded skips.
             row.put("table_rows", tableDelta).put("table_decisions", decisions)
+            val shortBefore = checkNotNull(shortStart)
+            val shortAfter = checkNotNull(shortEnd)
+            row.put("short_geometry", JSONObject()
+                .put("hit", (shortAfter[0] - shortBefore[0]).also { check(it >= 0L) })
+                .put("miss", (shortAfter[1] - shortBefore[1]).also { check(it >= 0L) }))
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }

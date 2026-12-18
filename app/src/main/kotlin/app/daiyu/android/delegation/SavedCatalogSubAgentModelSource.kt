@@ -3,6 +3,7 @@ package app.daiyu.android.delegation
 import app.daiyu.android.model.GptServiceTier
 import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.model.catalog.SavedModelCatalogSnapshot
 import kotlinx.coroutines.CancellationException
@@ -76,9 +77,13 @@ internal fun projectSubAgentProvider(
             if (record.settings.requestOptions.customBody.isBlank()) org.json.JSONObject() else
                 org.json.JSONObject(record.settings.requestOptions.customBody)
         }.getOrElse { org.json.JSONObject() }
-        val image = app.daiyu.android.model.generation.ImageGenerationModels.matches(record.id) || body.has("daiyu_image_config")
-        val video = app.daiyu.android.model.generation.VideoGenerationModels.matches(record.id) ||
-            body.optJSONObject("daiyu_media_reasoning")?.has("video_generation") == true
+        val apiId = body.opt("model") as? String ?: record.id
+        val output = record.settings.output.takeIf { apiId == record.id }
+        val image = body.has("daiyu_image_config") || output == CatalogOutput.IMAGE ||
+            output == null && app.daiyu.android.model.generation.ImageGenerationModels.matches(apiId.substringAfterLast('/'))
+        val video = body.optJSONObject("daiyu_media_reasoning")?.has("video_generation") == true ||
+            !body.has("daiyu_image_config") && (output == CatalogOutput.VIDEO ||
+                output == null && app.daiyu.android.model.generation.VideoGenerationModels.matches(apiId))
         val media = app.daiyu.android.model.generation.MediaReasoningSettings.resolve(body,
             if (video) "video_generation" else "image_generation")
         SubAgentModel(id = record.settings.localIdentity, modelId = record.id,

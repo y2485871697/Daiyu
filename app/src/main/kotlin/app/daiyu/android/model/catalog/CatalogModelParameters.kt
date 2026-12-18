@@ -20,6 +20,7 @@ internal data class CatalogModelParameters(
     val visionOverride: Boolean? = null,
     val source: CatalogModelSource = CatalogModelSource.LOCAL,
     val upstreamProtocol: ProviderProtocol? = null,
+    val output: CatalogOutput? = null,
 ) {
     init { require(upstreamProtocol != ProviderProtocol.UNKNOWN) }
 
@@ -37,7 +38,7 @@ internal data class CatalogModelParameters(
         contextWindowOverride = contextWindowOverride,
         reasoningOverride = reasoningOverride,
         visionOverride = visionOverride,
-        defaultVisionSupported = true,
+        defaultVisionSupported = true, catalogOutput = output,
     )
 
     companion object {
@@ -67,7 +68,7 @@ internal data class CatalogModelParameters(
 
         /** Normal detached new-model defaults, NOT a copy of the active model's overrides. */
         fun newModel(remote: RemoteModel, source: CatalogModelSource = CatalogModelSource.REMOTE) =
-            SavedCatalogModel(remote.id, remote.displayName, CatalogModelParameters(source = source))
+            SavedCatalogModel(remote.id, remote.displayName, CatalogModelParameters(source = source, output = remote.output))
     }
 }
 
@@ -81,12 +82,13 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         .put("context_window_override", record.contextWindowOverride ?: JSONObject.NULL)
         .put("reasoning_override", record.reasoningOverride ?: JSONObject.NULL)
         .put("vision_override", record.visionOverride ?: JSONObject.NULL)
+        .apply { record.output?.let { put("catalog_output", it.name) } }
         .apply { record.upstreamProtocol?.let { put("upstream_protocol", it.wireName) } }.toString()
 
     override fun decode(encoded: String): CatalogModelParameters {
         val value = JSONObject(encoded)
         val required = setOf("local_identity", "battery", "device_status", "request_options")
-        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source", "upstream_protocol")
+        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source", "upstream_protocol", "catalog_output")
         val keys = value.keys().asSequence().toSet()
         require(keys.containsAll(required) && keys.all { it in required || it in optional })
         fun optionalBoolean(key: String): Boolean? = if (!value.has(key) || value.isNull(key)) null
@@ -102,6 +104,7 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
             ProviderRequestOptions.decode(value.get("request_options") as? String ?: error("Invalid model options")),
             context, optionalBoolean("reasoning_override"), optionalBoolean("vision_override"),
             if (value.has("source")) CatalogModelSource.valueOf(value.getString("source")) else CatalogModelSource.LOCAL,
+            output = if (value.isNull("catalog_output")) null else CatalogOutput.valueOf(value.getString("catalog_output")),
             upstreamProtocol = if (value.isNull("upstream_protocol")) null else requireNotNull(
                 ProviderProtocol.entries.singleOrNull { it.wireName == value.get("upstream_protocol") }
             ) { "Invalid upstream protocol" })

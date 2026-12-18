@@ -17,7 +17,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -64,6 +63,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var blocked by mutableStateOf<String?>(null)
         private set
     val ark = ArkParameters.matches(target)
+    val table = ark || HappyWan.matches(target)
     val wireHint get() = when {
         checking -> "正在核对请求格式，尚未发送生成请求…"
         blocked != null -> blocked!!
@@ -75,8 +75,6 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
     private val key = "reviewed-v2:${target.cacheKey}"
-    var pending by mutableStateOf<MediaLookupEvidence?>(null)
-        private set
     val picker = MediaLookupPicker()
     val agent get() = picker.catalog?.selectedModel
     var effort by mutableStateOf(ReasoningEffort.DEFAULT)
@@ -89,7 +87,6 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var minimized by mutableStateOf(false)
     // Position is measured from the bottom-left of the usable message viewport.
     var displacement by mutableStateOf(Offset.Zero)
-    var source by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var prior by mutableStateOf<MediaOption?>(null)
     var confirmed by mutableStateOf<MediaSelection?>(null)
@@ -97,7 +94,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var resolution by mutableStateOf<String?>(null)
     var duration by mutableStateOf<Int?>(null)
     private var job: Job? = null
-    val ready get() = pending == null && !checking && confirmed?.wire != null && (!expanded || minimized) && !querying
+    val ready get() = !checking && confirmed?.wire != null && (!expanded || minimized) && !querying
     val choice get() = caps?.choice(ratio, resolution, duration)
     val title get() = if (target.video) "视频" else "图片"
 
@@ -112,7 +109,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
             }
             caps = cached
             prior = previous?.takeIf { cached?.contains(it) == true }
-            if (!ark) refreshPicker()
+            if (!table) refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = "读取模型失败，请重新选择" }
         finally { initialLoading = false }
@@ -132,7 +129,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         }
         effort = savedEffort(agent)
     }
-    val canChoose get() = !checking && pending == null && !initialLoading && !querying && picker.idle
+    val canChoose get() = !checking && !initialLoading && !querying && picker.idle
     fun pick() {
         if (!canChoose) return
         scope.launch {
@@ -153,16 +150,18 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     }
     fun lookup() {
         if (!canChoose) return
-        if (ark) {
-            source = false; expanded = false; error = null; clear(); querying = true
+        if (table) {
+            expanded = false; error = null; clear(); querying = true
             job = scope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) { ArkParameters.load(target) }
+                    val result = withContext(Dispatchers.IO) {
+                        if (ark) ArkParameters.load(target) else HappyWan.load(target, app.daiyu.android.GenerationPublicNetworkHttp())
+                    }
                     ensureActive()
-                    pending = result
+                    acceptDocument(result)
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (failure: MediaLookupFailure) { error = failure.message }
-                catch (_: Exception) { error = "未能读取方舟参数表" }
+                catch (_: Exception) { error = "未能读取生成参数表" }
                 finally { querying = false }
             }
             return
@@ -170,7 +169,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         val lookup = agent ?: return pick()
         val depth = effort
         val providerName = picker.catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
-        source = false; expanded = false; error = null; clear(); querying = true
+        expanded = false; error = null; clear(); querying = true
         job = scope.launch {
             try {
                 val evidence = withContext(Dispatchers.IO) {
@@ -180,20 +179,18 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                         lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey)
                 }
                 ensureActive()
-                pending = evidence
+                acceptDocument(evidence)
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: MediaLookupFailure) { error = failure.message }
             catch (_: Exception) { error = "未能核对参数，请检查查询模型后重试" }
             finally { querying = false }
         }
     }
-    fun review(evidence: MediaLookupEvidence, accept: Boolean) {
-        if (pending !== evidence || querying || !scope.isActive) return
-        pending = null
-        val approved = evidence.resolve(target, accept)
-        if (approved == null) error = "未采用此次来源，未发起新查询" else { publisher = evidence.publisher; publish(approved) }
-    }
-    private fun publish(data: MediaCapabilities) {
+    private fun acceptDocument(evidence: MediaLookupEvidence) {
+        // Only a locally checked document for this exact target can update the parameter cache.
+        require(evidence.document && !evidence.byCitation && scope.isActive)
+        val data = requireNotNull(evidence.resolve(target, true))
+        publisher = evidence.publisher
         val last = prior?.takeIf { it in data }
         prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
         caps = data; prior = last; clear(); expanded = true; minimized = false
@@ -202,7 +199,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     fun clear() { if (!checking) { changed(); ratio = null; resolution = null; duration = null } }
     fun changed() { confirmed = null; blocked = null }
     fun confirm(option: MediaOption) {
-        if (pending != null || querying || checking || caps?.contains(option) != true) return
+        if (querying || checking || caps?.contains(option) != true) return
         // A fixed size has no independent ratio filter, including when reopening a prior choice.
         ratio = if (caps?.fixedSizeOnly == true) null else option.ratio
         resolution = option.resolution; duration = option.duration
@@ -243,32 +240,6 @@ internal fun mediaPanelPosition(shift: Offset, area: IntSize, panel: IntSize): O
 
 @Composable
 internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, motion: MediaParameterMotion) {
-    // Outside the compact/expanded animation: exactly one sheet, even if minimized during the lookup.
-    if (enabled) s.pending?.let { evidence ->
-        val colors = usagePalette()
-        val decline = { s.review(evidence, false) }
-        ChatSelectionSheet("核对参数来源", decline, showCloseButton = false, footer = {
-            Text("不采用", Modifier.weight(1f).clickable { decline() }.padding(12.dp), color = colors.toolbar)
-            Text("确认来源，查看参数", Modifier.testTag("media-source-accept").clickable {
-                s.review(evidence, true)
-            }.padding(12.dp), color = colors.selectionContent, fontWeight = FontWeight.Medium)
-        }) {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("${s.target.model} · ${evidence.mode}", fontSize = 16.sp, color = colors.text)
-                Text(if (evidence.document) "原厂文档直读 · 参数待核对" else "来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
-                val basis = when {
-                    s.ark -> "代鱼直接读取方舟型号和参数表，未调用查询模型。"
-                    evidence.document -> "代鱼已读取下方文档的配置章节，查询模型仅提取参数，未验证中转兼容性。"
-                    evidence.byCitation -> "来源信息已唯一匹配本次正文引用中的一个链接。"
-                    else -> "该链接出现在本次搜索回执中。"
-                }
-                Text("${basis}请核对是否为该型号、版本和输入方式的原厂文档。", color = colors.toolbar, fontSize = 13.sp)
-                Text(evidence.domain, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                SelectionContainer { Text(evidence.source, color = colors.toolbar, fontSize = 13.sp) }
-                Text("只采用这次结果，不信任整个网站。仍需另行确认参数。", color = colors.toolbar, fontSize = 13.sp)
-            }
-        }
-    }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp),
         contentAlignment = androidx.compose.ui.AbsoluteAlignment.BottomLeft) {
         val area = IntSize(constraints.maxWidth, constraints.maxHeight)
@@ -327,11 +298,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     val focus = LocalFocusManager.current
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
-    val known = GrokVideoReference.eligible(s.target.model, s.target.video)
-    val reference = caps != null && !ArkParameters.direct(s.target) && (!known || GrokVideoReference.isRelayReference(s.target, caps.source))
-    val warning = if (known) "xAI 原厂参考 · 中转未验证" else "用户确认来源 · 中转未验证"
     val showing = caps != null && s.expanded && !forceCompact
-    BackHandler(enabled && showing && !s.source && s.picker.idle) { s.expanded = false }
+    BackHandler(enabled && showing && s.picker.idle) { s.expanded = false }
     if (showing && enabled) LaunchedEffect(s) { focus.clearFocus() }
     Column(modifier.fillMaxWidth()
         .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
@@ -342,7 +310,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             val label = when {
                 s.checking -> "核对生成参数"
                 s.blocked != null -> "未发送，点击查看参数"
-                busy && s.ark -> "正在读取方舟参数表"
+                busy && s.table -> "正在读取生成参数"
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
                 s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
@@ -356,11 +324,10 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 busy -> "查阅原厂目录和文档，提取参数"
                 s.error != null -> s.error.orEmpty()
                 caps?.viewOnly == true -> "未查到明确搭配，仅供查看"
-                reference -> warning
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
-                s.ark -> "直接读取方舟公开文档，不调用模型"
+                s.table -> "直接读取参数表，不调用模型"
                 s.agent == null -> "请先选择查询模型"
-                else -> "原厂文档直读 · 模型提取可能计费"
+                else -> "提取参数可能计费"
             }
             Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 MediaFloatIcon(s, enabled)
@@ -370,10 +337,10 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                     Text(label, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(subtitle, color = colors.toolbar, fontSize = 11.sp, lineHeight = 16.sp, maxLines = if (s.error == null) 1 else 3, overflow = TextOverflow.Ellipsis)
                 }
-                if (busy || caps != null) {
-                    Text(if (busy) "取消" else "来源", color = colors.selectionContent, fontSize = 13.sp,
-                        modifier = Modifier.clickable(enabled) { if (busy) s.cancel() else s.source = true }.padding(10.dp))
-                } else if (!s.ark) {
+                if (busy) {
+                    Text("取消", color = colors.selectionContent, fontSize = 13.sp,
+                        modifier = Modifier.clickable(enabled) { s.cancel() }.padding(10.dp))
+                } else if (!s.table) {
                     Box(Modifier.width(1.dp).height(30.dp).background(colors.line))
                     Row(Modifier.widthIn(max = 122.dp).combinedClickable(enabled = enabled && s.canChoose,
                         onLongClick = if (s.agent == null) null else s.picker::openThinking,
@@ -391,8 +358,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Row(Modifier.fillMaxWidth().then(drag).padding(start = 10.dp, end = 7.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 MediaFloatIcon(s, enabled)
                 Text("生成参数", Modifier.padding(start = 9.dp), fontWeight = FontWeight.SemiBold, color = colors.text, fontSize = 16.sp)
-                Text("已记住 ›", Modifier.padding(start = 9.dp).clip(RoundedCornerShape(12.dp)).background(colors.bubble)
-                    .clickable(enabled) { s.source = true }.padding(horizontal = 9.dp, vertical = 5.dp), color = colors.selectionContent, fontSize = 11.sp)
+                Text(if (s.table) "重新读取" else "重新查找（可能计费）", Modifier.padding(start = 9.dp)
+                    .clickable(enabled && s.canChoose) { s.lookup() }.padding(vertical = 5.dp), color = colors.selectionContent, fontSize = 11.sp)
                 Spacer(Modifier.weight(1f))
                 Text("清空", Modifier.clickable(enabled) { s.clear() }.padding(9.dp), color = colors.selectionContent, fontSize = 12.sp)
                 Box(Modifier.size(38.dp).clickable(enabled) { s.expanded = false }, contentAlignment = Alignment.Center) {
@@ -401,14 +368,12 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             }
             if (!caps.viewOnly) Text(s.wireHint, Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
                 color = if (s.blocked != null) colors.selectionContent else colors.toolbar, fontSize = 12.sp)
-            else if (reference) Text(warning, Modifier.padding(start = 14.dp, bottom = 4.dp),
-                color = colors.selectionContent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
                 val axes = caps.parameters
                 caps.defaultHint?.let { hint ->
                     Text("文档默认值（未代选）：$hint", color = colors.toolbar, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
-                if (caps.viewOnly) Text("只查到单项参数，未查到明确搭配，不能确认。可在来源中重新查找。",
+                if (caps.viewOnly) Text("只查到单项参数，未查到明确搭配，不能确认。可重新查找。",
                     color = colors.selectionContent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 if (axes.ratios.isNotEmpty()) MediaOptions("画面比例", axes.ratios, s.ratio,
                     MediaOption.FOLLOW_IMAGE !in axes.ratios, enabled && !s.checking, { caps.available(it, s.resolution, s.duration) }
@@ -438,20 +403,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             options = ReasoningEffort.textChoices(model.apiModelId), onDismiss = s.picker::dismiss,
             onEffortChange = { s.changeEffort(model, it) })
     }
-    if (enabled && s.source && caps != null) ChatSelectionSheet("参数来源", { s.source = false }, showCloseButton = false) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
-            if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
-            SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
-            val disclosure = if (s.ark) "仅读取方舟公开文档，不调用查询模型。" else "重新查找仅将原厂配置章节、型号和生成方式交给查询模型，不发送图片或生成接口地址。"
-            val count = if (caps.fixedSizeOnly) "${caps.parameters.resolutions.size} 个固定尺寸" else "${caps.groupCount} 组可用搭配规则"
-            Text("$count，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
-            if (!s.ark) Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
-                enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
-                onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)
-            Text(if (s.ark) "重新读取方舟参数表" else "重新查找参数（可能计费）", Modifier.fillMaxWidth().clickable { s.source = false; s.lookup() }.padding(vertical = 10.dp), color = colors.selectionContent)
-        }
-    }
+
 }
 
 @Composable

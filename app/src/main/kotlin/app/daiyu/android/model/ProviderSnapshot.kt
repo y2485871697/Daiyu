@@ -37,6 +37,7 @@ class ProviderSnapshot private constructor(
     val reasoningOverride: Boolean?,
     val visionOverride: Boolean?,
     val defaultVisionSupported: Boolean?,
+    val catalogOutput: app.daiyu.android.model.catalog.CatalogOutput?,
     tools: Set<ReadOnlyTool>
 ) {
     val tools: Set<ReadOnlyTool> =
@@ -57,7 +58,7 @@ class ProviderSnapshot private constructor(
         contextWindowOverride = contextWindowOverride,
         reasoningOverride = reasoningOverride,
         visionOverride = visionOverride,
-        defaultVisionSupported = defaultVisionSupported,
+        defaultVisionSupported = defaultVisionSupported, catalogOutput = catalogOutput,
     )
 
     internal fun withoutNativeSearch(): ProviderSnapshot = if (!requestOptions.nativeSearchRequested) this else
@@ -74,7 +75,7 @@ class ProviderSnapshot private constructor(
         apiKey == other.apiKey && oauth == other.oauth && responsesPath == other.responsesPath &&
         batteryEnabled == other.batteryEnabled && deviceStatusEnabled == other.deviceStatusEnabled &&
         contextWindowOverride == other.contextWindowOverride && reasoningOverride == other.reasoningOverride &&
-        visionOverride == other.visionOverride && defaultVisionSupported == other.defaultVisionSupported && tools == other.tools && requestOptions == other.requestOptions && customHeaders == other.customHeaders && imageInputSupported == other.imageInputSupported
+        catalogOutput == other.catalogOutput && visionOverride == other.visionOverride && defaultVisionSupported == other.defaultVisionSupported && tools == other.tools && requestOptions == other.requestOptions && customHeaders == other.customHeaders && imageInputSupported == other.imageInputSupported
 
     override fun hashCode(): Int {
         var result = protocol.hashCode()
@@ -93,6 +94,7 @@ class ProviderSnapshot private constructor(
         result = 31 * result + (reasoningOverride?.hashCode() ?: 0)
         result = 31 * result + (visionOverride?.hashCode() ?: 0)
         result = 31 * result + (defaultVisionSupported?.hashCode() ?: 0)
+        result = 31 * result + (catalogOutput?.hashCode() ?: 0)
         return result
     }
 
@@ -119,7 +121,7 @@ class ProviderSnapshot private constructor(
                 contextWindowOverride = settings.contextWindowOverride,
                 reasoningOverride = settings.reasoningOverride,
                 visionOverride = settings.visionOverride,
-                defaultVisionSupported = settings.defaultVisionSupported,
+                defaultVisionSupported = settings.defaultVisionSupported, catalogOutput = settings.catalogOutput,
                 tools = settings.enabledTools()
             )
         }

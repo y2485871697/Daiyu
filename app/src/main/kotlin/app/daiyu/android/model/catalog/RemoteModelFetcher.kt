@@ -39,7 +39,8 @@ enum class RemoteModelProtocol {
 data class RemoteModel(
     val id: String,
     val displayName: String = id,
-    val ownedBy: String? = null
+    val ownedBy: String? = null,
+    val output: CatalogOutput? = null,
 )
 
 data class RemoteModelRequest(
@@ -361,7 +362,7 @@ class RemoteModelFetcher(
                         ?: stringField(item, "name")
                 } ?: rawId
                 val owner = stringField(item, "owned_by") ?: stringField(item, "ownedBy")
-                result += RemoteModel(rawId, display, owner)
+                result += RemoteModel(rawId, display, owner, CatalogOutput.read(item))
             }
             return result
         } catch (_: JSONException) {

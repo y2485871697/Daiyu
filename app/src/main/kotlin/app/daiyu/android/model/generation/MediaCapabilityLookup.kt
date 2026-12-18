@@ -115,6 +115,7 @@ internal object MediaCapabilityLookup {
         var phase = Code.LOOKUP_CONFIG
         try {
             val direct = MediaTarget(model, host, protocol, video, hasImage, cacheKey)
+            if (HappyWan.matches(direct)) return withContext(Dispatchers.IO) { HappyWan.load(direct, http) }
             if (ArkParameters.matches(direct)) return withContext(Dispatchers.IO) { ArkParameters.load(direct, http) }
             return MediaLookupIdleTimeout().withDocument { progress, documentReady ->
                 withContext(Dispatchers.IO) {
@@ -199,7 +200,7 @@ internal object MediaCapabilityLookup {
                 throw MediaLookupFailure("请为查询模型开启搜索工具和原生搜索", Code.LOOKUP_TOOLS_OFF)
             throw MediaLookupFailure("请为查询模型启用原生搜索", Code.LOOKUP_NATIVE_OFF)
         }
-        if (ImageGenerationModels.dedicated(settings.model) || VideoGenerationModels.matches(settings.model))
+        if (MediaTarget.from("lookup", settings, false) != null || ImageGenerationModels.dedicated(settings.model) || VideoGenerationModels.matches(settings.model))
             throw MediaLookupFailure("请使用文本模型查询生成能力")
         settings.validate()
         // Never merge user body fields, session routing or local tools into this isolated request.

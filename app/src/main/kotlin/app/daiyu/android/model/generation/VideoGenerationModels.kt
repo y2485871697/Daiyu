@@ -46,6 +46,7 @@ internal object VideoGenerationModels {
             return true
         }
         val base = id.substringAfterLast('/')
+        if (HappyWan.matches(base)) return true
         if (
             base == "sora" ||
             base.startsWith("sora-") ||
@@ -55,6 +56,6 @@ internal object VideoGenerationModels {
         ) {
             return true
         }
-        return ID_MARKERS.any { it in id }
+        return ID_MARKERS.any { it in base }
     }
 }

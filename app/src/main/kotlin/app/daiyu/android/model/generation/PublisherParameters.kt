@@ -10,6 +10,7 @@ internal object PublisherParameters {
         val duration = o.duration
         val id = t.model.substringAfterLast('/').lowercase()
         return when {
+            HappyWan.matches(t) -> HappyWan.placement(t, o)
             ArkParameters.matches(t) -> if (t.video) {
                 root("ratio" to if (follows) "adaptive" else o.ratio, "resolution" to o.resolution.lowercase(),
                     "duration" to requireNotNull(duration))

@@ -41,13 +41,14 @@ internal class MediaLookupDocument private constructor(
         }
 
         internal suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String): String {
+            val html = url == HappyWan.PAGE
             val response = suspendCancellableCoroutine<GenerationHttpResponse> { continuation ->
                 val cancel = GenerationCancellation()
                 continuation.invokeOnCancellation { cancel.cancel() }
                 try {
                     continuation.context.ensureActive()
                     continuation.resume(http.execute(GenerationHttpRequest("GET", url,
-                        mapOf("Accept" to "text/markdown, text/plain"), null, limit), cancel))
+                        mapOf("Accept" to if (html) "text/html" else "text/markdown, text/plain"), null, limit), cancel))
                 } catch (_: Exception) {
                     continuation.resumeWithException(MediaLookupFailure("无法读取原厂${kind}，未调用查询模型", Code.LOOKUP_DOCUMENT))
                 }
@@ -55,11 +56,12 @@ internal class MediaLookupDocument private constructor(
             if (response.statusCode != 200) throw MediaLookupFailure(
                 "原厂${kind}请求失败（HTTP ${response.statusCode}），未调用查询模型", Code.LOOKUP_DOCUMENT)
             return try {
-                require(response.mimeType.substringBefore(';').trim().lowercase() in setOf("text/markdown", "text/plain"))
+                val mime = response.mimeType.substringBefore(';').trim().lowercase()
+                require(if (html) mime == "text/html" else mime in setOf("text/markdown", "text/plain"))
                 val bytes = response.bytes
                 require(bytes.size in 1..limit)
                 val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().replace("\r\n", "\n")
-                require('\u0000' !in text && !text.trimStart().startsWith('<'))
+                require('\u0000' !in text && (html || !text.trimStart().startsWith('<')))
                 text
             } catch (_: Exception) {
                 throw MediaLookupFailure("原厂${kind}格式或大小不符合要求，未调用查询模型", Code.LOOKUP_DOCUMENT)

@@ -29,6 +29,12 @@ internal object MixedVisitPlan {
                 check(row.getInt("visit") == index && row.getInt("lane") == lane) { "mixed_owner_$index" }
             }
             check(heap.getJSONObject(index).getInt("samples") > 2) { "mixed_heap_$index" }
+            val sample = heap.getJSONObject(index)
+            val peak = sample.getLong("max_ns")
+            val firstOver = sample.getLong("first_over_ns")
+            check(peak > 0 && (index == 0 || peak > heap.getJSONObject(index - 1).getLong("max_ns")))
+            check(if (sample.getLong("max_bytes") > 350L * 1024 * 1024) firstOver in 1L..peak
+                else firstOver == 0L) { "mixed_heap_time_$index" }
         }
     }
 }

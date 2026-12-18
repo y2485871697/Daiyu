@@ -145,17 +145,26 @@ internal object SendHistoryPressure {
         private var samples = 0
         private var high = 0L
         private var low = Long.MAX_VALUE
+        private var highAt = 0L
+        private var firstOverAt = 0L
         @Synchronized private fun recordVisit() {
             if (!visiting) return
             val rt = Runtime.getRuntime()
             val used = rt.totalMemory() - rt.freeMemory()
-            high = maxOf(high, used)
+            // Same monotonic clock as ComplexMotionReplay. Only the sampler's
+            // observation is timestamped, not a cause or an allocation owner.
+            if (used > high) {
+                high = used
+                highAt = System.nanoTime()
+                if (firstOverAt == 0L && used > 350L * 1024 * 1024) firstOverAt = highAt
+            }
             low = minOf(low, used)
             samples++
         }
         @Synchronized fun beginVisit() {
             check(!visiting)
             samples = 0; high = 0; low = Long.MAX_VALUE
+            highAt = 0L; firstOverAt = 0L
             visiting = true
             recordVisit()
         }
@@ -165,6 +174,7 @@ internal object SendHistoryPressure {
             visiting = false
             return JSONObject().put("stage", "visit_heap").put("visit", index).put("lane", lane)
                 .put("samples", samples).put("min_bytes", low).put("max_bytes", high)
+                .put("max_ns", highAt).put("first_over_ns", firstOverAt)
         }
         private val thread = Thread({
             while (active.get()) {

@@ -1036,13 +1036,18 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(rememberScrollState())) {
             if (windowed) {
-                WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                    guard, playback, pinned) { rowIndex ->
-                    val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
-                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
-                        visibility, openLink, gridStroke, gridColor, headerBackground,
-                        firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
-                        modifier = Modifier, restored = compact)
+                // Only pinned, plain, fully admitted history cells have an independent
+                // static end here. Keep this proof local to the table, not the reply.
+                // ClearanceText still acknowledges each real native draw, including the last.
+                CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
+                    WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
+                        guard, playback, pinned) { rowIndex ->
+                        val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
+                        MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
+                            visibility, openLink, gridStroke, gridColor, headerBackground,
+                            firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
+                            modifier = Modifier, restored = compact || pinned)
+                    }
                 }
             } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]

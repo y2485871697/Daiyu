@@ -51,7 +51,7 @@ object SseReader {
                     throw ModelRequestException(ModelFailure.PROTOCOL)
                 }
                 data.append(value).append('\n')
-            }
+            } else if (line.startsWith(':')) trace?.videoChat?.comment()
         }
         // An unterminated frame is not a confirmed event.
         if(data.isNotEmpty()) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)

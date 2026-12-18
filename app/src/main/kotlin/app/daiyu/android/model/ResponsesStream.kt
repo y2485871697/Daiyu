@@ -405,7 +405,9 @@ internal object ResponsesStream {
                 (raw as Number).toLong()
             } else null
             val seen = tail ?: acknowledgedSequence
-            if (seq != null && seen != null && seq <= seen) return@read true
+            val skipped = seq != null && seen != null && seq <= seen
+            trace?.videoChat?.responseEvent(type, event, trace.streamStage, skipped)
+            if (skipped) return@read true
             if (acknowledgedSink != null) checkProtocol(seq != null && seq >= 0, ModelStreamIssue.SEQUENCE)
             val deltaFrame = bufferDeltas && type in setOf("response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta")
             val key = if (deltaFrame) "$type:${event.optString("item_id")}:${event.optInt("content_index", 0)}:${event.optInt("summary_index", 0)}" else null

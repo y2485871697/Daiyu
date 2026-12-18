@@ -57,7 +57,7 @@ internal class ProviderRequestTrace(
     var announcedSlotMax: Int? = null
     var promptCache: PromptCacheRequestTrace? = null
 
-    fun localDisconnectRequested() { locallyDisconnected = true }
+    fun localDisconnectRequested() { locallyDisconnected = true; videoChat?.disconnectRequested() }
     fun headersReceived(status: Int = -1) { headersSeen = true; retry?.headers(kind); videoChat?.headers(status) }
     fun reader(input: InputStream): BufferedReader {
         streamStarted = now()

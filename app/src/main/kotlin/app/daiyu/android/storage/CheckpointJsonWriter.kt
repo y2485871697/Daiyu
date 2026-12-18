@@ -229,6 +229,7 @@ internal class CheckpointJsonWriter(
         val recycled = if (runningColumn) takeColumn(size + padding) else payload
         reusedPayload = payload != null
         val result = recycled ?: ByteArray(size + padding)
+        if (stable || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
         var offset = 0
         outputPosition = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->

@@ -14,11 +14,14 @@ internal class ScrollDrawTiming {
     private var size = 0
     private var evictedEnd = Long.MIN_VALUE
     private val work = LongArray(Kind.entries.size * 2)
-    @Synchronized fun completedWork(): LongArray = work.copyOf()
+    fun completedWork(): LongArray = synchronized(work) { work.copyOf() }
+    private fun completed(kind: Kind, ns: Long) = synchronized(work) {
+        work[kind.ordinal * 2]++
+        work[kind.ordinal * 2 + 1] += ns
+    }
 
     @Synchronized fun add(kind: Kind, start: Long, end: Long) {
-        work[kind.ordinal * 2]++
-        work[kind.ordinal * 2 + 1] += end - start
+        ScrollTextTiming.replay?.draws?.completed(kind, end - start)
         if (size == starts.size) evictedEnd = ends[next] else size++
         starts[next] = start
         ends[next] = end

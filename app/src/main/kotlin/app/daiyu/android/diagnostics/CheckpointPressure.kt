@@ -131,6 +131,14 @@ internal class CheckpointPressure {
     // Completed intervals only. The monitor total includes exceptional exits and
     // wraps the individual stages; a transaction can still roll back later.
     val projectedHits = AtomicLong()
+    // Exact array lengths, not live heap or disk bytes. Only the regular stable
+    // checkpoint/column writer and packed restore scratch participate here.
+    val freshPayloadBytes = AtomicLong()
+    val reusedPayloadBytes = AtomicLong()
+    val freshColumnBytes = AtomicLong()
+    val reusedColumnBytes = AtomicLong()
+    val freshScratchBytes = AtomicLong()
+    val reusedScratchBytes = AtomicLong()
     fun mark() = System.nanoTime()
     private fun add(total: AtomicLong, start: Long) {
         total.addAndGet((System.nanoTime() - start).coerceAtLeast(0L) / 1_000L)
@@ -185,6 +193,9 @@ internal class CheckpointPressure {
             .put("cp_prior_us_total", priorUs.get()).put("cp_row_us_total", rowUs.get())
             .put("cp_write_us_total", writeUs.get())
             .put("cp_projected", projectedHits.get())
+            .put("cp_new_payload_b", freshPayloadBytes.get()).put("cp_reuse_payload_b", reusedPayloadBytes.get())
+            .put("cp_new_column_b", freshColumnBytes.get()).put("cp_reuse_column_b", reusedColumnBytes.get())
+            .put("cp_new_scratch_b", freshScratchBytes.get()).put("cp_reuse_scratch_b", reusedScratchBytes.get())
             .put("cp_packed", cohorts[0].get()).put("cp_small", cohorts[1].get())
             .put("cp_medium", cohorts[2].get()).put("cp_large", cohorts[3].get()).put("cp_four", cohorts[4].get())
             .put("cp_before_rows_us", beforeRowsUs.get()).put("cp_finish_us", finishTransactionUs.get())

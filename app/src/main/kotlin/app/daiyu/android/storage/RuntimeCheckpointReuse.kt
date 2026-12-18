@@ -115,6 +115,17 @@ internal class RuntimeCheckpointReuse(
         return true
     }
 
+    internal fun observeOutput(size: Int, column: Boolean, reused: Boolean) {
+        val counters = pressure() ?: return
+        val bytes = when {
+            column && reused -> counters.reusedColumnBytes
+            column -> counters.freshColumnBytes
+            reused -> counters.reusedPayloadBytes
+            else -> counters.freshPayloadBytes
+        }
+        bytes.addAndGet(size.toLong())
+    }
+
     internal fun takeRetired(size: Int): ByteArray? {
         spare?.takeIf { it.size == size }?.let { spare = null; return it }
         for (i in retired.lastIndex downTo 0) {
@@ -188,7 +199,8 @@ internal class RuntimeCheckpointReuse(
             if (size > maxBytes - retainedBytes - reserved) return EMPTY
             retired.clear()
             scratch = ByteArray(size)
-        }
+            pressure()?.freshScratchBytes?.addAndGet(size.toLong())
+        } else pressure()?.reusedScratchBytes?.addAndGet(size.toLong())
         val out = checkNotNull(scratch)
         candidate.bytes.restore(out)
         restored = candidate

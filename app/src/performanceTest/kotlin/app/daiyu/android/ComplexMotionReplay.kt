@@ -73,10 +73,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     init {
-        if (timing != null) {
-            check(ScrollTextTiming.active == null)
-            ScrollTextTiming.active = timing
-        }
+        if (timing != null) ScrollTextTiming.beginReplay(timing)
         if (rich) {
             ChatGeometryTrace.replaySettingsReady = { settingsReady = it }
             ChatGeometryTrace.replayScroll = { y, fromFinger ->
@@ -87,7 +84,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     override fun close() {
-        if (timing != null && ScrollTextTiming.active === timing) ScrollTextTiming.active = null
+        if (timing != null) ScrollTextTiming.endReplay(timing)
         if (rich) {
             ChatGeometryTrace.replaySettingsReady = null
             ChatGeometryTrace.replayScroll = null
@@ -126,6 +123,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
+        val owned = timing != null && ScrollTextTiming.replay === timing
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
         val start = System.nanoTime()
@@ -160,6 +158,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         // straddle the interval and count calls by completion, not clipped slices.
         android.util.Log.i("DaiyuMotion", row.toString())
         if (timing != null) {
+            row.put("work_owned", owned && ScrollTextTiming.replay === timing)
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
@@ -354,6 +353,16 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (expanded) {
             val visits = (0 until intervals.length()).count { intervals.getJSONObject(it).getString("kind") == "switch_draw" }
             check(visits > 0 && popupRows.length() == 2 * visits) { "popup_coverage" }
+            if (timing != null) for (i in 0 until intervals.length()) {
+                val row = intervals.getJSONObject(i)
+                check(row.getBoolean("work_owned")) { "replay_work_unowned_$i" }
+                if (row.getString("kind") == "switch_draw") {
+                    check(row.getJSONObject("completed_text").getJSONArray("MEASURE").getLong(0) > 0L ||
+                        drawNames.any { row.getJSONObject("completed_draw").getJSONArray(it).getLong(0) > 0L }) {
+                        "replay_switch_work_missing_$i"
+                    }
+                }
+            }
             for (i in 0 until popupRows.length()) {
                 val row = popupRows.getJSONObject(i)
                 val kind = if (i % 2 == 0) "assistant_picker" else "model_picker"

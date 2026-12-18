@@ -40,10 +40,18 @@ internal class ScrollTextTiming {
     // Cumulative, completed calls. Ring wrap must not lose the first half of a
     // long switch. These are inclusive costs, not per-vsync frame measurements.
     private val work = LongArray(2 * (Part.entries.size + MeasurePath.entries.size + InputChange.entries.size))
-    @Synchronized fun completedWork(): LongArray = work.copyOf()
+    fun completedWork(): LongArray = synchronized(work) { work.copyOf() }
     private fun record(index: Int, elapsed: Long) {
         work[index * 2]++
         work[index * 2 + 1] += elapsed
+    }
+
+    // A window takes over the frame ring while scrolling. Only the isolated replay
+    // receives cumulative work; never copy a slice between the two rings.
+    private fun completed(part: Part, path: MeasurePath?, change: InputChange?, ns: Long): Unit = synchronized(work) {
+        record(part.ordinal, ns)
+        if (path != null) record(Part.entries.size + path.ordinal, ns)
+        if (change != null) record(Part.entries.size + MeasurePath.entries.size + change.ordinal, ns)
     }
 
     @Synchronized fun inlineWidthComposition() { inlineWidthCompositions++ }
@@ -52,10 +60,7 @@ internal class ScrollTextTiming {
     @Synchronized fun add(part: Part, start: Long, end: Long, path: MeasurePath? = null, cpuNs: Long = -1,
         inputChange: InputChange? = null, textLength: Int = -1, maxWidthPx: Int = -1, leafOffset: Int = -1,
         origin: Origin? = null) {
-        val elapsed = end - start
-        record(part.ordinal, elapsed)
-        if (path != null) record(Part.entries.size + path.ordinal, elapsed)
-        if (inputChange != null) record(Part.entries.size + MeasurePath.entries.size + inputChange.ordinal, elapsed)
+        replay?.completed(part, path, inputChange, end - start)
         origins[next] = origin
         starts[next] = start; ends[next] = end; kinds[next] = part.ordinal
         measurePaths[next] = path; measureCpuNs[next] = cpuNs
@@ -139,7 +144,18 @@ internal class ScrollTextTiming {
     }
 
     companion object {
+        @Volatile var replay: ScrollTextTiming? = null
+            private set
         @Volatile var active: ScrollTextTiming? = null
+            get() = field ?: replay
+
+        @Synchronized fun beginReplay(owner: ScrollTextTiming) {
+            check(active == null && replay == null)
+            replay = owner
+        }
+        @Synchronized fun endReplay(owner: ScrollTextTiming) {
+            if (replay === owner) replay = null
+        }
         inline fun <T> timedMeasure(path: MeasurePath, textLength: Int, maxWidthPx: Int, leafOffset: Int,
             origin: Origin?, describeInput: () -> InputChange, work: () -> T): T {
             val capture = active ?: return work()

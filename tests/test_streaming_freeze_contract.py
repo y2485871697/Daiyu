@@ -57,7 +57,7 @@ class StreamingFreezeContract(unittest.TestCase):
         self.assertIn('Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES', archive)
         self.assertIn('RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)', store)
         self.assertIn('val limit = MAX_BYTES - if (value.message.status == RunStatus.RUNNING) RECOVERY_RESERVE else 0', codec)
-        self.assertIn('writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING)', codec)
+        self.assertIn('writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING, projection = projection)', codec)
         pool = (APP / 'storage/CheckpointStringPool.kt').read_text()
         self.assertIn('require(depth <= MAX_DEPTH)', pool)
         self.assertIn('CheckpointJsonWriter().measureUtf8(root, limit)', pool)
@@ -66,19 +66,22 @@ class StreamingFreezeContract(unittest.TestCase):
         self.assertLess(encode.index('val size = measureUtf8(root, maxBytes)'),
                         encode.index('val result = recycled ?: ByteArray(size + padding)'))
         measure = writer.split('fun measureUtf8(root: Any, maxBytes: Int)', 1)[1].split('private fun appendUtf8', 1)[0]
-        self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', measure)
-        self.assertIn('appendUtf8(root, countOnly = true, scan = scan)', measure)
+        self.assertIn('if (bytes > maxBytes - size) throw ByteLimitExceeded()', measure)
+        self.assertIn('scan?.visit(value, depth)', measure)
+        self.assertIn('value is String -> charge(stringByteCount(value))', measure)
+        self.assertIn('visit(root, 0)', measure)
+        self.assertNotRegex(measure, r'\bByteArray\(')
         self.assertLess(encode.index('val expanded = measureUtf8(root, maxBytes, scan)'), encode.index('scan.pack(root)'))
         self.assertLess(encode.index('if (packed === root) expanded else measureUtf8(packed, maxBytes)'),
                         encode.index('writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)'))
-        self.assertLess(measure.index('if (length > maxBytes - size) throw ByteLimitExceeded()'), measure.index('size += length'))
+        self.assertLess(measure.index('if (bytes > maxBytes - size) throw ByteLimitExceeded()'), measure.index('size += bytes'))
         self.assertIn('return size', measure)
         self.assertNotIn('encoded.toByteArray(Charsets.UTF_8).size', store)
         self.assertNotIn('it.toByteArray(Charsets.UTF_8).size', codec)
         self.assertNotIn('value.toByteArray(Charsets.UTF_8).size.toLong()', archive)
         # Decode keeps its array budget and malformed UTF-16 normalization without a full stringify.
-        self.assertIn('ArchiveCodec.decodeCheckpointArray(value.getJSONArray(key))', codec)
-        decoder = archive.split('internal fun decodeCheckpointArray(value: JSONArray)', 1)[1].split('private fun buildArray', 1)[0]
+        self.assertIn('ArchiveCodec.decodeCheckpointArray(value.getJSONArray(key), measure)', codec)
+        decoder = archive.split('internal fun decodeCheckpointArray(value: JSONArray,', 1)[1].split('private fun buildArray', 1)[0]
         self.assertIn('measureUtf8(value, MAX_ARCHIVE_BYTES.toInt())', decoder)
         self.assertIn('if (hasUnpairedSurrogate(value)) decode(archiveBytes(value)) else decodeArray(value)', decoder)
         self.assertNotIn('value.toString()', decoder)

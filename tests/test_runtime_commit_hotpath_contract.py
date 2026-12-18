@@ -29,7 +29,7 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
     def test_utf8_writer_is_reused_but_cleared_at_failure_terminal_and_close(self):
         self.assertIn('private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)', self.source)
         self.assertRegex(self.commit, r'RunCheckpointCodec\.encodeUtf8\(checkpoint, checkpointJsonWriter,\s*'
-                         r'historyReceipts = messageDecodeReuse\.historyReceipts\)')
+                         r'historyReceipts = messageDecodeReuse\.historyReceipts, projection = projection\)')
         self.assertLess(self.commit.index('try {'), self.commit.index('RunCheckpointCodec.encodeUtf8('))
         self.assertIn('if (checkpoint.phase == ExecutionPhase.TERMINAL) {', self.commit)
         failure = self.commit.split('catch (failure: Throwable)', 1)[1]
@@ -37,6 +37,24 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('throw failure', failure)
         close = self.source.split('@Synchronized override fun close()', 1)[1].split('companion object', 1)[0]
         self.assertIn('checkpointJsonWriter.clear()', close)
+
+    def test_heap_pressure_only_abandons_optional_copies_after_output(self):
+        self.assertLess(self.commit.index('checkpointJsonWriter.trimBeforeCheckpoint()'),
+                        self.commit.index('CheckpointPreservation.freeze(input)'))
+        writer = (STORE.parent / 'CheckpointJsonWriter.kt').read_text()
+        drop = writer.split('private fun dropStrings()', 1)[1].split('internal fun trimBeforeCheckpoint()', 1)[0]
+        for cache in ['utf8Strings', 'utf8Lengths', 'quoted']:
+            self.assertIn(cache + '.clear()', drop)
+        for active in ['releaseColumns', 'endAppend', 'checkpointBuffers', 'projected']:
+            self.assertNotIn(active, drop)
+        self.assertLess(writer.index('if (recycled == null) allowCopy(size + padding)'),
+                        writer.index('val result = recycled ?: ByteArray(size + padding)'))
+        fragment = writer.split('scanStringUtf8(source, exact, onReplacement', 1)[1].split('bytesTotal += length', 1)[0]
+        self.assertLess(fragment.index('emit(bytes, start, length)'), fragment.index('try {'))
+        self.assertLess(fragment.index('chunks.add(bytes.copyOfRange('), fragment.index('catch (failure: OutOfMemoryError)'))
+        self.assertIn('pressure.pause()', fragment)
+        self.assertIn('chunks.clear(); pool?.clear(); dropStrings()', fragment)
+        self.assertIn('if (chunks != null && pressure?.paused != true) {', writer.split('bytesTotal += length', 1)[1])
 
     def test_each_event_still_encodes_and_commits_before_reuse_publication(self):
         self.assertIn('CheckpointPreservation.freeze(input)', self.commit)
@@ -54,7 +72,7 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first)'),
                         self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'))
         self.assertLess(self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'),
-                        self.commit.index('checkpointReuse.committed(checkpoint, processOwner, encoded)'))
+                        self.commit.index('checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)'))
         self.assertNotIn('runCatching', self.commit)
         self.assertNotIn('launch(', self.commit)
 

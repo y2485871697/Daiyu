@@ -86,6 +86,7 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
         val target = instrumentation.targetContext
         check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
         check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        verifyCheckpointPressure()
         SQLiteDatabase.create(null).use { db ->
             schema(db)
             val long = """多字节\n\"\\\u0041""".repeat(70_000)

@@ -191,6 +191,7 @@ internal class SQLiteRuntimeStore private constructor(
         available(); check(recovered)
         val first = if (input.revision == 1L) pressure?.sendWindow else null
         first?.start(Startup.FIRST_ENCODE)
+        checkpointJsonWriter.trimBeforeCheckpoint()
         val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) { CheckpointPreservation.freeze(input) }
         require(checkpoint.usage.all { it.source == UsageRequestSource.MAIN || it.source == UsageRequestSource.SUMMARY }) {
             "additional_usage_must_not_modify_parent_checkpoint"

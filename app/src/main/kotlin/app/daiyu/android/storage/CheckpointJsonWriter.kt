@@ -13,6 +13,7 @@ internal class CheckpointJsonWriter(
     private val minCacheChars: Int = 1024,
     private val retainUtf8Fragments: Boolean = true,
     private val checkpointBuffers: RuntimeCheckpointReuse? = null,
+    private val pressure: CheckpointCachePressure? = if (checkpointBuffers != null) CheckpointCachePressure() else null,
 ) {
     init {
         require(maxEntries >= 0 && maxRetainedChars >= 0 && minCacheChars >= 1)
@@ -57,7 +58,8 @@ internal class CheckpointJsonWriter(
     internal var utf8StringQuoteCalls = 0L
         private set
     private val utf8Lengths = LinkedHashMap<FragmentKey, Int>(16, 0.75f, true)
-    private var utf8LengthChars = 0L
+    internal var utf8LengthChars = 0L
+        private set
     internal var measuredLargeStrings = 0L
         private set
 
@@ -111,20 +113,33 @@ internal class CheckpointJsonWriter(
         secondColumn?.takeIf { it.size == size }?.let { secondColumn = null; return it }
         return null
     }
+    // Never call clear() during a write: append, projection, SQL witnesses, borrowed
+    // columns and output offsets must survive even if every optional cache is lost.
+    private fun dropStrings() {
+        utf8Strings.clear(); retainedUtf8Bytes = 0
+        utf8Lengths.clear(); utf8LengthChars = 0
+        quoted.clear(); retainedChars = 0
+    }
+
+    internal fun trimBeforeCheckpoint() {
+        if (pressure?.inspect(0, boundary = true) == true) dropStrings()
+    }
+
+    private fun allowCopy(pending: Int): Boolean {
+        if (pressure?.inspect(pending, boundary = false) != true) return true
+        dropStrings()
+        return false
+    }
+
     fun clear() {
         endAppend(); appendedPrefixBytes = 0L
         releaseColumns()
         reusedPayload = false
         paddingBytes = 0
-        utf8Strings.clear()
-        retainedUtf8Bytes = 0
+        dropStrings()
         recycledFragmentBytes = 0
         utf8StringQuoteCalls = 0
-        utf8Lengths.clear()
-        utf8LengthChars = 0
         measuredLargeStrings = 0
-        quoted.clear()
-        retainedChars = 0
         quoteCalls = 0
         largeStringQuoteCalls = 0
     }
@@ -197,6 +212,7 @@ internal class CheckpointJsonWriter(
     }
 
     private fun resetOutput() {
+        trimBeforeCheckpoint()
         copiedSpan = null; prefixStart = false
         reusedPayload = false
         paddingBytes = 0
@@ -230,6 +246,7 @@ internal class CheckpointJsonWriter(
         val payload = if (stable) checkpointBuffers?.takeRetired(size + padding) else null
         val recycled = if (runningColumn) takeColumn(size + padding) else payload
         reusedPayload = payload != null
+        if (recycled == null) allowCopy(size + padding)
         val result = recycled ?: ByteArray(size + padding)
         if (stable || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
         var offset = 0
@@ -435,7 +452,7 @@ internal class CheckpointJsonWriter(
         }
         fun string(source: String) {
             token("\"")
-            val key = if (source.length >= minCacheChars) FragmentKey(source) else null
+            val key = if (source.length >= minCacheChars && pressure?.paused != true) FragmentKey(source) else null
             val cached = key?.let { utf8Strings[it] }
             if (cached != null) {
                 if (exact && !cached.lossless) throw UnequalUtf8()
@@ -443,13 +460,13 @@ internal class CheckpointJsonWriter(
                 token("\"")
                 return
             }
-            val cacheBytes = if (!exact && retainUtf8Fragments && source.length >= minCacheChars && maxEntries > 0 &&
+            val cacheBytes = if (!exact && retainUtf8Fragments && key != null && maxEntries > 0 &&
                 source.length <= maxRetainedChars) stringByteCount(source) - 2 else -1
             // Only borrow full slabs released by this insertion. Never keep a free list
             // across strings, or expose cached bytes as a payload or a SQL witness.
             var spare: ArrayList<ByteArray>? = null
             val ceiling = if (cacheBytes < 0) MAX_UTF8_CACHE_BYTES else fragmentBudget(source.length)
-            val chunks = if (cacheBytes in 0..(ceiling - 2)) {
+            val chunks = if (cacheBytes in 0..(ceiling - 2) && allowCopy(cacheBytes)) {
                 // Evict before allocating fragment copies, not after the peak has already occurred.
                 while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
                     retainedUtf8Bytes + cacheBytes > ceiling)) {
@@ -472,18 +489,31 @@ internal class CheckpointJsonWriter(
             var lossless = true
             scanStringUtf8(source, exact, onReplacement = { lossless = false }) { bytes, start, length ->
                 emit(bytes, start, length)
-                if (chunks != null) {
+                // Emit first, exactly once. Never catch a failure of the actual output.
+                // Recheck long captures every 16 full slabs while other threads allocate.
+                if (chunks != null && pressure?.paused != true) {
                     val pool = spare
-                    if (length == UTF8_CHUNK_CHARS && pool != null && pool.isNotEmpty()) {
-                        val reused = pool.removeAt(pool.lastIndex)
-                        bytes.copyInto(reused, 0, start, start + length)
-                        chunks.add(reused)
-                        recycledFragmentBytes += length.toLong()
-                    } else chunks.add(bytes.copyOfRange(start, start + length))
+                    if (bytesTotal > 0 && bytesTotal % (16 * UTF8_CHUNK_CHARS) == 0 &&
+                        !allowCopy(cacheBytes - bytesTotal)) {
+                        chunks.clear(); pool?.clear()
+                    } else try {
+                        if (length == UTF8_CHUNK_CHARS && pool != null && pool.isNotEmpty()) {
+                            val reused = pool.removeAt(pool.lastIndex)
+                            bytes.copyInto(reused, 0, start, start + length)
+                            chunks.add(reused)
+                            recycledFragmentBytes += length.toLong()
+                        } else chunks.add(bytes.copyOfRange(start, start + length))
+                    } catch (failure: OutOfMemoryError) {
+                        // A concurrent allocation can win just after the check. Only
+                        // this redundant slab copy is expendable, never the payload.
+                        if (pressure == null) throw failure
+                        pressure.pause()
+                        chunks.clear(); pool?.clear(); dropStrings()
+                    }
                 }
                 bytesTotal += length
             }
-            if (chunks != null) {
+            if (chunks != null && pressure?.paused != true) {
                 check(bytesTotal == cacheBytes)
                 utf8Strings[checkNotNull(key)] = Utf8String(chunks, bytesTotal, lossless)
                 retainedUtf8Bytes += bytesTotal
@@ -555,9 +585,8 @@ internal class CheckpointJsonWriter(
         if (heap > 0 && used >= heap - heap / 4) 3 * 1024 * 1024 else MAX_UTF8_CACHE_BYTES
 
     private fun fragmentBudget(chars: Int): Int {
-        if (checkpointBuffers == null || chars < 512 * 1024) return MAX_UTF8_CACHE_BYTES
-        val runtime = Runtime.getRuntime()
-        val ceiling = insertionBudget(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+        if (pressure == null || chars < 512 * 1024) return MAX_UTF8_CACHE_BYTES
+        val ceiling = insertionBudget(pressure.used, pressure.stopAt)
         // During a verified append the old spelling is already independently
         // owned. Retain space for one active pair, never grow a cache for it.
         return if (append != null && chars <= 1536 * 1024) minOf(ceiling, 3 * 1024 * 1024) else ceiling
@@ -565,7 +594,7 @@ internal class CheckpointJsonWriter(
 
     private fun stringByteCount(source: String): Int {
         val large = source.length >= minCacheChars
-        val key = if (large) FragmentKey(source) else null
+        val key = if (large && pressure?.paused != true) FragmentKey(source) else null
         if (key != null) {
             utf8Strings[key]?.let { return it.bytes + 2 }
             utf8Lengths[key]?.let { return it }
@@ -574,13 +603,13 @@ internal class CheckpointJsonWriter(
         val size = scanStringUtf8(source) + 2L
         require(size <= Int.MAX_VALUE)
         val charBudget = minOf(maxRetainedChars, fragmentBudget(source.length))
-        if (large && maxEntries > 0 && source.length <= charBudget) {
+        if (key != null && maxEntries > 0 && source.length <= charBudget) {
             while (utf8Lengths.size >= maxEntries || utf8LengthChars + source.length > charBudget) {
                 val entries = utf8Lengths.entries.iterator()
                 utf8LengthChars -= entries.next().key.source.length
                 entries.remove()
             }
-            utf8Lengths[checkNotNull(key)] = size.toInt()
+            utf8Lengths[key] = size.toInt()
             utf8LengthChars += source.length
         }
         return size.toInt()
@@ -773,7 +802,7 @@ internal class CheckpointJsonWriter(
 
     private fun quote(source: String): String {
         val large = source.length >= minCacheChars
-        val enabled = large && maxEntries > 0 && maxRetainedChars > 0
+        val enabled = large && maxEntries > 0 && maxRetainedChars > 0 && pressure?.paused != true
         if (enabled) quoted[source]?.let { return it }
         quoteCalls++
         if (large) largeStringQuoteCalls++

@@ -55,6 +55,8 @@ interface VoiceControlRecognition {
 enum class VoiceControlFailureStage { ADMISSION, RESPONSE, DRAIN, PLAYBACK, RECOGNITION, RELEASE }
 
 interface VoiceControlPlayback {
+    /** Read on the control thread for the failing answer, before it is released. */
+    val failureReason: VoiceControlStopReason get() = VoiceControlStopReason.PLAYBACK_FAILED
     fun observeSpoken(listener: (Int) -> Unit) {}
     /** Real player starts/completions, not enqueues or body updates. */
     val progress: Long get() = 0L

@@ -10,6 +10,10 @@ internal class PersonalVoiceCallAuthorization(
     private val callIsCurrent: () -> Boolean,
     private val nowMillis: () -> Long,
 ) {
+    enum class Limit { BUDGET, TIME }
+    // Set only on an actual denial, never when reserving the last permitted segment.
+    @Volatile var limitReached: Limit? = null
+        private set
     private val issuedAt = nowMillis()
     private var lastObservedAt = issuedAt
     private var revoked = false
@@ -25,7 +29,9 @@ internal class PersonalVoiceCallAuthorization(
         val valid = try {
             val now = nowMillis()
             val elapsed = now - issuedAt
-            val clockCurrent = now >= lastObservedAt && elapsed >= 0 && elapsed < limits.validForMs
+            val monotonic = now >= lastObservedAt && elapsed >= 0
+            if (monotonic && elapsed >= limits.validForMs) limitReached = Limit.TIME
+            val clockCurrent = monotonic && elapsed < limits.validForMs
             lastObservedAt = now
             clockCurrent && callIsCurrent() && currentBinding() == binding
         } catch (_: Exception) { false }
@@ -69,8 +75,13 @@ internal class PersonalVoiceCallAuthorization(
     @Synchronized private fun debit(requestId: String, text: String, cap: Long) {
         val count = text.codePointCount(0, text.length)
         if (!current() || requestId.isBlank() || requestId.length > 256 || requestId in requests ||
-            text.isBlank() || cap <= 0 || sentences >= limits.maxSentences ||
-            count > limits.maxCharacters - characters || cap > limits.maxAudioDurationMs - audioMillis) {
+            text.isBlank() || cap <= 0) {
+            revoked = true
+            error("personal_call_budget_or_binding_denied")
+        }
+        if (sentences >= limits.maxSentences || count > limits.maxCharacters - characters ||
+            cap > limits.maxAudioDurationMs - audioMillis) {
+            limitReached = Limit.BUDGET
             revoked = true
             error("personal_call_budget_or_binding_denied")
         }

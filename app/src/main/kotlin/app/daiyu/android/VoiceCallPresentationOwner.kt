@@ -57,6 +57,7 @@ internal class VoiceCallPresentationOwner {
                         else -> "请求受理超时，请重新拨打"
                     }
                     VoiceControlStopReason.CONFIGURATION_CHANGED -> "请检查语音配置"
+                    VoiceControlStopReason.PERSONAL_VOICE_LIMIT -> "本次个人音色合成已达上限，请重新拨打"
                     VoiceControlStopReason.EXPIRED -> "本次个人音色授权已到期，请重新拨打"
                     VoiceControlStopReason.RESPONSE_FAILED -> value.responseFailure ?: value.unsupportedReasoning?.unsupportedMessage
                         ?: "回答未完成，请重新拨打"

@@ -12,7 +12,7 @@ enum class VoiceControlPhase {
 enum class VoiceControlStopReason {
     USER, REVOKED, DISABLED, CONFIGURATION_CHANGED, PERMISSION_DENIED, QUESTION_WAITING,
     EMPTY_FINAL, RECOGNITION_FAILED, REJECTED, UNKNOWN, INVALID_RECEIPT, RESPONSE_FAILED,
-    PLAYBACK_FAILED, RELEASE_FAILED, TIMEOUT, EXPIRED, TURN_LIMIT, CLOSED
+    PLAYBACK_FAILED, RELEASE_FAILED, TIMEOUT, EXPIRED, TURN_LIMIT, CLOSED, PERSONAL_VOICE_LIMIT
 }
 data class VoiceControlState(val phase: VoiceControlPhase = VoiceControlPhase.OFF,
     val permitId: String? = null, val profile: VoiceControlProfile? = null,

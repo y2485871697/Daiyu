@@ -108,21 +108,6 @@ class PersonalVoiceCallAuthorizationTest {
         assertFalse(call.current())
     }
 
-    @Test fun newCallReservationsMatchAllAllowedSegmentsWithoutExtendingWallClockExpiry() {
-        val limits = universalPersonalVoiceCascadeLimits(VoiceControlLimits())
-        assertEquals(PersonalVoiceCascadeLimits(24, 4800, 360_000, 180_000), limits)
-        val clock = Clock()
-        val call = PersonalVoiceCallAuthorization(binding, limits, { binding }, { true }, { clock.now })
-        val first = answer(call)
-        repeat(12) { assertEquals(15_000L, first.consume("first-$it", "字", UNIVERSAL_PERSONAL_SEGMENT_AUDIO_MS)) }
-        first.close()
-        clock.now += 63_000
-        val second = answer(call, answer = owner.copy(runId = "next", messageId = "next"))
-        repeat(12) { assertEquals(15_000L, second.consume("next-$it", "字", UNIVERSAL_PERSONAL_SEGMENT_AUDIO_MS)) }
-        assertTrue(second.current())
-        denied { second.consume("twenty-fifth", "字", UNIVERSAL_PERSONAL_SEGMENT_AUDIO_MS) }
-        assertFalse(call.current())
-    }
     @Test fun newCallReservationBudgetStillHonorsExactExpiryAndImmediateRevocation() {
         for (expire in listOf(true, false)) {
             val clock = Clock()

@@ -16,12 +16,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 internal const val UNIVERSAL_PERSONAL_SEGMENT_AUDIO_MS = 15_000L
+internal const val UNIVERSAL_PERSONAL_SEGMENT_CODE_POINTS = 32
 
 internal fun universalPersonalVoiceCascadeLimits(limits: VoiceControlLimits): PersonalVoiceCascadeLimits {
-    val maxSegments = 8 * limits.maxTurns
-    return PersonalVoiceCascadeLimits(maxSegments, 1_600 * limits.maxTurns,
+    // Size a new call for the same short segments we actually emit. Punctuation can end a
+    // segment early, so attempts and characters remain independent, call-wide ceilings.
+    val maxCharacters = 1_600 * limits.maxTurns
+    val maxSegments = (maxCharacters + UNIVERSAL_PERSONAL_SEGMENT_CODE_POINTS - 1) / UNIVERSAL_PERSONAL_SEGMENT_CODE_POINTS
+    return PersonalVoiceCascadeLimits(maxSegments, maxCharacters,
         maxSegments.toLong() * UNIVERSAL_PERSONAL_SEGMENT_AUDIO_MS, limits.durationMillis)
 }
+
+internal fun personalPlaybackFailure(call: PersonalVoiceCallAuthorization?): VoiceControlStopReason =
+    when (call?.limitReached) {
+        PersonalVoiceCallAuthorization.Limit.BUDGET -> VoiceControlStopReason.PERSONAL_VOICE_LIMIT
+        PersonalVoiceCallAuthorization.Limit.TIME -> VoiceControlStopReason.EXPIRED
+        null -> VoiceControlStopReason.PLAYBACK_FAILED
+    }
 
 /**
  * 将连续语音通话接入 Activity；一次显式启动冻结识别与朗读配置，阶段等待有独立时限。
@@ -259,9 +270,10 @@ internal class ActivityUniversalVoiceHost(
             }
             val playback = try {
                 AndroidUniversalPlayback(identity, guarded, allowed, ::post, drained, failed, outputAudio,
-                    segmentCodePoints = if (personal == null) 300 else 32).also { it.start() }
+                    segmentCodePoints = if (personal == null) 300 else UNIVERSAL_PERSONAL_SEGMENT_CODE_POINTS).also { it.start() }
             } catch (failure: Throwable) { personal?.close(); throw failure }
             return object : VoiceControlPlayback by playback {
+                override val failureReason get() = personalPlaybackFailure(binding.personal)
                 override fun closeAndDrain() { personal?.close(); playback.closeAndDrain() }
             }
         }

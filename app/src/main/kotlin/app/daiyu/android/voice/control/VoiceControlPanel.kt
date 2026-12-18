@@ -89,6 +89,7 @@ private fun reasonLabel(reason: VoiceControlStopReason): String = when (reason) 
     VoiceControlStopReason.PLAYBACK_FAILED -> "正文播放失败或被抢占"
     VoiceControlStopReason.RELEASE_FAILED -> "语音资源可能仍被占用，请重启后检查"
     VoiceControlStopReason.TIMEOUT -> "当前步骤超时"
+    VoiceControlStopReason.PERSONAL_VOICE_LIMIT -> "本次个人音色合成已达上限"
     VoiceControlStopReason.EXPIRED -> "本次时长上限已到"
     VoiceControlStopReason.TURN_LIMIT -> "本次轮数上限已到"
     VoiceControlStopReason.CLOSED -> "页面已关闭"

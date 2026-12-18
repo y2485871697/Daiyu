@@ -263,7 +263,7 @@ internal class VoiceCallController(private val ports: VoiceControlPorts) : AutoC
                         else { releaseAnswer(session, false); listen(session); publish(session) }
                     }
                 } }, failed = { post {
-                    if (current(session) && session.answer === answer) end(session, VoiceControlStopReason.PLAYBACK_FAILED)
+                    playbackFailed(session, answer)
                 } })
             if (!current(session) || session.answer !== answer) { playback.closeAndDrain(); return }
             playback.observeSpoken { end -> post {
@@ -276,7 +276,7 @@ internal class VoiceCallController(private val ports: VoiceControlPorts) : AutoC
             val observation = ports.observe(answer.owner) { value -> post { body(session, answer, value) } }
             if (current(session) && session.answer === answer) answer.observation = observation else observation.cancel()
             listen(session); publish(session)
-        } catch (_: Exception) { if (current(session)) end(session, VoiceControlStopReason.PLAYBACK_FAILED) }
+        } catch (_: Exception) { playbackFailed(session, answer) }
     }
     private fun body(session: Call, answer: Answer, value: VoiceAssistantBody) {
         if (!current(session) || session.answer !== answer || value.owner != answer.owner || !admitted(session)) return
@@ -310,7 +310,11 @@ internal class VoiceCallController(private val ports: VoiceControlPorts) : AutoC
         else if (progressed) armResponseTimeout(session, answer)
         publish(session)
         try { answer.playback?.body(spokenText, answer.final) }
-        catch (_: Exception) { end(session, VoiceControlStopReason.PLAYBACK_FAILED) }
+        catch (_: Exception) { playbackFailed(session, answer) }
+    }
+    private fun playbackFailed(session: Call, answer: Answer) {
+        if (!current(session) || session.answer !== answer) return
+        end(session, answer.playback?.failureReason ?: VoiceControlStopReason.PLAYBACK_FAILED)
     }
     private fun armResponseTimeout(session: Call, answer: Answer) {
         answer.timer?.cancel()

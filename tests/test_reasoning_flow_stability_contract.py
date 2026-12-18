@@ -30,7 +30,14 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         work = self.read('WorkProcessCard.kt')
         self.assertIn('rememberSaveable(ownerKey, finishing, stopped)', work)
         self.assertIn('val finished = finishing && reasoningReady', work)
-        self.assertIn('?: (!stopped && !finished && !automaticallyClosed && !closedForQueuedUser)', work)
+        expansion = ' '.join(work.split('val expanded = currentOverride', 1)[1].split('//', 1)[0].split())
+        self.assertEqual(expansion, '?.takeUnless { requireClose && finished } ?: '
+            '((replayExpandedCards && generationComplete && !requireClose && !stopped) || '
+            '(!stopped && !finished && !automaticallyClosed && !closedForQueuedUser))')
+        # The extra OR branch must be unreachable in a normal installation.
+        replay = (Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ExpandedWorkflowPaint.kt').read_text()
+        guard = replay.split('internal val replayExpandedCards: Boolean', 1)[1].strip().split('\n\n', 1)[0]
+        self.assertEqual(' '.join(guard.split()), 'get() = BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && ChatGeometryTrace.replayWorkflow?.expandCards == true')
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(finishing) }', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(stopped) }', work)
         self.assertNotIn('rememberSaveable(step.owner, step.toolCallId)', work)

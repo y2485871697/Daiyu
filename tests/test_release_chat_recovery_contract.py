@@ -36,7 +36,12 @@ class ReleaseChatRecoveryContract(unittest.TestCase):
         self.assertIn('is MessageContentUi.Text -> "text:$itemId"', workflow)
         self.assertIn('is MessageContentUi.Reasoning -> "reasoning:${reported.itemId}"', workflow)
         self.assertIn('is MessageContentUi.Tool -> "tool:${step.renderKey}"', workflow)
-        self.assertIn('image.expectedOwner != image.reference.owner', source)
+        image = source.split('private fun rememberMessageImageResult(', 1)[1].split('private fun rememberMessageVideoResult(', 1)[0]
+        before_cache = image.split('val initial = loader.cached(', 1)[0].split('{', 1)[1]
+        self.assertEqual(' '.join(before_cache.split()), 'val ownerMatches = image.expectedOwner == image.reference.owner '
+            'if (loader == null || !ownerMatches) return missingInlineMedia(ownerMatches)')
+        self.assertLess(image.index('return key(image, loader)'), image.index('produceState<MessageImageLoadResult>'))
+        self.assertIn('loader.verifiedInlineImage(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)', image)
         test = (DEVICE / 'MessageMarkdownTest.kt').read_text()
         self.assertIn('"text updates must not restart the keyed image load", 1, requests.size', test)
         self.assertIn('testReorderedMixedTextKeepsEachPublishedBodyWithItsItemIdentity', test)

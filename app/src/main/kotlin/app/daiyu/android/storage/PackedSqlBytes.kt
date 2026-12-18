@@ -100,7 +100,11 @@ internal class PackedSqlBytes private constructor(
 
         // The serialized writer owns both buffers. Compare full slabs with
         // contentEquals (also on API 26); the final slab may overlap the last.
-        private fun equalRange(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int): Boolean {
+        private fun equalRange(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int,
+            timing: CheckpointPressure?): Boolean {
+            val exact = HistoryRange.compare(a, x, b, y, length)
+            timing?.rangeCompared(exact != null)
+            if (exact != null) return exact
             var offset = 0
             while (offset < length) {
                 val i = minOf(offset, length - PAGE)
@@ -121,7 +125,7 @@ internal class PackedSqlBytes private constructor(
             val old = prior?.split
             val compareStart = timing?.mark() ?: 0L
             val shared = if (old != null && old.length == length && restored != null &&
-                restored.size == prior?.size && raw !== restored && equalRange(raw, at, restored, old.at, length))
+                restored.size == prior?.size && raw !== restored && equalRange(raw, at, restored, old.at, length, timing))
                 old.middle else null
             timing?.spanCompared(compareStart)
             if (temp.size < limit) temp = ByteArray(limit)

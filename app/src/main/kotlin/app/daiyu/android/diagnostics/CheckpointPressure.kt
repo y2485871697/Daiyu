@@ -99,6 +99,11 @@ internal class CheckpointPressure {
     // Nested in pack/restore, not additional transaction costs. Includes
     // in-flight attempts and fallback. Keep the two sides of the same span apart.
     private val compareSpanUs = AtomicLong()
+    private val directRanges = AtomicLong()
+    private val slabRanges = AtomicLong()
+    fun rangeCompared(direct: Boolean) {
+        if (direct) directRanges.incrementAndGet() else slabRanges.incrementAndGet()
+    }
     private val inflateSpanUs = AtomicLong()
     private val compressEndsUs = AtomicLong()
     fun spanCompared(start: Long) = add(compareSpanUs, start)
@@ -175,6 +180,7 @@ internal class CheckpointPressure {
         .put("tail_work_us", tailWorkUs.get()).put("count", packCount.get()).put("deflated", deflatedCount.get())
         .put("input", packBytes.get()).put("span", historyBytes.get()).put("charge", packedCharge.get())
         .put("pre_monitor_us", preMonitorUs.get()).put("span_compare_us", compareSpanUs.get())
+        .put("direct_ranges", directRanges.get()).put("slab_ranges", slabRanges.get())
         .put("span_inflate_us", inflateSpanUs.get()).put("ends_pack_us", compressEndsUs.get())
         .put("large_ranges", largeRanges.get()).put("split", splitFrames.get())
         .put("shared", reusedFrames.get()).put("shared_bytes", reusedHistory.get())

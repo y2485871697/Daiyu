@@ -16,6 +16,7 @@ import app.daiyu.android.ui.screens.chat.conversation.segmentNearViewport
 internal object ProjectedHistoryCheck {
     fun verify() {
         verifyHistoryFrames()
+        verifyExactRanges()
         verifyPinnedWindows()
         PinnedGeometryCheck.verify()
         ReferenceHandoffCheck.verify()
@@ -131,6 +132,38 @@ internal object ProjectedHistoryCheck {
         writer.clear(); reference.clear()
         rotation(owner)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
+    }
+
+    // Outside the timed windows. This device must exercise the new implementation,
+    // not silently pass by running only the portable fallback.
+    private fun verifyExactRanges() {
+        val codec = app.daiyu.android.storage.HistoryRange
+        val width = 128 * 1024
+        val length = width * 4 + 17
+        val a = ByteArray(length + 5)
+        java.util.Random(241L).nextBytes(a)
+        val b = ByteArray(length + 63)
+        a.copyInto(b, 61, 5, a.size)
+        val before = a.copyOf()
+        val copy = b.copyOf()
+        var cases = 0
+        for (size in intArrayOf(1, width - 1, width, width + 1, length)) {
+            check(codec.compare(a, 5, b, 61, size) == true)
+            cases++
+        }
+        for (at in intArrayOf(0, 8191, width - 1, width, width * 2, width * 3 - 1, width * 4, length - 1)) {
+            b[61 + at] = (b[61 + at].toInt() xor 128).toByte()
+            check(codec.compare(a, 5, b, 61, length) == false)
+            b[61 + at] = copy[61 + at]
+            cases++
+        }
+        check(codec.compare(a, 6, b, 61, length) == null)
+        check(codec.compare(a, -1, b, 61, length) == null)
+        check(codec.compare(a, 5, b, Int.MAX_VALUE, length) == null)
+        check(codec.compare(a, 5, b, 61, Int.MAX_VALUE) == null)
+        check(codec.compare(a, 5, b, 61, 0) == null)
+        check(cases == 13 && a.contentEquals(before) && b.contentEquals(copy))
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "exact_range_verified").put("count", cases).toString())
     }
 
     private fun verifyHistoryFrames() {

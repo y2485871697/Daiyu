@@ -86,7 +86,7 @@ internal object CheckpointDisplayEvidence {
             }
             var owner = header()
             if (owner == null) {
-                val bytes = db.rawQuery("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints WHERE message_id=? AND conversation_id=? AND run_id=?", args).use {
+                val bytes = db.rawQuery("SELECT length(CAST(payload AS BLOB))+coalesce((SELECT length(hf.payload) FROM runtime_history_frames hf WHERE hf.message_id=runtime_checkpoints.message_id),0) FROM runtime_checkpoints WHERE message_id=? AND conversation_id=? AND run_id=?", args).use {
                     if (it.moveToFirst()) it.getLong(0) else return null
                 }
                 if (bytes !in 1..budget.remaining) return null

@@ -484,6 +484,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 }
                 val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
                 check(expected.size == 20 && ctl.activeRunOwners() == expected)
+                val frameDb = f.database.readableDatabase
+                fun countFrames() = frameDb.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() }
+                log("running_frames=${countFrames()}")
                 val initial = sessions.map { checkNotNull(it.stream).completed.get() }
                 val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
                 val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
@@ -535,6 +538,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             phase = "drain"
             owners.forEach { owner -> main { check(ctl.stop(owner)) } }
             until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
+            check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
+            log("frames_drained=1")
             phase = "budget"
             check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
             phase = "draw"

@@ -79,7 +79,7 @@ internal object SQLiteText {
         maxBytes: Long, cancellationSignal: CancellationSignal?): Pair<Long, ByteArray>? {
         cancellationSignal?.throwIfCanceled()
         require(table == "messages" && key == "id" && column in setOf("blocks", "protocol", "history_segments", "error") ||
-            table == "runtime_checkpoints" && key == "message_id" && column == "payload" ||
+            (table == "runtime_checkpoints" || table == "runtime_history_frames") && key == "message_id" && column == "payload" ||
             table == "message_video_inputs" && key == "message_id" && column == "payload" ||
             table in setOf("message_display", "prepared_chat_display") && key == "message_id" && column == "payload" ||
             table in setOf("composer", "conversations") && key == "id" && column == "draft")

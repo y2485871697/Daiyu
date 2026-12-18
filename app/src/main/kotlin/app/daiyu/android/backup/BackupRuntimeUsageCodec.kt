@@ -39,11 +39,11 @@ internal object BackupRuntimeUsageCodec {
         }
         val runtimeWhere = if (conversation == null) "" else " WHERE (r.conversation_id=? OR r.message_id IN (SELECT id FROM messages WHERE conversation_id=?))"
         // Bound the entire source, not the report reader's LIMIT or payload budget. Fail, never truncate.
-        db.rawQuery("SELECT count(*),coalesce(sum(length(CAST(r.payload AS BLOB))),0) FROM runtime_checkpoints r$runtimeWhere", args).use {
+        db.rawQuery("SELECT count(*),coalesce(sum((length(CAST(r.payload AS BLOB))+coalesce((SELECT length(hf.payload) FROM runtime_history_frames hf WHERE hf.message_id=r.message_id),0))),0) FROM runtime_checkpoints r$runtimeWhere", args).use {
             require(it.moveToFirst() && it.getLong(0) <= MAX_ROWS && it.getLong(1) <= 128L * 1024 * 1024) { "运行用量源快照超限" }
         }
         db.rawQuery("SELECT r.message_id,r.conversation_id,r.run_id,m.conversation_id,m.run_id,m.status,m.role," +
-            "length(CAST(r.payload AS BLOB)),typeof(r.payload) FROM runtime_checkpoints r LEFT JOIN messages m ON m.id=r.message_id$runtimeWhere ORDER BY r.message_id", args).use { c ->
+            "(length(CAST(r.payload AS BLOB))+coalesce((SELECT length(hf.payload) FROM runtime_history_frames hf WHERE hf.message_id=r.message_id),0)),typeof(r.payload) FROM runtime_checkpoints r LEFT JOIN messages m ON m.id=r.message_id$runtimeWhere ORDER BY r.message_id", args).use { c ->
             while (c.moveToNext()) {
                 require(c.getString(8) == "text" && c.getLong(7) in 1..RunCheckpointCodec.MAX_BYTES.toLong())
                 val saved = requireNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, c.getString(0)))

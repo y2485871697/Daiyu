@@ -27,6 +27,8 @@ internal class SQLiteRuntimeStore private constructor(
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
+    // Only weak identity witnesses; never a second history graph or byte array.
+    private val runningFrames = LinkedHashMap<String, RunningHistoryFrame>()
     // Leave the primary connection page cache at its configured size. With
     // rotating long answers, retaining more pages slowed full write waves in
     // the paired probe even when a repeated single-row read looked faster.
@@ -202,7 +204,11 @@ internal class SQLiteRuntimeStore private constructor(
             messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message, checked)
             pressure?.preparedRow(encodeStart)
             var projection: ProjectedHistoryPrefix.Plan? = null
+            val messageKey = checkpoint.message.id.value
+            val frameWrite = if (supplement == null && (runningFrames.size < 32 || messageKey in runningFrames))
+                RunningHistoryFrame.prepare(checkpoint, processOwner, runningFrames[messageKey], checkpointJsonWriter) else null
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
+                if (frameWrite != null) return@measure CheckpointPayload(frameWrite.hot)
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
                 if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,
                     previous, messageDecodeReuse.historyReceipts)
@@ -283,6 +289,7 @@ internal class SQLiteRuntimeStore private constructor(
                 encoded = output.finish(checkpointReuse, prior)
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
+                frameWrite?.verify(db)
                 pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their
                 // full message UPDATE and trigger semantics. A revision is always committed.
@@ -317,6 +324,7 @@ internal class SQLiteRuntimeStore private constructor(
             }
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
+            if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)
             val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
             checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)
             if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
@@ -344,6 +352,7 @@ internal class SQLiteRuntimeStore private constructor(
                 messageDecodeReuse.clear()
             }
         } catch (failure: Throwable) {
+            runningFrames.clear()
             checkpointReuse.clear()
             checkpointJsonWriter.clear()
             messageDecodeReuse.clear()
@@ -504,6 +513,7 @@ internal class SQLiteRuntimeStore private constructor(
     @Synchronized override fun close() {
         if (!closed) {
             closed = true
+            runningFrames.clear()
             checkpointReuse.clear()
             checkpointJsonWriter.clear()
             messageDecodeReuse.close()
@@ -537,12 +547,14 @@ internal class SQLiteRuntimeStore private constructor(
                     listOf(c.getString(0), c.getString(1), c.getString(2), c.getLong(3).toString(), c.getString(4), c.getString(5), size.toString())
                 } } ?: return null
                 val payload = requireNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", messageId))
-                metadata to payload
+                val decoded = RunCheckpointCodec.decodeWithRecovery(payload) { key, logical, limit ->
+                    RunningHistoryFrame.read(db, messageId, key, logical, limit)
+                }
+                metadata to decoded
             } finally {
                 if (ownTransaction) db.endTransaction()
             }
-            val (metadata, payload) = raw
-            val decoded = RunCheckpointCodec.decodeWithRecovery(payload)
+            val (metadata, decoded) = raw
             val value = decoded.checkpoint
             val recoveryOwner = decoded.recoverySourceOwner
             check(value.message.id.value == messageId && value.message.conversationId.value == metadata[0] &&

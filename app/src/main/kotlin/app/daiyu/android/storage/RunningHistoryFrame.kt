@@ -1,0 +1,94 @@
+package app.daiyu.android.storage
+
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.RunCheckpoint
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONTokener
+
+/** One durable history per running message. Never a shared history cache. A writer
+ * can reference it only while its exact row/segment/leaf witnesses still match.
+ * Cold readers resolve and verify the whole array in the parent transaction. */
+internal class RunningHistoryFrame private constructor(
+    private val first: RuntimeCheckpointStamp, private val logical: Boolean,
+    private val proof: ProjectedHistoryPrefix, val key: String, val size: Int,
+) {
+    fun matches(next: RunCheckpoint, process: String): Boolean {
+        val m = next.message
+        return next.context == null && next.logicalTail == logical && m.status == RunStatus.RUNNING &&
+            next.phase != ExecutionPhase.TERMINAL && first.process == process && first.owner == next.owner &&
+            first.message == m.id.value && first.run == m.runId.value && first.conversation == m.conversationId.value &&
+            next.revision > 1 && proof.matchesEntire(next.history)
+    }
+
+    fun requireStored(db: SQLiteDatabase) {
+        check(db.rawQuery("SELECT 1 FROM runtime_history_frames WHERE message_id=? AND frame_key=? AND length(payload)=CAST(? AS INTEGER)",
+            arrayOf(first.message, key, size.toString())).use { it.moveToFirst() }) { "runtime_history_frame_missing" }
+    }
+
+    class Write(val frame: RunningHistoryFrame, val hot: ByteArray, private val initial: ByteArray? = null) {
+        fun verify(db: SQLiteDatabase) {
+            if (initial != null) {
+                db.execSQL("INSERT INTO runtime_history_frames(message_id,frame_key,payload) VALUES(?,?,?)",
+                    arrayOf(frame.first.message, frame.key, initial))
+                check(db.compileStatement("SELECT payload=? FROM runtime_history_frames WHERE message_id=?").use {
+                    it.bindBlob(1, initial); it.bindString(2, frame.first.message); it.simpleQueryForLong() == 1L
+                })
+            }
+            frame.requireStored(db)
+        }
+    }
+
+    companion object {
+        private const val MIN = 256 * 1024
+        private const val MAX = 32 * 1024 * 1024
+        private fun digest(bytes: ByteArray): String {
+            val raw = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val hex = "0123456789abcdef"
+            return buildString(64) { for (byte in raw) { append(hex[(byte.toInt() ushr 4) and 15]); append(hex[byte.toInt() and 15]) } }
+        }
+        fun install(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS runtime_history_frames(message_id TEXT NOT NULL PRIMARY KEY REFERENCES runtime_checkpoints(message_id) ON DELETE CASCADE, frame_key TEXT NOT NULL, payload BLOB NOT NULL CHECK(typeof(payload)='blob'))")
+            // REPLACE must not bypass the UPDATE guard. Terminal publication and
+            // cascading parent deletion are the only legal retirement points.
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rhf_update BEFORE UPDATE ON runtime_history_frames BEGIN SELECT RAISE(ABORT,'immutable history'); END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rhf_insert BEFORE INSERT ON runtime_history_frames WHEN EXISTS(SELECT 1 FROM runtime_history_frames WHERE message_id=NEW.message_id) BEGIN SELECT RAISE(ABORT,'duplicate history'); END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rhf_delete BEFORE DELETE ON runtime_history_frames WHEN EXISTS(SELECT 1 FROM runtime_checkpoints WHERE message_id=OLD.message_id AND phase!='TERMINAL') BEGIN SELECT RAISE(ABORT,'live history'); END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rhf_close AFTER UPDATE OF phase ON runtime_checkpoints WHEN NEW.phase='TERMINAL' BEGIN DELETE FROM runtime_history_frames WHERE message_id=NEW.message_id; END")
+        }
+
+        fun prepare(next: RunCheckpoint, process: String, previous: RunningHistoryFrame?, writer: CheckpointJsonWriter): Write? {
+            if (next.context != null || next.message.status != RunStatus.RUNNING || next.phase == ExecutionPhase.TERMINAL) return null
+            if (previous != null) {
+                if (!previous.matches(next, process)) return null
+                return RunCheckpointCodec.linked(next, writer, previous)?.let { Write(previous, it) }
+            }
+            if (next.revision != 1L || next.history.isEmpty()) return null
+            val (stable, proof) = ProjectedHistoryPrefix.freezeEntire(next.history) ?: return null
+            val rows = RunCheckpointCodec.historyArray(next.copy(history = stable))
+            val size = writer.measureUtf8(rows, RunCheckpointCodec.MAX_BYTES)
+            if (size !in MIN..MAX) return null
+            val data = writer.writeJsonUtf8(rows, size)
+            val token = (if (next.logicalTail) "logical:" else "physical:") + digest(data)
+            val frame = RunningHistoryFrame(RuntimeCheckpointStamp.of(next, process), next.logicalTail, proof, token, size)
+            return RunCheckpointCodec.linked(next, writer, frame)?.let { Write(frame, it, data) }
+        }
+
+        fun read(db: SQLiteDatabase, id: String, key: String, logical: Boolean, limit: Int): JSONArray {
+            check(db.inTransaction())
+            val size = db.rawQuery("SELECT length(payload) FROM runtime_history_frames WHERE message_id=? AND frame_key=?",
+                arrayOf(id, key)).use { check(it.moveToFirst()); it.getLong(0) }
+            check(size in MIN.toLong()..minOf(limit, MAX).toLong())
+            val data = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_history_frames", "payload", "message_id", id, {}) { input ->
+                ByteArray(size.toInt()).also { java.io.DataInputStream(input).readFully(it); check(input.read() == -1) }
+            })
+            check(key == (if (logical) "logical:" else "physical:") + digest(data)) { "runtime_history_frame_invalid" }
+            val parser = JSONTokener(data.decodeToString(throwOnInvalidSequence = true))
+            val rows = parser.nextValue()
+            check(rows is JSONArray && parser.nextClean() == '\u0000')
+            return rows
+        }
+    }
+}

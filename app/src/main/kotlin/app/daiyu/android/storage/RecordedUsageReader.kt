@@ -54,7 +54,7 @@ internal object RecordedUsageReader {
         var inspected = 0; var absent = 0; var empty = 0; var unreadable = 0; var deferred = 0
         var mainMissing = 0; var runtimeSummaryTotal = 0; var runtimeSummaryMissing = 0
         var chargedBytes = 0L
-        db.rawQuery("SELECT m.id,m.conversation_id,m.run_id,m.status,r.message_id,length(CAST(r.payload AS BLOB)),h.message_id,h.conversation_id,h.run_id" +
+        db.rawQuery("SELECT m.id,m.conversation_id,m.run_id,m.status,r.message_id,(length(CAST(r.payload AS BLOB))+coalesce((SELECT length(hf.payload) FROM runtime_history_frames hf WHERE hf.message_id=r.message_id),0)),h.message_id,h.conversation_id,h.run_id" +
             from + " LEFT JOIN runtime_checkpoints r ON r.message_id=m.id" +
             " LEFT JOIN recorded_usage_checkpoints h ON h.message_id=m.id" + where +
             " ORDER BY m.seq DESC LIMIT ?", args + budget.maxMessages.toString()).use { rows ->

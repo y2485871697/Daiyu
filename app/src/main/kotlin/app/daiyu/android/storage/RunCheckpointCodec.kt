@@ -37,6 +37,15 @@ internal object RunCheckpointCodec {
         return writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)
     }
 
+    internal fun historyArray(value: RunCheckpoint): JSONArray = buildRoot(value, null).getJSONArray("history")
+
+    internal fun linked(value: RunCheckpoint, writer: CheckpointJsonWriter, frame: RunningHistoryFrame): ByteArray? {
+        val limit = MAX_BYTES - RECOVERY_RESERVE - frame.size
+        val root = buildRoot(value.copy(history = emptyList()), null).put("history", frame.key)
+        return try { writer.writeCheckpointUtf8(root, limit, running = true) }
+        catch (_: CheckpointJsonWriter.ByteLimitExceeded) { null } // ordinary full-size checks still apply
+    }
+
     private fun buildRoot(value: RunCheckpoint, historyReceipts: ScreenHistoryReceiptReuse?,
         projection: ProjectedHistoryPrefix.Plan? = null): JSONObject {
         validate(value)
@@ -103,7 +112,8 @@ internal object RunCheckpointCodec {
 
     fun decode(text: String): RunCheckpoint = decodeWithRecovery(text).checkpoint
 
-    internal fun decodeWithRecovery(text: String): Decoded {
+    internal fun decodeWithRecovery(text: String,
+        resolveHistory: ((String, Boolean, Int) -> JSONArray)? = null): Decoded {
         require(Utf8Payload.byteCount(text, Long.MAX_VALUE) <= MAX_BYTES)
         val parser = JSONTokener(text)
         val parsed = parser.nextValue()
@@ -111,6 +121,14 @@ internal object RunCheckpointCodec {
         val value = CheckpointStringPool.unpack(parsed, MAX_BYTES)
         val version = integer(value, "version")
         require(version in 1L..12L)
+        val link = value.opt("history")
+        if (link is String) {
+            require((version == 6L || version == 7L || version == 8L || version == 12L) &&
+                string(value, "phase") != ExecutionPhase.TERMINAL.name && !value.has("recovery_source_owner"))
+            val bytes = Utf8Payload.byteCount(text, Long.MAX_VALUE).toInt()
+            value.put("history", requireNotNull(resolveHistory)(link, version == 12L, MAX_BYTES - RECOVERY_RESERVE - bytes))
+            CheckpointJsonWriter(retainUtf8Fragments = false).measureUtf8(value, MAX_BYTES - RECOVERY_RESERVE)
+        }
         val keys = arrayOf("version", "message", "history", "phase", "tools", "outputs", "supplements", "round",
             "request_unconfirmed", "message_reconciled", "owner", "revision")
         val recoveryOwner = if (value.has("recovery_source_owner")) string(value, "recovery_source_owner") else null

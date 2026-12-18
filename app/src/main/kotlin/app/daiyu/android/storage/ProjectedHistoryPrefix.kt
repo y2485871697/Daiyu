@@ -211,10 +211,40 @@ internal class ProjectedHistoryPrefix private constructor(
         }
     }
 
+    internal fun matchesEntire(history: List<Message>) = rows.size == history.size && matches(history)
+
     private fun matches(history: List<Message>) = (if (physical) rows.size == history.size else rows.size <= history.size) &&
         rows.indices.all { rows[it].matches(history[it]) }
 
     companion object {
+        // Snapshot before encoding: never treat a collection reference as immutable.
+        fun freezeEntire(rows: List<Message>): Pair<List<Message>, ProjectedHistoryPrefix>? {
+            if (rows.size > 512) return null
+            val proof = ArrayList<Witness>()
+            var charge = 256
+            fun eligible(blocks: List<*>, protocol: List<*>, reasons: Int): Boolean =
+                blocks !is SharedReceiptProtocol.ToolList && protocol !is SharedReceiptProtocol &&
+                    blocks.size.toLong() + protocol.size + reasons <= 2048
+            val stable = rows.map { row ->
+                if (!eligible(row.blocks, row.protocolItems, row.reportedReasoning.size) ||
+                    row.reportedReasoning.any { it.activeSinceNanos != null } || row.historySegments.size > 1024) return null
+                val originals = row.historySegments.toList()
+                val snapshot = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
+                    reportedReasoning = row.reportedReasoning.toList(), historySegments = originals.map { part ->
+                        if (!eligible(part.blocks, part.protocolItems, part.reportedReasoning.size) ||
+                            part.reportedReasoning.any { it.activeSinceNanos != null }) return null
+                        part.copy(blocks = part.blocks.toList(), protocolItems = part.protocolItems.toList(),
+                            reportedReasoning = part.reportedReasoning.toList())
+                    })
+                val witness = Witness(row, snapshot, originals)
+                charge += witness.charge
+                if (charge > 192 * 1024) return null
+                proof.add(witness)
+                snapshot
+            }
+            return stable to ProjectedHistoryPrefix(true, proof.toTypedArray(), charge, 0, 0)
+        }
+
         fun plan(input: RunCheckpoint, prior: ProjectedHistoryPrefix?, previous: () -> ByteArray): Plan? {
             if (input.message.status != RunStatus.RUNNING || input.history.size < 8) return null
             if (prior != null && prior.physical == (!input.usesProjectedHistory) && prior.matches(input.history)) {

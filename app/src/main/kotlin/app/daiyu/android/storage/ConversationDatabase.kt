@@ -76,6 +76,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             app.daiyu.android.assistants.SqliteAssistantStore.installDeleteMemoryColumn(transaction)
             RetainedDisplayWindow.install(transaction)
             CheckpointDisplayEvidence.install(transaction)
+            RunningHistoryFrame.install(transaction)
             ChatRowRevision.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)

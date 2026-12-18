@@ -109,11 +109,14 @@ internal fun decodeVideoThumbnail(original: java.io.FileInputStream, reference: 
  * Decoder work is bounded by source bytes, dimensions, duration and scaled output. Native parsing
  * itself is synchronous and cannot be interrupted mid-call; cancellation is checked around it.
  */
-internal class AndroidVideoInspector : VideoInspector {
+internal class AndroidVideoInspector(private val observe: ((Step) -> Unit)? = null) : VideoInspector {
+    enum class Step { CONTAINER, TRACK, SAMPLE, METADATA, FRAME }
     override fun inspect(file: File, limits: VideoAttachmentLimits, isCancelled: () -> Boolean): VideoMetadata {
         checkVideoCancellation(isCancelled)
         if (file.length() !in 1..limits.maxVideoBytes) videoFail(VideoAttachmentFailure.TOO_LARGE)
+        observe?.invoke(Step.CONTAINER)
         val mime = sniffVideoContainer(file) ?: videoFail(VideoAttachmentFailure.UNSUPPORTED_VIDEO)
+        observe?.invoke(Step.TRACK)
         val extractor = MediaExtractor()
         val retriever = MediaMetadataRetriever()
         try {
@@ -136,6 +139,7 @@ internal class AndroidVideoInspector : VideoInspector {
             val actual = VideoMetadata(mime, durationUs / 1000,
                 format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT))
             validateVideo(actual, limits)
+            observe?.invoke(Step.SAMPLE)
             extractor.selectTrack(videoTrack)
             // This is not used as MIME evidence; it rejects empty/truncated track tables.
             val probe = ByteBuffer.allocateDirect(minOf(file.length(), 8L * 1024 * 1024).toInt())
@@ -143,6 +147,7 @@ internal class AndroidVideoInspector : VideoInspector {
                 videoFail(VideoAttachmentFailure.INVALID_VIDEO)
             }
             checkVideoCancellation(isCancelled)
+            observe?.invoke(Step.METADATA)
             retriever.setDataSource(file.absolutePath)
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 ?: videoFail(VideoAttachmentFailure.INVALID_VIDEO)
@@ -155,6 +160,7 @@ internal class AndroidVideoInspector : VideoInspector {
             if (width != actual.width || height != actual.height || kotlin.math.abs(duration - actual.durationMs) > 1000) {
                 videoFail(VideoAttachmentFailure.INVALID_VIDEO)
             }
+            observe?.invoke(Step.FRAME)
             val frame = scaledFrame(retriever, width, height, 128)
                 ?: videoFail(VideoAttachmentFailure.INVALID_VIDEO)
             frame.recycle()

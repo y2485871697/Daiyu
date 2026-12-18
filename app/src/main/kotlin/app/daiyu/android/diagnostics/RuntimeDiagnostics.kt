@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.ReplyVideoLoad
 import app.daiyu.android.attachments.AttachmentAttempt
 import app.daiyu.android.ChatController.PreparationRevocation
 import app.daiyu.android.ImageSendCancellationSource
@@ -1254,6 +1255,19 @@ internal object RuntimeDiagnostics {
         return VideoChatTrace(sequence.incrementAndGet(), protocol, hasImage) { row ->
             retainAttempt(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT, epoch, row.put("process_started_ns", processStartedNs))
         }
+    }
+    internal fun replyVideoLoad(epoch: Long, phase: ReplyVideoLoad.Phase, reason: ReplyVideoLoad.Reason?,
+        status: Int, declared: Long, written: Long, body: ReplyVideoLoad.Body,
+        inspection: app.daiyu.android.media.video.AndroidVideoInspector.Step?, elapsed: Long) {
+        if (!enabled || epoch != generation.get()) return
+        try {
+            retainAttempt(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT, epoch, JSONObject()
+                .put("time_ms", System.currentTimeMillis()).put("stage", "REPLY_VIDEO_LOAD")
+                .put("step", phase.name).put("code", reason?.name ?: "VERIFIED")
+                .put("http_status", status.takeIf { it in 100..599 } ?: -1).put("body_kind", body.name)
+                .put("declared_bytes", declared).put("written_bytes", written).put("elapsed_ms", elapsed)
+                .put("inspection", inspection?.name ?: "NONE"))
+        } catch (_: Exception) { dropped.incrementAndGet() }
     }
     internal fun exportVideoChat() = exportAttempts(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT)
     private const val SUMMARY_FILE = "summary-attempts.jsonl"

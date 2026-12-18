@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.GeneratedReplyVideo
 import app.daiyu.android.GeneratedVideoSource
+import app.daiyu.android.ReplyVideoLoad
 import app.daiyu.android.ui.media.ChatMediaPreviewDialog
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 import app.daiyu.android.ui.media.ChatMediaPreviewVideo
@@ -34,7 +35,7 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
     val context = LocalContext.current
     val active = LocalPageContentActive.current && LocalPageInputOwned.current && LocalChatPresentationActive.current
     var requested by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     var inlinePlayback by remember { mutableStateOf(true) }
     var fullScreen by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf<ChatMediaPreviewItem?>(null) }
@@ -49,7 +50,10 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
                 awaitCancellation()
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { failed = true; requested = false }
+        catch (error: Exception) {
+            failure = (error as? ReplyVideoLoad.Failure)?.hint ?: "视频加载失败"
+            loaded = null; requested = false
+        }
     }
     val item = loaded
     Box(Modifier.padding(top = 8.dp).widthIn(max = 400.dp).heightIn(max = 420.dp)
@@ -57,15 +61,16 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
         .testTag("generated-video-card"), contentAlignment = Alignment.Center) {
         if (item == null || !inlinePlayback) {
             Column(Modifier.fillMaxSize().conversationClickable(enabled = active && (!requested || item != null), onClickLabel = "播放生成的视频") {
-                failed = false; inlinePlayback = true; requested = true
+                failure = null; inlinePlayback = true; requested = true
             }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!requested || item != null) Icon(Icons.Rounded.PlayArrow, "播放视频", tint = Color.White,
                     modifier = Modifier.size(54.dp).background(Color.White.copy(alpha = 0.18f), CircleShape).padding(9.dp))
                 Text(when {
                     requested && item == null -> "正在加载视频…"
-                    failed -> "视频不可用或已过期，点按重新加载"
+                    failure != null -> "$failure\n点按重新加载原视频"
                     else -> "播放视频"
-                }, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                }, color = Color.White, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
             }
         } else if (active && !fullScreen) {
             ChatMediaPreviewVideo(item, true, Modifier.fillMaxSize(), onToggleOrientation = { fullScreen = true })

@@ -27,7 +27,9 @@ internal class ScrollTextTiming {
     // First five counters keep their original meaning. Then selection triggers
     // (unknown pointer, other pointer, hold), and eager rows by first reason:
     // lookahead, constraints, mismatch, selection, paused and stopped.
-    private val tableWork = LongArray(14)
+    // Large-table reason counters start at 9. Count admitted body rows at
+    // composition, not placements, unique rows, visible cells or completed draws.
+    private val tableWork = LongArray(28)
     fun tableDecision(reason: Int, count: Int = 1) = synchronized(tableWork) {
         tableWork[5 + reason] += count.toLong()
     }

@@ -993,10 +993,30 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             cellOffsets == null && table.headerVisible && table.widthHeader == null &&
             table.rows.size >= 3 && table.rows.size <= 512 && columns.all { (it.innerPx ?: 0) > 0 } &&
             constraints.hasBoundedWidth && remember(table) { plainWindowRows(table) }
-        val windowed = if (!canWindow) false else {
-            val end = offsets.last().last() + cellLengths.last().last()
-            val inside = remember(visibility, end) { derivedStateOf { visibility.value >= end } }
-            inside.value && (compact || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        val end = if (canWindow) offsets.last().last() + cellLengths.last().last() else 0
+        val fullyShown = if (!canWindow) false else remember(visibility, end) {
+            derivedStateOf { visibility.value >= end }
+        }.value
+        val windowed = fullyShown && (compact || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        if (table.rows.size >= 128) ScrollTextTiming.replay?.let { replay ->
+            // No content, ids, coordinates or additional playback state reads.
+            val reason = when {
+                viewport == null -> 9
+                forceRows == null -> 10
+                currentInk == null -> 11
+                cellOffsets != null -> 12
+                !table.headerVisible -> 13
+                table.widthHeader != null -> 14
+                table.rows.size > 512 -> 15
+                !constraints.hasBoundedWidth || columns.any { (it.innerPx ?: 0) <= 0 } -> 16
+                !canWindow -> 17
+                windowed -> 18
+                !fullyShown -> 19
+                paintOffset.toLong() + end == currentInk.baselineEnd.toLong() -> 20
+                else -> 21
+            }
+            replay.tableDecision(reason, table.rows.size)
+            if (!windowed && baseline != null && currentInk === baseline) replay.tableDecision(22, table.rows.size)
         }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)

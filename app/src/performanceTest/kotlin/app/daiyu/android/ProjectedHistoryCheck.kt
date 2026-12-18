@@ -12,6 +12,7 @@ import org.json.JSONObject
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
     fun verify() {
+        verifyEscapeIndex()
         val cache = RuntimeCheckpointReuse().apply { enablePacking() }
         val writer = CheckpointJsonWriter(checkpointBuffers = cache)
         val reference = CheckpointJsonWriter(retainUtf8Fragments = false)
@@ -134,5 +135,33 @@ internal object ProjectedHistoryCheck {
         verifyRoom(16 * 1024 * 1024, true)
         verifyRoom(3 * 1024 * 1024, false)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "rotation_verified").put("count", 2).toString())
+    }
+
+    // Real Android strings, after collection. Check the cold reconstruction, not
+    // a weak hit on the original JSON string. Include UTF-16 and gap boundaries.
+    private fun verifyEscapeIndex() {
+        val id = MessageId("escape-index")
+        val call = ToolInvocation(ToolCallId("retained"), "screen", "{}")
+        var cases = 0
+        for (gap in listOf(1, 127, 128, 16383, 16384, 2097151, 2097152)) {
+            val value = "\"" + "x".repeat(gap - 1) + "\\\"/🙂" + "z".repeat(270000) + "\""
+            val tool = MessageBlock.Tool(call, value)
+            val raw = JSONObject().put("output", value).put("more", 1).toString()
+            val items = listOf("{}", raw)
+            val blocks = listOf(tool)
+            val original = Message(id, ConversationId("index-test"), RunId("index-run"), Message.ASSISTANT_ROLE,
+                blocks, RunStatus.COMPLETED, protocolItems = items,
+                historySegments = listOf(MessageHistorySegment(id, Message.ASSISTANT_ROLE, blocks, items)))
+            val encoded = app.daiyu.android.context.SharedReceiptProtocol.compact(original)
+            val protocol = encoded.protocolItems as app.daiyu.android.context.SharedReceiptProtocol
+            check(protocol.reconstructed() == raw && encoded == original)
+            check(protocol.escapeIndexBytes in 1..protocol.originalIndexBytes(value))
+            val changed = items.dropLast(1) + raw.replaceFirst("zzz", "zyz")
+            val bad = original.copy(protocolItems = changed, historySegments = listOf(
+                original.historySegments.single().copy(protocolItems = changed)))
+            check(app.daiyu.android.context.SharedReceiptProtocol.compact(bad) === bad)
+            cases++
+        }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "escape_index_verified").put("count", cases).toString())
     }
 }

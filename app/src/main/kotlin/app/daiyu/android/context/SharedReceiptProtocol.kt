@@ -51,6 +51,9 @@ internal class SharedReceiptProtocol private constructor(
         }
     }
     internal val outputLength get() = output.length
+    internal val escapeIndexBytes get() = output.escapes.size
+    internal fun originalIndexBytes(result: String): Int =
+        if (result === output.original) 4 * (output.length - output.head.length - output.tail.length - result.length) else 0
     internal val charge get() = call.length * 2 + output.charge
     internal fun packed(row: Message, encoder: PackedSqlBytes.Encoder): Message? {
         val segment = row.historySegments.singleOrNull() ?: return null
@@ -66,18 +69,23 @@ internal class SharedReceiptProtocol private constructor(
             historySegments = listOf(segment.copy(blocks = ToolList(bare, body), protocolItems = view.independentCopy())))
     }
     private class Spelling(val original: String?, val head: String, val tail: String,
-        val escapes: IntArray, raw: String, val body: Body? = null) {
+        val escapes: ByteArray, raw: String, val body: Body? = null) {
         val length = raw.length
-        val charge get() = (body?.charge ?: 0) + (head.length + tail.length) * 2 + escapes.size * 4
+        val charge get() = (body?.charge ?: 0) + (head.length + tail.length) * 2 + escapes.size
         fun packed(value: Body) = Spelling(null, head, tail, escapes, text(), value)
         private var materialized = WeakReference(raw)
         @Synchronized fun text(): String = materialized.get() ?: rebuild().also { materialized = WeakReference(it) }
         fun rebuild(): String {
             val result = original ?: checkNotNull(body).value()
-            return buildString(head.length + result.length + escapes.size + tail.length) {
+            return buildString(length) {
                 append(head)
                 var from = 0
-                for (at in escapes) {
+                var at = 0
+                var shift = 0
+                for (byte in escapes) {
+                    at += (byte.toInt() and 127) shl shift
+                    if (byte < 0) { shift += 7; continue }
+                    shift = 0
                     append(result, from, at)
                     append('\\')
                     from = at
@@ -111,8 +119,13 @@ internal class SharedReceiptProtocol private constructor(
             val first = mark + MARK.length
             val extra = raw.length - first - result.length
             if (extra !in 1..(result.length / 16)) return row
-            val positions = IntArray(extra)
+            // Variable-length unsigned gaps. Even the largest supported receipt needs
+            // at most four bytes per escape. Each continuation consumes at least 128
+            // units of total gap, so dense tables need only one small temporary buffer.
+            val positions = ByteArray(minOf(4 * extra, extra + result.length / 128))
             var count = 0
+            var used = 0
+            var previous = 0
             var j = first
             for (i in result.indices) {
                 if (i % 8192 == 0 && Thread.currentThread().isInterrupted) throw CancellationException()
@@ -121,13 +134,20 @@ internal class SharedReceiptProtocol private constructor(
                 if (raw[j] == '\\' && j + 1 < raw.length && raw[j + 1] == c &&
                     (c == '"' || c == '\\' || c == '/')) {
                     if (count == extra) return row
-                    positions[count++] = i
+                    var gap = i - previous
+                    while (gap >= 128) {
+                        positions[used++] = (gap or 128).toByte()
+                        gap = gap ushr 7
+                    }
+                    positions[used++] = gap.toByte()
+                    previous = i
+                    count++
                     j++
                 }
                 if (raw[j++] != c) return row
             }
             if (raw.length - j !in 1..EDGE || raw[j] != '"') return row
-            val value = Spelling(result, raw.substring(0, first), raw.substring(j), positions.copyOf(count), raw)
+            val value = Spelling(result, raw.substring(0, first), raw.substring(j), positions.copyOf(used), raw)
             val list = SharedReceiptProtocol(segment.protocolItems[0], value)
             return row.copy(protocolItems = list, historySegments = listOf(segment.copy(protocolItems = list.independentCopy())))
         }

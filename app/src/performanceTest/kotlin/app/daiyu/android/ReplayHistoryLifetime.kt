@@ -16,6 +16,9 @@ internal class ReplayHistoryLifetime {
     private val readers = ArrayList<WeakReference<Any>>()
     private val fields = ArrayList<Field>()
     private var omitted = 0
+    private var indexed = 0
+    private var oldIndex = 0L
+    private var newIndex = 0L
 
     @Synchronized fun observe(reader: Any, original: List<Message>, effective: List<Message>) {
         if (readers.size >= 32) { omitted++; return }
@@ -34,6 +37,13 @@ internal class ReplayHistoryLifetime {
                 else if (seen.put(value, true) == null) {
                     if (fields.size == 4096) { omitted++; continue }
                     fields.add(Field(value, block is MessageBlock.Tool, sent.containsKey(value)))
+                    val spelling = row.protocolItems as? app.daiyu.android.context.SharedReceiptProtocol
+                    if (spelling != null && block is MessageBlock.Tool) {
+                        val old = spelling.originalIndexBytes(value)
+                        if (old > 0) {
+                            indexed++; oldIndex += old; newIndex += spelling.escapeIndexBytes
+                        }
+                    }
                 }
             }
         }
@@ -44,6 +54,7 @@ internal class ReplayHistoryLifetime {
     @Synchronized fun sample(point: String) {
         val result = JSONObject().put("stage", "history_lifetime").put("point", point)
             .put("observed", readers.size).put("readers", readers.count { it.get() != null }).put("omitted", omitted)
+            .put("index_rows", indexed).put("index_old_bytes", oldIndex).put("index_bytes", newIndex)
         for (tool in listOf(true, false)) for (shared in listOf(true, false)) {
             val name = (if (tool) "tool" else "text") + if (shared) "_shared" else "_physical"
             var count = 0; var live = 0; var units = 0L; var liveUnits = 0L

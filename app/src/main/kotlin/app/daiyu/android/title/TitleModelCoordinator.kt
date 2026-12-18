@@ -138,9 +138,13 @@ class TitleModelCoordinator internal constructor(
                     it is ModelDeliveryRejectedException || it is ModelPreparationChangedException ||
                     it is app.daiyu.android.model.generation.GenerationCancelledException
             }
-            if (cancellation is InterruptedException) Thread.currentThread().interrupt()
+            // The deadline cancels this session, not the worker. Native transports signal
+            // cancel() with InterruptedException even when nobody interrupted the thread.
+            val expired = timedOut.get()
+            if (!expired && cancellation is InterruptedException) Thread.currentThread().interrupt()
             return synchronized(gate) {
-                if (cancelled(job) || (!timedOut.get() && cancellation != null))
+                // Never clear a real interrupt or continue after revocation, even at the deadline.
+                if (cancelled(job) || (!expired && cancellation != null))
                     TitleOutcome.OWNER_REVOKED else TitleOutcome.MODEL_FAILED
             }
         }

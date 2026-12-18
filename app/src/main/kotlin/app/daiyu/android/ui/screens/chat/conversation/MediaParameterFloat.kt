@@ -151,8 +151,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                         lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey)
                 }
                 ensureActive()
-                val verified = evidence.verifiedOnly()
-                if (verified == null) pending = evidence else publish(verified)
+                pending = evidence
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: MediaLookupFailure) { error = failure.message }
             catch (_: Exception) { error = "未能核对参数，请检查查询模型后重试" }
@@ -305,15 +304,14 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 else -> "查找${s.title}参数"
             }
             val subtitle = when {
-                busy -> if (known) "读取原厂文档并提取参数" else "核对参数范围和搭配限制"
+                busy -> "查阅原厂目录和文档，提取参数"
                 s.error != null -> s.error.orEmpty()
                 caps?.groupCount == 0 -> "未查到明确搭配，仅供查看"
                 reference -> warning
                 selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
                 s.agent == null -> "请先选择查询模型"
-                known -> "将原厂配置交给查询模型提取 · 可能计费"
-                else -> "首次查询 · 可能计费"
+                else -> "原厂文档直读 · 模型提取可能计费"
             }
             Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 MediaFloatIcon(s, enabled)
@@ -393,7 +391,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
-            val disclosure = if (known) "重新查找会将公开文档的配置章节、型号和生成方式交给查询模型，不发送图片。" else "查询内容仅含模型标识和生成方式。"
+            val disclosure = "重新查找仅将原厂配置章节、型号和生成方式交给查询模型，不发送图片或生成接口地址。"
             Text("${caps.groupCount} 组可用搭配规则，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,

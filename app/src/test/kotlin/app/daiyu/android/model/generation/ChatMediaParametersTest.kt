@@ -136,12 +136,13 @@ class ChatMediaParametersTest {
         assertEquals(original, saved.requestOptions.customBody)
     }
 
-    @Test fun missingSearchOptInFailsBeforeNetwork() {
+    @Test fun missingCatalogFailsBeforeNetworkWithoutRequiringSearch() {
         val result = runCatching { runBlocking {
-            MediaCapabilityLookup.query(settings.copy(model = "text"),"sora-2","api.openai.com",true,false,"responses")
+            MediaCapabilityLookup.query(settings.copy(model = "text"),"sora-2","api.openai.com",true,false,"responses",
+                http = GenerationHttp { throw AssertionError("unexpected GET") })
         } }
         assertTrue(result.exceptionOrNull() is MediaLookupFailure)
-        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("原生搜索"))
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("文档目录"))
     }
 
     @Test fun modelProjectionPreservesDraftAndHostedSizeUsesOneTool() {

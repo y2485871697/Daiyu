@@ -21,6 +21,10 @@ import org.junit.Test
 
 class MediaLookupDocumentTest {
     private val target = MediaTarget("grok-imagine-video-1.5", "relay.example.org", "responses", true, false, "private-cache")
+    private val index = "https://docs.grok.com/llms.txt"
+    private val url = "https://docs.grok.com/developers/model-capabilities/video/generation.md"
+    private fun directory() = response("- [Video generation]($url)")
+    private fun fixture() = GenerationHttp { if (it.url == index) directory() else response() }
     private val guide = """
         # Video generation
         do-not-forward
@@ -74,9 +78,9 @@ class MediaLookupDocumentTest {
             val evidence = runBlocking {
                 MediaCapabilityLookup.query(settings, t.model, t.host, true, image, t.protocol, cacheKey = t.cacheKey,
                     http = GenerationHttp { request ->
-                        assertEquals(1, ++gets); assertEquals("GET", request.method); assertNull(request.body)
-                        assertEquals(setOf("Accept"), request.headers.keys); assertEquals(MediaLookupDocument.URL, request.url)
-                        response()
+                        gets++; assertEquals("GET", request.method); assertNull(request.body)
+                        assertEquals(setOf("Accept"), request.headers.keys); assertEquals(if (gets == 1) index else url, request.url)
+                        if (gets == 1) directory() else response()
                     }, createPort = { snapshot, prompt ->
                         assertFalse(snapshot.requestOptions.nativeSearchRequested)
                         assertFalse("site:" in prompt); assertTrue(mediaInputMode(true, image) in prompt)
@@ -84,7 +88,7 @@ class MediaLookupDocumentTest {
                     })
             }
             val request = JSONObject(wire.sent.toString("UTF-8"))
-            assertEquals(1, gets); assertEquals(1, posts)
+            assertEquals(2, gets); assertEquals(1, posts)
             assertEquals(0, request.optJSONArray("tools")?.length() ?: 0)
             assertFalse(request.has("temperature"))
             val input = JSONObject(request.getJSONArray("input").getJSONObject(0).getString("content"))
@@ -92,7 +96,7 @@ class MediaLookupDocumentTest {
             assertTrue("### Resolution" in input.getString("document"))
             assertFalse(listOf(t.host, t.cacheKey, settings.apiKey, "do-not-forward", "web_search", "input_image").any { it in request.toString() })
             assertTrue(evidence.document); assertFalse(evidence.byCitation); assertNull(evidence.verifiedOnly())
-            assertEquals(MediaLookupDocument.URL, evidence.source)
+            assertEquals(url, evidence.source)
             val caps = requireNotNull(evidence.resolve(t, true))
             assertNotNull(caps.choice(if (image) MediaOption.FOLLOW_IMAGE else "3:2", "720p", 5))
             assertNull(caps.choice("16:9", "720p", 5)); assertNull(evidence.resolve(t, true))
@@ -107,21 +111,21 @@ class MediaLookupDocumentTest {
             var gets = 0
             val failure = runCatching { runBlocking {
                 MediaCapabilityLookup.query(settings, target.model, target.host, true, false, target.protocol,
-                    http = GenerationHttp { gets++; reply }, createPort = { _, _ -> throw AssertionError("unexpected POST") })
+                    http = GenerationHttp { if (++gets == 1) directory() else reply }, createPort = { _, _ -> throw AssertionError("unexpected POST") })
             } }.exceptionOrNull()
-            assertEquals(1, gets); assertEquals(Code.LOOKUP_DOCUMENT, (failure as MediaLookupFailure).code)
+            assertEquals(2, gets); assertEquals(Code.LOOKUP_DOCUMENT, (failure as MediaLookupFailure).code)
         }
     }
 
     @Test fun noSearchSettingNeededAndNoSecondPostOrFabricatedSource() {
         val offline = settings.copy(requestOptions = ProviderRequestOptions())
-        for (text in listOf("{}", "not JSON", JSONObject(body()).put("source", MediaLookupDocument.URL).toString(),
+        for (text in listOf("{}", "not JSON", JSONObject(body()).put("source", url).toString(),
             body().replace("3:2", "9:16"), body().replace("\"max\":6", "\"max\":7"),
             JSONObject(body()).put("defaults", JSONObject().put("resolution", "480p")).toString())) {
             var posted = 0
             val error = runCatching { runBlocking {
                 MediaCapabilityLookup.query(offline, target.model, target.host, true, false, target.protocol,
-                    http = GenerationHttp { response() }, createPort = { _, _ -> ModelPort { object : ModelSession {
+                    http = fixture(), createPort = { _, _ -> ModelPort { object : ModelSession {
                         override fun cancel() = Unit
                         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                             posted++; sink(ModelEvent.ProtocolOutput(listOf(row(text).toString())))
@@ -134,11 +138,11 @@ class MediaLookupDocumentTest {
             MediaCapabilityLookup.query(offline, "other-model", target.host, true, false, target.protocol,
                 http = GenerationHttp { throw AssertionError("no document route") })
         } }.exceptionOrNull()
-        assertEquals(Code.LOOKUP_TOOLS_OFF, (failure as MediaLookupFailure).code)
+        assertEquals(Code.LOOKUP_DOCUMENT, (failure as MediaLookupFailure).code)
     }
 
     @Test fun onlyTerminalProtocolTextAndReviewIsOneShot() = runBlocking {
-        val doc = MediaLookupDocument.load(target, GenerationHttp { response() }, null)
+        val doc = MediaLookupDocument.load(target, fixture(), null)
         val text = body()
         val part = JSONObject().put("type", "text").put("text", text)
         val rows = mapOf(ProviderProtocol.CHAT_COMPLETIONS to JSONObject().put("role", "assistant").put("content", text),
@@ -176,7 +180,7 @@ class MediaLookupDocumentTest {
     @Test fun failureEvidenceIsOptInAndDoesNotRetainDocument() {
         for (enabled in listOf(false, true)) {
             val trace = LookupSearchTrace(enabled)
-            val doc = runBlocking { MediaLookupDocument.load(target, GenerationHttp { response() }, trace) }
+            val doc = runBlocking { MediaLookupDocument.load(target, fixture(), trace) }
             assertTrue(runCatching { doc.extract(ProviderProtocol.RESPONSES, listOf(row("{}").toString()), trace) {} }.isFailure)
             val raw = trace.rawFailureEvidence(emptyList())
             assertEquals(if (enabled) "{}" else "", raw.getString("answer"))

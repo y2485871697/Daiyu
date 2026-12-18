@@ -139,12 +139,13 @@ class ResponsesModel internal constructor(
             val id = requireNotNull(decoder.responseId)
             val sequence = requireNotNull(decoder.acknowledgedSequence)
             val trace = ProviderRequestTrace(ModelRequestKind.RESUME).also { it.inheritRedactions(requestRedactions) }
+            trace.observeVideo(sessionContext?.videoChatTrace)
             var conn: ModelHttpConnection? = null
             var configuringRequest = true
             var voiceSearch: VoiceSearchRequestTrace? = null
             var deliveryFailure: Exception? = null
             val deliver: (ModelEventBatch) -> ModelDeliveryAck = { batch ->
-                batch.events.forEach { voiceSearch?.received(it) }
+                batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
                 try { sink(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             }
             try {
@@ -161,7 +162,7 @@ class ResponsesModel internal constructor(
                 configuringRequest = false
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, null)
                 val status = conn.responseCode { trace.phase = ModelTransportPhase.WAITING_HEADERS }
-                trace.headersReceived(); trace.responseHeaders(conn)
+                trace.headersReceived(status); trace.responseHeaders(conn)
                 voiceSearch?.sent()
                 if (status !in 200..299) {
                     // The catch below decides from the classified failure, including 408
@@ -196,6 +197,7 @@ class ResponsesModel internal constructor(
                 }
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, conn, codex = settings.oauth != null)
+                trace.videoChat?.failure(classified)
                 if (classified !is ModelDeliveryRejectedException &&
                     (classified as? ModelRequestException)?.isHttpForbidden != true &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
@@ -205,6 +207,7 @@ class ResponsesModel internal constructor(
                     classified.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)
                 throw classified
             } finally {
+                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
                 synchronized(postLock) { if (connection === conn) { connection = null; connectionTrace = null } }
                 try { conn?.disconnect() } catch (_: Exception) {}
@@ -421,14 +424,17 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             }, immediateReasoning = summaryRequest)
-            val deliver: (ModelEvent) -> Unit = { event -> voiceSearch?.received(event); eventBuffer.accept(event) }
+            var trace = ProviderRequestTrace()
+            val deliver: (ModelEvent) -> Unit = { event ->
+                trace.videoChat?.decoded(event)
+                voiceSearch?.received(event); eventBuffer.accept(event)
+            }
             val deliverAcknowledged = acknowledgedSink?.let { target ->
                 { batch: ModelEventBatch ->
-                    batch.events.forEach { voiceSearch?.received(it) }
+                    batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
                     try { target(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
                 }
             }
-            var trace = ProviderRequestTrace()
             var ownedConnection: ModelHttpConnection? = null
             var configuringRequest = false
             var transportStarted = false
@@ -482,6 +488,7 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 transportStarted = true
                 trace = ProviderRequestTrace()
+                trace.observeVideo(sessionContext?.videoChatTrace)
                 configuringRequest = true
                 val authentication = authHeaders()
                 val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.endpoint)
@@ -524,7 +531,7 @@ class ResponsesModel internal constructor(
                     voiceSearch?.sent()
                 }
                 screenInput.response(status)
-                trace.headersReceived(); trace.responseHeaders(conn)
+                trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) {
                     retryAuthentication(status, authentication)
@@ -587,12 +594,14 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 if (!transportStarted) throw failure
                 val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection, codex = settings.oauth != null)
+                trace.videoChat?.failure(classified)
                 if (classified !is ModelDeliveryRejectedException &&
                     (classified as? ModelRequestException)?.isHttpForbidden != true &&
                     (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
                     !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
                 throw classified
             } finally {
+                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
                 requestBytes.close()
                 if (completedPost && pending.isEmpty()) imageFiles.closeAsync()

@@ -1,5 +1,8 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.VideoChatTrace
+import app.daiyu.android.diagnostics.VideoChatTrace.Step as VideoStep
+
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
 import app.daiyu.android.timeline.withRetainedProgressPlacement
@@ -1952,7 +1955,7 @@ class ChatController internal constructor(private val application:Application,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
         val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
         val parallelToolRun: Boolean = false, val outputRate: MainOutputRate,
-        val ordinaryWorkspace: java.nio.file.Path?) {
+        val ordinaryWorkspace: java.nio.file.Path?, val videoTrace: VideoChatTrace? = null) {
         val allowsParallelConversations get() = parallelText || parallelToolRun
         var presented = initial
         var balanceRefreshRequested = false
@@ -4877,6 +4880,9 @@ class ChatController internal constructor(private val application:Application,
         }
         replayHistoryObserver?.invoke(messageReferences, retainedVideoHistory.rows, runHistory)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
+            videoChatTrace = mediaOutput?.target?.takeIf { it.video }?.let {
+                RuntimeDiagnostics.beginVideoChat(requestProvider.protocol, it.hasImage)
+            },
             outputImageSize = mediaOutput?.takeUnless { it.target.video }?.option?.size,
             outputImageRatio = mediaOutput?.takeUnless { it.target.video }?.option?.ratio,
             outputImageTier = mediaOutput?.takeUnless { it.target.video }?.option?.resolution?.takeIf { it.endsWith("K") },
@@ -5633,9 +5639,10 @@ class ChatController internal constructor(private val application:Application,
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
         synchronized(this) { gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
+        mainSessionContext.videoChatTrace?.run(VideoStep.ACCEPTED)
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
-            outputRate = outputRate,
+            outputRate = outputRate, videoTrace = mainSessionContext.videoChatTrace,
             ordinaryWorkspace = if (ordinaryRun) workspace.resolved.hostDirectory.toPath() else null,
             parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
                 imageAttempt != null || videoAttempt != null || token.video != null || voiceConversation)
@@ -5704,6 +5711,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
         if(!installed) {
+            lifetime.videoTrace?.run(VideoStep.NOT_STARTED)
             // Main-run installation lost AFTER acceptance: do not open its provider request.
             auxiliaryPort?.close()
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
@@ -5723,11 +5731,17 @@ class ChatController internal constructor(private val application:Application,
         lifetime.busy=true
         val task = Runnable {
             val allowed=synchronized(this) {installed(lifetime) && (allowStopped || !lifetime.fenced)}
+            lifetime.videoTrace?.run(if (allowed) VideoStep.RUN_START else VideoStep.NOT_STARTED)
             if (allowed) diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_SLICE_STARTED)
             val result=if(allowed) runCatching {
                 RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.RUN, work = work)
             } else null
             result?.fold(onSuccess = { slice ->
+                lifetime.videoTrace?.let { video -> when (slice) {
+                    is RunSlice.Suspended -> video.run(VideoStep.WAITING_USER)
+                    is RunSlice.Completed -> video.run(VideoStep.RUN_END, slice.message.status,
+                        slice.message.blocks.any { it is MessageBlock.Text && it.text.isNotBlank() })
+                } }
                 diagnostics?.recordAsync(when (slice) {
                     is RunSlice.Suspended -> app.daiyu.android.diagnostics.DiagnosticEvent.RUN_WAITING_USER
                     is RunSlice.Completed -> when (slice.message.status) {
@@ -5737,6 +5751,7 @@ class ChatController internal constructor(private val application:Application,
                     }
                 })
             }, onFailure = { failure ->
+                lifetime.videoTrace?.run(VideoStep.RUN_ERROR)
                 RuntimeDiagnostics.runSliceFailure(failure)
                 diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED)
             })
@@ -5747,6 +5762,7 @@ class ChatController internal constructor(private val application:Application,
         } catch (rejected: RejectedExecutionException) {
             if (!firstAfterCommit) throw rejected
             // The transaction is already authoritative. Fail this reply, not the send receipt.
+            lifetime.videoTrace?.run(VideoStep.NOT_STARTED)
             RuntimeDiagnostics.runSliceFailure(rejected)
             diagnostics?.recordAsync(DiagnosticEvent.RUN_FAILED)
             postSliceResult(lifetime, Result.failure(rejected), startRejected = true)

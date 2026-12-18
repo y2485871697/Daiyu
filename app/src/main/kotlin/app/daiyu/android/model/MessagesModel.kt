@@ -163,10 +163,14 @@ class MessagesModel internal constructor(
                 checkCancelled()
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             }, immediateReasoning = summaryRequest)
-            val deliver: (ModelEvent) -> Unit = eventBuffer::accept
             var ownedConnection: ModelHttpConnection? = null
             settings.requestOptions.lookupTrace?.wire(request)
             val trace = ProviderRequestTrace().also { it.redactRequest(request) }
+            trace.observeVideo(sessionContext?.videoChatTrace)
+            val deliver: (ModelEvent) -> Unit = { event ->
+                trace.videoChat?.decoded(event)
+                eventBuffer.accept(event)
+            }
             val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)
             trace.promptCache = cacheTrace
             var cacheFailure: Throwable? = null
@@ -199,7 +203,7 @@ class MessagesModel internal constructor(
                 }
                 cacheTrace.status(status)
                 screenInput.response(status)
-                trace.headersReceived(); trace.responseHeaders(conn)
+                trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true)
@@ -244,9 +248,11 @@ class MessagesModel internal constructor(
                 }
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection)
+                trace.videoChat?.failure(classified)
                 retry.failed(classified)
                 throw classified
             } finally {
+                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 cacheTrace.close(cacheFailure)
                 requestBytes.close()
                 // Do not read or expose provider error bodies. Close any already available error stream.

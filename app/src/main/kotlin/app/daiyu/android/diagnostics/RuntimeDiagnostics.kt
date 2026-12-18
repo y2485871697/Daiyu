@@ -1246,6 +1246,16 @@ internal object RuntimeDiagnostics {
     }
 
     // Not part of the shared 256-row export: unrelated render events must not evict a batch.
+    private const val VIDEO_CHAT_FILE = "video-chat-attempts.jsonl"
+    private const val VIDEO_CHAT_LIMIT = 96
+    internal fun beginVideoChat(protocol: app.daiyu.android.model.ProviderProtocol, hasImage: Boolean): VideoChatTrace? {
+        val epoch = currentEpoch()
+        if (!enabled || directory == null) return null
+        return VideoChatTrace(sequence.incrementAndGet(), protocol, hasImage) { row ->
+            retainAttempt(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT, epoch, row.put("process_started_ns", processStartedNs))
+        }
+    }
+    internal fun exportVideoChat() = exportAttempts(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT)
     private const val SUMMARY_FILE = "summary-attempts.jsonl"
     private const val SUMMARY_LIMIT = 96
     private const val RECONNECT_FILE = "reconnect-attempts.jsonl"
@@ -1403,7 +1413,7 @@ internal object RuntimeDiagnostics {
         synchronized(regenerationEvents) { regenerationEvents.clear() }
         synchronized(messageDeletes) { messageDeletes.clear() }
         directory?.let { root ->
-            for (name in (0..2).map { "trace-$it.jsonl" } + (retainedTraceFiles + SUMMARY_FILE + RECONNECT_FILE + LINUX_INSTALL_FILE).flatMap { listOf(it, "$it.tmp") })
+            for (name in (0..2).map { "trace-$it.jsonl" } + (retainedTraceFiles + VIDEO_CHAT_FILE + SUMMARY_FILE + RECONNECT_FILE + LINUX_INSTALL_FILE).flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }
         }
         dropped.set(0)

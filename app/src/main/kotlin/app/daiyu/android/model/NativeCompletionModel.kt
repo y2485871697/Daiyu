@@ -151,7 +151,10 @@ class NativeCompletionModel internal constructor(
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
                 if (event is ModelEvent.TextDelta) progress?.mark(Point.FIRST_TEXT_DELIVERED)
             }, immediateReasoning = summaryRequest)
+            val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
+            trace.observeVideo(sessionContext?.videoChatTrace)
             val deliver: (ModelEvent) -> Unit = { event ->
+                trace.videoChat?.decoded(event)
                 if (progress != null) when (event) {
                     is ModelEvent.ReasoningDelta -> {
                         progress.mark(Point.FIRST_REASONING)
@@ -165,7 +168,6 @@ class NativeCompletionModel internal constructor(
             }
             var owned: ModelHttpConnection? = null
             settings.requestOptions.lookupTrace?.wire(request)
-            val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
             var configuringRequest = true
             try {
                 checkCancelled()
@@ -196,7 +198,7 @@ class NativeCompletionModel internal constructor(
                 }
                 progress?.mark(Point.HEADERS)
                 screenInput.response(status)
-                trace.headersReceived(); trace.responseHeaders(conn)
+                trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true)
@@ -230,9 +232,11 @@ class NativeCompletionModel internal constructor(
                 }
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, owned)
+                trace.videoChat?.failure(classified)
                 retry.failed(classified)
                 throw classified
             } finally {
+                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 progress?.end(when {
                     requestCompleted -> Outcome.COMPLETED
                     cancelled.get() || Thread.currentThread().isInterrupted -> Outcome.INTERRUPTED

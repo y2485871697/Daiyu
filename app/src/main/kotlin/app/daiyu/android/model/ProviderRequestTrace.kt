@@ -12,6 +12,11 @@ internal class ProviderRequestTrace(
     private val now: () -> Long = System::nanoTime,
     private val progress: ModelStreamProgress.Request? = null,
 ) {
+    var videoChat: app.daiyu.android.diagnostics.VideoChatTrace.Request? = null
+        private set
+    fun observeVideo(owner: app.daiyu.android.diagnostics.VideoChatTrace?) {
+        videoChat = owner?.Request(kind)
+    }
     private val retry = app.daiyu.android.diagnostics.ReconnectAttemptLog.current()
     private val redactions = mutableListOf<String>()
     val diagnosticRedactions: List<String> get() = redactions.toList()
@@ -36,7 +41,7 @@ internal class ProviderRequestTrace(
     var phase = ModelTransportPhase.PREPARING
         set(value) {
             field = value
-            if (value == ModelTransportPhase.WAITING_HEADERS) retry?.sent(kind)
+            if (value == ModelTransportPhase.WAITING_HEADERS) { retry?.sent(kind); videoChat?.sent() }
         }
     var lookupTrace: LookupSearchTrace? = null
     var postBodyBytes: Int? = null
@@ -53,7 +58,7 @@ internal class ProviderRequestTrace(
     var promptCache: PromptCacheRequestTrace? = null
 
     fun localDisconnectRequested() { locallyDisconnected = true }
-    fun headersReceived() { headersSeen = true; retry?.headers(kind) }
+    fun headersReceived(status: Int = -1) { headersSeen = true; retry?.headers(kind); videoChat?.headers(status) }
     fun reader(input: InputStream): BufferedReader {
         streamStarted = now()
         phase = ModelTransportPhase.READING_STREAM
@@ -62,12 +67,13 @@ internal class ProviderRequestTrace(
     fun frameReceived() {
         frames++
         progress?.frame()
+        videoChat?.frame()
         lastFrame = now()
         phase = ModelTransportPhase.DECODING
     }
     fun reading() { phase = ModelTransportPhase.READING_STREAM }
     fun endOfStream(partial: Boolean) { eof = true; partialFrame = partial }
-    fun completionReceived() { completed = true; phase = ModelTransportPhase.DECODING }
+    fun completionReceived() { completed = true; phase = ModelTransportPhase.DECODING; videoChat?.complete() }
 
     fun diagnostic(failure: Exception, reason: ModelFailure, tls: ModelTlsDiagnostic? = null): ModelTransportDiagnostic {
         val at = now()

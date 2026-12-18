@@ -47,7 +47,7 @@ object BranchSummaryDeviceCheck {
             rows.forEach { sql.insertOrThrow("messages", null, ContextService.messageValues(it)) }
             fun summary(id: String, cut: Int, at: Int?, time: Long, kind: SummaryReference = SummaryReference.LOGICAL,
                 revision: String = kind.revision(rows, cut), locator: String = kind.locator) {
-                sql.execSQL("INSERT INTO context_archives VALUES(?,?,?,?,?,?,?,?)", arrayOf(id, parent.value,
+                sql.execSQL("INSERT INTO context_archives VALUES(?,?,?,?,?,?,?,?)", arrayOf<Any>(id, parent.value,
                     cut, revision, id, locator, time, if (id == "third") 1 else 0))
                 if (at != null) ChatTimelineStore.write(sql, Compression(id, TimelineAnchor.at(rows, at), time,
                     id, null, 2, 5000, 100))

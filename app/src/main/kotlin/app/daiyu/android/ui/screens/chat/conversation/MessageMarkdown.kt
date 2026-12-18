@@ -702,6 +702,7 @@ private fun MarkdownInlineText(
     visibility: State<Int>? = null,
     paintOffset: Int = 0,
     inlineWidth: Int? = null,
+    tableCell: Boolean = false,
 ) {
     val shown = if (visibility == null) visibleCharacters > 0 else
         remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
@@ -714,11 +715,11 @@ private fun MarkdownInlineText(
     if (ink != null && needsWordLayout) {
         if (inlineWidth != null) {
             Box(modifier, propagateMinConstraints = true) {
-                PlannedMarkdownInline(ink, inlineWidth, body, visibility, visibleCharacters, paintOffset, style)
+                PlannedMarkdownInline(ink, inlineWidth, body, visibility, visibleCharacters, paintOffset, style, tableCell)
             }
         } else BoxWithConstraints(modifier, propagateMinConstraints = true) {
             ScrollTextTiming.active?.inlineWidthComposition()
-            PlannedMarkdownInline(ink, constraints.maxWidth, body, visibility, visibleCharacters, paintOffset, style)
+            PlannedMarkdownInline(ink, constraints.maxWidth, body, visibility, visibleCharacters, paintOffset, style, tableCell)
         }
     } else if (ink != null) {
         // Keep the same single-child Box constraints/alignment for the painted baseline, but
@@ -731,16 +732,25 @@ private fun MarkdownInlineText(
 
 @Composable
 private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
-    visibleCharacters: Int, paintOffset: Int, style: TextStyle) {
+    visibleCharacters: Int, paintOffset: Int, style: TextStyle, tableCell: Boolean) {
     val measurer = rememberTextMeasurer(cacheSize = 1)
     val direction = LocalLayoutDirection.current
     val density = LocalDensity.current
     val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
     val planned = remember(plan, body) {
         ScrollTextTiming.timed(Part.WORD_WRAP) {
-            plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
-                measurer.measure(it, style, constraints = Constraints(maxWidth = width))
+            val replay = ScrollTextTiming.replay
+            val start = if (replay != null) System.nanoTime() else 0L
+            var measures = 0
+            var lines = 0
+            val output = plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
+                val result = measurer.measure(it, style, constraints = Constraints(maxWidth = width))
+                if (replay != null) { measures++; lines = result.lineCount }
+                result
             }
+            replay?.wrapCompleted(tableCell, measures, lines, body.spanStyles.isEmpty() &&
+                body.paragraphStyles.isEmpty() && body.getLinkAnnotations(0, body.length).isEmpty(), System.nanoTime() - start)
+            output
         }
     }
     // Changing the admitted prefix must invalidate only the native text leaf,
@@ -1121,7 +1131,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
                 Box(spec.modifier) {
                     val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
                     MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
-                        inlineWidth = spec.innerPx, visibility = budget, paintOffset = paintOffset + offsets[column])
+                        tableCell = true, inlineWidth = spec.innerPx, visibility = budget, paintOffset = paintOffset + offsets[column])
                 }
             }
         }

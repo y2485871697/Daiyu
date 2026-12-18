@@ -71,6 +71,20 @@ internal class ScrollTextTiming {
         shortGeometry[if (hit) 0 else 1] += 1L
     }
     fun shortGeometrySnapshot() = synchronized(shortGeometry) { shortGeometry.copyOf() }
+    // Two groups: general inline / table cell. Each includes the number of
+    // completed plans, native measurements, single lines, plain inputs, wall ns.
+    private val wraps = LongArray(10)
+    fun wrapSnapshot() = synchronized(wraps) { wraps.copyOf() }
+    fun wrapCompleted(cell: Boolean, measures: Int, lines: Int, plain: Boolean, elapsed: Long) {
+        val at = if (cell) 5 else 0
+        synchronized(wraps) {
+            wraps[at]++
+            wraps[at + 1] += measures.toLong()
+            if (measures == 1 && lines == 1) wraps[at + 2]++
+            if (plain) wraps[at + 3]++
+            wraps[at + 4] += elapsed
+        }
+    }
     private val starts = LongArray(512)
     private val ends = LongArray(starts.size)
     private val kinds = IntArray(starts.size)

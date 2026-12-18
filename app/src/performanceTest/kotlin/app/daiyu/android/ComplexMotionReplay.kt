@@ -126,6 +126,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
         val shortStart = timing?.shortGeometrySnapshot()
+        val wrapStart = timing?.wrapSnapshot()
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
         val motionProbe = if (kind == "long_older" || kind == "long_newer") workflow else null
@@ -142,6 +143,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val drawEnd = timing?.draws?.completedWork()
         val tableEnd = timing?.tableWorkSnapshot()
         val shortEnd = timing?.shortGeometrySnapshot()
+        val wrapEnd = timing?.wrapSnapshot()
         val costEnd = timing?.tableClockSnapshot()
         val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
@@ -168,6 +170,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (flow != null) row.put("fling_flow", flow)
         if (timing != null) {
             row.put("work_owned", owned && ScrollTextTiming.replay === timing)
+            val wrapBefore = checkNotNull(wrapStart)
+            val wrapAfter = checkNotNull(wrapEnd)
+            row.put("wrap_detail", JSONArray(List(wrapBefore.size) { i -> wrapAfter[i] - wrapBefore[i] }))
             val costs = JSONObject()
             val from = checkNotNull(costStart)
             val until = checkNotNull(costEnd)

@@ -120,6 +120,38 @@ internal object SendHistoryPressure {
             .put("count", rows.size).toString())
     }
 
+    fun verifySizing() {
+        val writer = app.daiyu.android.storage.CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val rows = org.json.JSONArray().put(JSONObject.NULL).put(false).put(true).put(-7).put(0.125)
+            .put(org.json.JSONArray()).put(JSONObject()).put("😃界".repeat(8193))
+        val root = JSONObject().put("history", rows).put("escaped\"\n", "a\\b\nc")
+            .put("text", JSONObject().put("type", "text").put("item", "段落"))
+        val raw = root.toString().toByteArray(Charsets.UTF_8)
+        check(writer.measureUtf8(root, raw.size) == raw.size)
+        check(writer.writeJsonUtf8(root, raw.size).contentEquals(raw))
+        try {
+            writer.measureUtf8(root, raw.size - 1)
+            error("checkpoint_size_limit_missed")
+        } catch (_: app.daiyu.android.storage.CheckpointJsonWriter.ByteLimitExceeded) { }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "checkpoint_size_verified").put("count", 3).toString())
+    }
+
+    /** Independent of the send window. Sample the entire existing foreground dwell. */
+    class HeapInterval {
+        private val active = AtomicBoolean(true)
+        private val window = CheckpointPressure.SendWindow()
+        private val thread = Thread({
+            while (active.get()) { window.sample(); Thread.sleep(20) }
+        }, "offline-live-heap")
+        fun start() { window.sample(); thread.start() }
+        fun end(evidence: JSONObject, label: String) {
+            window.sample()
+            active.set(false)
+            thread.join()
+            evidence.put(label + "_peak", window.peak.get()).put(label + "_samples", window.samples.get())
+        }
+    }
+
     /** Keep the precise row samples separate from the whole send interval. */
     fun <T> measure(pressure: CheckpointPressure, evidence: JSONObject, work: () -> T): T {
         check(pressure.sendWindow == null)

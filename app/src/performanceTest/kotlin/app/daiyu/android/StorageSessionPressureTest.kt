@@ -167,6 +167,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
             val resend = if (sendPressure) seed(f.database, lanes + 1, f.context.filesDir, resend = true) else null
             val sendEvidence = JSONObject()
+            val liveHeap = if (sendPressure) SendHistoryPressure.HeapInterval() else null
             var extra: Pair<Message, ControlledPerformanceModel.Session>? = null
             val boundaryRows = org.json.JSONArray()
             screen?.let(::finish); screen = null
@@ -189,6 +190,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val owners = ArrayList<Message>()
             val rates = linkedSetOf<Float>()
             try {
+                liveHeap?.start()
                 frames?.scenario("db_admission")
                 conversations.forEachIndexed { lane, c ->
                     sessions.add(start(f, c, model, lane))
@@ -268,7 +270,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     val running = remaining + Triple(resend.id, owner.id, owner.runId)
                     check(controller.activeRunOwners() == running && running.size == lanes)
                     sample("resend_entered", lanes)
-                    Thread.sleep(15_000L)
+                    val post = SendHistoryPressure.HeapInterval()
+                    post.start()
+                    try { Thread.sleep(15_000L) } finally { post.end(sendEvidence, "post") }
                     check(controller.activeRunOwners() == running)
                     sendEvidence.put("stage", "resend_paint").put("ink", main { paint.resendInk })
                         .put("archive_seen", replacement.archiveSeen).put("retained", running.size)
@@ -276,7 +280,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     sample("resend_end", lanes)
                 }
             } finally {
-                try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
+                try { liveHeap?.end(sendEvidence, "live") } finally {
+                    try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
+                }
+                if (liveHeap != null) android.util.Log.i("DaiyuDbReplay", JSONObject()
+                    .put("stage", "live_heap").put("used", sendEvidence.getLong("live_peak"))
+                    .put("count", sendEvidence.getInt("live_samples")).toString())
                 frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
@@ -304,6 +313,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             if (resend != null) {
                 SendHistoryPressure.verifyPrefix(f.database.writableDatabase, resend)
                 SendHistoryPressure.verifyRevision(resend)
+                SendHistoryPressure.verifySizing()
                 SendHistoryPressure.verifySendProof(f.database, resend)
                 check(sendEvidence.getInt("verified_rows") > 0) { "send_proof_missing" }
                 sample("resend_originals_verified", SendHistoryPressure.PREFIX)
@@ -311,6 +321,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     sendEvidence.getBoolean("archive_seen")) { "resend_history_not_proven" }
                 check(sendEvidence.getInt("ink") > 0) { "resend_ink_not_drawn" }
                 check(sendEvidence.getLong("used") <= 350L * 1024 * 1024) { "resend_heap_over_budget" }
+                check(sendEvidence.getInt("post_samples") > 2 && sendEvidence.getInt("live_samples") > 2)
+                check(maxOf(sendEvidence.getLong("live_peak"), sendEvidence.getLong("post_peak")) <= 350L * 1024 * 1024) {
+                    "live_heap_over_budget"
+                }
             }
             replay?.verify()
             probe?.verify()

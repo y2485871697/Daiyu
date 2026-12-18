@@ -357,19 +357,52 @@ internal class CheckpointJsonWriter(
     private fun measureUtf8(root: Any, maxBytes: Int, scan: CheckpointStringPool.Scan?): Int {
         require(maxBytes >= 0)
         var size = 0
-        appendUtf8(root, countOnly = true, scan = scan) { _, _, length ->
-            if (length > maxBytes - size) throw ByteLimitExceeded()
-            size += length
+        fun charge(bytes: Int) {
+            if (bytes > maxBytes - size) throw ByteLimitExceeded()
+            size += bytes
         }
+        // No callback, token array or boxed length per structural token in either
+        // sizing pass. Preserve traversal order, pool depth and the exact byte cap.
+        fun visit(value: Any?, depth: Int) {
+            scan?.visit(value, depth)
+            when {
+                value == null || value === JSONObject.NULL -> charge(4)
+                value is JSONObject -> {
+                    charge(1)
+                    val keys = value.keys()
+                    var first = true
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (!first) charge(1)
+                        first = false
+                        val field = if (key.length < minCacheChars && key.length <= 20) FIELD_TOKENS[key] else null
+                        if (field != null) charge(field.size) else { charge(stringByteCount(key)); charge(1) }
+                        visit(value.opt(key), depth + 1)
+                    }
+                    charge(1)
+                }
+                value is JSONArray -> {
+                    charge(1)
+                    for (idx in 0 until value.length()) {
+                        if (idx != 0) charge(1)
+                        visit(value.opt(idx), depth + 1)
+                    }
+                    charge(1)
+                }
+                value is String -> charge(stringByteCount(value))
+                value is Boolean -> charge(if (value) 4 else 5)
+                value is Number -> charge(JSONObject.numberToString(value).toByteArray(Charsets.UTF_8).size)
+                else -> error("Unsupported checkpoint JSON value")
+            }
+        }
+        visit(root, 0)
         return size
     }
 
-    private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false,
-        stable: Boolean = false, scan: CheckpointStringPool.Scan? = null, depth: Int = 0,
+    private fun appendUtf8(value: Any?, exact: Boolean = false, stable: Boolean = false,
         emit: (ByteArray, Int, Int) -> Unit) {
-        scan?.visit(value, depth)
         fun token(text: String) {
-            // Structural tokens occur for every field in both sizing and writing passes.
+            // Reuse the same token bytes for output and exact comparisons.
             val bytes = when (text) {
                 "\"" -> QUOTE
                 ":" -> COLON
@@ -386,7 +419,6 @@ internal class CheckpointJsonWriter(
             emit(bytes, 0, bytes.size)
         }
         fun string(source: String) {
-            if (countOnly) { emit(EMPTY_BYTES, 0, stringByteCount(source)); return }
             token("\"")
             val key = if (source.length >= minCacheChars) FragmentKey(source) else null
             val cached = key?.let { utf8Strings[it] }
@@ -467,9 +499,9 @@ internal class CheckpointJsonWriter(
                     // Known immutable field names have one exact ASCII spelling. Combine
                     // quotes and colon; never cache input or skip validation of its value.
                     val field = if (key.length < minCacheChars && key.length <= 20) FIELD_TOKENS[key] else null
-                    if (field != null) emit(if (countOnly) EMPTY_BYTES else field, 0, field.size)
+                    if (field != null) emit(field, 0, field.size)
                     else { string(key); token(":") }
-                    appendUtf8(value.opt(key), countOnly, exact, stable && key == "payload", scan, depth + 1, emit)
+                    appendUtf8(value.opt(key), exact, stable && key == "payload", emit)
                 }
                 token("}")
             }
@@ -477,7 +509,7 @@ internal class CheckpointJsonWriter(
                 token("[")
                 for (index in 0 until value.length()) {
                     if (index != 0) token(",")
-                    appendUtf8(value.opt(index), countOnly, exact, false, scan, depth + 1, emit)
+                    appendUtf8(value.opt(index), exact, false, emit)
                 }
                 token("]")
             }
@@ -657,7 +689,6 @@ internal class CheckpointJsonWriter(
         private const val BUCKET = 8192
         internal const val COLUMN_MIN_BYTES = 64 * 1024
         internal const val COLUMN_BUCKET = 4096
-        private val EMPTY_BYTES = ByteArray(0)
         private val FIELD_TOKENS = listOf(
             "id", "conversation", "run", "role", "status", "error", "protocol", "blocks", "created_at",
             "history_segments", "reported_reasoning", "type", "item", "text", "name", "arguments", "result",

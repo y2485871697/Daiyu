@@ -175,7 +175,12 @@ internal object SQLiteText {
             if (result.isOverflow) throw java.nio.charset.MalformedInputException(1)
             if (!result.isUnderflow) result.throwException()
         } while (end < bytes.size)
-        check(!input.hasRemaining() && decoder.flush(output).isUnderflow)
+        // A platform decoder may leave an incomplete sequence unread or
+        // report it on flush. Both are invalid input, not a state failure.
+        if (input.hasRemaining()) throw java.nio.charset.MalformedInputException(input.remaining())
+        val finalResult = decoder.flush(output)
+        if (finalResult.isOverflow) throw java.nio.charset.MalformedInputException(1)
+        if (!finalResult.isUnderflow) finalResult.throwException()
         checkCancelled()
         output.flip()
         return output.toString().also { checkCancelled() }

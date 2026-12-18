@@ -10,6 +10,18 @@ import org.json.JSONObject
 internal object RuntimeRowCheck {
     fun verify() {
         check(BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+        for (prefix in listOf(0, 8191, 8192, 65535)) {
+            val valid = "a".repeat(prefix) + "😃"
+            val bytes = valid.toByteArray(Charsets.UTF_8)
+            check(SQLiteText.decodeBoundUtf8(bytes) == valid)
+            for (missing in 1..3) {
+                try {
+                    SQLiteText.decodeBoundUtf8(bytes.copyOf(bytes.size - missing))
+                    error("accepted_partial_code_point")
+                } catch (_: java.nio.charset.CharacterCodingException) { }
+            }
+        }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "utf8_tail_verified").put("count", 16).toString())
         SQLiteDatabase.create(null).use { db ->
             db.beginTransaction()
             try {

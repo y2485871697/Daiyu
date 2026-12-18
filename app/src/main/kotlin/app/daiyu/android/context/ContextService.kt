@@ -616,7 +616,8 @@ class ContextService internal constructor(private val store: ConversationDatabas
             "此操作暂不支持重新关联原视频"
         }
         val original = read(db, id)
-        verifyArchives(db, id, original)
+        val legacy = mutableMapOf<String, BranchSummaryCut>()
+        verifyArchives(db, id, original, legacy)
         val originalVideos = original.map { it.inlineVideoInputs() }
         val index = original.indexOfFirst { it.id == through }
         require(index >= 0 && original[index].status == RunStatus.COMPLETED) { "只能从已完成消息分支" }
@@ -700,6 +701,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         app.daiyu.android.storage.UsageStatisticsStore.created(db, copy.value, values.getAsLong("updated"))
         check(db.insertOrThrow("context_branches", null, ContentValues().apply { put("conversation_id", copy.value); put("parent_id", id.value)
             put("through_message", through.value); put("parent_revision", ContextRevision.digest(original.take(index + 1))) }) != -1L)
+        inheritBranchSummaries(db, prefix, copied, legacy, prefix::get, copied::get)
         val inheritedWorkspace = values.getAsString("workspace_binding")
         listOf(id, copy).forEach { owner ->
             check(ConversationModelSelections.read(db, owner) == modelBinding) { "分支模型绑定已变化；已回滚" }
@@ -834,13 +836,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
         }
     }
 
-    private fun verifyArchives(db: SQLiteDatabase, id: ConversationId, current: List<Message> = emptyList()) {
+    private fun verifyArchives(db: SQLiteDatabase, id: ConversationId, current: List<Message> = emptyList(),
+        legacy: MutableMap<String, BranchSummaryCut>? = null) {
         val ownerBlobs = blobs.forConversation(id.value)
-        db.rawQuery("SELECT blob_hash,revision,prefix_count FROM context_archives WHERE conversation_id=?", arrayOf(id.value)).use { c -> while (c.moveToNext()) {
+        db.rawQuery("SELECT blob_hash,revision,prefix_count,id FROM context_archives WHERE conversation_id=?", arrayOf(id.value)).use { c -> while (c.moveToNext()) {
             if (SummaryReference.from(c.getString(0)) != null) continue
-            val archived = ownerBlobs.readArchive(c.getString(0), current).messages.also { MessageHistory.validate(it) }
+            val document = ownerBlobs.readArchive(c.getString(0), current)
+            val archived = document.messages.also { MessageHistory.validate(it) }
             require(archived.all { it.conversationId == id } && archived.size == c.getInt(2) &&
                 ContextRevision.digest(archived) == c.getString(1)) { "缺档或原文身份不符；拒绝修订" }
+            if (legacy != null && !c.getString(3).startsWith("tool-prune-", ignoreCase = true))
+                legacy[c.getString(3)] = BranchSummaryCut.legacy(document)
         } }
     }
     private fun ensureIdle(db: SQLiteDatabase, id: ConversationId) {

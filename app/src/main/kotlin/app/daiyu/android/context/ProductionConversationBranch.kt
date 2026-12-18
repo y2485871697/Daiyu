@@ -133,13 +133,19 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         // unknown, keep them: the destination may already refer to them.
         val publishedVideos = linkedMapOf<MessageVideoOwner, Pair<MessageVideoInput, MessageVideoInput>>()
         try {
-            // Archives are not copied. Verify each independently, with the archive file's own bound.
+            // Verify legacy files outside T2. Keep only prefix witnesses, never their bodies.
+            val legacy = mutableMapOf<String, BranchSummaryCut>()
             snapshot.archives.forEach { row ->
                 checkCancelled()
                 if (SummaryReference.from(row.getString("blob_hash")) != null) return@forEach
-                val archived = blobs.readArchive(row.getString("blob_hash"), snapshot.history).messages
+                val document = blobs.readArchive(row.getString("blob_hash"), snapshot.history)
+                val archived = document.messages
                 MessageHistory.expand(archived)
                 require(archived.all { it.conversationId == id } && ContextRevision.digest(archived) == row.getString("revision"))
+                if (!row.getString("id").startsWith("tool-prune-", ignoreCase = true)) {
+                    require(archived.size.toLong() == row.getLong("prefix_count"))
+                    legacy[row.getString("id")] = BranchSummaryCut.legacy(document)
+                }
             }
             copiedAssets.forEach { row ->
                 blobs.verifyOriginal(row.getString("blob_hash"), row.getLong("bytes"), ::checkCancelled)
@@ -255,6 +261,8 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                     put("parent_revision", parentRevision)
                 }) != -1L)
                 snapshot.generation?.let { generation!!.save(db, it, copied) }
+                inheritBranchSummaries(db, snapshot.prefix, copied, legacy, ::sourceRow, ::destinationRow,
+                    snapshot.archives.associateBy { it.getString("id") })
                 // Verify actual physical row order and contents after all writes, one owner at a time.
                 db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(copy.value)).use { cursor ->
                     copied.indices.forEach { index ->

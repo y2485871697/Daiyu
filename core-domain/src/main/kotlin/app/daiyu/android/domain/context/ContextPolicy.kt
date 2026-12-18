@@ -7,7 +7,29 @@ import java.security.MessageDigest
 object ContextRevision {
     fun digest(messages: List<Message>): String = digest(messages.asSequence())
 
-    fun digest(messages: Sequence<Message>): String {
+    fun digest(messages: Sequence<Message>): String = digestRows(messages, null)
+
+    /** Multiple historical checkpoints share a prefix. Stream each owner once where the
+     * provider supports digest snapshots. A non-cloneable provider replays the same frozen rows. */
+    fun prefixDigests(cuts: Set<Int>, rows: () -> Sequence<Message>): Map<Int, String> {
+        val last = cuts.maxOrNull() ?: return emptyMap()
+        require(cuts.all { it > 0 })
+        val result = mutableMapOf<Int, String>()
+        var count = 0
+        result[last] = digestRows(rows().take(last)) { state ->
+            count++
+            if (count != last && count in cuts) {
+                val copy = try { state.clone() as MessageDigest } catch (_: CloneNotSupportedException) { null }
+                result[count] = copy?.hex() ?: digest(rows().take(count))
+            }
+        }
+        check(count == last)
+        return result
+    }
+
+    private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun digestRows(messages: Sequence<Message>, afterRow: ((MessageDigest) -> Unit)?): String {
         val hash = MessageDigest.getInstance("SHA-256")
         val lengthPrefix = java.nio.ByteBuffer.allocate(4)
         // Local to one revision: no content keyed cache or retained buffers between sends.
@@ -68,8 +90,9 @@ object ContextRevision {
                     }
                 }
             }
+            afterRow?.invoke(hash)
         }
-        return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return hash.hex()
     }
 }
 

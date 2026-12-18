@@ -34,7 +34,6 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private var previous: Pair<Int, Int>? = null
     val intervals = JSONArray()
     val popupRows = JSONArray()
-    private val popupLanes = linkedMapOf<String, Int>()
     private val observer = ChatGeometryTrace.observe { row ->
         when (row.optString("event")) {
             "sidebar_switch_first_draw" -> drawn.compareAndSet(0L, row.getLong("at_ns"))
@@ -294,10 +293,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (main { drawer.invoke(host) == true }) segment("drawer_exit", 550) { main { dismiss.invoke(host) } }
         check(main { drawer.invoke(host) == false })
     }
-    fun cycle(c: Conversation, round: Int) {
+    fun cycle(c: Conversation, round: Int, lane: Int) {
         switchPane(c, round, resend = false)
         if (expanded) {
-            val lane = popupLanes.getOrPut(c.id.value) { popupLanes.size }
             for (assistant in listOf(true, false)) {
                 val popup = PopupReplay(host, driver, collector, assistant)
                 popupRows.put(popup.run(round, lane, ::await) {
@@ -310,7 +308,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             if (workflow != null) {
                 val probe = workflow
                 segment("workflow_live", 0L) {
-                    main { probe.begin(c, round) {
+                    main { probe.begin(c, round, lane) {
                         host.hasWindowFocus() && host.window.decorView.isShown && page.invoke(host) == "chat" &&
                             drawer.invoke(host) == false && (selected.get(host) as? Conversation)?.id == c.id
                     } }

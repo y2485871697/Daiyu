@@ -47,7 +47,8 @@ internal object RichReplayData {
         return args to result
     }
 
-    fun answer(base: Message, lane: Int, i: Int, files: Pair<String, String>, expanded: Boolean = false): Message {
+    fun answer(base: Message, lane: Int, i: Int, files: Pair<String, String>, expanded: Boolean = false,
+        extraRows: Int = 0): Message {
         val key = "$lane-$i"
         val blocks = mutableListOf<MessageBlock>()
         val protocol = mutableListOf<String>()
@@ -82,6 +83,10 @@ internal object RichReplayData {
                 tool("deliver_files", files.first, files.second)
             }
             blocks.add(MessageBlock.Text("tail-$key", "\n\n**核对结果**：本组记录已整理，以下是处理步骤。\n\n" + code(i+1) + "\n\n" + table(key, 6)))
+        }
+        if (i == 55 && extraRows > 0) {
+            check(expanded)
+            blocks.add(MessageBlock.Text("extended-$key", "\n\n" + prose(key) + table(key, extraRows)))
         }
         return base.copy(blocks = blocks, protocolItems = protocol,
             historySegments = listOf(MessageHistorySegment(base.id, base.role, blocks, protocol)))

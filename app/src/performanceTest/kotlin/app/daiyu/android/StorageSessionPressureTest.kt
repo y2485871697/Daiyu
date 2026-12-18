@@ -50,7 +50,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
 
     private var rich = false
     private var expanded = false
-    private fun seed(database: ConversationDatabase, lane: Int, dir: File, timelineOnly: Boolean = false, resend: Boolean = false): Conversation {
+    private fun seed(database: ConversationDatabase, lane: Int, dir: File, timelineOnly: Boolean = false,
+        resend: Boolean = false, extraRows: Int = 0): Conversation {
         val c = database.create("default")
         val files = if (rich) RichReplayData.files(dir, lane) else null
         val db = database.writableDatabase
@@ -65,7 +66,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val answer = user.copy(id = MessageId("a-$key"), role = Message.ASSISTANT_ROLE,
                     blocks = listOf(MessageBlock.Text("a", text)))
                 val row = if (i in 49..54) receipt(answer, lane * 6 + i - 49)
-                    else if (files != null) RichReplayData.answer(answer, lane, i, files, expanded) else answer
+                    else if (files != null) RichReplayData.answer(answer, lane, i, files, expanded, extraRows) else answer
                 db.insertOrThrow("messages", null, ContextService.messageValues(user))
                 db.insertOrThrow("messages", null, ContextService.messageValues(
                     if (expanded) ExpandedWorkflowData.augment(row, lane, i) else row))
@@ -131,6 +132,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         if (workflow) WorkflowReplay.verifyFixture(expanded)
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
+        val plan = MixedVisitPlan.select(args.getString("dbVisitProfile"), lanes, sendPressure, seconds)
+        val visitHeap = org.json.JSONArray()
         val application = target.applicationContext as ChatApplication
         val original = main { application.controller }
         val id = UUID.randomUUID().toString()
@@ -161,7 +164,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             until("controller_ready") { main { controller.ready } }
             check(main { controller.problem == null })
             sample(if (storageOnly) "storage_setup" else "setup", lanes)
-            val conversations = List(lanes) { lane -> seed(f.database, lane, f.context.filesDir).also { sample("seed", lane + 1) } }
+            val conversations = List(lanes) { lane ->
+                seed(f.database, lane, f.context.filesDir, extraRows = plan?.extraRows(lane) ?: 0)
+                    .also { sample("seed", lane + 1) }
+            }
             // A separate, idle timeline lets the real compression sequence run with all owners
             // still streaming. Never pre-open the measured panes or warm their first draw.
             val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
@@ -221,15 +227,17 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     .apply { isAccessible = true }
                 val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds.toLong())
                 var switches = 0
-                while (System.nanoTime() < end || switches < lanes) {
-                    val c = conversations[switches % lanes]
+                while (if (plan != null) switches < plan.order.size else System.nanoTime() < end || switches < lanes) {
+                    val lane = plan?.order?.get(switches) ?: (switches % lanes)
+                    val c = conversations[lane]
+                    if (plan != null) checkNotNull(liveHeap).beginVisit()
                     if (motionRun != null && activity != null) {
                         rates.add(main { activity.window.decorView.display.refreshRate })
-                        motionRun.cycle(c, switches)
+                        motionRun.cycle(c, switches, lane)
                         check(main { controller.preferences.getString("selected", null) == c.id.value })
                     } else if (activity == null) {
                         val window = f.database.displayMessages(c.id)
-                        check(window.rows.last().second.id == owners[switches % lanes].id)
+                        check(window.rows.last().second.id == owners[lane].id)
                         Thread.sleep(1000)
                     } else {
                         rates.add(main { checkNotNull(select).invoke(activity, c.id.value); activity.window.decorView.display.refreshRate })
@@ -237,7 +245,16 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         until("selection_missing") { main { controller.preferences.getString("selected", null) == c.id.value } }
                     }
                     check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 }) { "lost_session" }
+                    if (plan != null) {
+                        val stats = checkNotNull(liveHeap).endVisit(switches, lane)
+                        visitHeap.put(stats)
+                        android.util.Log.i("DaiyuDbReplay", stats.toString())
+                    }
                     sample(if (storageOnly) "read" else "switch", ++switches)
+                }
+                if (plan != null) {
+                    check(System.nanoTime() >= end) { "mixed_duration_short" }
+                    plan.verify(checkNotNull(probe).rows, checkNotNull(motionRun).popupRows, visitHeap)
                 }
                 if (timeline != null) {
                     checkNotNull(frames).scenario("db_compression")
@@ -299,6 +316,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         .put("send_pressure", sendPressure).put("resend", sendEvidence)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
+                        .put("visit_plan", plan?.evidence()?.put("heap", visitHeap))
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
             val stop = extra?.let { owners.dropLast(1) + it.first } ?: owners
@@ -330,12 +348,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(sendEvidence.getInt("ink") > 0) { "resend_ink_not_drawn" }
                 check(sendEvidence.getLong("used") <= 350L * 1024 * 1024) { "resend_heap_over_budget" }
                 check(sendEvidence.getInt("post_samples") > 2 && sendEvidence.getInt("live_samples") > 2)
+                if (plan != null) check((0 until visitHeap.length()).all {
+                    visitHeap.getJSONObject(it).getLong("max_bytes") <= 350L * 1024 * 1024
+                }) { "live_heap_over_budget" }
                 check(maxOf(sendEvidence.getLong("live_peak"), sendEvidence.getLong("post_peak")) <= 350L * 1024 * 1024) {
                     "live_heap_over_budget"
                 }
             }
             replay?.verify()
-            probe?.verify()
+            probe?.verify(plan)
         } finally {
             try { fixture?.stopController() } finally {
                 model.close()

@@ -140,8 +140,38 @@ internal object SendHistoryPressure {
     class HeapInterval {
         private val active = AtomicBoolean(true)
         private val window = CheckpointPressure.SendWindow()
+        // Same sampler, no new thread, no resetting the all-run peak at visit boundaries.
+        @Volatile private var visiting = false
+        private var samples = 0
+        private var high = 0L
+        private var low = Long.MAX_VALUE
+        @Synchronized private fun recordVisit() {
+            if (!visiting) return
+            val rt = Runtime.getRuntime()
+            val used = rt.totalMemory() - rt.freeMemory()
+            high = maxOf(high, used)
+            low = minOf(low, used)
+            samples++
+        }
+        @Synchronized fun beginVisit() {
+            check(!visiting)
+            samples = 0; high = 0; low = Long.MAX_VALUE
+            visiting = true
+            recordVisit()
+        }
+        @Synchronized fun endVisit(index: Int, lane: Int): JSONObject {
+            check(visiting)
+            recordVisit()
+            visiting = false
+            return JSONObject().put("stage", "visit_heap").put("visit", index).put("lane", lane)
+                .put("samples", samples).put("min_bytes", low).put("max_bytes", high)
+        }
         private val thread = Thread({
-            while (active.get()) { window.sample(); Thread.sleep(20) }
+            while (active.get()) {
+                window.sample()
+                if (visiting) recordVisit()
+                Thread.sleep(20)
+            }
         }, "offline-live-heap")
         fun start() { window.sample(); thread.start() }
         fun end(evidence: JSONObject, label: String) {

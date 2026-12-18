@@ -207,5 +207,33 @@ class SystemImeContract(unittest.TestCase):
         self.assertIn('.hide(androidx.core.view.WindowInsetsCompat.Type.ime())', helper)
 
 
+class MixedVisitContract(unittest.TestCase):
+    def test_explicit_mixed_plan_does_not_reduce_owners_or_resend(self):
+        plan = (PERFORMANCE / 'MixedVisitPlan.kt').read_text()
+        runner = (PERFORMANCE / 'StorageSessionPressureTest.kt').read_text()
+        self.assertIn('if (name == null) return null', plan)
+        self.assertIn('name == ID && lanes == 20 && pressure && seconds == 120', plan)
+        self.assertIn('regular = listOf(0, 2, 5, 7)', plan)
+        self.assertIn('extended = listOf(8, 10, 12, 14, 17, 19)', plan)
+        self.assertIn('if (lane in extended) 384 else 0', plan)
+        self.assertIn('put("diagnostic_only", true)', plan)
+        self.assertIn('val conversations = List(lanes)', runner)
+        self.assertIn('else System.nanoTime() < end || switches < lanes', runner)
+        self.assertIn('controller.activeRunOwners() == expected && sessions.all', runner)
+        self.assertIn('running.size == lanes', runner)
+        self.assertIn('Thread.sleep(15_000L)', runner)
+        self.assertIn('350L * 1024 * 1024', runner)
+
+    def test_actual_lane_is_not_the_order_of_foreground_visits(self):
+        motion = (PERFORMANCE / 'ComplexMotionReplay.kt').read_text()
+        paint = (PERFORMANCE / 'WorkflowPaintProbe.kt').read_text()
+        self.assertIn('popup.run(round, lane, ::await)', motion)
+        self.assertIn('probe.begin(c, round, lane)', motion)
+        self.assertNotIn('round % conversations.size', paint)
+        self.assertIn('check(conversations[lane].id == c.id)', paint)
+        self.assertIn('sessions.all { checkNotNull(it.stream).completed.get() >= 2 }', paint)
+        self.assertIn('plan?.order?.toSet() ?: conversations.indices.toSet()', paint)
+
+
 if __name__ == '__main__':
     unittest.main()

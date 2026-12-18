@@ -80,9 +80,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         check(ChatGeometryTrace.replayWorkflow == null)
         ChatGeometryTrace.replayWorkflow = this
     }
-    fun begin(c: Conversation, round: Int, focused: () -> Boolean) {
+    fun begin(c: Conversation, round: Int, ownerLane: Int, focused: () -> Boolean) {
         check(foreground == null)
-        lane = round % conversations.size
+        lane = ownerLane
         check(conversations[lane].id == c.id)
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
@@ -203,14 +203,15 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         ChatGeometryTrace.replayWorkflow = null
         observer.close()
     }
-    fun verify() {
-        check(seen.size == conversations.size) { "workflow_live_draw_missing_${seen.size}" }
+    fun verify(plan: MixedVisitPlan?) {
+        val targets = plan?.order?.toSet() ?: conversations.indices.toSet()
+        check(seen == targets) { "workflow_live_draw_missing_${seen.size}" }
         check(sessions.all { checkNotNull(it.stream).completed.get() >= 2 }) { "workflow_rounds_missing" }
         check(thoughtProgress > 0 && autoFollow > 0 && transitions > 0) { "workflow_motion_missing" }
         check(statusChanges > 0 && receipts == 31 && png) { "workflow_step_draw_missing" }
         if (expandCards) {
-            check(typedLanes.size == conversations.size) { "thought_ink_missing_${typedLanes.size}" }
-            check(terminalLanes.size == conversations.size) { "expanded_terminal_missing_${terminalLanes.size}" }
+            check(typedLanes == targets) { "thought_ink_missing_${typedLanes.size}" }
+            check(terminalLanes == targets) { "expanded_terminal_missing_${terminalLanes.size}" }
             check(allDetails == 31) { "expanded_detail_missing_$allDetails" }
         }
         check(activities and (1 shl ToolActivityUi.PREPARING.ordinal) != 0) { "workflow_preparing_not_visible" }

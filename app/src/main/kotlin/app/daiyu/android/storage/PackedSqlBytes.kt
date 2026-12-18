@@ -6,6 +6,7 @@ package app.daiyu.android.storage
 internal class PackedSqlBytes private constructor(
     val size: Int, val charge: Int, private val pages: List<ByteArray>?, private val compressed: ByteArray?,
 ) {
+    internal val deflated: Boolean get() = compressed != null
     fun restore(out: ByteArray) {
         require(out.size == size)
         restorePrefix(out)

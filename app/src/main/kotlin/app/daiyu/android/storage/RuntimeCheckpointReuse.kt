@@ -73,7 +73,10 @@ internal class RuntimeCheckpointReuse(
         frame: PackedSqlBytes?, prefix: ProjectedHistoryPrefix?): Boolean {
         if (!compact || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return false
         val codec = encoder ?: PackedSqlBytes.Encoder()
+        val timing = pressure()
+        val packStart = timing?.mark() ?: 0L
         val data = frame ?: codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
+        timing?.packFinished(packStart, encoded.size, prefix?.length ?: 0, data.charge, data.deflated)
         check(data.size == encoded.size)
         val size = encoded.size
         val reserve = retainedBytes + 544 * 1024 + 2 * size + data.charge
@@ -223,7 +226,10 @@ internal class RuntimeCheckpointReuse(
             trimOthers()
         } else pressure()?.reusedScratchBytes?.addAndGet(size.toLong())
         val out = checkNotNull(scratch)
+        val timing = pressure()
+        val restoreStart = timing?.mark() ?: 0L
         candidate.bytes.restore(out)
+        timing?.restoredBytes(restoreStart)
         restored = candidate
         return out
     }

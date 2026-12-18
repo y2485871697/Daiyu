@@ -92,6 +92,32 @@ internal class CheckpointPressure {
         }
     }
     val replayEvent = ThreadLocal<EventClock>()
+    // Published only by the synthetic runner. Subtimers are nested; do not sum
+    // them with their parents. A reused projected range is not a cache byte saving.
+    private val packingUs = AtomicLong()
+    private val inflateUs = AtomicLong()
+    private val tailWorkUs = AtomicLong()
+    private val packCount = AtomicLong()
+    private val deflatedCount = AtomicLong()
+    private val packBytes = AtomicLong()
+    private val historyBytes = AtomicLong()
+    private val packedCharge = AtomicLong()
+    private val largeRanges = AtomicLong()
+    fun packFinished(start: Long, size: Int, span: Int, charge: Int, deflated: Boolean) {
+        add(packingUs, start)
+        packCount.incrementAndGet()
+        packBytes.addAndGet(size.toLong())
+        historyBytes.addAndGet(span.toLong())
+        packedCharge.addAndGet(charge.toLong())
+        if (deflated) deflatedCount.incrementAndGet()
+        if (deflated && span >= 256 * 1024 && span >= size / 2) largeRanges.incrementAndGet()
+    }
+    fun restoredBytes(start: Long) = add(inflateUs, start)
+    fun tailWork(start: Long) = add(tailWorkUs, start)
+    fun replayCosts() = JSONObject().put("pack_us", packingUs.get()).put("restore_us", inflateUs.get())
+        .put("tail_work_us", tailWorkUs.get()).put("count", packCount.get()).put("deflated", deflatedCount.get())
+        .put("input", packBytes.get()).put("span", historyBytes.get()).put("charge", packedCharge.get())
+        .put("large_ranges", largeRanges.get())
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()

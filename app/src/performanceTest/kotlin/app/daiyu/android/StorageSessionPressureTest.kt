@@ -105,7 +105,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         for (key in listOf("gc-count", "blocking-gc-count", "bytes-allocated", "gc-time", "blocking-gc-time")) {
             row.put(key, Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
         }
-        RuntimeDiagnostics.checkpointPressure?.appendTo(row)
+        RuntimeDiagnostics.checkpointPressure?.let { pressure ->
+            pressure.appendTo(row)
+            if (stage == "begin" || stage == "switch" || stage == "end") {
+                row.put("checkpoint_costs", pressure.replayCosts())
+                    .put("checkpoint_writes_us", org.json.JSONArray(pressure.writeIntervals().toList()))
+                    .put("checkpoint_checks", org.json.JSONArray(pressure.comparisonSnapshot().toList()))
+            }
+        }
         android.util.Log.i("DaiyuDbReplay", row.toString())
     }
 

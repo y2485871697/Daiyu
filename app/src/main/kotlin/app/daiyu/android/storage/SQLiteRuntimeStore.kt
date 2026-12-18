@@ -304,6 +304,7 @@ internal class SQLiteRuntimeStore private constructor(
                     contextChanged = CloudContextUsageStore.record(db, checkpoint, model)
                 }
                 contextService?.publishRunCompression(db, checkpoint, compression?.model, compression?.activity)
+                pressure?.tailWork(finishStart)
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
             }
             }

@@ -1,8 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -72,22 +70,6 @@ internal fun ComposerReferenceChips(references: List<ComposerReferences.Referenc
                     Text("${reference.kind} · ${reference.label}", Modifier.weight(1f, fill = false),
                         fontSize = 10.sp, lineHeight = 14.sp, color = colors.text,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (reference.details?.startsWith("已导入 · ") == true && reference.value.contains("/导入文件/")) {
-                        val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-                        val scope = androidx.compose.runtime.rememberCoroutineScope()
-                        val kept = remember { androidx.compose.runtime.mutableStateOf(false) }
-                        Text(if (kept.value) "已保留" else "保留", Modifier.clickable(enabled = enabled && !kept.value) {
-                            scope.launch {
-                                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching { app.daiyu.android.attachments.WorkspaceImports(context.filesDir).keep(reference.value) }
-                                        .getOrDefault(false)
-                                }
-                                kept.value = saved
-                                android.widget.Toast.makeText(context, if (saved) "已保留，删除会话不会清理此文件" else "文件已保留或不可用",
-                                    android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }.padding(4.dp), fontSize = 11.sp, color = colors.accent)
-                    }
                     ChatIconButton(DaiyuIcons.Close, "移除${reference.kind}引用：${reference.label}", { onRemove(reference) },
                         Modifier.size(22.dp).testTag("chat-reference-remove:$index"), enabled = enabled, visualEnabled = visualEnabled,
                         iconSize = 11.dp, tint = colors.muted)

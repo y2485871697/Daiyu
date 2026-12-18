@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.platform.PlatformSettingsAccess
 import app.daiyu.android.storage.ChatGrantReferences
+import app.daiyu.android.ui.screens.chat.conversation.ComposerReferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -31,6 +32,16 @@ object WorkspaceImportDeviceCheck {
         }
         check(store.candidates().isEmpty() && item.file.readBytes().contentEquals(bytes))
         check(item.reference().contains("/workspace/导入文件/原 件.txt") && !item.reference().contains("content://"))
+        val draft = ComposerReferences("正文\n${item.reference()}")
+        val chip = draft.references.single()
+        check(chip.label == item.file.name && chip.serialized == item.reference())
+        check(draft.text == "正文" && draft.remove(chip) == "正文")
+        check(ComposerReferences(draft.edit("继续")).references.single().serialized == item.reference())
+        val literal = "已导入 · 原 件.txt"
+        check(ComposerReferences(item.reference().replace(item.file.name, literal)).references.single().label == literal)
+        val local = "文件引用（未读取）：/storage/emulated/0/Download/$literal\n附件信息（按需读取）：$literal（12 字节）"
+        check(ComposerReferences(local).references.single().label == literal)
+        println("PASS attachment labels, literal filenames, edit payload and removal")
         store.finish(item, true)
         fun save(name: String, length: Long = bytes.size.toLong(), cancel: Boolean = false): WorkspaceImports.Item {
             val signal = CancellationSignal()

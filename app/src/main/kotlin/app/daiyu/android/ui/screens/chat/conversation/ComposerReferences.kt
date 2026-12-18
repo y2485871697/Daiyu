@@ -13,7 +13,16 @@ internal class ComposerReferences(val source: String, composing: IntRange? = nul
             if (quote != null) return quote.label
             if (kind == "会话") return PromptReferences.conversation(serialized)?.title?.ifBlank { "会话" } ?: "会话"
             details?.substringBefore('；')?.takeIf { it.isNotBlank() && it != "名称及大小未知" }
-                ?.let { return (if (kind == "文件") it.replace(fileReferenceSizeSuffix, "") else it).take(200) }
+                ?.let { label ->
+                    if (kind != "文件") return label.take(200)
+                    val name = label.replace(fileReferenceSizeSuffix, "")
+                    // Hide only the generated prefix, never a literal part of the filename.
+                    if (name.startsWith("已导入 · ") && value.contains("/导入文件/") &&
+                        name.removePrefix("已导入 · ") == value.substringAfterLast('/')) {
+                        return value.substringAfterLast('/').take(200)
+                    }
+                    return name.take(200)
+                }
             val tail = value.trimEnd('/').substringAfterLast('/').substringAfterLast('\\')
             val decoded = runCatching { URLDecoder.decode(tail.replace("+", "%2B"), "UTF-8") }.getOrDefault(tail)
             return decoded.substringAfterLast(':').filterNot { it.isISOControl() }.take(120).ifBlank { kind }

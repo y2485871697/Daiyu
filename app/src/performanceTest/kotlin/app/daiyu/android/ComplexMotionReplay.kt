@@ -162,13 +162,14 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (timing != null) {
             row.put("work_owned", owned && ScrollTextTiming.replay === timing)
             val tableDelta = JSONArray()
+            val decisions = JSONArray()
             for (i in checkNotNull(tableStart).indices) {
                 val value = checkNotNull(tableEnd)[i] - tableStart[i]
                 check(value >= 0L)
-                tableDelta.put(value)
+                if (i < 5) tableDelta.put(value) else decisions.put(value)
             }
             // placements, candidate rows, mounted rows, size mismatches, guarded skips.
-            row.put("table_rows", tableDelta)
+            row.put("table_rows", tableDelta).put("table_decisions", decisions)
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }

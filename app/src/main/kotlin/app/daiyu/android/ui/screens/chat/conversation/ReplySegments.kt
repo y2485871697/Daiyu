@@ -187,6 +187,8 @@ internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modi
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (all.value) return@awaitEachGesture
             if (down.type != PointerType.Touch) {
+                app.daiyu.android.diagnostics.ScrollTextTiming.replay?.tableDecision(
+                    if (down.type == PointerType.Unknown) 0 else 1)
                 all.value = true
                 return@awaitEachGesture
             }
@@ -199,7 +201,10 @@ internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modi
                 }
                 true
             }
-            if (ended == null) all.value = true
+            if (ended == null) {
+                app.daiyu.android.diagnostics.ScrollTextTiming.replay?.tableDecision(2)
+                all.value = true
+            }
         }
     }
 

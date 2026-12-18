@@ -85,6 +85,17 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         if (isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
             width < incoming.minWidth || incoming.minHeight != 0 || mismatch.value || selection.value ||
             playback?.paused == true || playback?.control?.stopped == true) {
+            ScrollTextTiming.replay?.let { replay ->
+                val reason = when {
+                    isLookingAhead -> 3
+                    incoming.hasBoundedHeight || incoming.hasBoundedWidth || width < incoming.minWidth || incoming.minHeight != 0 -> 4
+                    mismatch.value -> 5
+                    selection.value -> 6
+                    playback?.paused == true -> 7
+                    else -> 8
+                }
+                replay.tableDecision(reason, count)
+            }
             val all = List(count) { native(it) }
             layout(all.maxOf { it.width }, all.sumOf { it.height }) {
                 var y = 0

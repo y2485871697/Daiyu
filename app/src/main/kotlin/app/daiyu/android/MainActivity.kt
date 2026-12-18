@@ -1733,7 +1733,8 @@ class MainActivity : ComponentActivity() {
         val readTiming: app.daiyu.android.storage.RecentReadTiming? = null,
     )
     internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
-        val timing = if (ChatGeometryTrace.active) app.daiyu.android.storage.RecentReadTiming() else null
+        val timing = if (ChatGeometryTrace.active || app.daiyu.android.diagnostics.ScrollTextTiming.replay != null)
+            app.daiyu.android.storage.RecentReadTiming() else null
         controller.database.visibleConversation(ConversationId(id), timing)?.let { conversation ->
             timing?.apply { conversationUs = lap() }
             PaneConversationSnapshot(conversation, emptyList(),

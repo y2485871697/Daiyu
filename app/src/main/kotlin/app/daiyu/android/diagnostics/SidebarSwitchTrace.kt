@@ -77,7 +77,13 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     // on the selection's clock independently of the open-drawer geometry probe.
     fun readPublished(timing: app.daiyu.android.storage.RecentReadTiming, attempt: Int,
         imageWrites: Long, videoWrites: Long) {
-        if (!ChatGeometryTrace.active || closed.get()) return
+        if (closed.get()) return
+        if (ScrollTextTiming.replay != null) with(timing) {
+            log("recent_cost", "attempt=$attempt draft=$draftUs conversation=$conversationUs open=$openUs " +
+                "begin=$beginUs lookup=$lookupUs memory=$memoryHit metadata=$metadataUs scan=$scanUs sizes=$sizesUs " +
+                "hits=$hits hit=$hitUs rebuilds=$rebuilds rebuild=$rebuildUs finish=$finishUs end=$endUs total=$totalUs")
+        }
+        if (!ChatGeometryTrace.active) return
         ChatGeometryTrace.sample("sidebar_switch_read", "switch" to token, "attempt" to attempt,
             "since_click_ms" to SystemClock.uptimeMillis() - started, "read_us" to timing.totalUs,
             "draft_wait_us" to timing.draftUs, "conversation_us" to timing.conversationUs,

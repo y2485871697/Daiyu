@@ -24,7 +24,13 @@ internal class ScrollTextTiming {
 
     val draws = ScrollDrawTiming()
     // Per-placement workload, not a count of distinct rows or actual glyph receipts.
-    private val tableWork = LongArray(5)
+    // First five counters keep their original meaning. Then selection triggers
+    // (unknown pointer, other pointer, hold), and eager rows by first reason:
+    // lookahead, constraints, mismatch, selection, paused and stopped.
+    private val tableWork = LongArray(14)
+    fun tableDecision(reason: Int, count: Int = 1) = synchronized(tableWork) {
+        tableWork[5 + reason] += count.toLong()
+    }
     fun tablePlacement(rows: Int, mounted: Int, mismatch: Boolean, guarded: Boolean) = synchronized(tableWork) {
         tableWork[0]++
         tableWork[1] += rows.toLong()

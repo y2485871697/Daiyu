@@ -23,11 +23,12 @@ internal object RunCheckpointCodec {
         }
 
     fun encodeUtf8(value: RunCheckpoint, writer: CheckpointJsonWriter,
-        recoverySourceOwner: String? = null, historyReceipts: ScreenHistoryReceiptReuse? = null): ByteArray {
-        val root = buildRoot(value, historyReceipts)
+        recoverySourceOwner: String? = null, historyReceipts: ScreenHistoryReceiptReuse? = null,
+        projection: ProjectedHistoryPrefix.Plan? = null): ByteArray {
+        val root = buildRoot(value, historyReceipts, projection)
         if (recoverySourceOwner != null) root.put("recovery_source_owner", recoverySourceOwner)
         val limit = MAX_BYTES - if (value.message.status == RunStatus.RUNNING) RECOVERY_RESERVE else 0
-        return writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING)
+        return writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING, projection = projection)
     }
 
     internal fun stageAppend(value: RunCheckpoint, writer: CheckpointJsonWriter,
@@ -36,13 +37,14 @@ internal object RunCheckpointCodec {
         return writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)
     }
 
-    private fun buildRoot(value: RunCheckpoint, historyReceipts: ScreenHistoryReceiptReuse?): JSONObject {
+    private fun buildRoot(value: RunCheckpoint, historyReceipts: ScreenHistoryReceiptReuse?,
+        projection: ProjectedHistoryPrefix.Plan? = null): JSONObject {
         validate(value)
         check(MAX_BYTES.toLong() <= ArchiveCodec.MAX_ARCHIVE_BYTES)
         fun messages(rows: List<Message>) = ArchiveCodec.checkpointArray(rows, historyReceipts)
         fun projectedHistory(rows: List<Message>): JSONArray {
             require(rows.size <= ArchiveCodec.MAX_MESSAGES)
-            return JSONArray().apply { rows.forEach { row ->
+            fun encodeRow(row: Message): JSONObject {
                 val item = messages(listOf(row)).getJSONObject(0)
                 if (row.reportedReasoning.isNotEmpty()) {
                     validateReportedReasoning(row)
@@ -50,8 +52,12 @@ internal object RunCheckpointCodec {
                         put(ReportedReasoningCodec.encode(it))
                     } })
                 }
-                put(item)
-            } }
+                return item
+            }
+            return JSONArray().apply {
+                if (projection != null) projection.populate(value, this, ::encodeRow)
+                else rows.forEach { put(encodeRow(it)) }
+            }
         }
         val version = if (value.context?.meter != null) 11 else if (value.context?.capacity != null) 10 else if (value.context != null) 9 else if (value.usage.any { it.snapshot.cacheCreationTokens != null }) 8 else if (value.transport == null) 6 else 7
         return JSONObject().put("version", version).put("message", messages(listOf(value.message)))

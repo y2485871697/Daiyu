@@ -28,21 +28,34 @@ internal class RuntimeCheckpointReuse(
     // reusable buffers are debited against the same 16 MiB lease as packed entries.
     private var compact = false
     internal fun enablePacking() { check(entries.isEmpty()); compact = true }
-    private class Packed(val stamp: RuntimeCheckpointStamp, val bytes: PackedSqlBytes, val facts: CheckpointPreservation)
+    private class Packed(val stamp: RuntimeCheckpointStamp, val bytes: PackedSqlBytes, val facts: CheckpointPreservation,
+        var prefix: ProjectedHistoryPrefix? = null) {
+        val charge: Int get() = bytes.charge + (prefix?.charge ?: 0)
+    }
     private val packed = LinkedHashMap<String, Packed>()
     private var encoder: PackedSqlBytes.Encoder? = null
     private var scratch: ByteArray? = null
     private var spare: ByteArray? = null
     private var restored: Packed? = null
-    private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.bytes.charge } +
+    private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.charge } +
         (scratch?.size ?: 0) + (spare?.size ?: 0) + (if (encoder == null) 0 else 544 * 1024)
     internal fun availableForRows(): Int = if (!compact || retired.isNotEmpty()) 0
         else (maxBytes - retainedBytes - reserved).coerceIn(0, 10 * 1024 * 1024)
     private fun releasePacked() {
         packed.clear(); scratch = null; spare = null; restored = null; encoder = null
     }
+    internal fun projectedHistory(next: RunCheckpoint, process: String): ProjectedHistoryPrefix.Plan? {
+        if (!compact) return null
+        val id = next.message.id.value
+        val candidate = packed[id]?.takeIf {
+            val stamp = it.stamp
+            stamp.process == process && stamp.owner == next.owner && stamp.revision == next.revision - 1 &&
+                stamp.conversation == next.message.conversationId.value && stamp.run == next.message.runId.value
+        }
+        return ProjectedHistoryPrefix.plan(next, candidate?.prefix) { expectedPayload(id) }
+    }
     private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
-        frame: PackedSqlBytes?): Boolean {
+        frame: PackedSqlBytes?, prefix: ProjectedHistoryPrefix?): Boolean {
         if (!compact || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return false
         val codec = encoder ?: PackedSqlBytes.Encoder()
         val data = frame ?: codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
@@ -50,14 +63,19 @@ internal class RuntimeCheckpointReuse(
         val size = encoded.size
         val reserve = retainedBytes + 544 * 1024 + 2 * size + data.charge
         if (reserve > maxBytes) return false
-        while (packed.size >= 32 || packed.values.sumOf { it.bytes.charge } > maxBytes - reserve)
+        // Drop optional range metadata before displacing any payload proof for space.
+        if (packed.values.sumOf { it.charge } > maxBytes - reserve)
+            packed.values.forEach { it.prefix = null }
+        while (packed.size >= 32 || packed.values.sumOf { it.charge } > maxBytes - reserve)
             packed.remove(packed.keys.first())
         retired.clear()
         encoder = codec
         if (scratch?.size != size) scratch = null
         spare = encoded
         packed[checkpoint.message.id.value] = Packed(RuntimeCheckpointStamp.of(checkpoint, process), data,
-            CheckpointPreservation.capture(checkpoint))
+            CheckpointPreservation.capture(checkpoint), prefix?.takeIf {
+                it.charge <= maxBytes - reserve - packed.values.sumOf { prior -> prior.charge }
+            })
         return true
     }
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
@@ -180,7 +198,7 @@ internal class RuntimeCheckpointReuse(
 
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
-        frame: PackedSqlBytes? = null) {
+        frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null) {
         val id = checkpoint.message.id.value
         restored = null
         packed.remove(id)
@@ -192,7 +210,7 @@ internal class RuntimeCheckpointReuse(
             retired.clear()
             return
         }
-        if (pack(checkpoint, process, encoded, frame)) {
+        if (pack(checkpoint, process, encoded, frame, prefix)) {
             pressure()?.committedProof(encoded.size, true, 0)
             return
         }

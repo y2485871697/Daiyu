@@ -196,12 +196,16 @@ internal class SQLiteRuntimeStore private constructor(
             val encodeStart = pressure?.mark() ?: 0L
             messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message, checked)
             pressure?.preparedRow(encodeStart)
+            var projection: ProjectedHistoryPrefix.Plan? = null
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
                 if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,
                     previous, messageDecodeReuse.historyReceipts)
-                else CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
-                    historyReceipts = messageDecodeReuse.historyReceipts))
+                else {
+                    projection = checkpointReuse.projectedHistory(checkpoint, processOwner)
+                    CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
+                        historyReceipts = messageDecodeReuse.historyReceipts, projection = projection))
+                }
             }
             val copied = checkpointJsonWriter.copiedSpan()
             checkpointJsonWriter.endAppend()
@@ -304,8 +308,8 @@ internal class SQLiteRuntimeStore private constructor(
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
             val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
-            if (frame == null) checkpointReuse.committed(checkpoint, processOwner, encoded)
-            else checkpointReuse.committed(checkpoint, processOwner, encoded, frame)
+            checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)
+            if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
             if (checkpoint.phase != ExecutionPhase.TERMINAL) {

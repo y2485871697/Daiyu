@@ -130,6 +130,7 @@ internal class CheckpointPressure {
 
     // Completed intervals only. The monitor total includes exceptional exits and
     // wraps the individual stages; a transaction can still roll back later.
+    val projectedHits = AtomicLong()
     fun mark() = System.nanoTime()
     private fun add(total: AtomicLong, start: Long) {
         total.addAndGet((System.nanoTime() - start).coerceAtLeast(0L) / 1_000L)
@@ -183,6 +184,7 @@ internal class CheckpointPressure {
             .put("cp_held_us_total", heldUs.get()).put("cp_encode_us_total", encodeUs.get())
             .put("cp_prior_us_total", priorUs.get()).put("cp_row_us_total", rowUs.get())
             .put("cp_write_us_total", writeUs.get())
+            .put("cp_projected", projectedHits.get())
             .put("cp_packed", cohorts[0].get()).put("cp_small", cohorts[1].get())
             .put("cp_medium", cohorts[2].get()).put("cp_large", cohorts[3].get()).put("cp_four", cohorts[4].get())
             .put("cp_before_rows_us", beforeRowsUs.get()).put("cp_finish_us", finishTransactionUs.get())

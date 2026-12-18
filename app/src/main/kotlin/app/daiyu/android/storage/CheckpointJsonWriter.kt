@@ -160,10 +160,18 @@ internal class CheckpointJsonWriter(
         return encode(packed, size)
     }
 
-    fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean): ByteArray =
-        measuredCheckpoint(root, maxBytes) { packed, size ->
-            writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
-        }
+    private var projected: ProjectedHistoryPrefix.Plan? = null
+    private var outputPosition = 0
+    fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean,
+        projection: ProjectedHistoryPrefix.Plan? = null): ByteArray {
+        check(projected == null)
+        projected = projection
+        try {
+            return measuredCheckpoint(root, maxBytes) { packed, size ->
+                writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
+            }
+        } finally { projected = null }
+    }
 
     internal fun stageAppend(root: JSONObject, maxBytes: Int, previous: ByteArray): CheckpointPayload =
         measuredCheckpoint(root, maxBytes) { packed, size ->
@@ -222,6 +230,7 @@ internal class CheckpointJsonWriter(
         reusedPayload = payload != null
         val result = recycled ?: ByteArray(size + padding)
         var offset = 0
+        outputPosition = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->
             utf8FragmentBytes = maxOf(utf8FragmentBytes, length)
             check(length <= size - offset)
@@ -238,6 +247,7 @@ internal class CheckpointJsonWriter(
             }
             bytes.copyInto(result, offset, start, start + length)
             offset += length
+            outputPosition = offset
         }
         check(offset == size)
         if (padding != 0) result.fill(0x20.toByte(), size)
@@ -383,7 +393,9 @@ internal class CheckpointJsonWriter(
                 }
                 value is JSONArray -> {
                     charge(1)
-                    for (idx in 0 until value.length()) {
+                    val skip = projected?.skipped(value) ?: 0
+                    if (skip != 0) charge(checkNotNull(projected).sourceLength())
+                    for (idx in skip until value.length()) {
                         if (idx != 0) charge(1)
                         visit(value.opt(idx), depth + 1)
                     }
@@ -507,9 +519,21 @@ internal class CheckpointJsonWriter(
             }
             value is JSONArray -> {
                 token("[")
-                for (index in 0 until value.length()) {
+                val plan = projected
+                val count = plan?.countFor(value) ?: 0
+                var first = 0
+                if (count > 0 && plan != null) {
+                    plan.start(outputPosition)
+                    if (plan.reused) {
+                        plan.emit(utf8Scratch.size, emit)
+                        first = count
+                        plan.finish(outputPosition)
+                    }
+                }
+                for (index in first until value.length()) {
                     if (index != 0) token(",")
                     appendUtf8(value.opt(index), exact, false, emit)
+                    if (index + 1 == count) checkNotNull(plan).finish(outputPosition)
                 }
                 token("]")
             }

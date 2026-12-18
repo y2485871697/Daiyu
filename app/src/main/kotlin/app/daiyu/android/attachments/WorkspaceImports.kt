@@ -8,7 +8,6 @@ import app.daiyu.android.references.TerminalReference
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
-import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
@@ -34,7 +33,7 @@ internal class WorkspaceImports(private val filesDir: File) {
         check(dir.canonicalFile == dir)
     }
     // Pin the checked directory while publishing/unlinking; never follow a replaced parent.
-    private fun <T> pinned(dir: File, attempt: AttachmentAttempt? = null, block: (File) -> T): T {
+    private fun <T> pinned(dir: File, attempt: AttachmentAttempt? = null, block: (File, Int) -> T): T {
         check(dir.toPath().startsWith(root.toPath()) && dir.canonicalFile == dir && dir.name == FOLDER)
         val fd = Os.open(dir.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW, 0)
         val handle = try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
@@ -42,7 +41,7 @@ internal class WorkspaceImports(private val filesDir: File) {
             val path = File("/proc/self/fd/${it.fd}")
             attempt?.step = AttachmentAttempt.Step.VERIFY_FOLDER
             check(Os.readlink(path.path) == dir.path)
-            block(path)
+            block(path, it.fd)
         }
     }
     private fun safeName(raw: String): String {
@@ -120,7 +119,7 @@ internal class WorkspaceImports(private val filesDir: File) {
             val base = name.substringBeforeLast('.')
             val ext = name.removePrefix(base)
             attempt.step = AttachmentAttempt.Step.OPEN_FOLDER
-            return pinned(dir, attempt) { handle ->
+            return pinned(dir, attempt) { handle, directoryFd ->
                 var number = 0
                 while (true) {
                     signal.throwIfCanceled()
@@ -134,7 +133,8 @@ internal class WorkspaceImports(private val filesDir: File) {
                     record(id).writeText(JSONObject().put("path", file.path).put("stamp", stamp).put("hash", digest).toString())
                     // Atomic no-replace publication on the same private filesystem.
                     attempt.step = AttachmentAttempt.Step.PUBLISH
-                    try { Files.createLink(target.toPath(), part.toPath()) } catch (_: FileAlreadyExistsException) { continue }
+                    signal.throwIfCanceled()
+                    if (!ImportPublication.publish(part, directoryFd, label)) continue
                     attempt.step = AttachmentAttempt.Step.CLOSE_FOLDER
                     published = true
                     return@pinned Item(id, file, "${linux.trimEnd('/')}/$FOLDER/$label", size)
@@ -177,7 +177,7 @@ internal class WorkspaceImports(private val filesDir: File) {
             val data = JSONObject(meta.readText())
             val file = File(path)
             check(data.getString("path") == file.path && file.toPath().normalize() == file.toPath())
-            if (Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) pinned(file.parentFile!!) { dir ->
+            if (Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) pinned(file.parentFile!!) { dir, _ ->
                 val target = File(dir, file.name)
                 val stamp = data.getString("stamp")
                 if (fingerprint(target) != stamp) return@pinned

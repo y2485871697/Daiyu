@@ -36,6 +36,23 @@ object WorkspaceImportDeviceCheck {
             val signal = CancellationSignal()
             return store.save(host, "/workspace", name, bytes.inputStream(), length, signal) { _, _, _ -> if (cancel) signal.cancel() }
         }
+        // Bypass the preflight existence check: emulate a name claimed just before publication.
+        val staged = File(root, "race.part").apply { writeText("new") }
+        val folder = checkNotNull(item.file.parentFile)
+        val existing = File(folder, "保留😀.txt").apply { writeText("existing") }
+        val dangling = File(folder, "missing-link")
+        Files.createSymbolicLink(dangling.toPath(), File(root, "absent").toPath())
+        ParcelFileDescriptor.open(folder, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            check(!ImportPublication.publish(staged, fd.fd, existing.name))
+            check(!ImportPublication.publish(staged, fd.fd, dangling.name))
+            check(existing.readText() == "existing" && Files.isSymbolicLink(dangling.toPath()) && staged.isFile)
+            check(runCatching { ImportPublication.publish(staged, fd.fd, "../outside") }.isFailure)
+            check(staged.isFile && !File(host, "outside").exists())
+            val target = File(folder, "新文件😀.txt")
+            check(ImportPublication.publish(staged, fd.fd, target.name))
+            check(!staged.exists() && target.readText() == "new")
+        }
+        println("PASS no-replace publish, UTF-8, raced file and dangling link, traversal rejected")
         val changed = save(item.file.name)
         check(changed.file.name == "原 件 (1).txt")
         store.finish(changed, true)

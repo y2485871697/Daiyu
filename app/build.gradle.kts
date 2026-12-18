@@ -86,6 +86,7 @@ android {
                 arguments += "-DANDROID_PLATFORM=android-26"
                 // Executables must be selected explicitly for AGP packaging.
                 targets += "daiyu_pty"
+                targets += "daiyu_import"
             }
         }
     }

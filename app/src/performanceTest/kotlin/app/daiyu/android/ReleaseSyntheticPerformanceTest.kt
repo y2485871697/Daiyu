@@ -667,7 +667,15 @@ internal class PerformanceFixture(private val base: Context, id: String, createC
                 diagnostics.setEnabled(diagnosticsEnabled)
                 controllerConstructionStarted = true
                 controller = ChatController(application, database, modelSettings, uiPreferences,
-                    { controlledModel?.port ?: error("external_model_request_forbidden") }, taskSurfaceStore = surfaces, diagnostics = diagnostics,
+                    {
+                        if (privateHistory != null) android.util.Log.i("DyPrivate", "text_route=1")
+                        controlledModel?.port ?: error("external_model_request_forbidden")
+                    }, imageModel = {
+                        // An imported historical image also selects this factory on a text send.
+                        if (privateHistory != null) android.util.Log.i("DyPrivate", "image_route=1")
+                        controlledModel?.port ?: error("external_image_request_forbidden")
+                    }, titleModelFactory = { error("external_title_request_forbidden") },
+                    taskSurfaceStore = surfaces, diagnostics = diagnostics,
                     isolatedReceipts = if (controlledModel?.workflow == true) { catalog ->
                         WorkflowReplay.executor(catalog, controlledModel.expanded, controlledModel::workflowStream)
                     } else null,

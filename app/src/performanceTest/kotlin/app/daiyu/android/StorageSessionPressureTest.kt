@@ -78,7 +78,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
     }
 
     private fun start(f: PerformanceFixture, c: Conversation, model: ControlledPerformanceModel,
-        lane: Int): ControlledPerformanceModel.Session {
+        lane: Int, privateProbe: Boolean = false): ControlledPerformanceModel.Session {
         val prompt = "数据库并发 $lane"
         f.database.draft(c.id, prompt)
         val session = if (rich) model.enqueue(RichReplayData.stream(lane)) else model.enqueue()
@@ -92,8 +92,19 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 done.countDown()
             }) { "busy_$lane" }
         }
-        check(done.await(45, TimeUnit.SECONDS) && accepted) { "send_failed_$lane" }
-        check(session.entered.await(45, TimeUnit.SECONDS)) { "stream_missing_$lane" }
+        if (privateProbe) {
+            val signalled = done.await(45, TimeUnit.SECONDS)
+            android.util.Log.i("DyPrivate", "send_callback=${if (signalled) 1 else 0}")
+            android.util.Log.i("DyPrivate", "accepted=${if (accepted) 1 else 0}")
+            check(signalled && accepted)
+            val streamed = session.entered.await(45, TimeUnit.SECONDS)
+            android.util.Log.i("DyPrivate", "opened_defs=${session.definitions}")
+            android.util.Log.i("DyPrivate", "streamed=${if (streamed) 1 else 0}")
+            check(streamed)
+        } else {
+            check(done.await(45, TimeUnit.SECONDS) && accepted) { "send_failed_$lane" }
+            check(session.entered.await(45, TimeUnit.SECONDS)) { "stream_missing_$lane" }
+        }
         sample("catalog_$lane", session.definitions)
         return session
     }
@@ -458,7 +469,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     log("admitting=$lane")
                     live.beginVisit()
                     try {
-                        sessions.add(start(f, c, model, lane))
+                        sessions.add(start(f, c, model, lane, privateProbe = true))
                         owners.add(checkNotNull(ctl.activeFor(c.id)))
                     } finally {
                         val interval = live.endVisit(lane, lane)
@@ -494,6 +505,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 plan.verify(probe.rows, driver.popupRows, peaks)
             } finally {
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
+                sessions.forEach { session ->
+                    log("sent_events=${session.emitted.get()}")
+                    log("completed_flows=${session.stream?.completed?.get() ?: 0}")
+                }
                 paint?.let { main { it.close() } }; motion?.close(); collector.close()
             }
             phase = "drain"

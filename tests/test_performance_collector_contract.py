@@ -133,6 +133,13 @@ class ControlledWorkloadContract(unittest.TestCase):
         for forbidden in ('OkHttp', 'HttpURLConnection', 'ModelFactory'):
             self.assertNotIn(forbidden, model)
 
+    def test_private_history_does_not_fall_back_to_real_image_or_title_transport(self):
+        fixture = (PERFORMANCE / 'ReleaseSyntheticPerformanceTest.kt').read_text().split('internal class PerformanceFixture', 1)[1]
+        binding = fixture.split('controller = ChatController(', 1)[1].split('taskSurfaceStore = surfaces', 1)[0]
+        self.assertIn('controlledModel?.port ?: error("external_image_request_forbidden")', binding.split('imageModel = {', 1)[1])
+        self.assertIn('titleModelFactory = { error("external_title_request_forbidden") }', binding)
+        self.assertNotRegex(binding, r'\bModelFactory\b')
+
     def test_input_connection_never_falls_back_to_semantics(self):
         source = (PERFORMANCE / 'ReleaseSyntheticPerformanceTest.kt').read_text()
         start = source.index('val connection = main')

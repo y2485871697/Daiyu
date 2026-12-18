@@ -109,7 +109,8 @@ internal class CheckpointPressure {
     // 12..15: rejected optional slots by first reason: mixed/retired, >2 MiB,
     // insufficient slack for even one, or room for just one but not both.
     // 16..18: discarded restore at publish, overwritten output, overwritten restore.
-    private val bufferCounts = Array(19) { AtomicLong() }
+    // 19..20: one-slot retentions after 15 (output, restore). Not a reuse hit.
+    private val bufferCounts = Array(21) { AtomicLong() }
     fun lookupBuffer(restore: Boolean, size: Int, primary: Int?, alternate: Int?) {
         val reason = when {
             primary == size -> 0
@@ -130,6 +131,7 @@ internal class CheckpointPressure {
         }
         bufferCounts[reason].incrementAndGet()
     }
+    fun keptAlternate(restore: Boolean) { bufferCounts[if (restore) 20 else 19].incrementAndGet() }
     fun lostScratch() { bufferCounts[16].incrementAndGet() }
     fun replacedBuffer(restore: Boolean) { bufferCounts[if (restore) 18 else 17].incrementAndGet() }
     fun bufferSnapshot() = LongArray(bufferCounts.size) { bufferCounts[it].get() }

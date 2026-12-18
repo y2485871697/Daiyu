@@ -45,12 +45,27 @@ internal class RuntimeCheckpointReuse(
     private val optionalBytes: Int get() = (otherOutput?.size ?: 0) + (otherRestore?.size ?: 0)
     private fun trimOthers() {
         if (otherOutput == null && otherRestore == null) return
-        if (entries.isNotEmpty() || retired.isNotEmpty() || optionalBytes > 2 * 1024 * 1024 ||
-            optionalBytes > maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT) {
-            pressure()?.rejectedBuffers(entries.isNotEmpty() || retired.isNotEmpty(), otherOutput?.size ?: 0,
-                otherRestore?.size ?: 0, maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT)
-            discardOthers()
+        val mixed = entries.isNotEmpty() || retired.isNotEmpty()
+        val room = maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT
+        if (!mixed && optionalBytes <= 2 * 1024 * 1024 && optionalBytes <= room) return
+        val timing = pressure()
+        timing?.rejectedBuffers(mixed, otherOutput?.size ?: 0, otherRestore?.size ?: 0, room)
+        // Only a row-credit conflict may salvage one slot. Keep restore first:
+        // the next projection reads its witness before requesting output. Never
+        // trade roles, retain a new array or borrow any of the row allowance.
+        if (!mixed && optionalBytes <= 2 * 1024 * 1024) {
+            if ((otherRestore?.size ?: 0) in 1..room) {
+                otherOutput = null
+                timing?.keptAlternate(true)
+                return
+            }
+            if ((otherOutput?.size ?: 0) in 1..room) {
+                otherRestore = null
+                timing?.keptAlternate(false)
+                return
+            }
         }
+        discardOthers()
     }
     private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.charge } +
         (scratch?.size ?: 0) + (spare?.size ?: 0) + (if (encoder == null) 0 else 544 * 1024)

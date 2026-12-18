@@ -225,7 +225,7 @@ internal object ProjectedHistoryCheck {
             check(if (extra) oa === one else oa == null)
             check(pool.takeRetired(one.size) == null && pool.takeRetired(two.size) === two)
             val counters = counts.bufferSnapshot()
-            check(counters.size == 19 && counters.take(6).sum() == 4L && counters.slice(6..11).sum() == 3L)
+            check(counters.size == 21 && counters.take(6).sum() == 4L && counters.slice(6..11).sum() == 3L)
             check(counters[0] == 1L && counters[8] == 1L)
             if (extra) {
                 check(counters[1] == 1L && counters[5] == 1L && counters[7] == 1L && counters[9] == 1L)
@@ -243,6 +243,38 @@ internal object ProjectedHistoryCheck {
         }
         verifyRoom(16 * 1024 * 1024, true)
         verifyRoom(3 * 1024 * 1024, false)
+        // Both optional arrays exceed the slack, but a single array fits.
+        // With a smaller output and larger restore only the former can survive.
+        fun verifySingle(restoreWins: Boolean) {
+            val counts = app.daiyu.android.diagnostics.CheckpointPressure()
+            val pool = RuntimeCheckpointReuse(13 * 1024 * 1024) { counts }.apply { enablePacking() }
+            val one = ByteArray(if (restoreWins) 640 * 1024 else 512 * 1024) { 41 }
+            val two = ByteArray(if (restoreWins) 704 * 1024 else 960 * 1024) { 42 }
+            val third = first.copy(message = owner.copy(id = MessageId("middle"), runId = RunId("third")))
+            if (!restoreWins) pool.committed(third, "rotate", ByteArray(704 * 1024) { 43 })
+            pool.committed(first, "rotate", one)
+            pool.committed(second, "rotate", two)
+            val initial = pool.expectedPayload(if (restoreWins) a else b)
+            val next = pool.expectedPayload(if (restoreWins) b else third.message.id.value)
+            check(next.all { it == (if (restoreWins) 42 else 43).toByte() })
+            check(initial !== next && initial !== one && initial !== two && next !== one && next !== two)
+            check(pool.availableForRows() == 10 * 1024 * 1024)
+            val events = counts.bufferSnapshot()
+            check(events[15] == 1L && events[19] + events[20] == 1L && events[if (restoreWins) 20 else 19] == 1L)
+            val output = pool.takeRetired(one.size)
+            check(if (restoreWins) output == null else output === one)
+            check(pool.takeRetired(two.size) === two)
+            one.fill(0); two.fill(0)
+            val again = pool.expectedPayload(if (restoreWins) a else b)
+            check((again === initial) == restoreWins)
+            check(again.all { it == (if (restoreWins) 41 else 42).toByte() })
+            check(pool.expectedPayload(if (restoreWins) b else a).all { it == (if (restoreWins) 42 else 41).toByte() })
+            pool.clear()
+            check(pool.expectedPayload(a).isEmpty() && pool.expectedPayload(b).isEmpty())
+        }
+        verifySingle(true)
+        verifySingle(false)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "single_slot_verified").put("count", 2).toString())
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "rotation_verified").put("count", 2).toString())
     }
 

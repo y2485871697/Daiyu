@@ -73,7 +73,7 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
 @Composable
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
     viewport: MarkdownTableViewport, selection: State<Boolean>, guard: StreamingTextClearance?,
-    playback: ReplyPlayback?, content: @Composable (Int) -> Unit,
+    playback: ReplyPlayback?, pinEndpoint: Boolean, content: @Composable (Int) -> Unit,
 ) {
     val boundaries = tableBoundaries(table, columns)
     val mismatch = remember(boundaries) { mutableStateOf(false) }
@@ -113,7 +113,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // Test the last edge once in the same placement pass. Edges are
                 // strictly increasing, so every preceding row also clears both
                 // cutoffs. A partial table still takes the exact per-row path.
-                if (attached && top.isFinite() && top + edges.last() < -margin - 1f &&
+                if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last()))) {
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
@@ -123,7 +123,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 for (i in 0 until count) {
                     val h = edges[i + 1] - edges[i]
                     val y = top + edges[i]
-                    if (!segmentNearViewport(y, h, height, margin) &&
+                    // Preserve the final leaf even outside the clip; its original
+                    // native call still owns acknowledgement, never this layout.
+                    if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&
                         (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
                     val row = native(i)
                     mounted++

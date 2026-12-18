@@ -997,7 +997,14 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val fullyShown = if (!canWindow) false else remember(visibility, end) {
             derivedStateOf { visibility.value >= end }
         }.value
-        val windowed = fullyShown && (compact || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        // A historical workflow can end a separate text part exactly on the last
+        // cell without a restored-body owner. Keep its endpoint mounted for the
+        // real draw receipt; only the strictly earlier rows may leave the tree.
+        val boundary = fullyShown && !compact && paintOffset.toLong() + end == checkNotNull(currentInk).baselineEnd.toLong()
+        val pinned = boundary && playback == null && guard == null &&
+            (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0) &&
+            checkNotNull(currentInk).let { it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining }
+        val windowed = fullyShown && (compact || pinned || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
         if (table.rows.size >= 128) ScrollTextTiming.replay?.let { replay ->
             // No content, ids, coordinates or additional playback state reads.
             val reason = when {
@@ -1017,13 +1024,20 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             }
             replay.tableDecision(reason, table.rows.size)
             if (!windowed && baseline != null && currentInk === baseline) replay.tableDecision(22, table.rows.size)
+            if (boundary) replay.tableDecision(when {
+                pinned -> 23
+                playback != null -> 24
+                guard != null -> 25
+                !LocalEarlierHistory.current && LocalArchiveTurnCount.current <= 0 -> 26
+                else -> 27
+            }, table.rows.size)
         }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(rememberScrollState())) {
             if (windowed) {
                 WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                    guard, playback) { rowIndex ->
+                    guard, playback, pinned) { rowIndex ->
                     val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,

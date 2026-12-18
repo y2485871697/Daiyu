@@ -29,7 +29,8 @@ internal class ScrollTextTiming {
     // lookahead, constraints, mismatch, selection, paused and stopped.
     // Large-table reason counters start at 9. Count admitted body rows at
     // composition, not placements, unique rows, visible cells or completed draws.
-    private val tableWork = LongArray(28)
+    // 23..27: exact-end native pin, playback, clearance, nonhistory, active ink.
+    private val tableWork = LongArray(33)
     fun tableDecision(reason: Int, count: Int = 1) = synchronized(tableWork) {
         tableWork[5 + reason] += count.toLong()
     }

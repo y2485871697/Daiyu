@@ -212,8 +212,12 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, mot
         }) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("${s.target.model} · ${evidence.mode}", fontSize = 16.sp, color = colors.text)
-                Text("来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
-                val basis = if (evidence.byCitation) "来源信息已唯一匹配本次正文引用中的一个链接。" else "该链接出现在本次搜索回执中。"
+                Text(if (evidence.document) "原厂文档直读 · 参数待核对" else "来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
+                val basis = when {
+                    evidence.document -> "代鱼已读取下方文档的配置章节，查询模型仅提取参数，未验证中转兼容性。"
+                    evidence.byCitation -> "来源信息已唯一匹配本次正文引用中的一个链接。"
+                    else -> "该链接出现在本次搜索回执中。"
+                }
                 Text("${basis}请核对是否为该型号、版本和输入方式的原厂文档。", color = colors.toolbar, fontSize = 13.sp)
                 Text(evidence.domain, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 SelectionContainer { Text(evidence.source, color = colors.toolbar, fontSize = 13.sp) }
@@ -301,13 +305,14 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 else -> "查找${s.title}参数"
             }
             val subtitle = when {
-                busy -> "核对参数范围和搭配限制"
+                busy -> if (known) "读取原厂文档并提取参数" else "核对参数范围和搭配限制"
                 s.error != null -> s.error.orEmpty()
                 caps?.groupCount == 0 -> "未查到明确搭配，仅供查看"
                 reference -> warning
                 selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
                 s.agent == null -> "请先选择查询模型"
+                known -> "将原厂配置交给查询模型提取 · 可能计费"
                 else -> "首次查询 · 可能计费"
             }
             Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -388,7 +393,8 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
-            Text("${caps.groupCount} 组可用搭配规则，非生成实测。查询内容仅含模型标识和生成方式。", color = colors.toolbar, fontSize = 13.sp)
+            val disclosure = if (known) "重新查找会将公开文档的配置章节、型号和生成方式交给查询模型，不发送图片。" else "查询内容仅含模型标识和生成方式。"
+            Text("${caps.groupCount} 组可用搭配规则，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
             Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
                 onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)

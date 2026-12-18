@@ -1,0 +1,187 @@
+package app.daiyu.android.model.generation
+
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.domain.*
+import app.daiyu.android.model.LookupSearchTrace
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.ProviderRequestOptions
+import app.daiyu.android.model.ResponsesModel
+import app.daiyu.android.storage.ModelSettings
+import java.io.ByteArrayOutputStream
+import java.net.URL
+import java.security.cert.Certificate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class MediaLookupDocumentTest {
+    private val target = MediaTarget("grok-imagine-video-1.5", "relay.example.org", "responses", true, false, "private-cache")
+    private val guide = """
+        # Video generation
+        do-not-forward
+        ## Configuration
+        ### Duration
+        Choose `duration` from 2 to 6 seconds; default is 4.
+        ### Aspect ratio
+        | `3:2` | default: `3:2` |
+        Image-to-video matches the input image shape.
+        ### Resolution
+        | `720p` | normal (default) |
+        | `480p` | low |
+        `grok-imagine-video-1.5` supports text-to-video and image-to-video.
+        ### Example
+        do-not-forward
+        ## Next
+    """.trimIndent()
+    private val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "offline-fixture", false,
+        requestOptions = ProviderRequestOptions(customBody = """{"temperature":0.77}""", openAiWebSearchEnabled = true))
+    private fun response(s: String = guide) = GenerationHttpResponse(200, s.toByteArray(), "text/markdown; charset=UTF-8")
+    private fun body(image: Boolean = false): String {
+        val axis = JSONObject().put("ratios", JSONArray().put(if (image) MediaOption.FOLLOW_IMAGE else "3:2"))
+            .put("resolutions", JSONArray().put("720p").put("480p"))
+            .put("durationRange", JSONObject().put("min", 2).put("max", 6).put("step", 1))
+        return JSONObject().put("parameters", axis).put("allow", JSONArray().put(axis))
+            .put("defaults", JSONObject().put("duration", 4).put("resolution", "720p")).toString()
+    }
+    private fun row(text: String) = JSONObject().put("id", "m").put("role", "assistant").put("type", "message")
+        .put("status", "completed").put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", text)))
+    private class Wire(frame: String) : HttpsURLConnection(URL("https://api.openai.com/v1/responses")) {
+        val sent = ByteArrayOutputStream()
+        private val input = frame.byteInputStream()
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy() = false
+        override fun getCipherSuite() = "fixture"
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        override fun getServerCertificates(): Array<Certificate> = emptyArray()
+        override fun getInputStream() = input
+        override fun getOutputStream() = sent
+        override fun getResponseCode() = 200
+        override fun getContentType() = "text/event-stream"
+    }
+
+    @Test fun directGetAndOneResponsesPostNoSearchOrImageAndSeparateApproval() {
+        for (image in listOf(false, true)) {
+            val t = target.copy(hasImage = image, model = if (image) "xai/${target.model}" else target.model)
+            val terminal = JSONObject().put("status", "completed").put("output", JSONArray().put(row(body(image))))
+            val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", terminal) + "\n\n")
+            var gets = 0; var posts = 0
+            val evidence = runBlocking {
+                MediaCapabilityLookup.query(settings, t.model, t.host, true, image, t.protocol, cacheKey = t.cacheKey,
+                    http = GenerationHttp { request ->
+                        assertEquals(1, ++gets); assertEquals("GET", request.method); assertNull(request.body)
+                        assertEquals(setOf("Accept"), request.headers.keys); assertEquals(MediaLookupDocument.URL, request.url)
+                        response()
+                    }, createPort = { snapshot, prompt ->
+                        assertFalse(snapshot.requestOptions.nativeSearchRequested)
+                        assertFalse("site:" in prompt); assertTrue(mediaInputMode(true, image) in prompt)
+                        ResponsesModel(snapshot.asModelSettings(), { posts++; wire }, null, prompt)
+                    })
+            }
+            val request = JSONObject(wire.sent.toString("UTF-8"))
+            assertEquals(1, gets); assertEquals(1, posts)
+            assertEquals(0, request.optJSONArray("tools")?.length() ?: 0)
+            assertFalse(request.has("temperature"))
+            val input = JSONObject(request.getJSONArray("input").getJSONObject(0).getString("content"))
+            assertEquals(setOf("model", "hasImage", "video", "document"), input.keys().asSequence().toSet())
+            assertTrue("### Resolution" in input.getString("document"))
+            assertFalse(listOf(t.host, t.cacheKey, settings.apiKey, "do-not-forward", "web_search", "input_image").any { it in request.toString() })
+            assertTrue(evidence.document); assertFalse(evidence.byCitation); assertNull(evidence.verifiedOnly())
+            assertEquals(MediaLookupDocument.URL, evidence.source)
+            val caps = requireNotNull(evidence.resolve(t, true))
+            assertNotNull(caps.choice(if (image) MediaOption.FOLLOW_IMAGE else "3:2", "720p", 5))
+            assertNull(caps.choice("16:9", "720p", 5)); assertNull(evidence.resolve(t, true))
+            assertEquals(evidence.source, MediaCapabilities.parse(caps.encode(), t).source)
+        }
+    }
+
+    @Test fun invalidDocumentStopsBeforeModelAndNeverFallsBack() {
+        for (reply in listOf(GenerationHttpResponse(302, byteArrayOf()), GenerationHttpResponse(200, guide.toByteArray(), "text/html"),
+            response("<html>\n$guide"), response(guide.replace("1.5", "1.5-lite")), response(guide.substringBefore("## Next")),
+            response(guide + "x".repeat(131072)), GenerationHttpResponse(200, byteArrayOf(-1), "text/markdown"))) {
+            var gets = 0
+            val failure = runCatching { runBlocking {
+                MediaCapabilityLookup.query(settings, target.model, target.host, true, false, target.protocol,
+                    http = GenerationHttp { gets++; reply }, createPort = { _, _ -> throw AssertionError("unexpected POST") })
+            } }.exceptionOrNull()
+            assertEquals(1, gets); assertEquals(Code.LOOKUP_DOCUMENT, (failure as MediaLookupFailure).code)
+        }
+    }
+
+    @Test fun noSearchSettingNeededAndNoSecondPostOrFabricatedSource() {
+        val offline = settings.copy(requestOptions = ProviderRequestOptions())
+        for (text in listOf("{}", "not JSON", JSONObject(body()).put("source", MediaLookupDocument.URL).toString(),
+            body().replace("3:2", "9:16"), body().replace("\"max\":6", "\"max\":7"),
+            JSONObject(body()).put("defaults", JSONObject().put("resolution", "480p")).toString())) {
+            var posted = 0
+            val error = runCatching { runBlocking {
+                MediaCapabilityLookup.query(offline, target.model, target.host, true, false, target.protocol,
+                    http = GenerationHttp { response() }, createPort = { _, _ -> ModelPort { object : ModelSession {
+                        override fun cancel() = Unit
+                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                            posted++; sink(ModelEvent.ProtocolOutput(listOf(row(text).toString())))
+                        }
+                    } } })
+            } }.exceptionOrNull()
+            assertEquals(1, posted); assertTrue(error.toString(), error is MediaLookupFailure)
+        }
+        val failure = runCatching { runBlocking {
+            MediaCapabilityLookup.query(offline, "other-model", target.host, true, false, target.protocol,
+                http = GenerationHttp { throw AssertionError("no document route") })
+        } }.exceptionOrNull()
+        assertEquals(Code.LOOKUP_TOOLS_OFF, (failure as MediaLookupFailure).code)
+    }
+
+    @Test fun onlyTerminalProtocolTextAndReviewIsOneShot() = runBlocking {
+        val doc = MediaLookupDocument.load(target, GenerationHttp { response() }, null)
+        val text = body()
+        val part = JSONObject().put("type", "text").put("text", text)
+        val rows = mapOf(ProviderProtocol.CHAT_COMPLETIONS to JSONObject().put("role", "assistant").put("content", text),
+            ProviderProtocol.MESSAGES to JSONObject().put("role", "assistant").put("content", JSONArray().put(part)),
+            ProviderProtocol.GEMINI to JSONObject().put("role", "model").put("parts", JSONArray().put(JSONObject().put("text", text))))
+        for ((protocol, reply) in rows) {
+            val result = doc.extract(protocol, listOf(reply.toString()), null) {}
+            assertNull(result.resolve(target, false)); assertNull(result.resolve(target, true))
+            val stale = doc.extract(protocol, listOf(reply.toString()), null) {}
+            assertNull(stale.resolve(target.copy(cacheKey = "stale"), true))
+        }
+        val row = row(text).toString()
+        assertTrue(runCatching { doc.extract(ProviderProtocol.RESPONSES, listOf(row, row), null) {} }.isFailure)
+    }
+
+    @Test fun cancellationAbortsDocumentBeforeOpeningModel() {
+        val started = CountDownLatch(1)
+        val network = object : GenerationHttp {
+            override fun execute(request: GenerationHttpRequest): GenerationHttpResponse = error("missing cancellation")
+            override fun execute(request: GenerationHttpRequest, cancellation: GenerationCancellation): GenerationHttpResponse {
+                started.countDown()
+                repeat(500) { if (cancellation.isCancellationRequested) return response(); Thread.sleep(5) }
+                throw AssertionError("cancellation not delivered")
+            }
+        }
+        runBlocking {
+            val job = launch(Dispatchers.Default) {
+                MediaCapabilityLookup.query(settings, target.model, target.host, true, false, target.protocol,
+                    http = network, createPort = { _, _ -> throw AssertionError("unexpected POST") })
+            }
+            assertTrue(started.await(4, TimeUnit.SECONDS)); job.cancelAndJoin(); assertTrue(job.isCancelled)
+        }
+    }
+
+    @Test fun failureEvidenceIsOptInAndDoesNotRetainDocument() {
+        for (enabled in listOf(false, true)) {
+            val trace = LookupSearchTrace(enabled)
+            val doc = runBlocking { MediaLookupDocument.load(target, GenerationHttp { response() }, trace) }
+            assertTrue(runCatching { doc.extract(ProviderProtocol.RESPONSES, listOf(row("{}").toString()), trace) {} }.isFailure)
+            val raw = trace.rawFailureEvidence(emptyList())
+            assertEquals(if (enabled) "{}" else "", raw.getString("answer"))
+            assertEquals(if (enabled) 1 else 0, raw.getJSONArray("links").length())
+            assertFalse("Configuration" in raw.toString()); assertFalse("docs.grok.com" in trace.json().toString())
+        }
+    }
+}

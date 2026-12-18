@@ -40,7 +40,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
     var completed = 0
     var terminalItems = 0
     var receipts = 0
-    enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH, DOMAIN_PAGE }
+    enum class SourceForm { URL, TITLE, DOMAIN_TITLE, DOMAIN_TITLE_PATH, DOMAIN_PAGE, DOCUMENT }
     enum class ParameterFields { NONE, OPTIONS, PARAMETERS, MIXED }
     var parameterFields: ParameterFields? = null
     enum class StreamExit { FAILED, ERROR, OUTPUT_LIMIT, CONTENT_FILTER, INCOMPLETE }

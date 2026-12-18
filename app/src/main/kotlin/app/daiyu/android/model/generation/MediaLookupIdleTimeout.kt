@@ -18,7 +18,9 @@ internal class MediaLookupIdleTimeout(
         const val IDLE_MS = 60_000L
     }
 
-    suspend fun <T> run(block: suspend ((ModelEvent) -> Unit) -> T): T = coroutineScope {
+    suspend fun <T> run(block: suspend ((ModelEvent) -> Unit) -> T): T = withDocument { progress, _ -> block(progress) }
+
+    suspend fun <T> withDocument(block: suspend ((ModelEvent) -> Unit, () -> Unit) -> T): T = coroutineScope {
         val last = AtomicLong(nowMs())
         val timer = launch(timerDispatcher) {
             while (true) {
@@ -29,7 +31,7 @@ internal class MediaLookupIdleTimeout(
             }
         }
         try {
-            block { event ->
+            block({ event ->
                 val progress = when (event) {
                     is ModelEvent.NativeSearch, is ModelEvent.ProtocolOutput -> true
                     is ModelEvent.TextDelta -> event.text.isNotEmpty()
@@ -39,7 +41,7 @@ internal class MediaLookupIdleTimeout(
                     is ModelEvent.InputEstimate, is ModelEvent.Usage, is ModelEvent.ToolReady, is ModelEvent.OutputDelta -> false
                 }
                 if (progress) last.set(nowMs())
-            }
+            }, { last.set(nowMs()) })
         } finally {
             timer.cancel()
         }

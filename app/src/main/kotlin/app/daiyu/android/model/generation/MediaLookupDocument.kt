@@ -40,7 +40,7 @@ internal class MediaLookupDocument private constructor(
             return MediaLookupDocument(facts, target, source, PublisherShape.read(page, target))
         }
 
-        private suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String): String {
+        internal suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String): String {
             val response = suspendCancellableCoroutine<GenerationHttpResponse> { continuation ->
                 val cancel = GenerationCancellation()
                 continuation.invokeOnCancellation { cancel.cancel() }

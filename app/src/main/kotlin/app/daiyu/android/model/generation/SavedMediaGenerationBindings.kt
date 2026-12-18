@@ -46,7 +46,7 @@ internal object SavedMediaGenerationBindings {
         var path = uri.rawPath.orEmpty().trimEnd('/')
         val suffixes = GenerationProtocol.entries.map { it.suffix } + listOf("/chat/completions", "/responses", "/messages")
         suffixes.sortedByDescending { it.length }.firstOrNull { path.endsWith(it) }?.let { path = path.removeSuffix(it) }
-        if (protocol == GenerationProtocol.ARK_CONTENTS_JSON &&
+        if ((protocol == GenerationProtocol.ARK_CONTENTS_JSON || image && ArkParameters.isHost(uri.host)) &&
             (path.isEmpty() || path == "/api/coding/v3")) path = "/api/v3"
         val endpoint = URI(uri.scheme, null, uri.host, uri.port, path + protocol.suffix, null, null).toASCIIString()
         val encodedHeaders = JSONObject(saved.customHeaders.encode())

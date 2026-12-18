@@ -73,7 +73,11 @@ internal class PreparedRequestBody private constructor(
     override fun toString() = "PreparedRequestBody(<payload redacted>)"
 
     companion object {
-        fun prepare(request: JSONObject, media: Collection<StreamingMedia>, cancelled: () -> Boolean): PreparedRequestBody {
+        fun prepare(request: JSONObject, media: Collection<StreamingMedia>, cancelled: () -> Boolean): PreparedRequestBody =
+            prepareBound(request, media, false, cancelled)
+
+        internal fun prepareBound(request: JSONObject, media: Collection<StreamingMedia>, arkImage: Boolean,
+            cancelled: () -> Boolean): PreparedRequestBody {
             checkRequestCancellation(cancelled)
             val tokens = media.associateBy { it.token }
             require(tokens.size == media.size)
@@ -117,7 +121,7 @@ internal class PreparedRequestBody private constructor(
                                         "base64" -> key == "data" && node.optString("media_type").startsWith("image/")
                                         else -> key == "url" && node.length() == 1
                                     }
-                                    value(node.get(key), typed)
+                                    value(node.get(key), typed || (arkImage && node === request && key == "image"))
                                 }
                                 text("}")
                             }
@@ -125,7 +129,7 @@ internal class PreparedRequestBody private constructor(
                                 text("[")
                                 for (index in 0 until node.length()) {
                                     if (index > 0) text(",")
-                                    value(node.get(index))
+                                    value(node.get(index), arkImage && mediaField && node === request.optJSONArray("image"))
                                 }
                                 text("]")
                             }

@@ -23,7 +23,7 @@ internal object MediaFields {
 
 /** Extract only typed field names from complete JSON examples in the already fetched page.
  * No values, URLs or code enter the lookup model or the cache. A publisher example is NOT a
- * relay contract. An unresolved or ambiguous example never authorizes adding a field. */
+ * relay contract. Only a complete, unambiguous shape can supply a publisher default. */
 internal data class PublisherShape(val path: String, val types: Map<String, String>) {
     companion object {
         fun read(page: String, target: MediaTarget): PublisherShape? {

@@ -14,7 +14,7 @@ object AssistantModelFactory {
     }
 
     fun create(snapshot: ProviderSnapshot, assistant: AssistantRunContext, session: SessionGatewayContext): ModelPort =
-        when (snapshot.protocol) {
+        if (session.mediaSend?.arkDirect == true) ArkChatModel(snapshot, session) else when (snapshot.protocol) {
             ProviderProtocol.RESPONSES -> ResponsesModel(snapshot, assistant.systemPrompt, sessionContext = session)
             ProviderProtocol.MESSAGES -> MessagesModel(snapshot, assistant.systemPrompt, sessionContext = session)
             ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI -> NativeCompletionModel(snapshot, assistant.systemPrompt, sessionContext = session)

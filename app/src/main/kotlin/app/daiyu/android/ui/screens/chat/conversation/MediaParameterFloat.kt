@@ -63,12 +63,14 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         private set
     var blocked by mutableStateOf<String?>(null)
         private set
+    val ark = ArkParameters.matches(target)
     val wireHint get() = when {
         checking -> "正在核对请求格式，尚未发送生成请求…"
         blocked != null -> blocked!!
         confirmed != null -> confirmed?.wire?.label.orEmpty()
         MediaWirePlan.hosted(target) || MediaWirePlan.nativeImage(target) -> "确认时自动核对生成参数"
-        else -> "确认时自动读取当前服务的公开接口说明，不带密钥。无法核对则不发送。"
+        ark && ArkParameters.direct(target) && target.video && target.hasImage -> "单图作首帧；双图跟随原图时作首尾帧，指定画幅时作参考图"
+        else -> "默认按原厂格式发送，不用生成请求试错"
     }
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
@@ -110,7 +112,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
             }
             caps = cached
             prior = previous?.takeIf { cached?.contains(it) == true }
-            refreshPicker()
+            if (!ark) refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = "读取模型失败，请重新选择" }
         finally { initialLoading = false }
@@ -151,6 +153,20 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     }
     fun lookup() {
         if (!canChoose) return
+        if (ark) {
+            source = false; expanded = false; error = null; clear(); querying = true
+            job = scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) { ArkParameters.load(target) }
+                    ensureActive()
+                    pending = result
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (failure: MediaLookupFailure) { error = failure.message }
+                catch (_: Exception) { error = "未能读取方舟参数表" }
+                finally { querying = false }
+            }
+            return
+        }
         val lookup = agent ?: return pick()
         val depth = effort
         val providerName = picker.catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
@@ -241,6 +257,7 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, mot
                 Text("${s.target.model} · ${evidence.mode}", fontSize = 16.sp, color = colors.text)
                 Text(if (evidence.document) "原厂文档直读 · 参数待核对" else "来源未核实 · 中转未验证", fontSize = 14.sp, color = colors.selectionContent)
                 val basis = when {
+                    s.ark -> "代鱼直接读取方舟型号和参数表，未调用查询模型。"
                     evidence.document -> "代鱼已读取下方文档的配置章节，查询模型仅提取参数，未验证中转兼容性。"
                     evidence.byCitation -> "来源信息已唯一匹配本次正文引用中的一个链接。"
                     else -> "该链接出现在本次搜索回执中。"
@@ -311,7 +328,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
     val shape = RoundedCornerShape(21.dp)
     val caps = s.caps
     val known = GrokVideoReference.eligible(s.target.model, s.target.video)
-    val reference = caps != null && (!known || GrokVideoReference.isRelayReference(s.target, caps.source))
+    val reference = caps != null && !ArkParameters.direct(s.target) && (!known || GrokVideoReference.isRelayReference(s.target, caps.source))
     val warning = if (known) "xAI 原厂参考 · 中转未验证" else "用户确认来源 · 中转未验证"
     val showing = caps != null && s.expanded && !forceCompact
     BackHandler(enabled && showing && !s.source && s.picker.idle) { s.expanded = false }
@@ -325,6 +342,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             val label = when {
                 s.checking -> "核对生成参数"
                 s.blocked != null -> "未发送，点击查看参数"
+                busy && s.ark -> "正在读取方舟参数表"
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
                 s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
@@ -340,6 +358,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 caps?.viewOnly == true -> "未查到明确搭配，仅供查看"
                 reference -> warning
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
+                s.ark -> "直接读取方舟公开文档，不调用模型"
                 s.agent == null -> "请先选择查询模型"
                 else -> "原厂文档直读 · 模型提取可能计费"
             }
@@ -354,7 +373,7 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 if (busy || caps != null) {
                     Text(if (busy) "取消" else "来源", color = colors.selectionContent, fontSize = 13.sp,
                         modifier = Modifier.clickable(enabled) { if (busy) s.cancel() else s.source = true }.padding(10.dp))
-                } else {
+                } else if (!s.ark) {
                     Box(Modifier.width(1.dp).height(30.dp).background(colors.line))
                     Row(Modifier.widthIn(max = 122.dp).combinedClickable(enabled = enabled && s.canChoose,
                         onLongClick = if (s.agent == null) null else s.picker::openThinking,
@@ -424,13 +443,13 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             Text(s.target.model, fontSize = 16.sp, color = colors.text, fontWeight = FontWeight.Medium)
             if (reference) Text("$warning。中转接口可能不支持所选组合。", color = colors.selectionContent, fontSize = 14.sp)
             SelectionContainer { Text(caps.source, fontSize = 13.sp, color = colors.toolbar) }
-            val disclosure = "重新查找仅将原厂配置章节、型号和生成方式交给查询模型，不发送图片或生成接口地址。"
+            val disclosure = if (s.ark) "仅读取方舟公开文档，不调用查询模型。" else "重新查找仅将原厂配置章节、型号和生成方式交给查询模型，不发送图片或生成接口地址。"
             val count = if (caps.fixedSizeOnly) "${caps.parameters.resolutions.size} 个固定尺寸" else "${caps.groupCount} 组可用搭配规则"
             Text("$count，非生成实测。$disclosure", color = colors.toolbar, fontSize = 13.sp)
-            Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
+            if (!s.ark) Text("更换查询模型  ·  ${s.agent?.displayName ?: "选择模型"}", Modifier.fillMaxWidth().combinedClickable(
                 enabled = s.canChoose, onLongClick = if (s.agent == null) null else s.picker::openThinking,
                 onClick = { s.source = false; s.pick() }).padding(vertical = 10.dp), color = colors.selectionContent)
-            Text("重新查找参数（可能计费）", Modifier.fillMaxWidth().clickable { s.source = false; s.lookup() }.padding(vertical = 10.dp), color = colors.selectionContent)
+            Text(if (s.ark) "重新读取方舟参数表" else "重新查找参数（可能计费）", Modifier.fillMaxWidth().clickable { s.source = false; s.lookup() }.padding(vertical = 10.dp), color = colors.selectionContent)
         }
     }
 }

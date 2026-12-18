@@ -114,6 +114,8 @@ internal object MediaCapabilityLookup {
         var evidence: LookupSearchTrace? = null
         var phase = Code.LOOKUP_CONFIG
         try {
+            val direct = MediaTarget(model, host, protocol, video, hasImage, cacheKey)
+            if (ArkParameters.matches(direct)) return withContext(Dispatchers.IO) { ArkParameters.load(direct, http) }
             return MediaLookupIdleTimeout().withDocument { progress, documentReady ->
                 withContext(Dispatchers.IO) {
                     val snapshot = textSnapshot(settings, effort, direct = true)
@@ -475,6 +477,7 @@ internal object MediaCapabilityLookup {
         host.substringAfterLast('.').lowercase() !in setOf("local", "internal", "localhost", "invalid", "test", "example", "onion", "lan")
 
     internal fun safeSource(url: String): Boolean {
+        if (url == ArkParameters.IMAGE || url == ArkParameters.VIDEO) return true
         if (url.length > 1024 || SECRET.containsMatchIn(url)) return false
         val uri = URI(url)
         val site = uri.host?.lowercase() ?: return false

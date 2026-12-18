@@ -268,7 +268,7 @@ class ChatMediaParametersTest {
     private val portrait = MediaOption("3:4", "480p", 1)
     private val fields = """"aspect_ratio":{"type":"string","enum":["3:4","16:9","auto"]},
         "resolution":{"type":"string","enum":["480p","720p"]},"duration":{"type":"integer","minimum":1,"maximum":15}"""
-    private fun schema(options: String = fields, model: String = videoSettings.model,
+    private fun schema(options: String = fields, model: String = "other-t2v",
                        path: String = "/v1/responses", input: String = "input"): String {
         val props = JSONObject("""{"model":{"type":"string","enum":["$model"]},"$input":{"type":"array"},$options}""")
         val body = JSONObject().put("type", "object").put("properties", props)
@@ -291,7 +291,7 @@ class ChatMediaParametersTest {
         val publisher = checkNotNull(PublisherShape.read(example, target))
         assertNull(PublisherShape.read(example, target.copy(hasImage = true)))
         assertEquals("integer", publisher.types["duration"])
-        val plan = MediaWirePlan.resolve(target, portrait, videoSettings, publisher, mockSpec(schema()))
+        val plan = MediaWirePlan.resolve(target, portrait, videoSettings, publisher, GenerationHttp { error("unexpected schema lookup") })
         assertTrue(plan.label.contains("原厂"))
         val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
             listOf(MessageBlock.Text("t", "fixture")), RunStatus.COMPLETED)
@@ -310,22 +310,23 @@ class ChatMediaParametersTest {
     }
 
     @Test fun unknownSchemaWrongPathWrongModelAndPartialDurationNeverGrantAPost() = runBlocking {
-        val t = checkNotNull(MediaTarget.from("slot", videoSettings, false))
+        val other = videoSettings.copy(model = "other-t2v")
+        val t = checkNotNull(MediaTarget.from("slot", other, false))
         for (doc in listOf("{}", schema(model = "other"), schema(path = "/v1/videos/generations"),
             schema(fields.replace("duration", "unsupported")), schema(fields.replace("minimum\":1", "minimum\":2")),
             schema(fields.replace("480p", "1080p")), schema(fields.replace("integer", "string")),
             schema(fields + """, "video_config":{"type":"object","properties":{$fields}}"""),
             schema().replace("3.1.0", "2.0"))) {
-            assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, videoSettings, null, mockSpec(doc)) }.isFailure)
+            assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, other, null, mockSpec(doc)) }.isFailure)
         }
-        assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, videoSettings, null, mockSpec(schema(),302)) }.isFailure)
+        assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, other, null, mockSpec(schema(),302)) }.isFailure)
         val config = videoSettings.copy(requestOptions = ProviderRequestOptions("""{"duration":8}"""))
         assertTrue(runCatching { MediaWirePlan.resolve(checkNotNull(MediaTarget.from("slot", config,false)), portrait,
             config, null, mockSpec(schema())) }.exceptionOrNull() is MediaConfigurationConflict)
     }
 
     @Test fun nestedStringSecondsAndFollowInputAreBoundToCurrentImageAndProtocol() = runBlocking {
-        val config = videoSettings.copy(endpoint = "https://example.invalid/v1", protocol = ProviderProtocol.CHAT_COMPLETIONS)
+        val config = videoSettings.copy(model = "other-t2v", endpoint = "https://example.invalid/v1", protocol = ProviderProtocol.CHAT_COMPLETIONS)
         val t = checkNotNull(MediaTarget.from("slot", config, true))
         val follow = MediaOption(MediaOption.FOLLOW_IMAGE, "480p", 1)
         val nested = fields.substringBefore("\"duration\"") + """"video_length":{"type":"string","enum":["1","8"]}"""

@@ -48,7 +48,7 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
         return MediaWireSend(target, option, endpoint, placement)
     }
     companion object {
-        const val UNAVAILABLE = "当前接口未提供可核对的生成参数，已阻止发送。请换用支持这些参数的接口。"
+        const val UNAVAILABLE = "未识别该型号的参数格式，请核对型号和原厂参数。"
         const val CONFLICT = "自定义请求与本次参数冲突，未发送。请检查模型设置。"
         private const val LIMIT = 512 * 1024
         private fun checkCustom(raw: String, placement: MediaPlacement) {
@@ -78,7 +78,7 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
                     MediaPlacement("generationConfig.imageConfig", mapOf("aspectRatio" to option.ratio,
                         "imageSize" to option.resolution), "画幅和分辨率将随请求发送")
                 }
-                else -> {
+                else -> PublisherParameters.resolve(t, option, publisher) ?: run {
                     val uri = GenerationRequestPlan.checkedDownload(endpoint)
                     require(uri.host.equals(t.host, true) && uri.rawPath != "/openapi.json" && uri.rawPath.startsWith('/') &&
                         uri.rawPath == uri.normalize().rawPath && uri.rawPath == uri.path)
@@ -103,7 +103,13 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
                     MediaWireContract(MessagesRequest.jsonObject(text, 40, true)).bind(uri.rawPath, t, option, publisher)
                 }
             }
-            try { checkCustom(settings.requestOptions.customBody, placement) }
+            try {
+                if (ArkParameters.direct(t)) {
+                    ArkParameters.endpoint(settings, t.video)
+                    ArkParameters.checkCustom(settings.requestOptions.customBody)
+                }
+                checkCustom(settings.requestOptions.customBody, placement)
+            }
             catch (_: Exception) { throw MediaConfigurationConflict() }
             return MediaWirePlan(t, option, endpoint, placement)
         }
@@ -116,8 +122,17 @@ internal class MediaConfigurationConflict : Exception()
 class MediaWireSend internal constructor(private val target: MediaTarget, private val option: MediaOption,
     private val endpoint: String, private val placement: MediaPlacement) {
     private val used = AtomicBoolean()
+    internal val video get() = target.video
+    internal val arkDirect get() = ArkParameters.direct(target)
+    internal fun arkBody(settings: ModelSettings, prompt: String, images: List<String>): JSONObject {
+        require(arkDirect && used.compareAndSet(false, true))
+        require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
+        require(settings.model == target.model && target.hasImage == images.isNotEmpty())
+        require(prompt.contains(option.instruction))
+        return ArkParameters.body(target, prompt, images, option).also { placement.write(it) }
+    }
     internal fun apply(settings: ModelSettings, body: JSONObject, hosted: Boolean = false) {
-        require(used.compareAndSet(false, true)) { "生成请求不允许重复提交" }
+        require(!arkDirect && used.compareAndSet(false, true)) { "生成请求不允许重复提交" }
         require(settings.protocol.wireName == target.protocol && settings.requestEndpoint() == endpoint)
         require(hosted == (placement.path == MediaPlacement.TOOL))
         val gemini = settings.protocol == ProviderProtocol.GEMINI

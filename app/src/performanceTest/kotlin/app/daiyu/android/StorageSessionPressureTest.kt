@@ -189,6 +189,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val sessions = ArrayList<ControlledPerformanceModel.Session>()
             val owners = ArrayList<Message>()
             val rates = linkedSetOf<Float>()
+            val lifetime = if (sendPressure && motion) ReplayHistoryLifetime() else null
+            if (lifetime != null) controller.replayHistoryObserver = lifetime::observe
             try {
                 liveHeap?.start()
                 frames?.scenario("db_admission")
@@ -213,6 +215,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)
                 sample("begin", lanes)
+                lifetime?.sample("entered")
                 // Use the asynchronous pane loader rather than the synchronous fixture shortcut.
                 val select = if (storageOnly) null else MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
                     .apply { isAccessible = true }
@@ -243,6 +246,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                 }
                 sample("end", switches)
+                lifetime?.sample("switched")
                 check(sessions.indices.all { sessions[it].emitted.get() > initial[it] })
                 check(RuntimeDiagnostics.checkpointPressure === pressure && admissions() > baseline)
                 if (frames != null) check(frames.frameCount > before && frames.overflow == 0L)
@@ -262,6 +266,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     main { paint.armResend(lanes) { motionDriver.resendFocused(resend) } }
                     checkNotNull(frames).scenario("db_resend")
                     sendEvidence.put("lanes", lanes).put("prior_active", remaining.size)
+                    lifetime?.sample("before")
                     val replacement = SendHistoryPressure.measure(pressure, sendEvidence) {
                         start(f, resend, model, lanes)
                     }
@@ -278,8 +283,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         .put("archive_seen", replacement.archiveSeen).put("retained", running.size)
                     android.util.Log.i("DaiyuDbReplay", sendEvidence.toString())
                     sample("resend_end", lanes)
+                    lifetime?.sample("after")
                 }
             } finally {
+                controller.replayHistoryObserver = null
                 try { liveHeap?.end(sendEvidence, "live") } finally {
                     try { probe?.let { main { it.close() } } } finally { replay?.close(); frames?.close() }
                 }

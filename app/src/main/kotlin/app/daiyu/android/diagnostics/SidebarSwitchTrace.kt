@@ -80,7 +80,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (closed.get()) return
         if (ScrollTextTiming.replay != null) with(timing) {
             log("recent_cost", "attempt=$attempt draft=$draftUs conversation=$conversationUs open=$openUs " +
-                "begin=$beginUs lookup=$lookupUs memory=$memoryHit metadata=$metadataUs scan=$scanUs sizes=$sizesUs " +
+                "begin=$beginUs tracked=$tracked service=$serviceUs checkpoint=$checkpointUs archive=$archiveUs " +
+                "lookup=$lookupUs memory=$memoryHit metadata=$metadataUs scan=$scanUs sizes=$sizesUs " +
                 "hits=$hits hit=$hitUs rebuilds=$rebuilds rebuild=$rebuildUs finish=$finishUs end=$endUs total=$totalUs")
         }
         if (!ChatGeometryTrace.active) return

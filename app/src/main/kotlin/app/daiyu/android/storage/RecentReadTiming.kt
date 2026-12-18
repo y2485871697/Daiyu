@@ -10,6 +10,30 @@ internal class RecentReadTiming {
     var conversationUs = 0L
     var openUs = 0L
     var beginUs = 0L
+    // Overlap within the same pool; the checkpoint span is nested in the service span.
+    // No stack sampling, pool identifiers, locks or SQL retained after the wait.
+    private class Wait(val pool: Any, val start: Long, val totals: LongArray)
+    private val totals = LongArray(3)
+    var tracked = false
+        private set
+    val serviceUs get() = totals[0] / 1_000
+    val checkpointUs get() = totals[1] / 1_000
+    val archiveUs get() = totals[2] / 1_000
+    fun begin(pool: Any, acquire: () -> Unit) {
+        val sample = Wait(pool, System.nanoTime(), totals)
+        tracked = waiting.compareAndSet(null, sample)
+        try { acquire() } finally { if (tracked) waiting.compareAndSet(sample, null) }
+    }
+    companion object {
+        private val waiting = java.util.concurrent.atomic.AtomicReference<Wait?>()
+        fun overlap(pool: Any, kind: Int, started: Long) {
+            if (started == 0L) return
+            val current = waiting.get() ?: return
+            if (current.pool !== pool) return
+            // Called before endTransaction, on the single writer. Commit not included.
+            current.totals[kind] += (System.nanoTime() - maxOf(current.start, started)).coerceAtLeast(0L)
+        }
+    }
     var lookupUs = 0L
     var memoryHit = false
     var metadataUs = 0L

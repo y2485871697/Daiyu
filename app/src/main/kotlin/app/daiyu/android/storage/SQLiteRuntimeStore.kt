@@ -285,6 +285,7 @@ internal class SQLiteRuntimeStore private constructor(
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 }
                 pressure?.written(writeStart)
+                if (pressure != null) RecentReadTiming.overlap(db, 1, priorStart)
                 finishStart = pressure?.mark() ?: 0L
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)

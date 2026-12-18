@@ -1410,7 +1410,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         Pair<app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content?, Boolean> {
         val db = writableDatabase
         val codec = app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
+        val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
         db.beginTransactionNonExclusive()
+        val held = if (probe) System.nanoTime() else 0L
         try {
             val cached = try { PreparedChatDisplayStore.read(db, row, variant)?.let(codec::decode) }
                 catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
@@ -1427,7 +1429,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             if (result.bytes <= 2L * 1024 * 1024) PreparedChatDisplayStore.save(db, index, row, variant, codec.encode(result))
             db.setTransactionSuccessful()
             return result to false
-        } finally { db.endTransaction() }
+        } finally {
+            if (probe) RecentReadTiming.overlap(db, 2, held)
+            db.endTransaction()
+        }
     }
 
     /** Build the disk-backed projection in bounded, cancellable transactions. */
@@ -1468,7 +1473,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
             .takeIf { latestRunOnly && before == Long.MAX_VALUE && !db.inTransaction() }
         timing?.apply { openUs = lap() }
-        db.beginTransaction()
+        if (timing != null && app.daiyu.android.diagnostics.ScrollTextTiming.replay != null)
+            timing.begin(db) { db.beginTransaction() }
+        else db.beginTransaction()
         try {
             timing?.apply { beginUs = lap() }
             val revision = key?.let { RetainedDisplayWindow.revision(db) }

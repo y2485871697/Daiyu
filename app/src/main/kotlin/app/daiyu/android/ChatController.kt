@@ -2003,6 +2003,8 @@ class ChatController internal constructor(private val application:Application,
     }
     // Only populated AFTER the original run and its resources have drained. No runner references.
     private val memoryRecoveries = mutableMapOf<ConversationId, MemoryRecovery>()
+    // Only the isolated pressure fixture installs an observer, after confirming its package.
+    @Volatile internal var replayHistoryObserver: ((Any, List<Message>, List<Message>) -> Unit)? = null
     @Synchronized internal fun activeFor(conversation: ConversationId?): Message? =
         mainRuns[conversation]?.presented ?: failedPresentation[conversation]
     internal fun activeForKey(conversation: String?): Message? = conversation?.let { activeFor(ConversationId(it)) }
@@ -4871,6 +4873,7 @@ class ChatController internal constructor(private val application:Application,
             if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
             ContextService.read(database.readableDatabase, conversationId)
         }
+        replayHistoryObserver?.invoke(messageReferences, retainedVideoHistory.rows, runHistory)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
             outputImageSize = mediaOutput?.takeUnless { it.target.video }?.option?.size,
             outputImageRatio = mediaOutput?.takeUnless { it.target.video }?.option?.ratio,

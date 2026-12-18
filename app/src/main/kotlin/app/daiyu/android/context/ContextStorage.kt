@@ -26,9 +26,15 @@ import java.security.MessageDigest
 /** All services use the SAME helper connection; the owner may inject its transaction callback. */
 class DatabaseTransactions(val database: () -> SQLiteDatabase) {
     fun <T> run(block: (SQLiteDatabase) -> T): T {
-        val db = database(); db.beginTransaction()
+        val db = database()
+        val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
+        db.beginTransaction()
+        val held = if (probe) System.nanoTime() else 0L
         try { val result = block(db); db.setTransactionSuccessful(); return result }
-        finally { db.endTransaction() }
+        finally {
+            if (probe) app.daiyu.android.storage.RecentReadTiming.overlap(db, 0, held)
+            db.endTransaction()
+        }
     }
 }
 

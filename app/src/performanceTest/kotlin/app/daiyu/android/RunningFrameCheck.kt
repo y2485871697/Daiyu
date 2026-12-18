@@ -40,7 +40,7 @@ internal object RunningFrameCheck {
             val writer = CheckpointJsonWriter(retainUtf8Fragments = false)
             val id = ConversationId("frame-test")
             val owner = Message(MessageId("m"), id, RunId("r"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-            val blocks = mutableListOf<MessageBlock>(MessageBlock.Text("item", "界xyz".repeat(180000)))
+            val blocks = mutableListOf<MessageBlock>(MessageBlock.Text("item", "界xyz\n\"🌊".repeat(115000)))
             val old = owner.copy(id = MessageId("past"), runId = RunId("past"), status = RunStatus.COMPLETED, blocks = blocks)
             val cp = RunCheckpoint(owner, listOf(old), ExecutionPhase.STREAMING, owner = "writer", revision = 1L)
             verifyMixedProofs(cp)
@@ -67,6 +67,21 @@ internal object RunningFrameCheck {
                     check(runCatching { db.execSQL("UPDATE runtime_history_frames SET payload=x'00'") }.isFailure)
                     check(runCatching { db.execSQL("DELETE FROM runtime_history_frames") }.isFailure)
                     check(runCatching { RunningHistoryFrame.read(db, "m", write.frame.key, logical, 32) }.isFailure)
+                    check(runCatching { RunningHistoryFrame.read(db, "m", write.frame.key, !logical, Int.MAX_VALUE) }.isFailure)
+                    // Only this disposable in-memory DB drops its guard. The outer
+                    // rollback must restore the trigger before the next case.
+                    db.execSQL("DROP TRIGGER rhf_update")
+                    val data = db.rawQuery("SELECT substr(payload,1,32) FROM runtime_history_frames", null).use {
+                        check(it.moveToFirst()); it.getBlob(0)
+                    }
+                    check(data[0] == '['.code.toByte())
+                    db.execSQL("UPDATE runtime_history_frames SET payload=CAST(payload || x'20' AS BLOB)")
+                    check(runCatching { SQLiteRuntimeStore.readCheckpointSnapshot(db, "m") }.exceptionOrNull()
+                        ?.message == "runtime_history_frame_invalid")
+                    db.execSQL("UPDATE runtime_history_frames SET payload=CAST(payload || x'5b5d' AS BLOB)")
+                    check(runCatching { SQLiteRuntimeStore.readCheckpointSnapshot(db, "m") }.isFailure)
+                    db.execSQL("UPDATE runtime_history_frames SET payload=CAST(x'ff' || substr(payload,2) AS BLOB)")
+                    check(runCatching { SQLiteRuntimeStore.readCheckpointSnapshot(db, "m") }.isFailure)
                     db.execSQL("UPDATE runtime_checkpoints SET phase='TERMINAL'")
                     check(db.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
                 } finally { db.endTransaction() } // intentional rollback

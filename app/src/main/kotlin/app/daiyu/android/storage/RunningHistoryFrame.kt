@@ -6,7 +6,12 @@ import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import java.security.MessageDigest
 import org.json.JSONArray
-import org.json.JSONTokener
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.security.DigestInputStream
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
 
 /** One durable history per running message. Never a shared history cache. A writer
  * can reference it only while its exact row/segment/leaf witnesses still match.
@@ -44,8 +49,8 @@ internal class RunningHistoryFrame private constructor(
     companion object {
         private const val MIN = 256 * 1024
         private const val MAX = 32 * 1024 * 1024
-        private fun digest(bytes: ByteArray): String {
-            val raw = MessageDigest.getInstance("SHA-256").digest(bytes)
+        private fun digest(bytes: ByteArray) = hexDigest(MessageDigest.getInstance("SHA-256").digest(bytes))
+        private fun hexDigest(raw: ByteArray): String {
             val hex = "0123456789abcdef"
             return buildString(64) { for (byte in raw) { append(hex[(byte.toInt() ushr 4) and 15]); append(hex[byte.toInt() and 15]) } }
         }
@@ -84,13 +89,28 @@ internal class RunningHistoryFrame private constructor(
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.let {
                 it.frameReads.incrementAndGet(); it.frameReadBytes.addAndGet(size)
             }
-            val data = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_history_frames", "payload", "message_id", id, {}) { input ->
-                ByteArray(size.toInt()).also { java.io.DataInputStream(input).readFully(it); check(input.read() == -1) }
+            // The same snapshot supplies the size, bytes and digest. Do not retain a
+            // contiguous frame or its decoded JSON string alongside the object graph.
+            val hash = MessageDigest.getInstance("SHA-256")
+            val rows = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_history_frames", "payload", "message_id", id, {}) { input ->
+                val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                val stream = DigestInputStream(input, hash)
+                JsonReader(InputStreamReader(stream, decoder)).use { reader ->
+                    reader.strictness = Strictness.STRICT
+                    val result = JSONArray()
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                        require(result.length() < app.daiyu.android.context.ArchiveCodec.MAX_MESSAGES)
+                        result.put(app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE))
+                    }
+                    reader.endArray()
+                    require(reader.peek() == JsonToken.END_DOCUMENT)
+                    result
+                }
             })
-            check(key == (if (logical) "logical:" else "physical:") + digest(data)) { "runtime_history_frame_invalid" }
-            val parser = JSONTokener(data.decodeToString(throwOnInvalidSequence = true))
-            val rows = parser.nextValue()
-            check(rows is JSONArray && parser.nextClean() == '\u0000')
+            check(key == (if (logical) "logical:" else "physical:") + hexDigest(hash.digest())) { "runtime_history_frame_invalid" }
             return rows
         }
     }

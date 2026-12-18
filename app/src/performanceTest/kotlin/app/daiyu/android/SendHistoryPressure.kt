@@ -147,6 +147,7 @@ internal object SendHistoryPressure {
         private var low = Long.MAX_VALUE
         private var highAt = 0L
         private var firstOverAt = 0L
+        @Volatile var privateProfile: PrivateVisitStats? = null
         @Synchronized private fun recordVisit() {
             if (!visiting) return
             val rt = Runtime.getRuntime()
@@ -158,6 +159,7 @@ internal object SendHistoryPressure {
                 highAt = System.nanoTime()
                 if (firstOverAt == 0L && used > 350L * 1024 * 1024) firstOverAt = highAt
             }
+            privateProfile?.sample(used)
             low = minOf(low, used)
             samples++
         }

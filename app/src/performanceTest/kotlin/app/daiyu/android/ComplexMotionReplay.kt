@@ -33,6 +33,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val moves = AtomicLong()
     private var previous: Pair<Int, Int>? = null
     val intervals = JSONArray()
+    internal var privateProfile: PrivateVisitStats? = null
     val popupRows = JSONArray()
     private val observer = ChatGeometryTrace.observe { row ->
         when (row.optString("event")) {
@@ -131,6 +132,16 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val drawStart = timing?.draws?.completedWork()
         val motionProbe = if (kind == "long_older" || kind == "long_newer") workflow else null
         motionProbe?.beginFling()
+        privateProfile?.stage = when (kind) {
+            "drawer_enter", "drawer_exit" -> 2
+            "switch_draw" -> 3
+            "workflow_live" -> 4
+            "long_older" -> 5
+            "long_newer" -> 6
+            "settings_enter" -> 7
+            "release" -> 8
+            else -> 1
+        }
         val start = System.nanoTime()
         val before = moves.get()
         action()
@@ -205,6 +216,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
         intervals.put(row)
+        privateProfile?.stage = 1
     }
     private fun drag(horizontal: Boolean, reverse: Boolean, duration: Long, travel: Float = .84f, hold: Long = 0L) {
         val view = main { host.window.decorView }
@@ -329,11 +341,13 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         switchPane(c, round, resend = false)
         if (expanded) {
             for (assistant in listOf(true, false)) {
+                privateProfile?.stage = if (assistant) 9 else 10
                 val popup = PopupReplay(host, driver, collector, assistant)
                 popupRows.put(popup.run(round, lane, ::await) {
                     !host.isFinishing && page.invoke(host) == "chat" && drawer.invoke(host) == false &&
                         (selected.get(host) as? Conversation)?.id == c.id
                 })
+                privateProfile?.stage = 1
             }
         }
         if (rich) {

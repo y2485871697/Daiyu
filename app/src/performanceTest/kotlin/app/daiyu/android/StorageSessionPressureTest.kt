@@ -462,6 +462,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val collector = SyntheticFrameCollector(instrumentation, activity.window)
             var paint: WorkflowPaintProbe? = null
             var motion: ComplexMotionReplay? = null
+            var visitStats: PrivateVisitStats? = null
             live.start()
             try {
                 log("cap=${Runtime.getRuntime().maxMemory()}")
@@ -491,14 +492,17 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
                 val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
                 collector.scenario("private_cards")
+                val stats = PrivateVisitStats().also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
                 val startNs = System.nanoTime()
                 val peaks = org.json.JSONArray()
                 for ((i, lane) in plan.order.withIndex()) {
                     phase = "visit_$i"
                     live.beginVisit()
                     val firstSegment = driver.intervals.length()
+                    stats.begin()
                     try { driver.cycle(chats[lane], i, lane) } finally {
                         val sample = live.endVisit(i, lane)
+                        stats.finish(::log)
                         peaks.put(sample)
                         // Correlation with existing timestamps only. 0 = not over,
                         // 1 = between segments, including picker dialogs. No payloads.
@@ -529,6 +533,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     }
                     check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                     val row = probe.rows.getJSONObject(i)
+                    for (field in listOf("new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
+                        "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
+                        "sink_checkpoint_calls", "sink_checkpoint_held_ns")) log("paint_$field=${row.getLong(field)}")
                     log("visit=$i lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
                 }
                 phase = "progress"
@@ -539,6 +546,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 check(collector.frameCount > 0 && collector.overflow == 0L && collector.droppedReports == 0L)
                 plan.verify(probe.rows, driver.popupRows, peaks)
             } finally {
+                visitStats?.close()
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
                 RuntimeDiagnostics.checkpointPressure?.let { pressure ->
                     val counters = JSONObject().also { pressure.appendTo(it) }

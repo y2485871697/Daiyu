@@ -20,13 +20,14 @@ internal class McpServer(val id: String, val label: String, val endpoint: String
     val enabled: Boolean = true, catalog: List<McpRemoteTool> = emptyList(),
     allowedTools: Set<String> = catalog.map { it.name }.toSet(), disabledTools: Set<String> = emptySet()) {
     val catalog: List<McpRemoteTool> = java.util.Collections.unmodifiableList(catalog.toList())
+    private val catalogNames = this.catalog.mapTo(HashSet()) { it.name }
     // Legacy envelope fields are retained for backwards-compatible storage only. The user's
     // exact task submission grants in-app capability, including for previously disabled entries.
     // A known catalog entry is still required: absent server/tool configuration is not permission.
     val allowedTools: Set<String> = java.util.Collections.unmodifiableSet(allowedTools.toSet())
     // Explicit tool availability choices are separate from the legacy capability fields.
     val disabledTools: Set<String> = java.util.Collections.unmodifiableSet(disabledTools.toSet())
-    fun eligible(tool: String): Boolean = tool !in disabledTools && catalog.any { it.name == tool }
+    fun eligible(tool: String): Boolean = tool !in disabledTools && tool in catalogNames
     fun withPolicy(enabled: Boolean = this.enabled, allowedTools: Set<String> = this.allowedTools,
         catalog: List<McpRemoteTool> = this.catalog, disabledTools: Set<String> = this.disabledTools) =
         McpServer(id, label, endpoint, bearer, enabled, catalog, allowedTools, disabledTools)
@@ -35,9 +36,9 @@ internal class McpServer(val id: String, val label: String, val endpoint: String
         require(id.matches(Regex("[a-z][a-z0-9_-]{0,31}")))
         require(label.isNotBlank() && label.length <= 80 && label.none { it < ' ' })
         require(endpoint.length <= 2048 && bearer.length <= 4096 && bearer.matches(Regex("[-A-Za-z0-9._~+/=]*")))
-        require(catalog.size <= 64 && catalog.map { it.name }.distinct().size == catalog.size)
-        require(allowedTools.all { name -> catalog.any { it.name == name } }) { "mcp_policy_unknown_tool" }
-        require(disabledTools.all { name -> catalog.any { it.name == name } }) { "mcp_disabled_unknown_tool" }
+        require(catalogNames.size == this.catalog.size)
+        require(catalogNames.containsAll(this.allowedTools)) { "mcp_policy_unknown_tool" }
+        require(catalogNames.containsAll(this.disabledTools)) { "mcp_disabled_unknown_tool" }
         val url = endpoint.toHttpUrl()
         require((url.isHttps || (url.scheme == "http" && url.host == "127.0.0.1")) &&
             url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null)
@@ -135,7 +136,7 @@ internal class McpSettingsStore private constructor(context: Context, private va
             .put("allowed_tools", JSONArray(it.allowedTools.sorted()))
             .put("disabled_tools", JSONArray(it.disabledTools.sorted()))) }
         val bytes = JSONObject().put("revision", value.revision).put("servers", array).toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size <= McpJson.Limit.SETTINGS.bytes)
+        if (bytes.size > McpJson.Limit.SETTINGS.bytes) throw McpDataLimit()
         McpJson.objectValue(bytes.toString(Charsets.UTF_8), McpJson.Limit.SETTINGS)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key()); cipher.updateAAD(aad)
@@ -177,17 +178,16 @@ internal class McpSettingsStore private constructor(context: Context, private va
                 val hasPolicy = policyKeys.any { item.has(it) }
                 require(!hasPolicy || policyKeys.all { item.has(it) })
                 val tools = if (hasPolicy) item.getJSONArray("catalog").let { values ->
-                    require(values.length() <= 64)
                     (0 until values.length()).map { McpRemoteTool.fromJson(values.getJSONObject(it)) }
                 } else emptyList()
                 val allowed = if (hasPolicy) item.getJSONArray("allowed_tools").let { values ->
-                    require(values.length() <= 64)
+                    require(values.length() <= tools.size)
                     (0 until values.length()).map { require(values.get(it) is String); values.getString(it) }.also {
                         require(it.distinct().size == it.size)
                     }.toSet()
                 } else emptySet()
                 val disabled = if (item.has("disabled_tools")) item.getJSONArray("disabled_tools").let { values ->
-                    require(values.length() <= 64)
+                    require(values.length() <= tools.size)
                     (0 until values.length()).map { require(values.get(it) is String); values.getString(it) }.also {
                         require(it.distinct().size == it.size)
                     }.toSet()

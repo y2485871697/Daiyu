@@ -16,8 +16,9 @@ internal class McpRemoteTool(val name: String, val description: String,
     inputSchema: String = "{\"type\":\"object\"}", val readOnlyHint: Boolean? = null) {
     val inputSchema: String = McpJson.canonical(McpJson.objectValue(inputSchema))
     init {
-        require(name.length in 1..128 && name.none { it < ' ' } && description.length <= 4096)
-        require(this.inputSchema.toByteArray(Charsets.UTF_8).size <= 16384)
+        require(name.length in 1..128 && name.none { it < ' ' })
+        if (description.length > 4096) throw McpDataLimit()
+        if (this.inputSchema.toByteArray(Charsets.UTF_8).size > 16384) throw McpDataLimit()
         require(McpJson.text(McpJson.objectValue(this.inputSchema), "type") == "object")
     }
     fun redacted(secret: String): McpRemoteTool = fromJson(McpJson.redact(json(), secret) as JSONObject)
@@ -74,7 +75,8 @@ internal class McpHttpSession(
         initialized = true
         val result = rpc("tools/list", JSONObject())
         require(!result.has("nextCursor")) { "mcp_pagination_not_supported" }
-        val list = result.getJSONArray("tools"); require(list.length() <= 64)
+        // The whole response is bounded by Limit.CATALOG, regardless of tool count.
+        val list = result.getJSONArray("tools")
         val names = HashSet<String>()
         return (0 until list.length()).map { i ->
             val tool = list.getJSONObject(i)
@@ -155,7 +157,7 @@ internal class McpHttpSession(
                     require(media?.type == "application" && media.subtype == "json" && media.charset(Charsets.UTF_8) == Charsets.UTF_8) {
                         "mcp_response_format_unsupported"
                     }
-                    require(body.contentLength() <= responseLimit.bytes)
+                    if (body.contentLength() > responseLimit.bytes) throw McpDataLimit()
                     val bytes = boundedRead(body.byteStream(), responseLimit.bytes)
                     val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
@@ -207,7 +209,8 @@ internal class McpHttpSession(
             while (true) {
                 val count = input.read(buffer, 0, minOf(buffer.size, max + 1 - output.size()))
                 if (count < 0) break
-                output.write(buffer, 0, count); require(output.size() <= max) { "mcp_response_limit" }
+                if (count > max - output.size()) throw McpDataLimit()
+                output.write(buffer, 0, count)
             }
             return output.toByteArray()
         }

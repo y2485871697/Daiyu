@@ -3,6 +3,8 @@ package app.daiyu.android.mcp
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal class McpDataLimit : IllegalArgumentException("mcp_data_limit")
+
 /** Bounded JSON, duplicate keys rejected before JSONObject can erase them. No permissive JSONTokener. */
 internal object McpJson {
     enum class Limit(val bytes: Int, val depth: Int, val nodes: Int) {
@@ -11,7 +13,7 @@ internal object McpJson {
         SETTINGS(2 * 1024 * 1024, 32, 32768),
     }
     fun objectValue(text: String, limit: Limit = Limit.STANDARD): JSONObject {
-        require(text.length <= limit.bytes) { "mcp_json_limit" }
+        if (text.length > limit.bytes) throw McpDataLimit()
         val parser = Parser(text, limit)
         val value = parser.value(0)
         parser.space()
@@ -47,7 +49,8 @@ internal object McpJson {
         fun space() { while (p < text.length && text[p] in " \t\r\n") p++ }
         fun take(c: Char): Boolean { space(); if (p < text.length && text[p] == c) { p++; return true }; return false }
         fun value(depth: Int): Any {
-            require(depth <= limit.depth && ++nodes <= limit.nodes) { "mcp_json_limit" }; space()
+            if (depth > limit.depth || ++nodes > limit.nodes) throw McpDataLimit()
+            space()
             require(p < text.length)
             return when (text[p]) {
                 '{' -> {
@@ -106,7 +109,7 @@ internal object McpJson {
                         else -> error("mcp_json_escape")
                     }
                 }
-                require(b.length <= 32768)
+                if (b.length > 32768) throw McpDataLimit()
             }
             error("mcp_json_string")
         }

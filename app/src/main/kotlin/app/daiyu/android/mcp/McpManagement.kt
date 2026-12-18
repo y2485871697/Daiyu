@@ -26,6 +26,8 @@ internal class McpManagement(private val store: McpSettingsStore,
                 session.observeDrained { drained.countDown() }
                 check(drained.await(5, TimeUnit.SECONDS)) { "mcp_discovery_cleanup_unconfirmed" }
             }
+        } catch (limit: McpDataLimit) {
+            throw limit
         } catch (_: Exception) {
             throw IllegalStateException("mcp_discovery_failed")
         } finally { pageRegistration(); configurationRegistration() }

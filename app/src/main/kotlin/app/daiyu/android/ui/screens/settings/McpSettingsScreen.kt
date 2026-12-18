@@ -46,6 +46,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val CATALOG_LIMIT_NOTICE = "工具目录数据过大或结构过于复杂，未更新目录。请在服务端精简工具定义。"
+
 /** Adding a server discovers metadata once; visiting never connects and settings never execute tools. */
 @Composable internal fun McpSettingsScreen(store: McpSettingsStore, owner: McpSettingsOwner,
     ownerCurrent: () -> Boolean, onBack: () -> Unit,
@@ -118,7 +120,8 @@ import kotlinx.coroutines.withContext
                             if (discovery.isSuccess) {
                                 snapshot = discovery.getOrThrow()
                                 status = "工具目录已刷新。"
-                            } else status = "服务器已保存，工具目录刷新失败；请点击刷新重试。"
+                            } else status = if (discovery.exceptionOrNull() is McpDataLimit) CATALOG_LIMIT_NOTICE
+                                else "服务器已保存，工具目录刷新失败；请点击刷新重试。"
                         }
                     } else status = "保存失败或页面/配置已过期；请重新打开设置。"
                     busy = false
@@ -133,7 +136,8 @@ import kotlinx.coroutines.withContext
                 if (current()) {
                     busy = false
                     if (result.isSuccess) { snapshot = result.getOrThrow(); status = "工具目录已刷新。" }
-                    else status = "目录刷新失败或已过期，当前显示上次的目录。"
+                    else status = if (result.exceptionOrNull() is McpDataLimit) CATALOG_LIMIT_NOTICE
+                        else "目录刷新失败或已过期，当前显示上次的目录。"
                 }
             }
         }
@@ -207,7 +211,7 @@ import kotlinx.coroutines.withContext
                         SettingsCard {
                             SettingsRow(server.label, summary = server.endpoint,
                                 tag = "mcp-server:${server.id}",
-                                onClick = { if (!busy && current()) selectedId = server.id })
+                                onClick = { if (!busy && current()) { status = ""; selectedId = server.id } })
                         }
                     }
                 }
@@ -224,7 +228,8 @@ import kotlinx.coroutines.withContext
                         onEnableAll = { snapshot?.let { setDisabled(it, selected, emptySet()) } },
                         onDisableAll = { snapshot?.let { setDisabled(it, selected, selected.catalog.map { tool -> tool.name }.toSet()) } })
                 }
-                if (selected.catalog.isEmpty()) item(key = "tools-empty") { SettingsNote("尚无工具，请刷新工具目录。") }
+                if (status == CATALOG_LIMIT_NOTICE) item(key = "catalog-limit") { SettingsNote(status) }
+                else if (selected.catalog.isEmpty()) item(key = "tools-empty") { SettingsNote("尚无工具，请刷新工具目录。") }
                 selected.catalog.forEach { tool ->
                     item(key = "tool:${tool.name}") {
                         SettingsCard {

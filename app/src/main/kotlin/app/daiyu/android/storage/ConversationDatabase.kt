@@ -10,6 +10,7 @@ import android.os.Build
 import app.daiyu.android.domain.*
 import app.daiyu.android.context.Utf8Payload
 import app.daiyu.android.context.ArchiveCodec
+import app.daiyu.android.context.ContextMessageColumns
 import app.daiyu.android.context.ContextStorage
 import app.daiyu.android.model.MessagesRequest
 import org.json.JSONArray
@@ -716,13 +717,69 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private data class StoredRowMetadata(val runId: String, val role: String, val status: String,
         val createdAt: Long?, val historyBytes: Long)
 
+    // Eligibility is only a cost hint, never evidence for a match. Ordinary rows,
+    // noncanonical spellings, changed bytes and additional projections all use the
+    // original decoder. Only settled assistant text/tool rows can propose bytes.
+    private fun sendCandidate(row: Message): Boolean {
+        if (row.status != RunStatus.COMPLETED || row.role != Message.ASSISTANT_ROLE || row.error != null ||
+            row.reportedReasoning.isNotEmpty() || row.historySegments.size != 1 || row.blocks.size !in 1..128 ||
+            row.protocolItems.size > 32) return false
+        val segment = row.historySegments.single()
+        if (segment.role != row.role || segment.messageId != row.id || segment.reportedReasoning.isNotEmpty()) return false
+        var chars = 0L
+        for (block in row.blocks) chars += when (block) {
+            is MessageBlock.Text -> block.text.length
+            is MessageBlock.Tool -> block.result?.length ?: 0
+            else -> return false
+        }
+        return chars >= 256 * 1024L && segment.blocks == row.blocks && segment.protocolItems == row.protocolItems
+    }
+
+    /** Compare all three spellings in the CURRENT transaction. Never carry a hit
+     * over database.send(): inserts may have changed any column via triggers. */
+    internal fun provenSendRow(db: SQLiteDatabase, id: ConversationId, row: Message, strictBlocks: Boolean,
+        scratch: ContextMessageColumns.Proof): Boolean {
+        check(db.inTransaction())
+        if (row.conversationId != id || !sendCandidate(row)) return false
+        val same = db.rawQuery("SELECT id,conversation_id,run_id,role,status,created_at,error IS NULL FROM messages " +
+            "WHERE id=? AND conversation_id=?", arrayOf(row.id.value, id.value)).use { c ->
+            c.moveToFirst() && c.getString(0) == row.id.value && c.getString(1) == id.value &&
+                c.getString(2) == row.runId.value && c.getString(3) == row.role && c.getString(4) == row.status.name &&
+                (if (c.isNull(5)) null else c.getLong(5)) == row.createdAt && c.getInt(6) == 1 && !c.moveToNext()
+        }
+        if (!same) return false
+        val receipts = ScreenHistoryReceiptReuse(maxEntries = 1)
+        val body = encodeStoredBlocks(row.blocks)
+        val protocol = JSONArray(row.protocolItems)
+        val history = try { MessageHistoryCodec.encode(row.historySegments, receipts) }
+            catch (_: IllegalArgumentException) { return false }
+        val source = ContextMessageColumns(db, row.id.value, null, row.historySegments, scratch)
+        if (!source.exactSendColumns(body, protocol, history)) return false
+        // Canonical UTF-8 is now proven. Decode and validate the proven trees with
+        // the same policies as a cold read. Never return the proposed row as data.
+        val decoded = Message(row.id, id, row.runId, row.role,
+            if (strictBlocks) ArchiveCodec.decodeBlocks(body) else decode(body), row.status, null,
+            jsonStrings(protocol), MessageHistoryCodec.decode(history, receipts), createdAt = row.createdAt)
+        MessageHistoryCodec.validate(decoded, receipts)
+        MessageImages.validate(decoded)
+        return decoded == row
+    }
+
     internal fun matchesStoredHistory(db: SQLiteDatabase, id: ConversationId, expected: List<Message>,
         strictBlocks: Boolean = false, decodeReuse: CommitMessageDecodeReuse? = null): Boolean {
         check(db.inTransaction())
+        var scratch: ContextMessageColumns.Proof? = null
         return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
             for (row in expected) {
-                if (!cursor.moveToNext() || cursor.getString(0) != row.id.value ||
-                    storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row) return@use false
+                if (!cursor.moveToNext() || cursor.getString(0) != row.id.value) return@use false
+                if (row.role == Message.ASSISTANT_ROLE && row.historySegments.size == 1) {
+                    val local = scratch ?: ContextMessageColumns.Proof().also { scratch = it }
+                    if (provenSendRow(db, id, row, strictBlocks, local)) {
+                        RuntimeDiagnostics.checkpointPressure?.sendWindow?.verifiedRows?.incrementAndGet()
+                        continue
+                    }
+                }
+                if (storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row) return@use false
             }
             !cursor.moveToNext()
         }

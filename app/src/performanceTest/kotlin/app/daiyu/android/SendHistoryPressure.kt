@@ -64,6 +64,32 @@ internal object SendHistoryPressure {
         } finally { db.endTransaction() }
     }
 
+    // A fresh isolated read after the run, never a mutation of persisted history.
+    fun verifySendProof(database: app.daiyu.android.storage.ConversationDatabase, c: Conversation) {
+        val row = originals(c).first { it.role == Message.ASSISTANT_ROLE }
+        val blocks = row.blocks.toMutableList()
+        val tail = blocks.last() as MessageBlock.Text
+        blocks[blocks.lastIndex] = tail.copy(text = tail.text.dropLast(1) + "!")
+        val changed = row.copy(blocks = blocks, historySegments = listOf(row.historySegments.single().copy(blocks = blocks)))
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            val proof = app.daiyu.android.context.ContextMessageColumns.Proof()
+            fun test(value: Message, strict: Boolean) = database.provenSendRow(db, c.id, value, strict, proof)
+            for (strict in listOf(true, false)) {
+                check(test(row, strict))
+                check(!test(changed, strict))
+                check(!test(row.copy(createdAt = 1L), strict))
+                check(!test(row.copy(runId = RunId("other-run")), strict))
+                val segment = row.historySegments.single()
+                check(!test(row.copy(historySegments = listOf(segment.copy(createdAt = 1L))), strict))
+                check(test(row, strict))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "send_proof_verified").put("count", 12).toString())
+    }
+
     // Independent reference on the handset, outside all measured windows. Fields
     // include UTF-8 width boundaries and malformed input on both sides of a cut.
     fun verifyRevision(c: Conversation) {
@@ -113,7 +139,7 @@ internal object SendHistoryPressure {
             active.set(false); worker.join(); timer.sample()
             val phases = reads.phasePeaks()
             val high = CheckpointPressure.SendWindow.Step.entries.maxOf { phases.getLong(it.name) }
-            evidence.put("phases", phases)
+            evidence.put("phases", phases).put("verified_rows", reads.verifiedRows.get())
             evidence.put("stage", "resend_measure").put("before", evidence.getLong("used"))
                 .put("used", maxOf(high, reads.peak.get(), timer.peak.get())).put("row_peak", reads.peak.get())
                 .put("reads", reads.reads.get()).put("rows", reads.rows.get()).put("samples", timer.samples.get())

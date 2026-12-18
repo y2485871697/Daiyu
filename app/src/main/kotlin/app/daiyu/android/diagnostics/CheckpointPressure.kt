@@ -46,6 +46,7 @@ internal class CheckpointPressure {
         fun phasePeaks() = JSONObject().apply {
             Step.entries.forEach { phase -> put(phase.name, peaks.get(phase.ordinal)) }
         }
+        val verifiedRows = AtomicInteger()
         val reads = AtomicInteger()
         val rows = AtomicInteger()
         val samples = AtomicInteger()

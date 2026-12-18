@@ -304,6 +304,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             if (resend != null) {
                 SendHistoryPressure.verifyPrefix(f.database.writableDatabase, resend)
                 SendHistoryPressure.verifyRevision(resend)
+                SendHistoryPressure.verifySendProof(f.database, resend)
+                check(sendEvidence.getInt("verified_rows") > 0) { "send_proof_missing" }
                 sample("resend_originals_verified", SendHistoryPressure.PREFIX)
                 check(sendEvidence.getInt("reads") == 1 && sendEvidence.getInt("rows") == SendHistoryPressure.PREFIX + 114 &&
                     sendEvidence.getBoolean("archive_seen")) { "resend_history_not_proven" }

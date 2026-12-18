@@ -90,6 +90,13 @@ internal class ContextMessageColumns(
         }
     }
 
+    // No shared proof across columns or transactions. Only the scratch slab is reused.
+    internal fun exactSendColumns(body: JSONArray, protocol: JSONArray, history: JSONArray): Boolean {
+        check(proof != null && db.inTransaction())
+        return matches("blocks", body, true) && matches("protocol", protocol, protocol.length() > 0) &&
+            matches("history_segments", history, true)
+    }
+
     private fun matches(column: String, array: JSONArray, large: Boolean): Boolean {
         val local = proof
         if (local != null && large) {

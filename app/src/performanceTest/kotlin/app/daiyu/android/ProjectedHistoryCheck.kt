@@ -208,7 +208,8 @@ internal object ProjectedHistoryCheck {
         val a = owner.id.value
         val b = second.message.id.value
         fun verifyRoom(bytes: Int, extra: Boolean) {
-            val pool = RuntimeCheckpointReuse(bytes).apply { enablePacking() }
+            val counts = app.daiyu.android.diagnostics.CheckpointPressure()
+            val pool = RuntimeCheckpointReuse(bytes) { counts }.apply { enablePacking() }
             val one = ByteArray(640 * 1024) { 41 }
             val two = ByteArray(704 * 1024) { 42 }
             pool.committed(first, "rotate", one)
@@ -223,6 +224,16 @@ internal object ProjectedHistoryCheck {
             val oa = pool.takeRetired(one.size)
             check(if (extra) oa === one else oa == null)
             check(pool.takeRetired(one.size) == null && pool.takeRetired(two.size) === two)
+            val counters = counts.bufferSnapshot()
+            check(counters.size == 19 && counters.take(6).sum() == 4L && counters.slice(6..11).sum() == 3L)
+            check(counters[0] == 1L && counters[8] == 1L)
+            if (extra) {
+                check(counters[1] == 1L && counters[5] == 1L && counters[7] == 1L && counters[9] == 1L)
+                check(counters.drop(12).all { it == 0L })
+            } else {
+                check(counters[3] == 3L && counters[9] == 2L && counters[14] == 3L)
+                check(counters[1] == 0L && counters[7] == 0L)
+            }
             one.fill(0); two.fill(0)
             check(pool.expectedPayload(b).let { it.size == two.size && it.all { v -> v == 42.toByte() } })
             check(pool.expectedPayload(a).let { it.size == one.size && it.all { v -> v == 41.toByte() } })

@@ -109,6 +109,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             pressure.appendTo(row)
             if (stage == "begin" || stage == "switch" || stage == "end") {
                 row.put("checkpoint_costs", pressure.replayCosts())
+                    .put("checkpoint_buffers", org.json.JSONArray(pressure.bufferSnapshot().toList()))
                     .put("checkpoint_writes_us", org.json.JSONArray(pressure.writeIntervals().toList()))
                     .put("checkpoint_checks", org.json.JSONArray(pressure.comparisonSnapshot().toList()))
                     .put("runtime_row_reads", org.json.JSONArray(pressure.runtimeReadSnapshot().toList()))

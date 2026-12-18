@@ -103,6 +103,36 @@ internal class CheckpointPressure {
     private val historyBytes = AtomicLong()
     private val packedCharge = AtomicLong()
     private val largeRanges = AtomicLong()
+    // Every exact-size lookup: output first, then restore. Each six-tuple is
+    // primary hit, alternate hit, empty, only primary wrong, only alternate
+    // wrong, both wrong. A retired weak hit can still satisfy an output miss.
+    // 12..15: rejected optional slots by first reason: mixed/retired, >2 MiB,
+    // insufficient slack for even one, or room for just one but not both.
+    // 16..18: discarded restore at publish, overwritten output, overwritten restore.
+    private val bufferCounts = Array(19) { AtomicLong() }
+    fun lookupBuffer(restore: Boolean, size: Int, primary: Int?, alternate: Int?) {
+        val reason = when {
+            primary == size -> 0
+            alternate == size -> 1
+            primary == null && alternate == null -> 2
+            alternate == null -> 3
+            primary == null -> 4
+            else -> 5
+        }
+        bufferCounts[(if (restore) 6 else 0) + reason].incrementAndGet()
+    }
+    fun rejectedBuffers(mixed: Boolean, output: Int, restore: Int, room: Int) {
+        val reason = when {
+            mixed -> 12
+            output + restore > 2 * 1024 * 1024 -> 13
+            output in 1..room || restore in 1..room -> 15
+            else -> 14
+        }
+        bufferCounts[reason].incrementAndGet()
+    }
+    fun lostScratch() { bufferCounts[16].incrementAndGet() }
+    fun replacedBuffer(restore: Boolean) { bufferCounts[if (restore) 18 else 17].incrementAndGet() }
+    fun bufferSnapshot() = LongArray(bufferCounts.size) { bufferCounts[it].get() }
     private val runtimeReads = Array(6) { AtomicLong() }
     fun observedRuntimeRow(point: Int, hit: Boolean) {
         runtimeReads[point * 2 + if (hit) 0 else 1].incrementAndGet()

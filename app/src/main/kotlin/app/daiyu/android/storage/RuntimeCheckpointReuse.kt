@@ -46,7 +46,11 @@ internal class RuntimeCheckpointReuse(
     private fun trimOthers() {
         if (otherOutput == null && otherRestore == null) return
         if (entries.isNotEmpty() || retired.isNotEmpty() || optionalBytes > 2 * 1024 * 1024 ||
-            optionalBytes > maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT) discardOthers()
+            optionalBytes > maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT) {
+            pressure()?.rejectedBuffers(entries.isNotEmpty() || retired.isNotEmpty(), otherOutput?.size ?: 0,
+                otherRestore?.size ?: 0, maxBytes - retainedBytes - reserved - ROW_CREDIT_LIMIT)
+            discardOthers()
+        }
     }
     private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.charge } +
         (scratch?.size ?: 0) + (spare?.size ?: 0) + (if (encoder == null) 0 else 544 * 1024)
@@ -92,8 +96,14 @@ internal class RuntimeCheckpointReuse(
             packed.remove(packed.keys.first())
         retired.clear()
         encoder = codec
-        if (scratch?.size != size) scratch = null
-        if (spare != null && spare?.size != size) otherOutput = spare
+        if (scratch?.size != size) {
+            if (scratch != null) timing?.lostScratch()
+            scratch = null
+        }
+        if (spare != null && spare?.size != size) {
+            if (otherOutput != null) timing?.replacedBuffer(false)
+            otherOutput = spare
+        }
         spare = encoded
         packed[checkpoint.message.id.value] = Packed(RuntimeCheckpointStamp.of(checkpoint, process), data,
             CheckpointPreservation.capture(checkpoint), prefix?.takeIf {
@@ -149,6 +159,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     internal fun takeRetired(size: Int): ByteArray? {
+        pressure()?.lookupBuffer(false, size, spare?.size, otherOutput?.size)
         spare?.takeIf { it.size == size }?.let { spare = null; return it }
         otherOutput?.takeIf { it.size == size }?.let { otherOutput = null; return it }
         for (i in retired.lastIndex downTo 0) {
@@ -217,9 +228,11 @@ internal class RuntimeCheckpointReuse(
         if (restored === candidate) return checkNotNull(scratch)
         restored = null
         val size = candidate.bytes.size
+        pressure()?.lookupBuffer(true, size, scratch?.size, otherRestore?.size)
         if (scratch?.size != size) {
             val previous = scratch
             val recycled = otherRestore?.takeIf { it.size == size }
+            if (recycled == null && otherRestore != null) pressure()?.replacedBuffer(true)
             otherRestore = null
             scratch = null
             if (size > maxBytes - retainedBytes - reserved) return EMPTY

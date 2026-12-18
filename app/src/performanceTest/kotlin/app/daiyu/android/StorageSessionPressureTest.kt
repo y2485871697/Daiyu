@@ -111,6 +111,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 row.put("checkpoint_costs", pressure.replayCosts())
                     .put("checkpoint_writes_us", org.json.JSONArray(pressure.writeIntervals().toList()))
                     .put("checkpoint_checks", org.json.JSONArray(pressure.comparisonSnapshot().toList()))
+                    .put("runtime_row_reads", org.json.JSONArray(pressure.runtimeReadSnapshot().toList()))
             }
         }
         android.util.Log.i("DaiyuDbReplay", row.toString())
@@ -347,6 +348,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 SendHistoryPressure.verifyRevision(resend)
                 SendHistoryPressure.verifySizing()
                 ProjectedHistoryCheck.verify()
+                RuntimeRowCheck.verify()
                 SendHistoryPressure.verifySendProof(f.database, resend)
                 check(sendEvidence.getInt("verified_rows") > 0) { "send_proof_missing" }
                 sample("resend_originals_verified", SendHistoryPressure.PREFIX)

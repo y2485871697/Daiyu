@@ -1,0 +1,51 @@
+package app.daiyu.android
+
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.storage.RuntimeRowRead
+import app.daiyu.android.storage.RuntimeRowRead.Point
+import app.daiyu.android.storage.SQLiteText
+import org.json.JSONObject
+
+/** After all timed work. An independent Android SQLite transaction, never the replay rows. */
+internal object RuntimeRowCheck {
+    fun verify() {
+        check(BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+        SQLiteDatabase.create(null).use { db ->
+            db.beginTransaction()
+            try {
+                db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT,run_id TEXT,role TEXT," +
+                    "status TEXT,created_at INTEGER,blocks TEXT,error TEXT,protocol TEXT,history_segments TEXT)")
+                val body = "原😃".repeat(1170) + "\u0000尾"
+                db.execSQL("INSERT INTO messages VALUES('m','c','r','assistant','RUNNING',NULL,?,NULL,'[]','[]')",
+                    arrayOf<Any>(body))
+                fun read(point: Point) = RuntimeRowRead.read(db, "m", "c", point)
+                fun compare(point: Point) = checkNotNull(read(point)).also { row ->
+                    fun text(c: String) = SQLiteText.read(db, "messages", c, "id", "m")
+                    check(row.blocks == text("blocks") && row.error == text("error") &&
+                        row.protocol == text("protocol") && row.history == text("history_segments"))
+                }
+                val first = compare(Point.BEFORE)
+                check(first.createdAt == null && first.error == null && first.blocks == body && first.runId == "r")
+                check(RuntimeRowRead.read(db, "m", "other", Point.BEFORE) == null)
+                db.execSQL("CREATE TABLE events(t INTEGER)")
+                db.execSQL("CREATE TRIGGER changed AFTER INSERT ON events BEGIN UPDATE messages SET " +
+                    "created_at=37,error='新',protocol='[1]',history_segments='[2]',blocks='变' WHERE id='m'; END")
+                db.execSQL("INSERT INTO events VALUES(1)")
+                val changed = compare(Point.AFTER_CHECKPOINT)
+                check(changed.createdAt == 37L && changed.blocks == "变" && changed.error == "新" && changed != first)
+                db.execSQL("UPDATE messages SET created_at=NULL,error='',blocks='改'")
+                check(compare(Point.AFTER_MESSAGE).error == "")
+                db.execSQL("UPDATE messages SET blocks=CAST(x'F09F' AS TEXT)")
+                try { read(Point.BEFORE); error("accepted_truncated_utf8") }
+                catch (_: java.nio.charset.CharacterCodingException) { }
+                db.execSQL("UPDATE messages SET blocks='[]',protocol=zeroblob(262144)")
+                check(read(Point.AFTER_CHECKPOINT) == null)
+                db.execSQL("UPDATE messages SET protocol='[]',status='COMPLETED'")
+                check(read(Point.AFTER_MESSAGE) == null)
+                db.execSQL("UPDATE messages SET role='user',status='RUNNING'")
+                check(read(Point.BEFORE) == null)
+            } finally { db.endTransaction() }
+        }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "runtime_row_verified").put("count", 8).toString())
+    }
+}

@@ -103,6 +103,11 @@ internal class CheckpointPressure {
     private val historyBytes = AtomicLong()
     private val packedCharge = AtomicLong()
     private val largeRanges = AtomicLong()
+    private val runtimeReads = Array(6) { AtomicLong() }
+    fun observedRuntimeRow(point: Int, hit: Boolean) {
+        runtimeReads[point * 2 + if (hit) 0 else 1].incrementAndGet()
+    }
+    fun runtimeReadSnapshot() = LongArray(runtimeReads.size) { runtimeReads[it].get() }
     private val splitFrames = AtomicLong()
     private val reusedFrames = AtomicLong()
     private val reusedHistory = AtomicLong()

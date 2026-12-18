@@ -563,19 +563,23 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
-        compactRead: Boolean = false): Message =
-        readMessageRow(db, conversation, messageId, decodeReuse, strictBlocks, compactRead, null)
+        compactRead: Boolean = false, runtimePoint: RuntimeRowRead.Point? = null): Message =
+        readMessageRow(db, conversation, messageId, decodeReuse, strictBlocks, compactRead, null,
+            runtimePoint = runtimePoint)
 
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
         boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
         decodedPrior: Message? = null, priorWriter: CheckpointJsonWriter? = null,
-        writtenText: MessageHistorySegment? = null): Message {
+        writtenText: MessageHistorySegment? = null, runtimePoint: RuntimeRowRead.Point? = null): Message {
         if (!strictBlocks && boundHistory == null && boundBlocks == null && db.inTransaction()) {
             decodeReuse?.runningRow(db, conversation.value, messageId)?.let { return it }
         }
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
-        val compact = if (compactRead && db.inTransaction()) db.rawQuery(
+        val compact = if (runtimePoint != null && !strictBlocks && decodeReuse != null && db.inTransaction() &&
+            (boundHistory?.size ?: 0) < SQLiteText.CHUNK_BYTES && (boundBlocks?.size ?: 0) < SQLiteText.CHUNK_BYTES) {
+            RuntimeRowRead.read(db, messageId, conversation.value, runtimePoint)
+        } else if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
                 "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < CAST(? AS INTEGER)",
             arrayOf(messageId, conversation.value, (SQLiteText.CHUNK_BYTES / 2).toString())).use { c ->
@@ -813,8 +817,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             if ((boundHistory != null || boundBlocks != null) && messageId == writtenId)
                 readMessageRow(db, id, messageId, decodeReuse, strictBlocks = false, compactRead = false,
-                    boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint, priorWriter = proofWriter, writtenText = writtenText)
-            else storedMessage(db, id, messageId, decodeReuse = decodeReuse, compactRead = messageId != writtenId && writtenId != null)
+                    boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint, priorWriter = proofWriter,
+                    writtenText = writtenText, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE)
+            else storedMessage(db, id, messageId, decodeReuse = decodeReuse, compactRead = messageId != writtenId && writtenId != null,
+                runtimePoint = if (messageId == writtenId) RuntimeRowRead.Point.AFTER_MESSAGE else null)
         })
     }
     /** Preserve the independent composer for child receipts and historical-message revisions.
@@ -952,7 +958,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             "所属会话已不存在"
         }
         return readMessageRow(db, expected.conversationId, expected.id.value, decodeReuse, strictBlocks = false,
-            compactRead = false, boundHistory = null, decodedPrior = decodedPrior, priorWriter = priorWriter).also {
+            compactRead = false, boundHistory = null, decodedPrior = decodedPrior, priorWriter = priorWriter,
+            runtimePoint = RuntimeRowRead.Point.BEFORE).also {
             require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)
         }
     }
@@ -971,7 +978,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val pressure = RuntimeDiagnostics.checkpointPressure
             val secondStart = pressure?.mark() ?: 0L
-            val prior = storedMessage(db, message.conversationId, message.id.value, decodeReuse = decodeReuse)
+            val prior = storedMessage(db, message.conversationId, message.id.value, decodeReuse = decodeReuse,
+                runtimePoint = RuntimeRowRead.Point.AFTER_CHECKPOINT)
             check(prior.createdAt == message.createdAt) { "消息创建时间不可更改" }
             check(prior.runId == message.runId && prior.role == Message.ASSISTANT_ROLE && prior.status == RunStatus.RUNNING) {
                 "运行消息已结束，拒绝迟到检查点"

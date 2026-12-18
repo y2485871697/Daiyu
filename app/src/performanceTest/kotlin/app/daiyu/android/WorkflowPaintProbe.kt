@@ -28,6 +28,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var roundStart = 0
     private var thoughtStart = 0
     private var bodyStart = 0
+    private var phaseStart = ""
+    private var tickStart = 0
+    private var sinkStart = 0L
+    private var windowStart = 0L
     private val ink = mutableMapOf<Long, Int>()
     private val terminalParts = mutableMapOf<Long, Int>()
     private var visibleAdvances = 0
@@ -86,6 +90,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         check(conversations[lane].id == c.id)
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
+        windowStart = System.nanoTime(); sinkStart = stream.sinkNs()
+        phaseStart = stream.phase; tickStart = stream.bodyTicks
         readyStart = stream.terminalReady.get(); dispatchStart = stream.dispatched.get(); producedStart = stream.produced.get()
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
         ink.clear(); terminalParts.clear(); visibleAdvances = 0; details = 0; command = 0; output = 0
@@ -179,7 +185,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         allDetails = allDetails or details
         transitions += animated; autoFollow += following; thoughtProgress += advancing
         statusChanges += changed.size; activities = activities or states; receipts = receipts or received; png = png || image
+        val sink = stream.sinkNs() - sinkStart
+        val window = System.nanoTime() - windowStart
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
+            .put("phase_start", phaseStart).put("phase_end", stream.phase)
+            .put("body_ticks", stream.bodyTicks - tickStart).put("sink_ns", sink).put("window_ns", window)
             .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)
             .put("animated_close", animated).put("following", following).put("thought_growth", advancing)
             .put("states", states).put("running_to_result", changed.size).put("receipts", received).put("png", image)

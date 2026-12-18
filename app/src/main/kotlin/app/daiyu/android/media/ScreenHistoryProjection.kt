@@ -7,6 +7,13 @@ import org.json.JSONObject
 
 /** A new run needs historical tool facts, not previously consumed screen pixels. Old rows stay intact. */
 internal object ScreenHistoryProjection {
+    // The first task can stay on the executor stack for the entire stream. Hand off
+    // the unprojected list once, in a short-lived frame, before entering the runner.
+    class Pending(history: List<Message>) {
+        private val source = java.util.concurrent.atomic.AtomicReference<List<Message>?>(history)
+        fun take(): List<Message> = messages(checkNotNull(source.getAndSet(null)))
+    }
+
     fun messages(history: List<Message>): List<Message> {
         val parsed = mutableMapOf<Pair<String, String>, String?>()
         return history.map { message ->

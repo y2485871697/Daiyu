@@ -66,6 +66,7 @@ internal object WorkflowReplay {
             val ids = invocations.first().id.value.split('-')
             check(invocations == batch(ids[1].toInt(), ids[2].toInt(), expanded))
             val stream = streamFor(ids[1].toInt())
+            stream.phase = "dispatch"
             stream.dispatched.incrementAndGet()
             repeat(32) {
                 if (cancelled()) throw InterruptedException()
@@ -74,7 +75,7 @@ internal object WorkflowReplay {
             return invocations.mapIndexed { index, call ->
                 val row = rows(expanded)[index]
                 ToolDispatchResult(call.id, DispatchOutcome.Confirmed(row.receipt, row.error))
-            }.also { stream.produced.incrementAndGet() }
+            }.also { stream.produced.incrementAndGet(); stream.phase = "produced" }
         }
     }
 
@@ -87,6 +88,19 @@ internal object WorkflowReplay {
         val produced = AtomicInteger()
         val completed = AtomicInteger()
         val thinking = AtomicInteger()
+        @Volatile var phase = "initial"
+        @Volatile var bodyTicks = 0
+        private var spent = 0L
+        private var enteredAt = 0L
+        // A window can cut through a blocked synchronous sink. Include only its overlap,
+        // not its full duration in whichever visit happens to see the return.
+        @Synchronized fun sinkNs(): Long = spent + if (enteredAt == 0L) 0L else System.nanoTime() - enteredAt
+        private fun deliver(event: ModelEvent, sink: (ModelEvent) -> Unit) {
+            synchronized(this) { enteredAt = System.nanoTime() }
+            try { sink(event) } finally {
+                synchronized(this) { spent += System.nanoTime() - enteredAt; enteredAt = 0L }
+            }
+        }
         fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, cancelled: CountDownLatch, emitted: AtomicInteger) {
             val tick = ControlledPerformanceModel.INTERVAL_MS
             fun waitTick() = cancelled.await(tick, TimeUnit.MILLISECONDS)
@@ -94,6 +108,7 @@ internal object WorkflowReplay {
                 check(outputs.isEmpty())
                 start = System.nanoTime()
             } else {
+                phase = "verify"
                 val expected = batch(lane, round - 1, expanded)
                 check(outputs.size == expected.size && outputs.indices.all {
                     outputs[it].callId == expected[it].id && outputs[it].output == rows(expanded)[it].receipt
@@ -101,32 +116,37 @@ internal object WorkflowReplay {
                 completed.incrementAndGet()
                 // Keep the original body cursor and its wall-clock budget through the tool round.
                 // No markdown chunk is dropped or replaced by a thought or receipt.
+                phase = "body"
                 repeat(96) {
                     val due = 1 + (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) / tick).toInt()
                     val count = (due - emitted.get()).coerceIn(1, 5)
                     repeat(count) {
                         if (cancelled.count == 0L) return
                         val index = emitted.get()
-                        sink(ModelEvent.TextDelta("body-$round", parts[index % parts.size]))
+                        deliver(ModelEvent.TextDelta("body-$round", parts[index % parts.size]), sink)
                         emitted.incrementAndGet()
                     }
+                    bodyTicks++
                     if (waitTick()) return
                 }
             }
+            phase = "reason"
             val reason = if (expanded) ExpandedWorkflowData.reasoning(lane, round) else "第 $lane 路第 $round 轮。先检查浏览器离线样例和文件行数，再对照终端回执与图片，单独记录文件缺失的情况。"
             val id = "wf-thought-$lane-$round"
             for (chunk in reason.chunked(if (expanded) 1 else 2)) {
-                sink(ModelEvent.ReasoningDelta(id, chunk)); thinking.incrementAndGet()
+                deliver(ModelEvent.ReasoningDelta(id, chunk), sink); thinking.incrementAndGet()
                 if (cancelled.await(if (expanded) 14L else tick, TimeUnit.MILLISECONDS)) return
             }
-            sink(ModelEvent.ReasoningFinal(id, reason))
+            deliver(ModelEvent.ReasoningFinal(id, reason), sink)
+            phase = "ready"
             for (call in batch(lane, round, expanded)) {
-                sink(ModelEvent.ToolReady(call))
+                deliver(ModelEvent.ToolReady(call), sink)
                 if (call.name == "terminal_exec") terminalReady.incrementAndGet()
                 if (waitTick()) return
             }
             // READY is not a dispatch. Don't force an undispatched step into the UI.
             repeat(8) { if (waitTick()) return }
+            phase = "await_dispatch"
             round++
         }
     }

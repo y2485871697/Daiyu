@@ -275,5 +275,37 @@ class MessageReferenceReader internal constructor(private val owner: Conversatio
         }
     }
     @Synchronized override fun close() { closed = true; grants = emptyMap(); fallback = null; restoredImages = emptyMap() }
-    internal companion object { const val NAME = "message_reference_read" }
+    internal companion object {
+        const val NAME = "message_reference_read"
+
+        // Only accepted USER text can authorize a grant. Preserve even malformed markers,
+        // including supplements inside an assistant owner. A user absent from this snapshot
+        // still resolves entirely against the separate original history, never these rows.
+        fun forRun(owner: ConversationId, frozen: List<Message>, originals: () -> List<Message>): MessageReferenceReader {
+            fun marker(role: String, blocks: List<MessageBlock>) = role == Message.USER_ROLE &&
+                blocks.any { it is MessageBlock.Text && MessageQuote.PREFIX in it.text }
+            if (frozen.none { it.protocolItems is app.daiyu.android.context.SharedReceiptProtocol } ||
+                frozen.any { row -> marker(row.role, row.blocks) ||
+                    row.historySegments.any { marker(it.role, it.blocks) } }) {
+                return MessageReferenceReader(owner, frozen, originals)
+            }
+            // This view is private to the reference index. Preserve positions, ids, and all
+            // user/media records. Never use it for replay, revision checks or persistence.
+            val index = frozen.map { row ->
+                if (row.role != Message.ASSISTANT_ROLE || row.status != RunStatus.COMPLETED || row.error != null ||
+                    row.protocolItems !is app.daiyu.android.context.SharedReceiptProtocol ||
+                    row.blocks is app.daiyu.android.context.SharedReceiptProtocol.ToolList) return@map row
+                val segment = row.historySegments.singleOrNull() ?: return@map row
+                if (segment.role != row.role || segment.messageId != row.id ||
+                    segment.protocolItems !is app.daiyu.android.context.SharedReceiptProtocol ||
+                    segment.blocks is app.daiyu.android.context.SharedReceiptProtocol.ToolList) return@map row
+                val tool = row.blocks.singleOrNull() as? MessageBlock.Tool ?: return@map row
+                if (tool.invocation.name != "screen" || tool != segment.blocks.singleOrNull()) return@map row
+                val bare = listOf(tool.copy(result = null))
+                row.copy(blocks = bare, protocolItems = emptyList(),
+                    historySegments = listOf(segment.copy(blocks = bare, protocolItems = emptyList())))
+            }
+            return MessageReferenceReader(owner, index, originals)
+        }
+    }
 }

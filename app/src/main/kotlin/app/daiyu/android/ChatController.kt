@@ -4874,7 +4874,7 @@ class ChatController internal constructor(private val application:Application,
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
         heapWindow?.enter(SendHeapStep.REFERENCES)
-        val messageReferences = app.daiyu.android.references.MessageReferenceReader(conversationId,
+        val messageReferences = app.daiyu.android.references.MessageReferenceReader.forRun(conversationId,
             if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
             ContextService.read(database.readableDatabase, conversationId)
         }
@@ -5693,6 +5693,7 @@ class ChatController internal constructor(private val application:Application,
                 token.summaryTransferred = true
                 reconnectResources=lifetime
                 generation?.let { it.runner=owned; it.catalog=tools }
+                val firstHistory = app.daiyu.android.media.ScreenHistoryProjection.Pending(runHistory)
                 enqueueSlice(lifetime,allowStopped=true,firstAfterCommit=true) {
                     val interruption = synchronized(this) {
                         when {
@@ -5706,7 +5707,7 @@ class ChatController internal constructor(private val application:Application,
                         val interrupted=assistant.copy(status=RunStatus.INTERRUPTED)
                         database.save(interrupted)
                         RunSlice.Completed(interrupted)
-                    } else owned.startSlice(assistant, app.daiyu.android.media.ScreenHistoryProjection.messages(runHistory))
+                    } else owned.startSlice(assistant, firstHistory.take())
                 }
                 notifyChanged();true
             }

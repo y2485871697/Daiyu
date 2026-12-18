@@ -12,6 +12,7 @@ import org.json.JSONObject
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
     fun verify() {
+        ReferenceHandoffCheck.verify()
         verifyRunningBuckets()
         verifyEscapeIndex()
         val cache = RuntimeCheckpointReuse().apply { enablePacking() }

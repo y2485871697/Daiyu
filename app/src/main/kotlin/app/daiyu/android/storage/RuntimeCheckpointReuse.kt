@@ -52,6 +52,9 @@ internal class RuntimeCheckpointReuse(
             stamp.process == process && stamp.owner == next.owner && stamp.revision == next.revision - 1 &&
                 stamp.conversation == next.message.conversationId.value && stamp.run == next.message.runId.value
         }
+        // Only build physical witnesses for proven packable checkpoints. This avoids
+        // copying large or custom list views on isolated/non-packable histories.
+        if (next.context == null && candidate == null) return null
         return ProjectedHistoryPrefix.plan(next, candidate?.prefix) { expectedPayload(id) }
     }
     private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,

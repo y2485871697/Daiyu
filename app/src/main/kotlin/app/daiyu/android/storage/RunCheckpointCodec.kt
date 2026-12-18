@@ -62,7 +62,8 @@ internal object RunCheckpointCodec {
         val version = if (value.context?.meter != null) 11 else if (value.context?.capacity != null) 10 else if (value.context != null) 9 else if (value.usage.any { it.snapshot.cacheCreationTokens != null }) 8 else if (value.transport == null) 6 else 7
         return JSONObject().put("version", version).put("message", messages(listOf(value.message)))
             // Runtime context is a logical projection: several segments may share one physical message ID.
-            .put("history", if (value.context != null) projectedHistory(value.history) else messages(value.history))
+            .put("history", if (value.context != null) projectedHistory(value.history)
+                else projection?.physicalArray(value, ::messages) ?: messages(value.history))
             .put("phase", value.phase.name)
             .put("tools", JSONArray().apply { value.tools.forEach { record -> put(JSONObject()
                 .put("id", record.invocation.id.value).put("name", record.invocation.name)

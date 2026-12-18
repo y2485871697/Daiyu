@@ -57,9 +57,47 @@ internal object ProjectedHistoryCheck {
             revision = revision + 1, context = RunContextCheckpoint())
         check(!checkNotNull(cache.projectedHistory(changed, "other")).reused)
         protocol.clear()
-        check(cache.projectedHistory(changed.copy(context = null), "other") == null)
+        check(!checkNotNull(cache.projectedHistory(changed.copy(context = null), "other")).reused)
         cache.clear()
         check(!checkNotNull(cache.projectedHistory(changed, "other")).reused)
+        val nested = mutableListOf(ReportedReasoning("reason", "first", 12L, blockOffset = 0))
+        val answer = history[3].copy(role = Message.ASSISTANT_ROLE)
+        val segments = mutableListOf(MessageHistorySegment(answer.id, answer.role, answer.blocks,
+            reportedReasoning = nested))
+        history[3] = answer.copy(historySegments = segments)
+        fun physical(hit: Boolean) {
+            val cp = changed.copy(context = null, revision = ++revision, history = history.toList())
+            val plan = cache.projectedHistory(cp, "physical")
+            check((plan?.reused == true) == hit) { "physical_candidate_$revision" }
+            val expected = RunCheckpointCodec.encodeUtf8(cp, reference)
+            val raw = RunCheckpointCodec.encodeUtf8(cp, writer, projection = plan)
+            check(expected.contentEquals(raw)) { "physical_bytes_$revision" }
+            cache.committed(cp, "physical", raw, prefix = plan?.result)
+            check(expected.contentEquals(cache.expectedPayload(owner.id.value)))
+        }
+        physical(false) // cold lease
+        physical(false) // capture the entire array
+        physical(true)
+        nested[0] = nested[0].copy(text = "other")
+        physical(false)
+        physical(true)
+        segments[0] = segments[0].copy(createdAt = 42)
+        physical(false)
+        physical(true)
+        val removed = history.removeAt(history.lastIndex)
+        physical(false)
+        history.add(removed)
+        physical(false)
+        physical(true)
+        val duplicate = changed.copy(context = null, revision = revision + 1, history = history + history.first())
+        val rejected = checkNotNull(cache.projectedHistory(duplicate, "physical"))
+        check(!rejected.reused)
+        try {
+            RunCheckpointCodec.encodeUtf8(duplicate, writer, projection = rejected)
+            error("physical_duplicate_accepted")
+        } catch (_: IllegalArgumentException) { }
+        cache.clear()
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "physical_array_verified").put("count", 11).toString())
         writer.clear(); reference.clear()
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
     }

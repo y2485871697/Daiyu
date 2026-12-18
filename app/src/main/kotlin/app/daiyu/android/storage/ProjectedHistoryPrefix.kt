@@ -1,6 +1,9 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.context.SharedReceiptProtocol
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageHistory
+import app.daiyu.android.domain.MessageHistorySegment
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import java.lang.ref.WeakReference
@@ -8,25 +11,40 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A byte range in the owning Packed checkpoint, not another copy of its history.
- * Each projected row is validated independently. Never use for physical arrays, where
- * identities, owners and limits must also be verified across row boundaries. */
+ * A projected prefix can change its tail. Physical arrays are all-or-nothing:
+ * their cross-row identity and supplement checks are never separable. */
 internal class ProjectedHistoryPrefix private constructor(
-    private val rows: Array<Witness>, val charge: Int, val start: Int, val length: Int,
+    private val physical: Boolean, private val rows: Array<Witness>, val charge: Int, val start: Int, val length: Int,
 ) {
     // A val of type List need not be immutable. Remember the immutable row AND each
     // immutable leaf by identity. Neither a list reference nor a digest proves this.
-    private class Witness(row: Message, snapshot: Message) {
-        private val owner = WeakReference(row)
-        private val blocks = Array(snapshot.blocks.size) { WeakReference(snapshot.blocks[it]) }
-        private val protocol = Array(snapshot.protocolItems.size) { WeakReference(snapshot.protocolItems[it]) }
-        private val reasons = Array(snapshot.reportedReasoning.size) { WeakReference(snapshot.reportedReasoning[it]) }
-        private fun <T : Any> same(old: Array<WeakReference<T>>, now: List<T>): Boolean {
+    private class Leaves<T : Any>(items: List<T>) {
+        private val old = Array(items.size) { WeakReference(items[it]) }
+        fun same(now: List<T>): Boolean {
             if (old.size != now.size) return false
             for (i in old.indices) if ((old[i].get() ?: return false) !== now[i]) return false
             return true
         }
-        fun matches(row: Message) = owner.get() === row && row.historySegments.isEmpty() &&
-            same(blocks, row.blocks) && same(protocol, row.protocolItems) && same(reasons, row.reportedReasoning)
+    }
+    private class Segment(row: MessageHistorySegment, stable: MessageHistorySegment) {
+        private val owner = WeakReference(row)
+        private val blocks = Leaves(stable.blocks)
+        private val protocol = Leaves(stable.protocolItems)
+        private val reasons = Leaves(stable.reportedReasoning)
+        fun matches(row: MessageHistorySegment) = owner.get() === row && blocks.same(row.blocks) &&
+            protocol.same(row.protocolItems) && reasons.same(row.reportedReasoning)
+    }
+    private class Witness(row: Message, snapshot: Message, originals: List<MessageHistorySegment> = emptyList()) {
+        private val owner = WeakReference(row)
+        private val blocks = Leaves(snapshot.blocks)
+        private val protocol = Leaves(snapshot.protocolItems)
+        private val reasons = Leaves(snapshot.reportedReasoning)
+        private val segments = Array(snapshot.historySegments.size) { i ->
+            Segment(originals[i], snapshot.historySegments[i])
+        }
+        fun matches(row: Message) = owner.get() === row && blocks.same(row.blocks) &&
+            protocol.same(row.protocolItems) && reasons.same(row.reportedReasoning) &&
+            segments.size == row.historySegments.size && segments.indices.all { segments[it].matches(row.historySegments[it]) }
     }
 
     /** Single encode only. The previous byte array is the lease's restored SQL witness.
@@ -59,7 +77,7 @@ internal class ProjectedHistoryPrefix private constructor(
         fun finish(at: Int) {
             check(begin >= 0 && at > begin)
             if (reused) check(at - begin == checkNotNull(old).length)
-            result = ProjectedHistoryPrefix(checkNotNull(witnesses), cost, begin, at - begin)
+            result = ProjectedHistoryPrefix(input.context == null, checkNotNull(witnesses), cost, begin, at - begin)
         }
         // Only cold candidates are inspected. Long strings can affect the global pool
         // and its reference paths, even if this particular revision has no duplicates.
@@ -74,6 +92,59 @@ internal class ProjectedHistoryPrefix private constructor(
                 }
             }
             return true
+        }
+        // With no context window, Runner stores the complete physical array. Cache only
+        // the exact validated array, not a prefix. Any new row, reordered supplement,
+        // nested mutation, changing elapsed time or pool-eligible string disqualifies it.
+        fun physicalArray(checkpoint: RunCheckpoint, encode: (List<Message>) -> JSONArray): JSONArray {
+            check(checkpoint === input && checkpoint.context == null && array == null)
+            val history = input.history
+            if (reused && old != null && old.matches(history)) {
+                MessageHistory.validate(history)
+                witnesses = old.rows
+                cost = old.charge
+                return JSONArray().also { out ->
+                    repeat(history.size) { out.put(JSONObject.NULL) }
+                    array = out
+                }
+            }
+            reused = false
+            if (history.size > 256) return encode(history)
+            cost = 256
+            fun reserve(n: Long): Boolean {
+                if (n > 1024) return false
+                cost += 384 + 64 * n.toInt()
+                return cost <= 256 * 1024
+            }
+            for (row in history) {
+                if (row.protocolItems is SharedReceiptProtocol || row.blocks is SharedReceiptProtocol.ToolList ||
+                    !reserve(row.blocks.size.toLong() + row.protocolItems.size + row.reportedReasoning.size) ||
+                    row.reportedReasoning.any { it.activeSinceNanos != null }) return encode(history)
+                for (segment in row.historySegments) {
+                    if (segment.protocolItems is SharedReceiptProtocol || segment.blocks is SharedReceiptProtocol.ToolList ||
+                        !reserve(segment.blocks.size.toLong() + segment.protocolItems.size + segment.reportedReasoning.size) ||
+                        segment.reportedReasoning.any { it.activeSinceNanos != null }) return encode(history)
+                }
+            }
+            // Bind witnesses to exactly the leaf references presented to the archive
+            // codec. Scalar fields come from the original immutable row/segment.
+            val proof = ArrayList<Witness>(history.size)
+            val stable = history.map { row ->
+                val source = row.copy(historySegments = row.historySegments.toList())
+                val snapshot = source.copy(blocks = source.blocks.toList(), protocolItems = source.protocolItems.toList(),
+                    reportedReasoning = source.reportedReasoning.toList(), historySegments = source.historySegments.map {
+                        it.copy(blocks = it.blocks.toList(), protocolItems = it.protocolItems.toList(),
+                            reportedReasoning = it.reportedReasoning.toList())
+                    })
+                proof.add(Witness(row, snapshot, source.historySegments))
+                snapshot
+            }
+            val out = encode(stable)
+            if (out.length() == history.size && eligible(out, 1)) {
+                array = out
+                witnesses = proof.toTypedArray()
+            }
+            return out
         }
         fun populate(checkpoint: RunCheckpoint, out: JSONArray, encode: (Message) -> JSONObject) {
             check(checkpoint === input && array == null)
@@ -94,7 +165,7 @@ internal class ProjectedHistoryPrefix private constructor(
                     if (row.id == input.message.id || row.historySegments.isNotEmpty() || proof.size == 256) break
                     val leaves = row.blocks.size.toLong() + row.protocolItems.size + row.reportedReasoning.size
                     if (leaves > 1024 || row.reportedReasoning.any { it.activeSinceNanos != null }) break
-                    val add = 256 + 64 * leaves.toInt()
+                    val add = 384 + 64 * leaves.toInt()
                     if (cost + add > 128 * 1024) break
                     val stable = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
                         reportedReasoning = row.reportedReasoning.toList(), historySegments = emptyList())
@@ -110,13 +181,13 @@ internal class ProjectedHistoryPrefix private constructor(
         }
     }
 
-    private fun matches(history: List<Message>) = rows.size <= history.size &&
+    private fun matches(history: List<Message>) = (if (physical) rows.size == history.size else rows.size <= history.size) &&
         rows.indices.all { rows[it].matches(history[it]) }
 
     companion object {
         fun plan(input: RunCheckpoint, prior: ProjectedHistoryPrefix?, previous: () -> ByteArray): Plan? {
-            if (input.context == null || input.message.status != RunStatus.RUNNING || input.history.size < 8) return null
-            if (prior != null && prior.matches(input.history)) {
+            if (input.message.status != RunStatus.RUNNING || input.history.size < 8) return null
+            if (prior != null && prior.physical == (input.context == null) && prior.matches(input.history)) {
                 val raw = previous()
                 if (prior.start >= 0 && prior.length > 0 && prior.start <= raw.size - prior.length)
                     return Plan(input, prior, raw)

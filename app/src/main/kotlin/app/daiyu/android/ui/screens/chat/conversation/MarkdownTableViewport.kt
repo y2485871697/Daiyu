@@ -1,0 +1,119 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.MarkdownBlock
+import app.daiyu.android.MarkdownInline
+import app.daiyu.android.diagnostics.ScrollTextTiming
+
+internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?)
+internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
+
+internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
+    fun plain(row: List<List<MarkdownInline>>) = row.size == table.header.size && row.all {
+        val text = (it.singleOrNull() as? MarkdownInline.Text)?.text
+        text != null && text.length in 1..512
+    }
+    return plain(table.header) && table.rows.all(::plain)
+}
+
+private data class CellShape(val width: Int, val style: TextStyle, val text: String)
+
+/** Exact text heights, not an average or a character-count estimate. The map is
+ * local to a single pass: only boundaries, never paragraphs, survive the pass. */
+@Composable
+private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>): State<IntArray> {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val inset = with(LocalDensity.current) { 2 * 7.dp.roundToPx() }
+    return remember(table, columns, measurer, inset) {
+        derivedStateOf {
+            val heights = HashMap<CellShape, Int>()
+            val edges = IntArray(table.rows.size + 2)
+            for (i in 0..table.rows.size) {
+                val row = if (i == 0) table.header else table.rows[i - 1]
+                var tallest = 0
+                for (j in row.indices) {
+                    val spec = columns[j]
+                    val text = (row[j].single() as MarkdownInline.Text).text
+                    val cell = CellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body, text)
+                    val height = heights.getOrPut(cell) {
+                        ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
+                            measurer.measure(AnnotatedString(cell.text), cell.style,
+                                constraints = Constraints.fixedWidth(cell.width)).size.height
+                        }
+                    }
+                    tallest = maxOf(tallest, height)
+                }
+                edges[i + 1] = edges[i] + tallest + inset
+            }
+            edges
+        }
+    }
+}
+
+/** Place the real native rows immediately, including on placement-only scrolling.
+ * No effect, previous-frame offset, guessed spacer or synthetic paint receipt.
+ * A row below a live typing cursor's viewport can still hold publication: only
+ * wholly earlier rows can be omitted in that case. */
+@Composable
+internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
+    viewport: MarkdownTableViewport, selection: State<Boolean>, guard: StreamingTextClearance?,
+    playback: ReplyPlayback?, content: @Composable (Int) -> Unit,
+) {
+    val boundaries = tableBoundaries(table, columns)
+    val mismatch = remember(boundaries) { mutableStateOf(false) }
+    val count = table.rows.size + 1
+    SubcomposeLayout { incoming ->
+        val width = widths.sumOf { it.roundToPx() }
+        val margin = 96.dp.roundToPx()
+        fun native(index: Int) = subcompose(index) { content(index) }.single().measure(incoming)
+        if (isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
+            width < incoming.minWidth || incoming.minHeight != 0 || mismatch.value || selection.value ||
+            playback?.paused == true || playback?.control?.stopped == true) {
+            val all = List(count) { native(it) }
+            layout(all.maxOf { it.width }, all.sumOf { it.height }) {
+                var y = 0
+                all.forEach { it.placeRelative(0, y); y += it.height }
+            }
+        } else {
+            val edges = boundaries.value
+            layout(width, edges.last()) {
+                val here = coordinates
+                val list = viewport.list()
+                val attached = here != null && list != null && here.isAttached && list.isAttached &&
+                    list.findRootCoordinates() === here.findRootCoordinates() && list.size.height > 0
+                val top = if (attached) checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
+                val height = if (attached) checkNotNull(list).size.height else 0
+                var mounted = 0
+                var changed = false
+                for (i in 0 until count) {
+                    val h = edges[i + 1] - edges[i]
+                    val y = top + edges[i]
+                    if (!segmentNearViewport(y, h, height, margin) &&
+                        (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
+                    val row = native(i)
+                    mounted++
+                    if (row.height != h || row.width != width) changed = true
+                    row.placeRelative(0, edges[i])
+                }
+                if (changed) mismatch.value = true
+                ScrollTextTiming.replay?.tablePlacement(count, mounted, changed, guard != null)
+            }
+        }
+    }
+}

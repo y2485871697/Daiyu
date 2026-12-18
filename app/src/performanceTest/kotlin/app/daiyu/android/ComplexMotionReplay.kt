@@ -124,6 +124,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val height = main { host.window.decorView.height }.also { check(it > 0) }
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
         val owned = timing != null && ScrollTextTiming.replay === timing
+        val tableStart = timing?.tableWorkSnapshot()
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
         val start = System.nanoTime()
@@ -136,6 +137,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val end = System.nanoTime()
         val textEnd = timing?.completedWork()
         val drawEnd = timing?.draws?.completedWork()
+        val tableEnd = timing?.tableWorkSnapshot()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw" || kind == "resend_draw") row.put("draw_ns", drawn.get())
@@ -159,6 +161,14 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         android.util.Log.i("DaiyuMotion", row.toString())
         if (timing != null) {
             row.put("work_owned", owned && ScrollTextTiming.replay === timing)
+            val tableDelta = JSONArray()
+            for (i in checkNotNull(tableStart).indices) {
+                val value = checkNotNull(tableEnd)[i] - tableStart[i]
+                check(value >= 0L)
+                tableDelta.put(value)
+            }
+            // placements, candidate rows, mounted rows, size mismatches, guarded skips.
+            row.put("table_rows", tableDelta)
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }

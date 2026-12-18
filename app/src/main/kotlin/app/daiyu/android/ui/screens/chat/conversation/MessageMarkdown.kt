@@ -982,10 +982,35 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 "layout" to probe.id, "restored" to restored, "compact" to compact, "direct" to direct)
             onDispose { }
         }
+        val viewport = LocalMarkdownTableViewport.current
+        val forceRows = LocalSelectionSignal.current?.allTableRows
+        val currentInk = LocalMarkdownInk.current
+        val guard = LocalStreamingTextClearance.current
+        val playback = LocalReplyPlayback.current
+        // Only whole, plain cells with a known wrapping width. Never move a reveal
+        // boundary, grouped columns or a continuation into the placement window.
+        val canWindow = viewport != null && forceRows != null && currentInk != null &&
+            cellOffsets == null && table.headerVisible && table.widthHeader == null &&
+            table.rows.size >= 3 && table.rows.size <= 512 && columns.all { (it.innerPx ?: 0) > 0 } &&
+            constraints.hasBoundedWidth && remember(table) { plainWindowRows(table) }
+        val windowed = if (!canWindow) false else {
+            val end = offsets.last().last() + cellLengths.last().last()
+            val inside = remember(visibility, end) { derivedStateOf { visibility.value >= end } }
+            inside.value && (compact || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        }
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(rememberScrollState())) {
-            for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
+            if (windowed) {
+                WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
+                    guard, playback) { rowIndex ->
+                    val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
+                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
+                        visibility, openLink, gridStroke, gridColor, headerBackground,
+                        firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
+                        modifier = Modifier, restored = compact)
+                }
+            } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                 val segment = identity?.let { ReplySegment.TableRow(it, rowIndex, outerWidth) }
                 val record = if (direct && session != null && segment != null) Modifier.layout { measurable, incoming ->
@@ -1008,7 +1033,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     }
 }
 
-private class MarkdownTableColumn(val modifier: Modifier, val innerPx: Int?, val header: TextStyle, val body: TextStyle)
+internal class MarkdownTableColumn(val modifier: Modifier, val innerPx: Int?, val header: TextStyle, val body: TextStyle)
 
 @Composable
 private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, offsets: List<Int>, lengths: List<Int>,

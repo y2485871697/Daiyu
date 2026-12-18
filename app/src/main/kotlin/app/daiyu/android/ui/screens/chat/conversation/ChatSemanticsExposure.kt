@@ -14,7 +14,7 @@ import androidx.compose.ui.platform.LocalContext
  * tree every 100ms while rows move. Chat rows expose semantics only to screen readers and tests.
  */
 @Composable
-internal fun rememberExposeChatSemantics(): Boolean {
+internal fun rememberChatTouchExploration(): Boolean {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
     var touchExploration by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
@@ -24,8 +24,10 @@ internal fun rememberExposeChatSemantics(): Boolean {
         touchExploration = manager?.isTouchExplorationEnabled == true
         onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
     }
-    return touchExploration || instrumented
+    return touchExploration
 }
+
+internal fun exposeChatSemantics(touchExploration: Boolean): Boolean = touchExploration || instrumented
 
 private object ChatSemanticsProbe
 

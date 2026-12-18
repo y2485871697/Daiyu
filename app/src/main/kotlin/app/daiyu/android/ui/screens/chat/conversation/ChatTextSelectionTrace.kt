@@ -39,6 +39,7 @@ internal val LocalSelectionSignal = staticCompositionLocalOf<ChatSelectionSignal
 
 internal class ChatSelectionSignal(val state: SelectionState) {
     val recovery = InkSelectionRecovery(state)
+    val allTableRows = androidx.compose.runtime.mutableStateOf(false)
     var blocks: List<MarkdownBlock>? = null
     var focused = false
     var press: SelectionPress? = null
@@ -215,6 +216,9 @@ internal fun TracedMarkdownSelection(blocks: List<MarkdownBlock>?, content: @Com
     val state = rememberSelectionState()
     val signal = remember(state) { ChatSelectionSignal(state) }
     SideEffect { signal.blocks = blocks }
+    val prepareRows = if (LocalMarkdownTableViewport.current != null && LocalMarkdownInk.current != null &&
+        remember(blocks) { blocks?.any { it is MarkdownBlock.Table || it is MarkdownBlock.Quote || it is MarkdownBlock.Items } == true })
+        signal.allTableRows else null
     signal.recovery.RestoreAfterPlacement()
     val upstream = LocalHapticFeedback.current
     val feedback = remember(signal, upstream) {
@@ -228,6 +232,7 @@ internal fun TracedMarkdownSelection(blocks: List<MarkdownBlock>?, content: @Com
     }
     CompositionLocalProvider(LocalHapticFeedback provides feedback, LocalSelectionSignal provides signal) {
         SelectionContainer(state = state, modifier = Modifier.traceChatTextSelection(ChatSelectionSurface.MARKDOWN, signal)
+            .prepareSegmentSelection(prepareRows)
             .onFocusChanged {
                 signal.focused = it.hasFocus
                 if (!it.hasFocus) signal.recovery.cancelPending()

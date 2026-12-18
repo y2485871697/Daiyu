@@ -3136,7 +3136,13 @@ private fun ChatMessageListContent(
     // Separate from live playback: a settled return must not rearm tail clearance or follow.
     val settledPins = if (canRetainReplies && historyPin == null && !liveReply)
         remember(listState, currentTailKey) { SettledReplyPins() } else null
-    val exposeSemantics = rememberExposeChatSemantics()
+    val touchExploration = rememberChatTouchExploration()
+    val exposeSemantics = exposeChatSemantics(touchExploration)
+    // Keep the list's semantics policy independent of the physical viewport. A screen
+    // reader still receives every cell, including those well outside the visible clip.
+    val tableViewport = if (touchExploration) null else remember(clearanceLayout) {
+        MarkdownTableViewport { clearanceLayout.coordinates }
+    }
     val replySegments = rememberReplySegments(listState, exposeSemantics) { clearanceLayout.coordinates }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -3582,6 +3588,7 @@ private fun ChatMessageListContent(
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalCompressionBoundary provides boundary,
                             LocalReplySegments provides replySegments,
+                            LocalMarkdownTableViewport provides tableViewport,
                             LocalPreparedHistoryMarkdown provides (if (!isTailRow && playback == null &&
                                 visualScope.historicalBaseline && scrollRequest?.bottomAlignRecentWindow == true)
                                 indexedHistory?.expandedMarkdown(indexedPrefixSize, turn) else null),

@@ -23,6 +23,16 @@ internal class ScrollTextTiming {
         val rowPhaseStats: LongArray? = null, val uiRowPhaseStats: LongArray? = null)
 
     val draws = ScrollDrawTiming()
+    // Per-placement workload, not a count of distinct rows or actual glyph receipts.
+    private val tableWork = LongArray(5)
+    fun tablePlacement(rows: Int, mounted: Int, mismatch: Boolean, guarded: Boolean) = synchronized(tableWork) {
+        tableWork[0]++
+        tableWork[1] += rows.toLong()
+        tableWork[2] += mounted.toLong()
+        if (mismatch) tableWork[3]++
+        if (guarded) tableWork[4] += (rows - mounted).toLong()
+    }
+    fun tableWorkSnapshot(): LongArray = synchronized(tableWork) { tableWork.copyOf() }
     private val starts = LongArray(512)
     private val ends = LongArray(starts.size)
     private val kinds = IntArray(starts.size)

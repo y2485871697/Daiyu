@@ -96,6 +96,14 @@ internal class CheckpointPressure {
     // them with their parents. A reused projected range is not a cache byte saving.
     private val preMonitorUs = AtomicLong()
     fun preMonitor(start: Long) = add(preMonitorUs, start)
+    // Nested in pack/restore, not additional transaction costs. Includes
+    // in-flight attempts and fallback. Keep the two sides of the same span apart.
+    private val compareSpanUs = AtomicLong()
+    private val inflateSpanUs = AtomicLong()
+    private val compressEndsUs = AtomicLong()
+    fun spanCompared(start: Long) = add(compareSpanUs, start)
+    fun spanInflated(start: Long) = add(inflateSpanUs, start)
+    fun endsPacked(start: Long) = add(compressEndsUs, start)
     private val packingUs = AtomicLong()
     private val inflateUs = AtomicLong()
     private val tailWorkUs = AtomicLong()
@@ -166,7 +174,8 @@ internal class CheckpointPressure {
     fun replayCosts() = JSONObject().put("pack_us", packingUs.get()).put("restore_us", inflateUs.get())
         .put("tail_work_us", tailWorkUs.get()).put("count", packCount.get()).put("deflated", deflatedCount.get())
         .put("input", packBytes.get()).put("span", historyBytes.get()).put("charge", packedCharge.get())
-        .put("pre_monitor_us", preMonitorUs.get())
+        .put("pre_monitor_us", preMonitorUs.get()).put("span_compare_us", compareSpanUs.get())
+        .put("span_inflate_us", inflateSpanUs.get()).put("ends_pack_us", compressEndsUs.get())
         .put("large_ranges", largeRanges.get()).put("split", splitFrames.get())
         .put("shared", reusedFrames.get()).put("shared_bytes", reusedHistory.get())
     private val pending = AtomicInteger()

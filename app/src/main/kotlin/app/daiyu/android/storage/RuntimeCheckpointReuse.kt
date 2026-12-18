@@ -97,7 +97,7 @@ internal class RuntimeCheckpointReuse(
         val limit = minOf(encoded.size / 3, 512 * 1024)
         val old = previousProof?.takeIf { prefix?.emittedFrom(it.prefix) == true }?.bytes
         val data = frame ?: prefix?.let {
-            codec.packHistory(encoded, limit, it.start, it.length, old, if (old != null) scratch else null)
+            codec.packHistory(encoded, limit, it.start, it.length, old, if (old != null) scratch else null, timing)
         } ?: codec.pack(encoded, limit) ?: return false
         timing?.packFinished(packStart, encoded.size, prefix?.length ?: 0, data.charge, data.deflated)
         check(data.size == encoded.size)
@@ -261,7 +261,7 @@ internal class RuntimeCheckpointReuse(
         val out = checkNotNull(scratch)
         val timing = pressure()
         val restoreStart = timing?.mark() ?: 0L
-        candidate.bytes.restore(out)
+        candidate.bytes.restore(out, timing)
         timing?.restoredBytes(restoreStart)
         restored = candidate
         return out

@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.CheckpointPressure
+
 /** Immutable in-memory spelling only. SQL still sees and compares every byte, including
  * padding. Fold repeated pages (large embedded data, fills); otherwise accept deflate
  * only when the complete representation fits the caller's hard bound. */
@@ -16,13 +18,13 @@ internal class PackedSqlBytes private constructor(
     // pays for the entire compressed history, even on a hit.
     private class Split(val head: ByteArray, val middle: ByteArray, val tail: ByteArray,
         val at: Int, val length: Int)
-    fun restore(out: ByteArray) {
+    fun restore(out: ByteArray, timing: CheckpointPressure? = null) {
         require(out.size == size)
-        restorePrefix(out)
+        restorePrefix(out, timing)
     }
     // For length-bounded native binds only. A larger scratch may contain a
     // previous column past size; never bind, compare or return that suffix.
-    internal fun restorePrefix(out: ByteArray) {
+    internal fun restorePrefix(out: ByteArray, timing: CheckpointPressure? = null) {
         require(out.size >= size)
         if (pages != null) {
             var at = 0
@@ -45,7 +47,9 @@ internal class PackedSqlBytes private constructor(
                 if (split == null) part(checkNotNull(compressed), 0, size)
                 else {
                     part(split.head, 0, split.at)
+                    val middleStart = timing?.mark() ?: 0L
                     part(split.middle, split.at, split.at + split.length)
+                    timing?.spanInflated(middleStart)
                     part(split.tail, split.at + split.length, size)
                 }
             } finally { inflater.end() }
@@ -109,13 +113,15 @@ internal class PackedSqlBytes private constructor(
         // Input boundaries are the writer's actual output positions, not
         // character counts. Any ineligible or oversized frame falls back.
         fun packHistory(raw: ByteArray, limit: Int, at: Int, length: Int,
-            prior: PackedSqlBytes?, restored: ByteArray?): PackedSqlBytes? {
+            prior: PackedSqlBytes?, restored: ByteArray?, timing: CheckpointPressure? = null): PackedSqlBytes? {
             require(limit in PAGE..(512 * 1024))
             if (length < 256 * 1024 || length < raw.size / 2 || at <= 0 || at >= raw.size - length) return null
             val old = prior?.split
+            val compareStart = timing?.mark() ?: 0L
             val shared = if (old != null && old.length == length && restored != null &&
                 restored.size == prior?.size && raw !== restored && equalRange(raw, at, restored, old.at, length))
                 old.middle else null
+            timing?.spanCompared(compareStart)
             if (temp.size < limit) temp = ByteArray(limit)
             var cost = 192
             val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
@@ -131,9 +137,12 @@ internal class PackedSqlBytes private constructor(
                     return temp.copyOf(n)
                 }
                 val middle = shared?.also { cost += it.size } ?: compress(at, length) ?: return null
-                val head = compress(0, at) ?: return null
-                val tail = compress(at + length, raw.size - at - length) ?: return null
-                return PackedSqlBytes(raw.size, cost, null, null, Split(head, middle, tail, at, length))
+                val endsStart = timing?.mark() ?: 0L
+                try {
+                    val head = compress(0, at) ?: return null
+                    val tail = compress(at + length, raw.size - at - length) ?: return null
+                    return PackedSqlBytes(raw.size, cost, null, null, Split(head, middle, tail, at, length))
+                } finally { timing?.endsPacked(endsStart) }
             } finally { deflater.end() }
         }
 

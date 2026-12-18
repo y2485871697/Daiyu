@@ -18,13 +18,15 @@ internal class PackedSqlBytes private constructor(
     // pays for the entire compressed history, even on a hit.
     private class Split(val head: ByteArray, val middle: ByteArray, val tail: ByteArray,
         val at: Int, val length: Int)
-    fun restore(out: ByteArray, timing: CheckpointPressure? = null) {
+    fun restore(out: ByteArray) = restore(out, null)
+    internal fun restore(out: ByteArray, timing: CheckpointPressure?) {
         require(out.size == size)
         restorePrefix(out, timing)
     }
     // For length-bounded native binds only. A larger scratch may contain a
     // previous column past size; never bind, compare or return that suffix.
-    internal fun restorePrefix(out: ByteArray, timing: CheckpointPressure? = null) {
+    internal fun restorePrefix(out: ByteArray) = restorePrefix(out, null)
+    private fun restorePrefix(out: ByteArray, timing: CheckpointPressure?) {
         require(out.size >= size)
         if (pages != null) {
             var at = 0

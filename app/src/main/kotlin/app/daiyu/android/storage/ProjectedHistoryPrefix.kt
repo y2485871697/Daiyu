@@ -163,15 +163,18 @@ internal class ProjectedHistoryPrefix private constructor(
             val out = encode(stable)
             if (out.length() == history.size && eligible(out, 1)) {
                 array = out
-                // Preserve the original cold admission ceiling. Account only the
-                // retained layout, using the exact snapshots that went to encode.
-                val retained = 256L + proof.sumOf { it.charge.toLong() }
-                if (retained <= cost) {
-                    witnesses = proof.toTypedArray()
-                    cost = retained.toInt()
-                }
+                keep(proof)
             }
             return out
+        }
+        // Preserve the original cold admission ceiling. Account only the
+        // retained layout, using the exact snapshots that went to encode.
+        private fun keep(proof: List<Witness>) {
+            val retained = 256L + proof.sumOf { it.charge.toLong() }
+            if (retained <= cost) {
+                witnesses = proof.toTypedArray()
+                cost = retained.toInt()
+            }
         }
         fun populate(checkpoint: RunCheckpoint, out: JSONArray, encode: (Message) -> JSONObject) {
             check(checkpoint === input && array == null)
@@ -202,13 +205,7 @@ internal class ProjectedHistoryPrefix private constructor(
                     proof.add(Witness(row, stable))
                     cost += add
                 }
-                if (proof.isNotEmpty()) {
-                val retained = 256L + proof.sumOf { it.charge.toLong() }
-                if (retained <= cost) {
-                    witnesses = proof.toTypedArray()
-                    cost = retained.toInt()
-                }
-            }
+                if (proof.isNotEmpty()) keep(proof)
             }
             for (i in out.length() until history.size) out.put(encode(history[i]))
         }

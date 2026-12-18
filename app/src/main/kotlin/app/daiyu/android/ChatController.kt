@@ -4652,6 +4652,7 @@ class ChatController internal constructor(private val application:Application,
             ?.let { EditedUserPreflight(it, user) }
         val heapWindow = RuntimeDiagnostics.checkpointPressure?.sendWindow
         val preparedContext = try {
+            app.daiyu.android.storage.SendHistoryRead.guard()
             // All sends, including the very first message, share the same frozen policy/budget.
             val coordinator = contextPreparation
             val summary = checkNotNull(runtimeStore).summaryPreparation(conversationId, run, assistant.id, token.cancellation)
@@ -4683,6 +4684,7 @@ class ChatController internal constructor(private val application:Application,
             localProblem(when (failure) {
                 is java.util.concurrent.CancellationException ->
                     "上下文准备已取消"
+                is app.daiyu.android.storage.SendHistoryPressureException -> "内存紧张，暂未发送，请稍后重试"
                 is app.daiyu.android.context.ContextCapacityExceededException ->
                     "上下文超出发送预算"
                 is app.daiyu.android.context.SummaryProfileUnavailableException ->
@@ -5567,6 +5569,7 @@ class ChatController internal constructor(private val application:Application,
                     arrayOf(conversationId.value,expectedDraft)
                 ).use {it.moveToFirst()}
                 check(sameDraft) { "send_draft_changed" }
+                app.daiyu.android.storage.SendHistoryRead.guard()
                 heapWindow?.enter(SendHeapStep.VERIFY_REVISION)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
                 check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) == preparedContext.expectedHistoryRevision) {
@@ -5611,6 +5614,7 @@ class ChatController internal constructor(private val application:Application,
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             localProblem(when {
                 token.persistenceUnconfirmed -> "发送结果未确认"
+                failure is app.daiyu.android.storage.SendHistoryPressureException -> "内存紧张，暂未发送，请稍后重试"
                 storageFailure -> storageNotice
                 else -> "会话或编辑内容已变化"
             })

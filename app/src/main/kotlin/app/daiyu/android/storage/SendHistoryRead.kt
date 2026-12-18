@@ -1,0 +1,82 @@
+package app.daiyu.android.storage
+
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.context.ArchiveCodec
+import app.daiyu.android.context.readJsonValue
+import app.daiyu.android.domain.Message
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import org.json.JSONObject
+
+/** Reject a new send before a near-exhausted heap can enter another large read.
+ * This is a last-resort admission check, not a substitute for bounded verification. */
+internal class SendHistoryPressureException : IllegalStateException("send_history_memory_pressure")
+
+internal object SendHistoryRead {
+    const val LARGE = 128 * 1024L
+    private const val MIB = 1024L * 1024
+
+    fun guard(extra: Long = 0L) {
+        val rt = Runtime.getRuntime()
+        val max = rt.maxMemory()
+        val remaining = max - (rt.totalMemory() - rt.freeMemory())
+        if (remaining < minOf(16 * MIB, max / 16) + extra) throw SendHistoryPressureException()
+    }
+
+    // Nullable plain text is independent of the three JSON columns. Do not
+    // bind a UTF-16 string as SQL TEXT: embedded NULs and suffixes matter.
+    fun sameError(db: SQLiteDatabase, row: Message): Boolean {
+        val expected = row.error
+        return SQLiteText.withReader(db, "messages", "error", "id", row.id.value) { input ->
+            if (expected == null) return@withReader false
+            val buffer = CharArray(4096)
+            var offset = 0
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n > expected.length - offset) return@withReader false
+                for (i in 0 until n) if (buffer[i] != expected[offset++]) return@withReader false
+            }
+            offset == expected.length
+        } ?: (expected == null)
+    }
+
+    /** Noncanonical spelling (including older escapes and padding). Parse the
+     * actual SQL stream. Retain one element, not a column or a second owner.
+     * Identity, time, role, status and error have already matched in this transaction. */
+    fun matchesAlternate(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
+        strict: Boolean, bytes: Long, receipts: ScreenHistoryReceiptReuse): Boolean {
+        check(db.inTransaction())
+        // A single token can still need a builder and its final decoded copy.
+        guard(minOf(48 * MIB, bytes * 6))
+        fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =
+            SQLiteText.withReader(db, "messages", column, "id", row.id.value) { source ->
+                val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
+                reader.beginArray()
+                var i = 0
+                while (reader.hasNext()) {
+                    if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                    if (i >= count || !compare(i++, reader)) return@withReader false
+                }
+                reader.endArray()
+                i == count && reader.peek() == JsonToken.END_DOCUMENT
+            } == true
+        val tools = HashSet<String>()
+        if (strict && row.blocks.size > ArchiveCodec.MAX_BLOCKS) return false
+        if (!matches("blocks", row.blocks.size) { index, reader ->
+                val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
+                val block = if (strict) ArchiveCodec.decodeBlock(value, tools) else store.decodeStoredBlock(value)
+                block == row.blocks[index]
+            }) return false
+        if (!matches("protocol", row.protocolItems.size) { index, reader ->
+                reader.peek() == JsonToken.STRING && reader.nextString() == row.protocolItems[index]
+            }) return false
+        if (!matches("history_segments", row.historySegments.size) { index, reader ->
+                val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
+                MessageHistoryCodec.decodeSegment(value, receipts) == row.historySegments[index]
+            }) return false
+        MessageHistoryCodec.validate(row, receipts)
+        return true
+    }
+}

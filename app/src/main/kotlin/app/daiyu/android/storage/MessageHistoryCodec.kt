@@ -86,7 +86,7 @@ object MessageHistoryCodec {
         return segments
     }
 
-    private fun decodeSegment(value: JSONObject, reuse: ScreenHistoryReceiptReuse?): MessageHistorySegment {
+    internal fun decodeSegment(value: JSONObject, reuse: ScreenHistoryReceiptReuse?): MessageHistorySegment {
         require(value.keys().asSequence().toSet() - MessageTimeCodec.FIELD - "reported_reasoning" == setOf("message_id", "role", "blocks", "protocol"))
         val id = text(value, "message_id")
         val role = text(value, "role")

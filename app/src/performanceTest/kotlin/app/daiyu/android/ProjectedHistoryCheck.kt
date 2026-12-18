@@ -4,6 +4,7 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import app.daiyu.android.domain.runtime.RunContextCheckpoint
+import app.daiyu.android.storage.PackedSqlBytes
 import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.RunCheckpointCodec
 import app.daiyu.android.storage.RuntimeCheckpointReuse
@@ -14,6 +15,7 @@ import app.daiyu.android.ui.screens.chat.conversation.segmentNearViewport
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
     fun verify() {
+        verifyHistoryFrames()
         verifyPinnedWindows()
         ReferenceHandoffCheck.verify()
         verifyRunningBuckets()
@@ -107,6 +109,40 @@ internal object ProjectedHistoryCheck {
         writer.clear(); reference.clear()
         rotation(owner)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
+    }
+
+    private fun verifyHistoryFrames() {
+        val encoder = PackedSqlBytes.Encoder()
+        val length = 512 * 1024 + 17
+        val limit = 128 * 1024
+        val raw = ByteArray(length + 2051) { (it % 37).toByte() }
+        val base = checkNotNull(encoder.packHistory(raw, limit, 51, length, null, null))
+        val restored = ByteArray(raw.size)
+        base.restore(restored)
+        check(raw.contentEquals(restored) && base.charge <= limit && base.segmented)
+        val shifted = ByteArray(length + 4097) { 32 }
+        raw.copyInto(shifted, 819, 51, 51 + length)
+        raw.fill(0)
+        fun verify(hit: Boolean, witness: ByteArray? = restored) {
+            val next = checkNotNull(encoder.packHistory(shifted, limit, 819, length, base, witness))
+            check(next.sharesHistory(base) == hit && next.charge <= limit)
+            val out = ByteArray(shifted.size + 1) { 79 }
+            next.restorePrefix(out)
+            check(out.last().toInt() == 79 && out.copyOf(shifted.size).contentEquals(shifted))
+        }
+        verify(true)
+        for (i in intArrayOf(0, 8191, 8192, length / 2, length - 1)) {
+            val old = shifted[819 + i]
+            shifted[819 + i] = (old.toInt() + 1).toByte()
+            verify(false)
+            shifted[819 + i] = old
+        }
+        verify(false, null)
+        check(encoder.packHistory(shifted, limit, -1, length, base, restored) == null)
+        check(encoder.packHistory(shifted, limit, 4097, length, base, restored) == null)
+        java.util.Random(37L).nextBytes(shifted)
+        check(encoder.packHistory(shifted, 8192, 819, length, base, restored) == null)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "history_frame_verified").put("count", 10).toString())
     }
 
     // Compare actual row identities to the old linear scan on the test device.

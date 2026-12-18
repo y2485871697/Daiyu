@@ -5,8 +5,17 @@ package app.daiyu.android.storage
  * only when the complete representation fits the caller's hard bound. */
 internal class PackedSqlBytes private constructor(
     val size: Int, val charge: Int, private val pages: List<ByteArray>?, private val compressed: ByteArray?,
+    private val split: Split? = null,
 ) {
-    internal val deflated: Boolean get() = compressed != null
+    internal val deflated: Boolean get() = compressed != null || split != null
+    internal val segmented: Boolean get() = split != null
+    internal fun sharesHistory(prior: PackedSqlBytes?): Boolean =
+        split != null && split.middle === prior?.split?.middle
+
+    // No parent pointer, raw array or previous revision is retained. Each frame
+    // pays for the entire compressed history, even on a hit.
+    private class Split(val head: ByteArray, val middle: ByteArray, val tail: ByteArray,
+        val at: Int, val length: Int)
     fun restore(out: ByteArray) {
         require(out.size == size)
         restorePrefix(out)
@@ -22,14 +31,23 @@ internal class PackedSqlBytes private constructor(
         } else {
             val inflater = java.util.zip.Inflater()
             try {
-                inflater.setInput(checkNotNull(compressed))
-                var at = 0
-                while (at < size) {
-                    val n = inflater.inflate(out, at, size - at)
-                    check(n > 0)
-                    at += n
+                fun part(bytes: ByteArray, start: Int, end: Int) {
+                    if (start != 0) inflater.reset()
+                    inflater.setInput(bytes)
+                    var at = start
+                    while (at < end) {
+                        val n = inflater.inflate(out, at, end - at)
+                        check(n > 0)
+                        at += n
+                    }
+                    check(inflater.finished() && inflater.remaining == 0)
                 }
-                check(inflater.finished() && inflater.remaining == 0)
+                if (split == null) part(checkNotNull(compressed), 0, size)
+                else {
+                    part(split.head, 0, split.at)
+                    part(split.middle, split.at, split.at + split.length)
+                    part(split.tail, split.at + split.length, size)
+                }
             } finally { inflater.end() }
         }
     }
@@ -72,6 +90,53 @@ internal class PackedSqlBytes private constructor(
     internal class Encoder {
         private val page = ByteArray(PAGE)
         private var temp = ByteArray(0)
+        private val compare by lazy(LazyThreadSafetyMode.NONE) { ByteArray(PAGE) }
+
+        // The serialized writer owns both buffers. Compare full slabs with
+        // contentEquals (also on API 26); the final slab may overlap the last.
+        private fun equalRange(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int): Boolean {
+            var offset = 0
+            while (offset < length) {
+                val i = minOf(offset, length - PAGE)
+                a.copyInto(page, 0, x + i, x + i + PAGE)
+                b.copyInto(compare, 0, y + i, y + i + PAGE)
+                if (!page.contentEquals(compare)) return false
+                offset += PAGE
+            }
+            return true
+        }
+
+        // Input boundaries are the writer's actual output positions, not
+        // character counts. Any ineligible or oversized frame falls back.
+        fun packHistory(raw: ByteArray, limit: Int, at: Int, length: Int,
+            prior: PackedSqlBytes?, restored: ByteArray?): PackedSqlBytes? {
+            require(limit in PAGE..(512 * 1024))
+            if (length < 256 * 1024 || length < raw.size / 2 || at <= 0 || at >= raw.size - length) return null
+            val old = prior?.split
+            val shared = if (old != null && old.length == length && restored != null &&
+                restored.size == prior?.size && raw !== restored && equalRange(raw, at, restored, old.at, length))
+                old.middle else null
+            if (temp.size < limit) temp = ByteArray(limit)
+            var cost = 192
+            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+            try {
+                fun compress(offset: Int, bytes: Int): ByteArray? {
+                    if (cost >= limit) return null
+                    deflater.reset()
+                    deflater.setInput(raw, offset, bytes)
+                    deflater.finish()
+                    val n = deflater.deflate(temp, 0, limit - cost)
+                    if (n <= 0 || !deflater.finished()) return null
+                    cost += n
+                    return temp.copyOf(n)
+                }
+                val middle = shared?.also { cost += it.size } ?: compress(at, length) ?: return null
+                val head = compress(0, at) ?: return null
+                val tail = compress(at + length, raw.size - at - length) ?: return null
+                return PackedSqlBytes(raw.size, cost, null, null, Split(head, middle, tail, at, length))
+            } finally { deflater.end() }
+        }
+
         fun pack(raw: ByteArray, limit: Int): PackedSqlBytes? {
             require(limit in PAGE..(512 * 1024))
             if (raw.size < 4 * PAGE) return null

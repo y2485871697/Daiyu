@@ -70,12 +70,16 @@ internal class RuntimeCheckpointReuse(
         return ProjectedHistoryPrefix.plan(next, candidate?.prefix) { expectedPayload(id) }
     }
     private fun pack(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
-        frame: PackedSqlBytes?, prefix: ProjectedHistoryPrefix?): Boolean {
+        frame: PackedSqlBytes?, prefix: ProjectedHistoryPrefix?, previousProof: Packed?): Boolean {
         if (!compact || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return false
         val codec = encoder ?: PackedSqlBytes.Encoder()
         val timing = pressure()
         val packStart = timing?.mark() ?: 0L
-        val data = frame ?: codec.pack(encoded, minOf(encoded.size / 3, 512 * 1024)) ?: return false
+        val limit = minOf(encoded.size / 3, 512 * 1024)
+        val old = previousProof?.takeIf { prefix?.emittedFrom(it.prefix) == true }?.bytes
+        val data = frame ?: prefix?.let {
+            codec.packHistory(encoded, limit, it.start, it.length, old, if (old != null) scratch else null)
+        } ?: codec.pack(encoded, limit) ?: return false
         timing?.packFinished(packStart, encoded.size, prefix?.length ?: 0, data.charge, data.deflated)
         check(data.size == encoded.size)
         val size = encoded.size
@@ -96,6 +100,7 @@ internal class RuntimeCheckpointReuse(
                 it.charge <= maxBytes - reserve - packed.values.sumOf { prior -> prior.charge }
             })
         trimOthers()
+        if (data.segmented) timing?.historyFrame(data.sharesHistory(old), checkNotNull(prefix).length)
         return true
     }
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
@@ -242,9 +247,9 @@ internal class RuntimeCheckpointReuse(
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
         frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null) {
         val id = checkpoint.message.id.value
+        val previousProof = packed.remove(id)?.takeIf { it === restored }
         restored = null
         if (otherOutput === encoded || otherRestore === encoded) discardOthers()
-        packed.remove(id)
         val previous = entries.remove(id)?.encoded
         if (previous != null) retainedBytes -= previous.size
         if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) {
@@ -254,7 +259,7 @@ internal class RuntimeCheckpointReuse(
             retired.clear()
             return
         }
-        if (pack(checkpoint, process, encoded, frame, prefix)) {
+        if (pack(checkpoint, process, encoded, frame, prefix, previousProof)) {
             pressure()?.committedProof(encoded.size, true, 0)
             return
         }

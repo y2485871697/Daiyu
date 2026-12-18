@@ -103,6 +103,16 @@ internal class CheckpointPressure {
     private val historyBytes = AtomicLong()
     private val packedCharge = AtomicLong()
     private val largeRanges = AtomicLong()
+    private val splitFrames = AtomicLong()
+    private val reusedFrames = AtomicLong()
+    private val reusedHistory = AtomicLong()
+    fun historyFrame(reused: Boolean, length: Int) {
+        splitFrames.incrementAndGet()
+        if (reused) {
+            reusedFrames.incrementAndGet()
+            reusedHistory.addAndGet(length.toLong())
+        }
+    }
     fun packFinished(start: Long, size: Int, span: Int, charge: Int, deflated: Boolean) {
         add(packingUs, start)
         packCount.incrementAndGet()
@@ -117,7 +127,8 @@ internal class CheckpointPressure {
     fun replayCosts() = JSONObject().put("pack_us", packingUs.get()).put("restore_us", inflateUs.get())
         .put("tail_work_us", tailWorkUs.get()).put("count", packCount.get()).put("deflated", deflatedCount.get())
         .put("input", packBytes.get()).put("span", historyBytes.get()).put("charge", packedCharge.get())
-        .put("large_ranges", largeRanges.get())
+        .put("large_ranges", largeRanges.get()).put("split", splitFrames.get())
+        .put("shared", reusedFrames.get()).put("shared_bytes", reusedHistory.get())
     private val pending = AtomicInteger()
     private val waitUs = AtomicLong()
     private val admissions = AtomicLong()

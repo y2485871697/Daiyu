@@ -16,6 +16,11 @@ import org.json.JSONObject
 internal class ProjectedHistoryPrefix private constructor(
     private val physical: Boolean, private val rows: Array<Witness>, val charge: Int, val start: Int, val length: Int,
 ) {
+    // Plan reuses the witness array only after matching the old history
+    // again at encode time and emitting the prior byte range in full.
+    fun emittedFrom(prior: ProjectedHistoryPrefix?): Boolean = prior != null &&
+        rows === prior.rows && physical == prior.physical && length == prior.length
+
     // A val of type List need not be immutable. Remember the immutable row AND each
     // immutable leaf by identity. Neither a list reference nor a digest proves this.
     private class Leaves<T : Any>(items: List<T>) {

@@ -77,18 +77,34 @@ class IndexedChatHistory internal constructor(
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },
             prepareMedia: (List<Content>, ImageChatHost.QueuedThumbnails?) -> ImageChatHost.QueuedThumbnails? = { _, seed -> seed },
             onPreview: ((IndexedChatHistory) -> Unit)? = null,
+            previous: IndexedChatHistory? = null,
             detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
             require(count in 0..index.rows.size)
             // Only contiguous, fully prepared rows are ever addressable. Keep the live
             // suffix in both indices so prefixSize() has the same sequence boundary.
             val start = if (onPreview != null && count > NEAR_ROWS) count - NEAR_ROWS else 0
+            // Only refresh a complete open archive, never retain a chain of older snapshots.
+            // Every load still consults the current derived display (children, timeline and
+            // checkpoints may change independently of the physical message revision).
+            val prior = previous?.takeIf { !it.preview && it.index.conversation == index.conversation && onPreview == null }
             fun batch(from: Int, until: Int, near: IndexedChatHistory?): IndexedChatHistory {
                 val rows = List(until - from) { offset ->
                     checkActive()
-                    load(index.rows[from + offset])
+                    val position = from + offset
+                    val row = index.rows[position]
+                    val current = load(row)
+                    val candidate = if (prior != null && prior.index.rows.getOrNull(position) == row)
+                        prior.content(position) else null
+                    if (candidate != null && current == candidate) candidate else current
                 }
                 checkActive()
-                val markdown = rows.map { checkActive(); prepareMarkdown(it) }
+                val markdown = rows.mapIndexed { offset, item ->
+                    checkActive()
+                    val position = from + offset
+                    val cached = if (prior != null && item === prior.content(position) &&
+                        index.rows[position] == prior.index.rows[position]) prior.markdown(position) else null
+                    cached ?: prepareMarkdown(item)
+                }
                 val media = prepareMedia(rows, near?.media)
                 checkActive()
                 if (from > 0) {

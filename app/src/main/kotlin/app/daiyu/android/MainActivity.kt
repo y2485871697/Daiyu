@@ -6455,7 +6455,8 @@ class MainActivity : ComponentActivity() {
         val zone = java.time.ZoneId.systemDefault()
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
         val count = index.prefixSize(before)
-        return IndexedChatHistory.prepare(index, count, checkActive, load = { row ->
+        var computed = 0
+        val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous, load = { row ->
             val started = System.nanoTime()
             val (item, reused) = database.preparedChatDisplay(index, row, variant, checkActive) { display ->
                 val (turns, timeline) = mapArchivedDisplay(id, display, timestamps, zone, checkActive, headersOnly = true)
@@ -6476,7 +6477,7 @@ class MainActivity : ComponentActivity() {
                     "disk_hit" to reused, "elapsed_us" to ((System.nanoTime() - started) / 1000), "display_bytes" to content.bytes)
             }
             content
-        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns, checkActive) },
+        }, prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive) },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
             onPreview = onPreview, detail = { position, key ->
             try { runInterruptible(Dispatchers.IO) {
@@ -6486,6 +6487,9 @@ class MainActivity : ComponentActivity() {
             } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         })
+        if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
+            "rows" to count, "markdown_reused" to count - computed, "markdown_built" to computed, "heap_after" to used())
+        return result
     }
 
     private fun prepareArchivedMedia(id: ConversationId, rows: List<IndexedChatHistory.Content>,

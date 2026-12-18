@@ -23,6 +23,7 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 
 internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?)
 internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
+internal val LocalTableHistory = staticCompositionLocalOf { false }
 
 internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
     fun plain(row: List<List<MarkdownInline>>) = row.size == table.header.size && row.all {

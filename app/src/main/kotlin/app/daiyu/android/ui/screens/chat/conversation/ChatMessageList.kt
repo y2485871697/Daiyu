@@ -3581,6 +3581,13 @@ private fun ChatMessageListContent(
                                 else workflowAdmissions.scope(turn.listKey, initialPositionPending)
                             val playback = if (turn.workflowPrefixSealed) null
                                 else visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
+                            // Whole-message segmentation and table placement have different
+                            // owners. Neither is evidence of a completed historical turn.
+                            val earlierCompleted = !isTailRow &&
+                                turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
+                                turn.status == RunStatus.COMPLETED && !turn.isStreaming && !turn.stopRequested &&
+                                !turn.workflowPrefixSealed && turn.listKey !in actions.replyAdmissionKeys &&
+                                turn.listKey !in actions.workflowClosingKeys && reconnectPartsByKey[turn.listKey]?.parts.isNullOrEmpty()
                             // Observe the exact settled projection and pending lanes in composition;
                             // their final update must re-run the row receipt without a new gesture.
                             val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
@@ -3592,11 +3599,8 @@ private fun ChatMessageListContent(
                             LocalPreparedHistoryMarkdown provides (if (!isTailRow && playback == null &&
                                 visualScope.historicalBaseline && scrollRequest?.bottomAlignRecentWindow == true)
                                 indexedHistory?.expandedMarkdown(indexedPrefixSize, turn) else null),
-                            LocalEarlierHistory provides (replySegments != null && !isTailRow &&
-                                turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
-                                turn.status == RunStatus.COMPLETED && !turn.isStreaming && !turn.stopRequested &&
-                                !turn.workflowPrefixSealed && turn.listKey !in actions.replyAdmissionKeys &&
-                                turn.listKey !in actions.workflowClosingKeys && reconnectPartsByKey[turn.listKey]?.parts.isNullOrEmpty()),
+                            LocalEarlierHistory provides (replySegments != null && earlierCompleted),
+                            LocalTableHistory provides (tableViewport != null && earlierCompleted),
                             LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow) {
                                 ScrollTextTiming.Origin(if (isTailRow) ScrollTextTiming.RowKind.TAIL
                                     else ScrollTextTiming.RowKind.EARLIER, rowStartedNs)

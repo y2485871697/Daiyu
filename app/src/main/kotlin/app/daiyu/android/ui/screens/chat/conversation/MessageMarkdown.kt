@@ -1001,8 +1001,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         // cell without a restored-body owner. Keep its endpoint mounted for the
         // real draw receipt; only the strictly earlier rows may leave the tree.
         val boundary = fullyShown && !compact && paintOffset.toLong() + end == checkNotNull(currentInk).baselineEnd.toLong()
-        val pinned = boundary && playback == null && guard == null &&
-            (LocalEarlierHistory.current || LocalArchiveTurnCount.current > 0) &&
+        val historyEndpoint = boundary && (LocalTableHistory.current || LocalArchiveTurnCount.current > 0)
+        val pinned = historyEndpoint && playback == null && guard == null &&
             checkNotNull(currentInk).let { it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining }
         val windowed = fullyShown && (compact || pinned || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
         if (table.rows.size >= 128) ScrollTextTiming.replay?.let { replay ->
@@ -1028,7 +1028,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 pinned -> 23
                 playback != null -> 24
                 guard != null -> 25
-                !LocalEarlierHistory.current && LocalArchiveTurnCount.current <= 0 -> 26
+                !historyEndpoint -> 26
                 else -> 27
             }, table.rows.size)
         }

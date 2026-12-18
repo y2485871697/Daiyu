@@ -151,13 +151,13 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
     def test_optional_quote_writer_only_replaces_the_final_tree_serialization(self):
         codec = (APP / 'storage/RunCheckpointCodec.kt').read_text()
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
-        encode = codec.split('    private fun buildRoot(value: RunCheckpoint, historyReceipts: ScreenHistoryReceiptReuse?): JSONObject {', 1)[1].split('    internal data class Decoded', 1)[0]
+        encode = codec.split('    private fun buildRoot(value: RunCheckpoint, historyReceipts: ScreenHistoryReceiptReuse?,\n        projection: ProjectedHistoryPrefix.Plan? = null): JSONObject {', 1)[1].split('    internal data class Decoded', 1)[0]
         self.assertIn('validate(value)', encode)
         self.assertIn('fun messages(rows: List<Message>) = ArchiveCodec.checkpointArray(rows, historyReceipts)', encode)
         self.assertIn('buildRoot(value, historyReceipts).let { root -> writer?.write(root) ?: root.toString() }.also {', codec)
         self.assertIn('checkEncodedSize(Utf8Payload.byteCount(it, Long.MAX_VALUE), value.message.status == RunStatus.RUNNING)', codec)
         self.assertIn('fun encodeUtf8(value: RunCheckpoint, writer: CheckpointJsonWriter,', codec)
-        self.assertIn('writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING)', codec)
+        self.assertIn('writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING, projection = projection)', codec)
         self.assertIn('require(bytes <= MAX_BYTES - if (running) RECOVERY_RESERVE else 0)', codec)
         self.assertIn('LinkedHashMap<String, String>', writer)
         self.assertIn('JSONObject.quote(source)', writer)
@@ -173,9 +173,12 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
     def test_utf8_sqlite_path_has_exact_output_and_bounded_platform_quoting(self):
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         utf8 = writer.split('fun writeUtf8(root: JSONObject, maxBytes: Int)', 1)[1].split('private fun appendValue', 1)[0]
-        self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', utf8)
+        self.assertIn('if (bytes > maxBytes - size) throw ByteLimitExceeded()', utf8)
         self.assertIn('val result = recycled ?: ByteArray(size + padding)', utf8)
         self.assertIn('minOf(maxBytes - size,', utf8)
+        self.assertIn('val stable = running && size >= STABLE_MIN_BYTES', utf8)
+        self.assertIn('stable && size < 1024 * 1024 -> 16 * 1024', utf8)
+        self.assertIn('if (padding != 0) result.fill(0x20.toByte(), size)', utf8)
         self.assertIn('check(offset == size)', utf8)
         self.assertIn('val size = if (packed === root) expanded else measureUtf8(packed, maxBytes)', writer)
         self.assertIn('writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)', writer)
@@ -194,7 +197,7 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         self.assertNotIn('ByteArrayOutputStream', utf8)
         store = (APP / 'storage/SQLiteRuntimeStore.kt').read_text()
         self.assertRegex(store, r'RunCheckpointCodec\.encodeUtf8\(checkpoint, checkpointJsonWriter,\s*'
-                         r'historyReceipts = messageDecodeReuse\.historyReceipts\)')
+                         r'historyReceipts = messageDecodeReuse\.historyReceipts, projection = projection\)')
         self.assertIn('RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)', store)
         self.assertNotIn('org.json.JSONObject(RunCheckpointCodec.encode(result))', store)
 

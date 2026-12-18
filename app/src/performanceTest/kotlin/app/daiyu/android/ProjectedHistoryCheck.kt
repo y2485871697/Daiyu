@@ -12,6 +12,7 @@ import org.json.JSONObject
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
     fun verify() {
+        verifyRunningBuckets()
         verifyEscapeIndex()
         val cache = RuntimeCheckpointReuse().apply { enablePacking() }
         val writer = CheckpointJsonWriter(checkpointBuffers = cache)
@@ -102,6 +103,32 @@ internal object ProjectedHistoryCheck {
         writer.clear(); reference.clear()
         rotation(owner)
         android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "projection_verified").put("count", 11).toString())
+    }
+
+    private fun verifyRunningBuckets() {
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val min = 512 * 1024
+        val step = 16 * 1024
+        val sizes = intArrayOf(min - 1, min, min + 1, min + 8193, min + step, min + step + 1,
+            2 * min - 1, 2 * min, 2 * min + 1)
+        val expected = intArrayOf(min - 1, min, min + step, min + step, min + step, min + 2 * step,
+            2 * min, 2 * min, 2 * min + 8192)
+        val row = JSONObject().put("body", "")
+        val overhead = row.toString().length
+        sizes.forEachIndexed { i, size ->
+            row.put("body", "z".repeat(size - overhead))
+            val bytes = writer.writeRunningUtf8(row, 3 * min)
+            check(bytes.size == expected[i] && writer.paddingBytes == bytes.size - size)
+            check((size until bytes.size).all { bytes[it] == 32.toByte() })
+            val raw = writer.writeUtf8(row, 3 * min)
+            check(raw.size == size && raw.contentEquals(bytes.copyOf(size)))
+            check(writer.writeRunningUtf8(row, size + 7).size == minOf(size + 7, expected[i]))
+            try {
+                writer.writeRunningUtf8(row, size - 1)
+                error("running_bucket_limit_missed")
+            } catch (_: CheckpointJsonWriter.ByteLimitExceeded) { }
+        }
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "bucket_verified").put("count", sizes.size).toString())
     }
 
     private fun rotation(owner: Message) {

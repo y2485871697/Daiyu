@@ -209,10 +209,12 @@ internal class CheckpointJsonWriter(
         // SQLite can skip unchanged overflow pages on equal-length row updates. JSON whitespace
         // absorbs small deltas without a second buffer or consuming the recovery reserve.
         val bucket = when {
-            // At most 1/32 of the logical size on either wider tier. Leave message
-            // columns, smaller snapshots and non-running serialization unchanged.
+            // Keep padding below 1/32. Interleaved sub-MiB checkpoints otherwise
+            // cycle through more exact lengths than the writer can retain. No
+            // change to message columns, terminal rows, or the recovery reserve.
             stable && size >= 4 * 1024 * 1024 -> 128 * 1024
             stable && size >= 2 * 1024 * 1024 -> 64 * 1024
+            stable && size < 1024 * 1024 -> 16 * 1024
             stable -> BUCKET
             runningColumn && size >= COLUMN_MIN_BYTES -> COLUMN_BUCKET
             else -> 1

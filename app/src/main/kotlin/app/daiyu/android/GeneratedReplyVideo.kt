@@ -99,7 +99,8 @@ internal object GeneratedReplyVideo {
                 job.ensureActive()
                 download(source.uri.toString(), file, load)
                 load.phase = Phase.VERIFY
-                val info = AndroidVideoInspector { load.inspection = it }.inspect(file,
+                val inspector = AndroidVideoInspector { load.inspection = it }
+                val info = inspector.inspect(file,
                     VideoAttachmentLimits(maxVideoBytes = GenerationRequestPlan.MAX_VIDEO_BYTES.toLong())) { !job.isActive }
                 load.phase = Phase.PREVIEW
                 val name = "代鱼视频.${GenerationVideoCodec.extensionForMime(info.mime)}"
@@ -109,7 +110,7 @@ internal object GeneratedReplyVideo {
                         ChatMediaPreviewOriginal(file.inputStream(), info.mime, name)
                     })
                 job.ensureActive()
-                load.record(null)
+                load.record(null, info, inspector.rotationDegrees)
                 withContext(Dispatchers.Main) { show(item, info.width.toFloat() / info.height) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

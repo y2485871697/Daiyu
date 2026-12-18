@@ -521,6 +521,7 @@ class ResponsesModel internal constructor(
                 requestRedactions = trace.diagnosticRedactions
                 trace.phase = ModelTransportPhase.SENDING
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
+                trace.videoChat?.inspect(wireRequest)
                 trace.postBodyBytes = requestBytes.size
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()

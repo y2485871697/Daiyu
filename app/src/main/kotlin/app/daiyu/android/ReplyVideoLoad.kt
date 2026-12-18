@@ -80,8 +80,8 @@ internal class ReplyVideoLoad {
         }
         return Failure(reason, status)
     }
-    fun record(reason: Reason?) {
+    fun record(reason: Reason?, info: app.daiyu.android.media.video.VideoMetadata? = null, rotation: Int? = null) {
         RuntimeDiagnostics.replyVideoLoad(epoch, phase, reason, status, declared, written, body, inspection,
-            (System.nanoTime() - started) / 1_000_000)
+            (System.nanoTime() - started) / 1_000_000, info, rotation)
     }
 }

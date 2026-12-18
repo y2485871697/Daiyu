@@ -192,6 +192,7 @@ class MessagesModel internal constructor(
                 sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
                 configuringRequest = false
                 trace.phase = ModelTransportPhase.SENDING
+                trace.videoChat?.inspect(request)
                 trace.postBodyBytes = requestBytes.size
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()

@@ -111,6 +111,8 @@ internal fun decodeVideoThumbnail(original: java.io.FileInputStream, reference: 
  */
 internal class AndroidVideoInspector(private val observe: ((Step) -> Unit)? = null) : VideoInspector {
     enum class Step { CONTAINER, TRACK, SAMPLE, METADATA, FRAME }
+    var rotationDegrees: Int? = null
+        private set
     override fun inspect(file: File, limits: VideoAttachmentLimits, isCancelled: () -> Boolean): VideoMetadata {
         checkVideoCancellation(isCancelled)
         if (file.length() !in 1..limits.maxVideoBytes) videoFail(VideoAttachmentFailure.TOO_LARGE)
@@ -164,6 +166,10 @@ internal class AndroidVideoInspector(private val observe: ((Step) -> Unit)? = nu
             val frame = scaledFrame(retriever, width, height, 128)
                 ?: videoFail(VideoAttachmentFailure.INVALID_VIDEO)
             frame.recycle()
+            if (observe != null) rotationDegrees = try {
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+                    ?.takeIf { it == 0 || it == 90 || it == 180 || it == 270 }
+            } catch (_: Exception) { null }
             checkVideoCancellation(isCancelled)
             return metadata
         } catch (failure: Exception) {

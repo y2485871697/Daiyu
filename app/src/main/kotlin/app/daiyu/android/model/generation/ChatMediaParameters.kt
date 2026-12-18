@@ -34,6 +34,8 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
 }
 
 internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null, val size: String? = null) {
+    val instruction get() = "本次生成要求：画幅 ${ratio}，分辨率 ${resolution}" +
+            (duration?.let { "，时长 $it 秒" } ?: "") + (size?.takeUnless { it == resolution }?.let { "，尺寸 $it" } ?: "") + "。"
     val summary get() = listOfNotNull(ratio, resolution, duration?.let { "${it} 秒" }).joinToString(" · ")
     fun encode(): JSONObject = JSONObject().put("ratio", ratio).put("resolution", resolution).apply {
         duration?.let { put("duration", it) }; size?.let { put("size", it) }
@@ -141,8 +143,7 @@ internal data class MediaCapabilities private constructor(
 /** Frozen alongside the existing send ticket. Only the pending model input sees the instruction. */
 internal data class MediaSelection(val target: MediaTarget, val option: MediaOption) {
     fun project(message: Message): Message {
-        val instruction = "本次生成要求：画幅 ${option.ratio}，分辨率 ${option.resolution}" +
-            (option.duration?.let { "，时长 $it 秒" } ?: "") + (option.size?.takeUnless { it == option.resolution }?.let { "，尺寸 $it" } ?: "") + "。"
+        val instruction = option.instruction
         val index = message.blocks.indexOfLast { it is MessageBlock.Text }
         if (index == -1) return message.copy(blocks = message.blocks + MessageBlock.Text("media-output",instruction))
         return message.copy(blocks = message.blocks.mapIndexed { i, block ->

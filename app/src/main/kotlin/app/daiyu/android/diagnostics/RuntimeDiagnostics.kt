@@ -1249,16 +1249,18 @@ internal object RuntimeDiagnostics {
     // Not part of the shared 256-row export: unrelated render events must not evict a batch.
     private const val VIDEO_CHAT_FILE = "video-chat-attempts.jsonl"
     private const val VIDEO_CHAT_LIMIT = 96
-    internal fun beginVideoChat(protocol: app.daiyu.android.model.ProviderProtocol, hasImage: Boolean): VideoChatTrace? {
+    internal fun beginVideoChat(protocol: app.daiyu.android.model.ProviderProtocol, hasImage: Boolean,
+        option: app.daiyu.android.model.generation.MediaOption): VideoChatTrace? {
         val epoch = currentEpoch()
         if (!enabled || directory == null) return null
-        return VideoChatTrace(sequence.incrementAndGet(), protocol, hasImage) { row ->
+        return VideoChatTrace(sequence.incrementAndGet(), protocol, hasImage, option) { row ->
             retainAttempt(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT, epoch, row.put("process_started_ns", processStartedNs))
         }
     }
     internal fun replyVideoLoad(epoch: Long, phase: ReplyVideoLoad.Phase, reason: ReplyVideoLoad.Reason?,
         status: Int, declared: Long, written: Long, body: ReplyVideoLoad.Body,
-        inspection: app.daiyu.android.media.video.AndroidVideoInspector.Step?, elapsed: Long) {
+        inspection: app.daiyu.android.media.video.AndroidVideoInspector.Step?, elapsed: Long,
+        info: app.daiyu.android.media.video.VideoMetadata?, rotation: Int?) {
         if (!enabled || epoch != generation.get()) return
         try {
             retainAttempt(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT, epoch, JSONObject()
@@ -1266,7 +1268,12 @@ internal object RuntimeDiagnostics {
                 .put("step", phase.name).put("code", reason?.name ?: "VERIFIED")
                 .put("http_status", status.takeIf { it in 100..599 } ?: -1).put("body_kind", body.name)
                 .put("declared_bytes", declared).put("written_bytes", written).put("elapsed_ms", elapsed)
-                .put("inspection", inspection?.name ?: "NONE"))
+                .put("inspection", inspection?.name ?: "NONE").apply {
+                    if (reason == null && info != null) {
+                        put("width_px", info.width).put("height_px", info.height).put("duration_ms", info.durationMs)
+                        rotation?.let { put("rotation_deg", it) }
+                    }
+                })
         } catch (_: Exception) { dropped.incrementAndGet() }
     }
     internal fun exportVideoChat() = exportAttempts(VIDEO_CHAT_FILE, VIDEO_CHAT_LIMIT)

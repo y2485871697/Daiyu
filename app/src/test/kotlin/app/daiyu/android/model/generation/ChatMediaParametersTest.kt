@@ -1,6 +1,10 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.diagnostics.VideoChatTrace
+import app.daiyu.android.diagnostics.VideoWireCheck
+import app.daiyu.android.model.ProviderProtocol
+import org.json.JSONArray
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.ui.components.subagent.SubAgentModelGroupUi
 import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
@@ -153,7 +157,77 @@ class ChatMediaParametersTest {
         assertEquals("画海",(user.blocks.single() as MessageBlock.Text).text)
         assertTrue((projected.blocks.single() as MessageBlock.Text).text.contains("3:2"))
         val bytes = ByteArrayOutputStream()
-        val conn = object : HttpsURLConnection(URL(settings.endpoint)) {
+        val conn = connection(bytes)
+        val session = SessionGatewayContext(user.conversationId,outputImageSize = option.size)
+        ResponsesModel(settings,{ conn },null,sessionContext = session).open(listOf(projected)).next(emptyList()) {}
+        val tools = JSONObject(bytes.toString("UTF-8")).getJSONArray("tools")
+        assertEquals(1,tools.length())
+        assertEquals("1536x1024",tools.getJSONObject(0).getString("size"))
+    }
+
+    @Test fun portraitOneSecondUsesOnePostAndReportsOnlySelectedValuesAndComparisons() {
+        val config = settings.copy(model = "grok-imagine-video-1.5")
+        val target = checkNotNull(MediaTarget.from("slot", config, false))
+        val option = MediaOption("3:4", "480p", 1)
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("t", "private-scene")), RunStatus.COMPLETED)
+        val projected = MediaSelection(target, option).project(user)
+        val rows = mutableListOf<JSONObject>()
+        val trace = VideoChatTrace(42L, ProviderProtocol.RESPONSES, false, option) { rows.add(it) }
+        trace.run(VideoChatTrace.Step.ACCEPTED)
+        fun post(owner: VideoChatTrace?): String {
+            val bytes = ByteArrayOutputStream()
+            var posts = 0
+            val session = SessionGatewayContext(user.conversationId, videoChatTrace = owner)
+            ResponsesModel(config, { posts++; connection(bytes) }, null, sessionContext = session)
+                .open(listOf(projected)).next(emptyList()) {}
+            assertEquals(1, posts)
+            return bytes.toString("UTF-8")
+        }
+        val payload = post(trace)
+        assertTrue(JSONObject(payload).getJSONArray("input").toString().contains("本次生成要求：画幅 3:4，分辨率 480p，时长 1 秒。"))
+        assertEquals(JSONObject(post(null)).getJSONArray("input").toString(), JSONObject(payload).getJSONArray("input").toString())
+        val accepted = rows.single { it.getString("step") == "ACCEPTED" }
+        assertEquals("3:4", accepted.getString("selected_ratio"))
+        assertEquals("480p", accepted.getString("selected_resolution"))
+        assertEquals(1, accepted.getInt("selected_seconds"))
+        val sent = rows.single { it.getString("step") == "SENT" }
+        assertEquals("PRESENT", sent.getString("last_user_instruction"))
+        for (key in listOf("ratio_field", "resolution_field", "seconds_field")) assertEquals("ABSENT", sent.getString(key))
+        for (value in listOf("private-scene", "本次生成要求", "fixture", "example.invalid", config.model))
+            assertFalse(rows.toString().contains(value))
+    }
+
+    @Test fun diagnosticsIgnorePriorMatchesAndDoNotCopyConflictingCustomFields() {
+        val option = MediaOption("3:4", "480p", 1)
+        for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.GEMINI,
+                ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS)) {
+            val key = when (protocol) {
+                ProviderProtocol.RESPONSES -> "input"
+                ProviderProtocol.GEMINI -> "contents"
+                else -> "messages"
+            }
+            fun row(s: String) = JSONObject().put("role", "user").put(
+                if (protocol == ProviderProtocol.GEMINI) "parts" else "content", JSONArray().put(JSONObject().put("text", s)))
+            val input = JSONArray().put(row(option.instruction)).put(row("other"))
+            val body = JSONObject().put(key, input).put("video_config", JSONObject()
+                .put("aspect_ratio", "16:9").put("resolution", "480p").put("duration", "private-value"))
+            val before = body.toString()
+            val out = JSONObject()
+            VideoWireCheck.read(protocol, body, option).writeTo(out)
+            assertEquals(before, body.toString())
+            assertEquals("NOT_FOUND", out.getString("last_user_instruction"))
+            assertEquals("DIFFERENT", out.getString("ratio_field"))
+            assertEquals("MATCH", out.getString("resolution_field"))
+            assertEquals("DIFFERENT", out.getString("seconds_field"))
+            assertFalse(out.toString().contains("private-value"))
+            input.put(row(option.instruction))
+            VideoWireCheck.read(protocol, body, option).writeTo(out)
+            assertEquals("PRESENT", out.getString("last_user_instruction"))
+        }
+    }
+
+    private fun connection(bytes: ByteArrayOutputStream) = object : HttpsURLConnection(URL(settings.endpoint)) {
             override fun connect() = Unit
             override fun disconnect() = Unit
             override fun usingProxy() = false
@@ -165,10 +239,4 @@ class ChatMediaParametersTest {
             override fun getResponseCode() = 200
             override fun getContentType() = "text/event-stream"
         }
-        val session = SessionGatewayContext(user.conversationId,outputImageSize = option.size)
-        ResponsesModel(settings,{ conn },null,sessionContext = session).open(listOf(projected)).next(emptyList()) {}
-        val tools = JSONObject(bytes.toString("UTF-8")).getJSONArray("tools")
-        assertEquals(1,tools.length())
-        assertEquals("1536x1024",tools.getJSONObject(0).getString("size"))
-    }
 }

@@ -4880,8 +4880,8 @@ class ChatController internal constructor(private val application:Application,
         }
         replayHistoryObserver?.invoke(messageReferences, retainedVideoHistory.rows, runHistory)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
-            videoChatTrace = mediaOutput?.target?.takeIf { it.video }?.let {
-                RuntimeDiagnostics.beginVideoChat(requestProvider.protocol, it.hasImage)
+            videoChatTrace = mediaOutput?.takeIf { it.target.video }?.let {
+                RuntimeDiagnostics.beginVideoChat(requestProvider.protocol, it.target.hasImage, it.option)
             },
             outputImageSize = mediaOutput?.takeUnless { it.target.video }?.option?.size,
             outputImageRatio = mediaOutput?.takeUnless { it.target.video }?.option?.ratio,

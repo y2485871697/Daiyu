@@ -2,12 +2,14 @@ package app.daiyu.android.diagnostics
 
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.generation.MediaOption
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
 /** Local correlation only. No conversation, provider or remote task identifiers. */
 class VideoChatTrace internal constructor(
     private val sequence: Long, private val protocol: ProviderProtocol, private val hasImage: Boolean,
+    private val option: MediaOption,
     private val persist: (JSONObject) -> Unit,
 ) {
     private val started = System.nanoTime()
@@ -23,6 +25,13 @@ class VideoChatTrace internal constructor(
         } catch (_: Exception) { /* Never influence dispatch, cancellation or model delivery. */ }
     }
     internal fun run(step: Step, status: RunStatus? = null, hasText: Boolean? = null) = record(step) {
+        if (step == Step.ACCEPTED) {
+            // Recheck the narrow UI grammar before letting any selected strings enter diagnostics.
+            val checked = MediaOption.read(option.encode(), true, hasImage && option.ratio == MediaOption.FOLLOW_IMAGE)
+            put("selected_ratio", checked.ratio).put("selected_resolution", checked.resolution)
+            checked.duration?.let { put("selected_seconds", it) }
+            checked.size?.let { put("selected_size", it) }
+        }
         status?.let { put("run_status", it.name) }
         hasText?.let { put("has_text", it) }
     }
@@ -56,7 +65,12 @@ class VideoChatTrace internal constructor(
             extra()
         }
         init { mark(Step.REQUEST) }
-        fun sent() = mark(Step.SENT)
+        // Inspect only the final user row, not history, instructions or tool schemas. Never hold the payload.
+        private var projection: VideoWireCheck? = null
+        fun inspect(request: JSONObject) {
+            projection = try { VideoWireCheck.read(protocol, request, option) } catch (_: Exception) { null }
+        }
+        fun sent() = mark(Step.SENT) { projection?.writeTo(this) }
         fun headers(code: Int) { status = code.takeIf { it in 100..599 } ?: -1; mark(Step.HEADERS) }
         fun frame() { if (++frames == 1L) mark(Step.FIRST_FRAME) }
         // Called under the transport lock. Do not log or read stream state on the control thread.

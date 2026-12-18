@@ -52,7 +52,8 @@ internal class ScrollTextTiming {
             }
         }
     }
-    private val tableWork = LongArray(35)
+    // 30..32: exact pinned geometry lookup hit, miss, over budget. Not draw counts.
+    private val tableWork = LongArray(38)
     fun tableDecision(reason: Int, count: Int = 1) = synchronized(tableWork) {
         tableWork[5 + reason] += count.toLong()
     }

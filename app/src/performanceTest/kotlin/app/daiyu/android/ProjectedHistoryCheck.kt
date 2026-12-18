@@ -17,6 +17,7 @@ internal object ProjectedHistoryCheck {
     fun verify() {
         verifyHistoryFrames()
         verifyPinnedWindows()
+        PinnedGeometryCheck.verify()
         ReferenceHandoffCheck.verify()
         verifyRunningBuckets()
         verifyEscapeIndex()

@@ -11,7 +11,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -22,7 +26,9 @@ import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
 import app.daiyu.android.diagnostics.ScrollTextTiming
 
-internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?)
+internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
+    val geometry = PinnedTableGeometry()
+}
 internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
 internal val LocalTableHistory = staticCompositionLocalOf { false }
 
@@ -36,40 +42,78 @@ internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
 
 private data class CellShape(val width: Int, val style: TextStyle, val text: String)
 
-/** Exact text heights, not an average or a character-count estimate. The map is
- * local to a single pass: only boundaries, never paragraphs, survive the pass. */
-@Composable
-private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>): State<IntArray> {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
-    val inset = with(LocalDensity.current) { 2 * 7.dp.roundToPx() }
-    return remember(table, columns, measurer, inset) {
-        derivedStateOf {
-            val capture = ScrollTextTiming.replay
-            val cpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
-            val wall = if (capture != null) System.nanoTime() else 0L
-            val heights = HashMap<CellShape, Int>()
-            val edges = IntArray(table.rows.size + 2)
-            for (i in 0..table.rows.size) {
-                val row = if (i == 0) table.header else table.rows[i - 1]
-                var tallest = 0
-                for (j in row.indices) {
-                    val spec = columns[j]
-                    val text = (row[j].single() as MarkdownInline.Text).text
-                    val cell = CellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body, text)
-                    val height = heights.getOrPut(cell) {
-                        ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
-                            measurer.measure(AnnotatedString(cell.text), cell.style,
-                                constraints = Constraints.fixedWidth(cell.width)).size.height
-                        }
-                    }
-                    tallest = maxOf(tallest, height)
+private inline fun exactEdges(rows: Int, columns: Int, inset: Int, measurer: TextMeasurer,
+    shape: (Int, Int) -> CellShape,
+): IntArray {
+    val capture = ScrollTextTiming.replay
+    val cpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
+    val wall = if (capture != null) System.nanoTime() else 0L
+    val heights = HashMap<CellShape, Int>()
+    val edges = IntArray(rows + 2)
+    for (i in 0..rows) {
+        var tallest = 0
+        for (j in 0 until columns) {
+            val cell = shape(i, j)
+            val height = heights.getOrPut(cell) {
+                ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
+                    measurer.measure(AnnotatedString(cell.text), cell.style,
+                        constraints = Constraints.fixedWidth(cell.width)).size.height
                 }
-                edges[i + 1] = edges[i] + tallest + inset
             }
-            capture?.tableEnd(if (table.rows.size >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
-                else ScrollTextTiming.TablePhase.SHORT_EDGES, heights.size, wall, cpu)
-            edges
+            tallest = maxOf(tallest, height)
         }
+        edges[i + 1] = edges[i] + tallest + inset
+    }
+    capture?.tableEnd(if (rows >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
+        else ScrollTextTiming.TablePhase.SHORT_EDGES, heights.size, wall, cpu)
+    return edges
+}
+
+// Keep the closure separate: the retained state must not capture the source table or viewport.
+private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = derivedStateOf {
+    val width = input.columns.size
+    exactEdges(input.cells.size / width - 1, width, input.inset, measurer) { i, j ->
+        val spec = input.columns[j]
+        CellShape(spec.width, if (i == 0) spec.header else spec.body, input.cells[i * width + j])
+    }
+}
+
+private class TableBoundaries(val edges: State<IntArray>, val entry: PinnedTableGeometry.Entry? = null)
+
+@Composable
+private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>,
+    slot: PinnedTableGeometry?,
+): TableBoundaries {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    val inset = with(density) { 2 * 7.dp.roundToPx() }
+    if (slot != null) {
+        val resolver = LocalFontFamilyResolver.current
+        val direction = LocalLayoutDirection.current
+        val config = LocalConfiguration.current
+        val result = remember(slot, table, columns, measurer, inset, config, density.density, density.fontScale) {
+            val input = PinnedTableInput.freeze(table, columns, inset, TableEnvironment(density, resolver, direction, config))
+            if (input == null) {
+                ScrollTextTiming.replay?.tableDecision(32)
+                null
+            } else {
+                val old = slot.find(input)
+                ScrollTextTiming.replay?.tableDecision(if (old != null) 30 else 31)
+                val entry = old ?: PinnedTableGeometry.Entry(input, pinnedEdges(input, measurer))
+                TableBoundaries(entry.edges, entry)
+            }
+        }
+        if (result != null) return result
+    }
+    return remember(table, columns, measurer, inset) {
+        TableBoundaries(derivedStateOf {
+            exactEdges(table.rows.size, columns.size, inset, measurer) { i, j ->
+                val row = if (i == 0) table.header else table.rows[i - 1]
+                val spec = columns[j]
+                CellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body,
+                    (row[j].single() as MarkdownInline.Text).text)
+            }
+        })
     }
 }
 
@@ -129,11 +173,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     viewport: MarkdownTableViewport, selection: State<Boolean>, guard: StreamingTextClearance?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, content: @Composable (Int) -> Unit,
 ) {
-    val boundaries = tableBoundaries(table, columns)
-    val mismatch = remember(boundaries) { mutableStateOf(false) }
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
+    val boundaries = tableBoundaries(table, columns, if (batch != null) viewport.geometry else null)
+    val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
@@ -162,7 +206,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 all.forEach { it.placeRelative(0, y); y += it.height }
             }
         } else {
-            val edges = boundaries.value
+            val edges = boundaries.edges.value
             layout(width, edges.last()) {
                 val here = coordinates
                 val list = viewport.list()
@@ -196,6 +240,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         row.placeRelative(0, edges[i])
                     }
                     capture?.tableEnd(ScrollTextTiming.TablePhase.BATCH_MEASURE_PLACE, span.size, layoutWall, layoutCpu)
+                    boundaries.entry?.let { viewport.geometry.placed(it, changed) }
                     if (changed) mismatch.value = true
                     ScrollTextTiming.replay?.let { timing ->
                         timing.tablePlacement(count, span.size, changed, false)

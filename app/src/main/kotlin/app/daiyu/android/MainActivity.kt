@@ -2999,13 +2999,14 @@ class MainActivity : ComponentActivity() {
                                 { reportSidebarSwitchDraw(switchDrawOwner, pageGeneration) }
                             }
                             val reportSwitchProgress: ChatPresentationObserver = remember(switchDrawOwner, pageGeneration) {
-                                { phase, snapshot ->
+                                val report: ChatPresentationObserver = { phase, snapshot ->
                                     sidebarSwitchTrace?.presentation(switchDrawOwner, pageGeneration, phase, snapshot)
                                     if (phase == ChatPresentationPhase.LIST && pageGeneration == editorGeneration) {
                                         (paneSelectionRequest as? SidebarHistoryLanding)?.takeIf { it.owner == switchDrawOwner }
                                             ?.measure(snapshot.historyGap)
                                     }
                                 }
+                                sidebarSwitchTrace?.bindWork(switchDrawOwner, pageGeneration, report) ?: report
                             }
                             val reportSwitchListDraw: SidebarSwitchListDrawObserver = remember(switchDrawOwner, pageGeneration) {
                                 SidebarSwitchListDrawObserver { describe ->
@@ -6456,9 +6457,11 @@ class MainActivity : ComponentActivity() {
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
         val count = index.prefixSize(before)
         var computed = 0
-        val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous, load = { row ->
+        val pass = app.daiyu.android.storage.PreparedDisplayPass(index, variant, previous)
+        val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
+            displayReceipts = pass.receipts, load = { row ->
             val started = System.nanoTime()
-            val (item, reused) = database.preparedChatDisplay(index, row, variant, checkActive) { display ->
+            val (item, reused) = database.preparedChatDisplay(pass, row, checkActive) { display ->
                 val (turns, timeline) = mapArchivedDisplay(id, display, timestamps, zone, checkActive, headersOnly = true)
                 val headers = turns.map(ChatTurnUi::archiveSummary)
                 val copyText = headers.associate { turn -> turn.listKey to when (turn) {
@@ -6488,7 +6491,10 @@ class MainActivity : ComponentActivity() {
             catch (_: Exception) { null }
         })
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
-            "rows" to count, "markdown_reused" to count - computed, "markdown_built" to computed, "heap_after" to used())
+            "rows" to count, "markdown_reused" to count - computed, "markdown_built" to computed, "heap_after" to used(),
+            "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,
+            "display_inline" to pass.decoded, "display_inline_bytes" to pass.decodedBytes,
+            "display_tx" to pass.transactional, "display_receipt_charge" to pass.receipts.charge)
         return result
     }
 

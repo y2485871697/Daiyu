@@ -12,6 +12,7 @@ import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
@@ -486,6 +487,7 @@ internal fun StreamingTailContainer(
     modifier: Modifier = Modifier,
     rowStartVisible: () -> Boolean = { false },
     relayTopEdge: (Float) -> Boolean = { false },
+    switchMeasure: SidebarLandingWork.Counter? = null,
     content: @Composable () -> Unit,
 ) {
     val questionArrival = remember(state, initialContent) {
@@ -606,9 +608,11 @@ internal fun StreamingTailContainer(
                 })) { measurables, constraints ->
             onViewportMeasure?.invoke()
             val currentViewportHeight = viewportHeight().coerceAtLeast(1)
+            val measureStart = switchMeasure?.begin() ?: 0L
             val body = chatScrollTrace("daiyu.chat.tail.measure") {
                 measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
             }
+            switchMeasure?.end(measureStart)
             // Publish H without querying alignment lines: prefetch must measure, not place this subtree.
             state.paintHeight = body.height
             // A trailing blank line lets the ordinary follower prepare space before its first glyph.
@@ -2787,6 +2791,7 @@ private fun ChatMessageListContent(
     }
     val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
     val presentationProgress = LocalChatPresentationProgress.current
+    val landingWork = (presentationProgress as? SidebarLandingWork.Progress)?.work
     LaunchedEffect(listState, presentationProgress) {
         snapshotFlow {
             val layout = listState.layoutInfo
@@ -3561,6 +3566,9 @@ private fun ChatMessageListContent(
                             SideEffect { mounted.value = true }
                         }
                     }
+                    val composition = if (turn !is ChatTurnUi.Assistant) null else if (isTailRow)
+                        landingWork?.tailCompose else landingWork?.earlierCompose
+                    val composeStart = composition?.begin() ?: 0L
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
                     val entries = fallbackAfter[turn.listKey].orEmpty()
                     val firstCompression = if (ChatGeometryTrace.active) entries.firstOrNull {
@@ -3705,6 +3713,7 @@ private fun ChatMessageListContent(
                         val gap = if (index == activeNotices.lastIndex) externalGap else 0.dp
                         key(activity.id) { CompressionProgressNotice(activity, externalGapDelta = gap) }
                     }
+                    composition?.end(composeStart)
                 }
                 val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
                     .then(if (indexedPrefixSize == 0 && turn.listKey == turns.firstOrNull()?.listKey)
@@ -3733,6 +3742,7 @@ private fun ChatMessageListContent(
                         viewportHeightPx.intValue - currentHeaderInsetPx - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
                     }
                     StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
+                        switchMeasure = if (isTailRow) landingWork?.tailMeasure else landingWork?.earlierMeasure,
                         userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
                         follows = { turn.listKey == assistantOwnerKey && followBottom && (initialPositionPending || canFollowBottom()) },
                         clearance = { currentOcclusionPx + currentFollowClearancePx },
@@ -3791,7 +3801,9 @@ private fun ChatMessageListContent(
         }
       }) { measurables, constraints ->
           viewportHeightPx.intValue = constraints.maxHeight
+          val listStart = landingWork?.listMeasure?.begin() ?: 0L
           val list = chatScrollTrace("daiyu.chat.list.measure") { measurables.single().measure(constraints) }
+          landingWork?.listMeasure?.end(listStart)
           layout(list.width, list.height) {
               chatScrollTrace("daiyu.chat.list.place") { list.placeRelative(0, 0) }
           }

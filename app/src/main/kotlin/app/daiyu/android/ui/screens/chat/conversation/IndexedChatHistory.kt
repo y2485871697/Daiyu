@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import app.daiyu.android.ImageChatHost
 import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.storage.DisplayReceipts
 import app.daiyu.android.timeline.ChatTimelineEntry
 
 /** The published prefix is complete. Scrolling never starts a history read or evicts a row. */
@@ -12,6 +13,7 @@ class IndexedChatHistory internal constructor(
     private val markdown: List<PreparedHistoryMarkdown?>,
     internal val media: ImageChatHost.QueuedThumbnails?,
     internal val preview: Boolean,
+    internal val displayReceipts: DisplayReceipts? = null,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
@@ -78,6 +80,7 @@ class IndexedChatHistory internal constructor(
             prepareMedia: (List<Content>, ImageChatHost.QueuedThumbnails?) -> ImageChatHost.QueuedThumbnails? = { _, seed -> seed },
             onPreview: ((IndexedChatHistory) -> Unit)? = null,
             previous: IndexedChatHistory? = null,
+            displayReceipts: DisplayReceipts? = null,
             detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
             require(count in 0..index.rows.size)
             // Only contiguous, fully prepared rows are ever addressable. Keep the live
@@ -114,7 +117,8 @@ class IndexedChatHistory internal constructor(
                     }
                 }
                 return IndexedChatHistory(index, if (near == null) rows else rows + near.prepared,
-                    if (near == null) markdown else markdown + near.markdown, media, preview = false, loadToolDetail = detail)
+                    if (near == null) markdown else markdown + near.markdown, media, preview = false,
+                    displayReceipts = displayReceipts, loadToolDetail = detail)
             }
             if (start == 0) return batch(0, count, null)
             val near = batch(start, count, null)

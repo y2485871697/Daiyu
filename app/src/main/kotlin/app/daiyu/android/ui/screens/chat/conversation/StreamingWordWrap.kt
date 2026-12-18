@@ -20,8 +20,18 @@ internal class StreamingWordWrap(private val reuseMeasuredPrefix: Boolean = true
     )
 
     fun plan(body: AnnotatedString, painted: Int, measure: (AnnotatedString) -> TextLayoutResult): AnnotatedString {
+        val paintedPrefix = if (body.text.startsWith(previous)) painted.coerceIn(0, previous.length) else 0
+        // Without a possible locked cut the first native input is exactly body. A single
+        // full line has no natural starts; a single measured suffix would not suffice.
+        val uncut = if (breaks.isEmpty() || paintedPrefix == 0) measure(body) else null
+        if (uncut?.lineCount == 1) {
+            previous = body.text
+            breaks = emptyList()
+            measured = null
+            return body
+        }
         val graphemes = MarkdownTextBoundaries(body.text)
-        val anchor = if (body.text.startsWith(previous)) graphemes.end(painted.coerceIn(0, previous.length)) else 0
+        val anchor = graphemes.end(paintedPrefix)
         val locked = breaks.takeWhile { it < anchor }.toMutableList()
         fun annotated(cuts: List<Int>, from: Int = 0): AnnotatedString {
             val input = if (from == 0) body else body.subSequence(from, body.length)
@@ -48,7 +58,7 @@ internal class StreamingWordWrap(private val reuseMeasuredPrefix: Boolean = true
             }
             if (from != 0 && (prior == null || !body.text.regionMatches(0, prior.text, 0, from) ||
                     graphemes.floor(from) != from || cuts.last() - from >= MEASURED_PREFIX_REFRESH_CHARS)) from = 0
-            val layout = measure(annotated(cuts, from))
+            val layout = if (cuts.isEmpty() && uncut != null) uncut else measure(annotated(cuts, from))
             val starts = buildList {
                 if (from != 0) {
                     prior?.starts?.forEach { if (it < from) add(it) }

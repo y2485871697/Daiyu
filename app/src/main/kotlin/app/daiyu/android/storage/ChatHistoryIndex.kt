@@ -29,6 +29,8 @@ class ChatHistoryIndex internal constructor(
         }
     }
 
+    internal fun belongsTo(db: SQLiteDatabase) = source?.get() === db
+
     internal fun prefixSize(before: Long?): Int {
         if (before == null) return 0
         val index = rows.binarySearchBy(before) { it.seq }

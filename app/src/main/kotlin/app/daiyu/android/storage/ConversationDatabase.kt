@@ -1414,7 +1414,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally { db.endTransaction() }
     }
 
-    internal fun preparedChatDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String,
+    internal fun preparedChatDisplay(pass: PreparedDisplayPass, row: ChatHistoryIndex.Row, checkActive: () -> Unit,
+        project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content) =
+        pass.read(writableDatabase, row, checkActive) { preparedChatDisplayTransaction(pass.index, row, pass.variant, checkActive, project) }
+
+    private fun preparedChatDisplayTransaction(index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String,
         checkActive: () -> Unit, project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content):
         Pair<app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content?, Boolean> {
         val db = writableDatabase

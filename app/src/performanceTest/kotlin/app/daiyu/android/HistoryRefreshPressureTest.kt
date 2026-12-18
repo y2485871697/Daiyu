@@ -95,6 +95,8 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
             val warm = read(db, "one", a, true)
             read(db, "two", b, true)
             display(warm)
+            verifyPreparedDisplayPass(db, warm)
+            verifyMeasuredWrap(target)
             db.beginTransaction()
             try {
                 db.execSQL("UPDATE messages SET history_segments=? WHERE id='one-0'", arrayOf(payload("rollback", "short")))

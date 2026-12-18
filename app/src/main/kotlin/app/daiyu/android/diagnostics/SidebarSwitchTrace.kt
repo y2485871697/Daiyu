@@ -68,8 +68,17 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (attempt < 2) log(name, "attempt=$attempt $detail")
     }
 
+    private var landing: SidebarLandingWork? = null
+
+    fun bindWork(drawnOwner: String?, generation: Long, report: ChatPresentationObserver): ChatPresentationObserver {
+        val work = landing ?: return report
+        if (drawnOwner != owner || shownGeneration != generation || closed.get()) return report
+        return SidebarLandingWork.Progress(work, report)
+    }
+
     fun published(generation: Long, attempt: Int) {
         shownGeneration = generation
+        landing = ScrollTextTiming.replay?.let { SidebarLandingWork(it, closed) }
         stage("published", attempt)
     }
 
@@ -129,6 +138,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             ChatPresentationPhase.PAGE -> {
                 if (flags == lastPageFlags) return
                 lastPageFlags = flags
+                landing?.mark(if (bit(128)) "commit" else if (bit(32)) "ready" else if (bit(64)) "placed" else "page")
                 phase = "page_handoff"
                 log(phase, "laidOut=${bit(64)} ready=${bit(32)} committed=${bit(128)} inputOwned=${bit(16)} " +
                     "active=${bit(4)} parentReady=${bit(8)} routeVisible=${bit(256)} resumed=${bit(512)}")
@@ -142,6 +152,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
                 phase = "list_readiness"
                 if (listSamples >= 16) return
                 listSamples++
+                landing?.mark(if (bit(4)) "pending" else "position", snapshot.missing)
                 log(phase, "historyReady=${bit(1)} retaining=${bit(2)} positionPending=${bit(4)} " +
                     "active=${bit(8)} resumed=${bit(32)} empty=${bit(64)} scrollSettled=${bit(128)} " +
                     "visible=${bit(512)} projectionMissing=${snapshot.missing} rows=${snapshot.rows} " +
@@ -195,6 +206,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (closed.get()) return false
         if (sidebarOpen && motionUntil == 0L) motionUntil = SystemClock.uptimeMillis() + MOTION_WINDOW_MS
         firstDrawObserved = finish("first_draw", "drawerOpen=$sidebarOpen")
+        if (firstDrawObserved) landing?.let { work ->
+            work.mark("draw")
+            log("landing_work", work.describe())
+        }
         if (firstDrawObserved && ChatGeometryTrace.active) ChatGeometryTrace.sample("sidebar_switch_first_draw",
             "switch" to token, "since_click_ms" to SystemClock.uptimeMillis() - started, "drawer_open" to sidebarOpen)
         return firstDrawObserved

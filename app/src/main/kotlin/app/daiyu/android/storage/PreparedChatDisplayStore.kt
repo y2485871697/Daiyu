@@ -21,6 +21,33 @@ internal object PreparedChatDisplayStore {
         }
     }
 
+    // A single row and a single SQLite snapshot. No partial payload or second
+    // cursor window: oversized records keep the existing chunked transaction.
+    private const val INLINE = 256 * 1024
+    private const val OWNER = "message_id=? AND conversation_id=? AND revision=? AND variant=?"
+
+    fun smallRecord(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String): ByteArray? =
+        db.rawQuery("SELECT CAST(payload AS BLOB) FROM $TABLE WHERE $OWNER " +
+            "AND length(CAST(payload AS BLOB)) BETWEEN 1 AND $INLINE",
+            arrayOf(row.id, index.conversation.value, row.revision.toString(), variant)).use {
+            if (it.moveToFirst()) it.getBlob(0) else null
+        }
+
+    fun matches(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String,
+        bytes: ByteArray, size: Int): Boolean {
+        require(size in 1..INLINE && size <= bytes.size && bytes.size <= INLINE)
+        // BLOB equality includes byte length, NUL and trailing spaces. Ignore only
+        // unused scratch capacity, never a suffix of the stored value.
+        val value = if (size == bytes.size) "?" else "substr(?,1,?)"
+        return db.compileStatement("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE $OWNER " +
+            "AND CAST(payload AS BLOB)=$value)").use {
+            it.bindString(1, row.id); it.bindString(2, index.conversation.value)
+            it.bindLong(3, row.revision); it.bindString(4, variant); it.bindBlob(5, bytes)
+            if (size != bytes.size) it.bindLong(6, size.toLong())
+            it.simpleQueryForLong() == 1L
+        }
+    }
+
     fun read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String): String? {
         val match = db.rawQuery("SELECT 1 FROM $TABLE WHERE message_id=? AND revision=? AND variant=?",
             arrayOf(row.id, row.revision.toString(), variant)).use { it.moveToFirst() }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -186,7 +187,12 @@ internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modi
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (all.value) return@awaitEachGesture
-            if (down.type != PointerType.Touch) {
+            // A buttonless contact may arrive without a tool type. It can be an
+            // ordinary fling: use the same hold/slop detection as for a finger.
+            // Preserve immediate range selection for pens, mice and button drags.
+            val holdForSelection = down.type == PointerType.Touch ||
+                (down.type == PointerType.Unknown && !currentEvent.buttons.areAnyPressed)
+            if (!holdForSelection) {
                 app.daiyu.android.diagnostics.ScrollTextTiming.replay?.tableDecision(
                     if (down.type == PointerType.Unknown) 0 else 1)
                 all.value = true

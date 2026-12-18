@@ -98,6 +98,27 @@ internal object ProjectedHistoryCheck {
         history.add(removed)
         physical(false)
         physical(true)
+        // Different mutable lists, initially sharing the very same leaves.
+        // Replacing just one leaf with an equal copy must break either proof.
+        val parent = answer.blocks.toMutableList()
+        val child = parent.toMutableList()
+        val original = parent.first() as MessageBlock.Text
+        val shared = MessageHistorySegment(answer.id, answer.role, child)
+        history[3] = answer.copy(blocks = parent, historySegments = listOf(shared))
+        physical(false)
+        val pending = changed.copy(context = null, revision = revision + 1, history = history.toList())
+        fun eligible() = checkNotNull(cache.projectedHistory(pending, "physical")).reused
+        check(eligible())
+        child[0] = original.copy()
+        check(!eligible())
+        child[0] = original
+        check(eligible())
+        parent[0] = original.copy()
+        check(!eligible())
+        parent[0] = original
+        check(eligible())
+        physical(true)
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "leaf_vector_verified").put("count", 5).toString())
         val duplicate = changed.copy(context = null, revision = revision + 1, history = history + history.first())
         val rejected = checkNotNull(cache.projectedHistory(duplicate, "physical"))
         check(!rejected.reused)

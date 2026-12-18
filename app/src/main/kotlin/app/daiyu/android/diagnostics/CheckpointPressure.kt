@@ -94,6 +94,8 @@ internal class CheckpointPressure {
     val replayEvent = ThreadLocal<EventClock>()
     // Published only by the synthetic runner. Subtimers are nested; do not sum
     // them with their parents. A reused projected range is not a cache byte saving.
+    private val preMonitorUs = AtomicLong()
+    fun preMonitor(start: Long) = add(preMonitorUs, start)
     private val packingUs = AtomicLong()
     private val inflateUs = AtomicLong()
     private val tailWorkUs = AtomicLong()
@@ -164,6 +166,7 @@ internal class CheckpointPressure {
     fun replayCosts() = JSONObject().put("pack_us", packingUs.get()).put("restore_us", inflateUs.get())
         .put("tail_work_us", tailWorkUs.get()).put("count", packCount.get()).put("deflated", deflatedCount.get())
         .put("input", packBytes.get()).put("span", historyBytes.get()).put("charge", packedCharge.get())
+        .put("pre_monitor_us", preMonitorUs.get())
         .put("large_ranges", largeRanges.get()).put("split", splitFrames.get())
         .put("shared", reusedFrames.get()).put("shared_bytes", reusedHistory.get())
     private val pending = AtomicInteger()
@@ -324,6 +327,7 @@ internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: Checkpoint
         pressure?.abandoned()
         throw failure
     }
+    pressure?.preMonitor(started)
     return synchronized(monitor) {
         pressure?.acquired(System.nanoTime() - started)
         val acquired = pressure?.mark() ?: 0L

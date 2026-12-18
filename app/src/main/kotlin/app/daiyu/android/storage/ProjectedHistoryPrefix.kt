@@ -23,32 +23,48 @@ internal class ProjectedHistoryPrefix private constructor(
 
     // A val of type List need not be immutable. Remember the immutable row AND each
     // immutable leaf by identity. Neither a list reference nor a digest proves this.
-    private class Leaves<T : Any>(items: List<T>) {
-        private val old = Array(items.size) { WeakReference(items[it]) }
-        fun same(now: List<T>): Boolean {
-            if (old.size != now.size) return false
-            for (i in old.indices) if ((old[i].get() ?: return false) !== now[i]) return false
+    // One weak vector, not three wrappers plus three arrays per row. Keep
+    // both boundaries: moving a leaf between fields is never a match.
+    private class Leaves(blocks: List<Any>, protocol: List<Any>, reasons: List<Any>) {
+        private val first = blocks.size
+        private val second = first + protocol.size
+        private val old = Array(second + reasons.size) { i ->
+            WeakReference(when {
+                i < first -> blocks[i]
+                i < second -> protocol[i - first]
+                else -> reasons[i - second]
+            })
+        }
+        val charge: Int get() = 64 * old.size
+        private fun same(items: List<Any>, start: Int, end: Int): Boolean {
+            if (items.size != end - start) return false
+            for (i in start until end) if ((old[i].get() ?: return false) !== items[i - start]) return false
             return true
         }
+        fun matches(blocks: List<Any>, protocol: List<Any>, reasons: List<Any>): Boolean =
+            same(blocks, 0, first) && same(protocol, first, second) && same(reasons, second, old.size)
     }
-    private class Segment(row: MessageHistorySegment, stable: MessageHistorySegment) {
+    private class Segment(row: MessageHistorySegment, stable: MessageHistorySegment, parent: Leaves) {
         private val owner = WeakReference(row)
-        private val blocks = Leaves(stable.blocks)
-        private val protocol = Leaves(stable.protocolItems)
-        private val reasons = Leaves(stable.reportedReasoning)
-        fun matches(row: MessageHistorySegment) = owner.get() === row && blocks.same(row.blocks) &&
-            protocol.same(row.protocolItems) && reasons.same(row.reportedReasoning)
+        // Only share immutable proof storage, never a verdict. The two source
+        // lists can mutate independently even if they started with identical leaves.
+        private val leaves = if (parent.matches(stable.blocks, stable.protocolItems, stable.reportedReasoning))
+            parent else Leaves(stable.blocks, stable.protocolItems, stable.reportedReasoning)
+        fun charge(parent: Leaves) = if (leaves === parent) 128 else 256 + leaves.charge
+        fun matches(row: MessageHistorySegment) = owner.get() === row &&
+            leaves.matches(row.blocks, row.protocolItems, row.reportedReasoning)
     }
     private class Witness(row: Message, snapshot: Message, originals: List<MessageHistorySegment> = emptyList()) {
         private val owner = WeakReference(row)
-        private val blocks = Leaves(snapshot.blocks)
-        private val protocol = Leaves(snapshot.protocolItems)
-        private val reasons = Leaves(snapshot.reportedReasoning)
+        private val leaves = Leaves(snapshot.blocks, snapshot.protocolItems, snapshot.reportedReasoning)
         private val segments = Array(snapshot.historySegments.size) { i ->
-            Segment(originals[i], snapshot.historySegments[i])
+            Segment(originals[i], snapshot.historySegments[i], leaves)
         }
-        fun matches(row: Message) = owner.get() === row && blocks.same(row.blocks) &&
-            protocol.same(row.protocolItems) && reasons.same(row.reportedReasoning) &&
+        // Fixed allowance includes owner weak ref, object, vector header, segment
+        // array header and slot. A shared segment still pays for its own identity.
+        val charge: Int get() = 256 + leaves.charge + segments.sumOf { it.charge(leaves) }
+        fun matches(row: Message) = owner.get() === row &&
+            leaves.matches(row.blocks, row.protocolItems, row.reportedReasoning) &&
             segments.size == row.historySegments.size && segments.indices.all { segments[it].matches(row.historySegments[it]) }
     }
 
@@ -147,7 +163,13 @@ internal class ProjectedHistoryPrefix private constructor(
             val out = encode(stable)
             if (out.length() == history.size && eligible(out, 1)) {
                 array = out
-                witnesses = proof.toTypedArray()
+                // Preserve the original cold admission ceiling. Account only the
+                // retained layout, using the exact snapshots that went to encode.
+                val retained = 256L + proof.sumOf { it.charge.toLong() }
+                if (retained <= cost) {
+                    witnesses = proof.toTypedArray()
+                    cost = retained.toInt()
+                }
             }
             return out
         }
@@ -180,7 +202,13 @@ internal class ProjectedHistoryPrefix private constructor(
                     proof.add(Witness(row, stable))
                     cost += add
                 }
-                if (proof.isNotEmpty()) witnesses = proof.toTypedArray()
+                if (proof.isNotEmpty()) {
+                val retained = 256L + proof.sumOf { it.charge.toLong() }
+                if (retained <= cost) {
+                    witnesses = proof.toTypedArray()
+                    cost = retained.toInt()
+                }
+            }
             }
             for (i in out.length() until history.size) out.put(encode(history[i]))
         }

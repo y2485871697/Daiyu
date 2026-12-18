@@ -150,6 +150,7 @@ class VideoChatTrace internal constructor(
                 d.transport?.let { t ->
                     put("transport_phase", t.phase.name).put("transport_cause", t.cause.name)
                     put("stream_issue", t.streamIssue?.name ?: "NONE").put("eof_seen", t.eofSeen)
+                    putItemIdentity(t)
                     put("socket_detail", t.socketDetail.name).put("last_frame_age_ms", t.lastFrameAgeMs ?: -1)
                 }
             }

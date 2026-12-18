@@ -205,11 +205,44 @@ internal object ResponsesStream {
             trace?.streamIssue = null
             return ToolInvocation(ToolCallId(id), name, arguments)
         }
+        // Only collect facts on the failing branch, before the rejected frame is rolled back.
+        fun rejectIdentity(kind: ModelTerminalItemKind, reason: ModelItemIdentityReason, rawId: String,
+            slot: Int?, previous: Int? = null, viaAlias: Boolean = false): Nothing {
+            trace?.itemIdentity = ModelItemIdentityDiagnostic(kind, reason, slot, previous,
+                previous?.let { prior -> doneItems.values.any { it.first == prior } },
+                viaAlias, rawId.length, rawId.isBlank())
+            trace?.streamIssue = ModelStreamIssue.ITEM_IDENTITY
+            throw ModelRequestException(ModelFailure.PROTOCOL)
+        }
+        // A new spelling of a text/reasoning ID can still resolve by slot. Search IDs are exact.
+        fun resolveBinding(kind: ModelTerminalItemKind, ids: Map<Int, String>, slot: Int?,
+            rawId: String, known: String?): String {
+            if (slot == null) return known ?: rawId
+            val indexed = ids[slot]
+            val id = known ?: indexed ?: rawId
+            val previous = ids.entries.firstOrNull { (other, value) -> other != slot && value == id }?.key
+            if (known != null && indexed != null && known != indexed) {
+                val reason = if (kind == ModelTerminalItemKind.WEB_SEARCH_CALL) ModelItemIdentityReason.INDEX_REBOUND
+                    else ModelItemIdentityReason.BINDING_CONFLICT
+                rejectIdentity(kind, reason, rawId, slot, previous, rawId != id)
+            }
+            if (previous != null) rejectIdentity(kind, ModelItemIdentityReason.ID_REUSED, rawId, slot, previous, rawId != id)
+            return id
+        }
+        fun checkTerminalId(kind: ModelTerminalItemKind, seen: MutableMap<String, Int>, id: String, slot: Int) {
+            if (id.isBlank()) rejectIdentity(kind, ModelItemIdentityReason.BLANK_ID, id, slot)
+            seen.putIfAbsent(id, slot)?.let { prior ->
+                rejectIdentity(kind, ModelItemIdentityReason.DUPLICATE_TERMINAL_ID, id, slot, prior)
+            }
+        }
+        fun checkSearchId(id: String, slot: Int?) {
+            if (id.isBlank()) rejectIdentity(ModelTerminalItemKind.WEB_SEARCH_CALL, ModelItemIdentityReason.BLANK_ID, id, slot)
+            if (id.length > 200) rejectIdentity(ModelTerminalItemKind.WEB_SEARCH_CALL, ModelItemIdentityReason.ID_TOO_LONG, id, slot)
+        }
         fun bindSearch(index: Int?, id: String): String {
-            checkProtocol(id.isNotBlank() && id.length <= 200, ModelStreamIssue.ITEM_IDENTITY)
+            checkSearchId(id, index)
             if (index != null) {
-                checkProtocol(searchIds[index]?.let { it == id } != false, ModelStreamIssue.ITEM_IDENTITY)
-                checkProtocol(searchIds.none { (other, value) -> other != index && value == id }, ModelStreamIssue.ITEM_IDENTITY)
+                resolveBinding(ModelTerminalItemKind.WEB_SEARCH_CALL, searchIds, index, id, id)
                 searchIds[index] = id
             }
             return id
@@ -220,7 +253,7 @@ internal object ResponsesStream {
             return bindSearch(output, supplied ?: output?.let(searchIds::get) ?: throw ModelRequestException(ModelFailure.PROTOCOL))
         }
         fun search(id: String, phase: NativeSearchPhase) {
-            checkProtocol(id.isNotBlank() && id.length <= 200, ModelStreamIssue.ITEM_IDENTITY)
+            checkSearchId(id, null)
             sink(ModelEvent.NativeSearch(id, phase))
         }
         fun searchItem(item: JSONObject) {
@@ -265,9 +298,7 @@ internal object ResponsesStream {
             val slot = outputIndex(event)
             val index = index(event, "content_index")
             val known = textAliases[rawId] ?: rawId.takeIf(parts::containsKey)
-            val indexed = slot?.let(textIds::get)
-            checkProtocol(known == null || indexed == null || known == indexed, ModelStreamIssue.ITEM_IDENTITY)
-            val id = indexed ?: known ?: rawId
+            val id = resolveBinding(ModelTerminalItemKind.MESSAGE, textIds, slot, rawId, known)
             if (slot == null && known == null && final && value.isNotBlank() &&
                 parts.values.any { it[index] == value }) {
                 // A legacy gateway may rename an item in its closing frame. Wait for the terminal
@@ -276,7 +307,6 @@ internal object ResponsesStream {
                 return
             }
             if (slot != null) {
-                checkProtocol(textIds.none { (other, value) -> other != slot && value == id }, ModelStreamIssue.ITEM_IDENTITY)
                 textIds[slot] = id
                 textAliases[rawId] = id
             }
@@ -314,14 +344,8 @@ internal object ResponsesStream {
             return resolved
         }
         fun reasoningId(rawId: String, outputIndex: Int?): String {
-            val known = reasoningAliases[rawId]
-            val indexed = outputIndex?.let(reasoningIds::get)
-            checkProtocol(known == null || indexed == null || known == indexed, ModelStreamIssue.ITEM_IDENTITY)
-            val id = indexed ?: known ?: rawId
-            if (outputIndex != null) {
-                checkProtocol(reasoningIds.none { (index, value) -> index != outputIndex && value == id }, ModelStreamIssue.ITEM_IDENTITY)
-                reasoningIds[outputIndex] = id
-            }
+            val id = resolveBinding(ModelTerminalItemKind.REASONING, reasoningIds, outputIndex, rawId, reasoningAliases[rawId])
+            if (outputIndex != null) reasoningIds[outputIndex] = id
             reasoningAliases[rawId] = id
             return id
         }
@@ -363,6 +387,7 @@ internal object ResponsesStream {
             if(data=="[DONE]") { flushPending(); return@read false }
             trace?.streamStage = ModelStreamStage.JSON_ENVELOPE
             trace?.streamIssue = null
+            trace?.itemIdentity = null
             val event = try { JSONObject(data) } catch (_: org.json.JSONException) {
                 trace?.streamIssue = ModelStreamIssue.JSON_SHAPE
                 throw ModelRequestException(ModelFailure.PROTOCOL)
@@ -536,13 +561,12 @@ internal object ResponsesStream {
                     val excluded: Set<Int>
                     try {
                         excluded = lookupDone?.excludeUnusableCalls(out, searchIds).orEmpty()
-                        val messageIds = mutableSetOf<String>()
+                        val messageIds = mutableMapOf<String, Int>()
                         for (i in 0 until out.length()) {
                             val item = out.getJSONObject(i)
                             if (imageOutput != null) checkProtocol(item.optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
                             if (item.optString("type") == "message") {
-                                val id = item.optString("id")
-                                checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
+                                checkTerminalId(ModelTerminalItemKind.MESSAGE, messageIds, item.optString("id"), i)
                             }
                             checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                             if (i in excluded) continue
@@ -583,9 +607,12 @@ internal object ResponsesStream {
                     usage=ProviderUsage.responses(response)
                     val finalReasoning = (0 until out.length()).map { it to out.getJSONObject(it) }
                         .filter { it.second.optString("type") == "reasoning" }
-                    checkProtocol(finalReasoning.map { it.second.getString("id") }.let { ids ->
-                        ids.all { it.isNotBlank() } && ids.distinct().size == ids.size
-                    }, ModelStreamIssue.ITEM_IDENTITY)
+                    // Read all IDs before checking uniqueness, preserving JSON-shape error precedence.
+                    val terminalReasoningIds = finalReasoning.map { it.second.getString("id") }
+                    val seenReasoning = mutableMapOf<String, Int>()
+                    terminalReasoningIds.forEachIndexed { position, id ->
+                        checkTerminalId(ModelTerminalItemKind.REASONING, seenReasoning, id, finalReasoning[position].first)
+                    }
                     // Indexed identities take precedence. For old gateways without indices,
                     // only a unique exact match among unmatched items in this response is usable.
                     finalReasoning.filter { (i, item) -> i in reasoningIds || item.optString("id") in reasoningAliases }
@@ -644,7 +671,7 @@ internal object ResponsesStream {
                         sink(ModelEvent.TextFinal(id, full))
                     }
                     pendingText.clear()
-                    val terminalIds = finalReasoning.map { it.second.getString("id") }.toSet()
+                    val terminalIds = seenReasoning.keys
                     pendingReasoning.filterKeys { it !in terminalIds }.values.forEach { summaryItem(JSONObject(it)) }
                     pendingReasoning.clear()
                     output=(0 until out.length()).mapNotNull {

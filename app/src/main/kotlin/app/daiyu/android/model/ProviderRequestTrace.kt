@@ -47,6 +47,7 @@ internal class ProviderRequestTrace(
     var postBodyBytes: Int? = null
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
+    var itemIdentity: ModelItemIdentityDiagnostic? = null
     var announcedToolCalls: Int? = null
     var confirmedToolCalls: Int? = null
     var matchedToolCalls: Int? = null
@@ -99,6 +100,7 @@ internal class ProviderRequestTrace(
             localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure), tls = tls,
             streamStage = streamStage.takeIf { reason == ModelFailure.PROTOCOL },
             streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL },
+            itemIdentity = itemIdentity.takeIf { reason == ModelFailure.PROTOCOL && streamIssue == ModelStreamIssue.ITEM_IDENTITY },
             announcedToolCalls = announcedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },
             confirmedToolCalls = confirmedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },
             matchedToolCalls = matchedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },

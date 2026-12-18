@@ -1101,6 +1101,7 @@ internal object RuntimeDiagnostics {
                         .put("socket_detail", transport.socketDetail.name)
                         .put("stream_stage", transport.streamStage?.name ?: "NONE")
                         .put("stream_issue", transport.streamIssue?.name ?: "NONE")
+                    value.putItemIdentity(transport)
                     transport.tls?.let { tls ->
                         value.put("tls_stage", tls.stage.name).put("tls_issue", tls.issue.name).put("tls_codex", tls.codex)
                     }

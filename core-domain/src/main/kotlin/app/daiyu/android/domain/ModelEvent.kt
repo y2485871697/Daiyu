@@ -205,6 +205,24 @@ enum class ModelStreamIssue { VALIDATION, JSON_SHAPE, JSON_VALUE, EMPTY_RESPONSE
 enum class ModelTerminalItemKind { MESSAGE, REASONING, FUNCTION_CALL, FUNCTION_CALL_OUTPUT, WEB_SEARCH_CALL,
     CUSTOM_TOOL_CALL, COMPUTER_CALL, FILE_SEARCH_CALL, OTHER, MISSING, UNINDEXED, DIFFERENT_FUNCTION_CALL }
 
+/** Closed observations only: neither wire IDs nor their hashes leave the decoder. */
+enum class ModelItemIdentityReason {
+    BLANK_ID, ID_TOO_LONG, INDEX_REBOUND, ID_REUSED, BINDING_CONFLICT, DUPLICATE_TERMINAL_ID,
+}
+
+data class ModelItemIdentityDiagnostic(
+    val kind: ModelTerminalItemKind,
+    val reason: ModelItemIdentityReason,
+    val outputIndex: Int?,
+    // Index of this (resolved) ID, not the old ID occupying outputIndex. Null if not indexed.
+    val previousIndex: Int?,
+    // A done item was retained at that slot before rejection; not proof of a completed response.
+    val previousIndexDone: Boolean?,
+    val viaAlias: Boolean,
+    val idLength: Int,
+    val idBlank: Boolean,
+)
+
 enum class ModelTlsStage { UNKNOWN, HANDSHAKE, ESTABLISHED, REUSED }
 enum class ModelTlsIssue { UNKNOWN, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, UNTRUSTED_CHAIN,
     CERTIFICATE, PEER_IDENTITY, RESET, CLOSED, TIMEOUT, PROTOCOL, HANDSHAKE }
@@ -235,6 +253,7 @@ data class ModelTransportDiagnostic(
     val announcedSlotMin: Int? = null,
     val announcedSlotMax: Int? = null,
     val tls: ModelTlsDiagnostic? = null,
+    val itemIdentity: ModelItemIdentityDiagnostic? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

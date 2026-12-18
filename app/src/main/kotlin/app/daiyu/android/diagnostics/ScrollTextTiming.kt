@@ -31,6 +31,27 @@ internal class ScrollTextTiming {
     // composition, not placements, unique rows, visible cells or completed draws.
     // 23..27: exact-end native pin, playback, clearance, nonhistory, active ink.
     // 28..29: pinned batch placements and actual native rows measured in them.
+    // Independent, cumulative replay-only costs. A boundary pass includes its
+    // cell PREPARE calls; placement includes native MEASURE. Never sum them.
+    enum class TablePhase { SHORT_EDGES, LONG_EDGES, BATCH_COMPOSE, BATCH_MEASURE_PLACE }
+    private val tableClock = LongArray(6 * TablePhase.entries.size)
+    fun tableClockSnapshot() = synchronized(tableClock) { tableClock.copyOf() }
+    fun tableEnd(phase: TablePhase, units: Int, wall: Long, cpu: Long) {
+        val elapsed = System.nanoTime() - wall
+        val finish = Debug.threadCpuTimeNanos()
+        val main = android.os.Looper.myLooper() === android.os.Looper.getMainLooper()
+        synchronized(tableClock) {
+            val i = phase.ordinal * 6
+            tableClock[i]++
+            tableClock[i + 1] += units.toLong()
+            tableClock[i + 2] += elapsed
+            if (main) tableClock[i + 3]++
+            if (main && cpu > 0L && finish >= cpu) {
+                tableClock[i + 4]++
+                tableClock[i + 5] += finish - cpu
+            }
+        }
+    }
     private val tableWork = LongArray(35)
     fun tableDecision(reason: Int, count: Int = 1) = synchronized(tableWork) {
         tableWork[5 + reason] += count.toLong()

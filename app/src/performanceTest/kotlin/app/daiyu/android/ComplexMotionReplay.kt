@@ -123,6 +123,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val height = main { host.window.decorView.height }.also { check(it > 0) }
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
         val owned = timing != null && ScrollTextTiming.replay === timing
+        val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
@@ -137,6 +138,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val textEnd = timing?.completedWork()
         val drawEnd = timing?.draws?.completedWork()
         val tableEnd = timing?.tableWorkSnapshot()
+        val costEnd = timing?.tableClockSnapshot()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw" || kind == "resend_draw") row.put("draw_ns", drawn.get())
@@ -160,6 +162,20 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         android.util.Log.i("DaiyuMotion", row.toString())
         if (timing != null) {
             row.put("work_owned", owned && ScrollTextTiming.replay === timing)
+            val costs = JSONObject()
+            val from = checkNotNull(costStart)
+            val until = checkNotNull(costEnd)
+            check(from.size == 6 * ScrollTextTiming.TablePhase.entries.size && until.size == from.size)
+            for (phase in ScrollTextTiming.TablePhase.entries) {
+                val values = JSONArray()
+                repeat(6) { offset ->
+                    val index = phase.ordinal * 6 + offset
+                    values.put((until[index] - from[index]).also { check(it >= 0L) })
+                }
+                check(values.getLong(4) <= values.getLong(3) && values.getLong(3) <= values.getLong(0))
+                costs.put(phase.name, values)
+            }
+            row.put("table_clock", costs)
             val tableDelta = JSONArray()
             val decisions = JSONArray()
             for (i in checkNotNull(tableStart).indices) {

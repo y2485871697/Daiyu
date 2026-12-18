@@ -44,6 +44,9 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
     val inset = with(LocalDensity.current) { 2 * 7.dp.roundToPx() }
     return remember(table, columns, measurer, inset) {
         derivedStateOf {
+            val capture = ScrollTextTiming.replay
+            val cpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
+            val wall = if (capture != null) System.nanoTime() else 0L
             val heights = HashMap<CellShape, Int>()
             val edges = IntArray(table.rows.size + 2)
             for (i in 0..table.rows.size) {
@@ -63,6 +66,8 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
                 }
                 edges[i + 1] = edges[i] + tallest + inset
             }
+            capture?.tableEnd(if (table.rows.size >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
+                else ScrollTextTiming.TablePhase.SHORT_EDGES, heights.size, wall, cpu)
             edges
         }
     }
@@ -175,8 +180,14 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
                 if (batch != null) {
                     val span = pinnedWindow(edges, top, height, margin)
+                    val capture = ScrollTextTiming.replay
+                    val composeCpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
+                    val composeWall = if (capture != null) System.nanoTime() else 0L
                     val rows = subcompose(PinnedBatch::class, batch.rows(span))
                     check(rows.size == span.size)
+                    capture?.tableEnd(ScrollTextTiming.TablePhase.BATCH_COMPOSE, span.size, composeWall, composeCpu)
+                    val layoutCpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
+                    val layoutWall = if (capture != null) System.nanoTime() else 0L
                     var changed = false
                     for (position in rows.indices) {
                         val i = span.row(position)
@@ -184,6 +195,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         if (row.height != edges[i + 1] - edges[i] || row.width != width) changed = true
                         row.placeRelative(0, edges[i])
                     }
+                    capture?.tableEnd(ScrollTextTiming.TablePhase.BATCH_MEASURE_PLACE, span.size, layoutWall, layoutCpu)
                     if (changed) mismatch.value = true
                     ScrollTextTiming.replay?.let { timing ->
                         timing.tablePlacement(count, span.size, changed, false)

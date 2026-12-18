@@ -81,6 +81,9 @@ internal class RunningHistoryFrame private constructor(
             val size = db.rawQuery("SELECT length(payload) FROM runtime_history_frames WHERE message_id=? AND frame_key=?",
                 arrayOf(id, key)).use { check(it.moveToFirst()); it.getLong(0) }
             check(size in MIN.toLong()..minOf(limit, MAX).toLong())
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.let {
+                it.frameReads.incrementAndGet(); it.frameReadBytes.addAndGet(size)
+            }
             val data = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_history_frames", "payload", "message_id", id, {}) { input ->
                 ByteArray(size.toInt()).also { java.io.DataInputStream(input).readFully(it); check(input.read() == -1) }
             })

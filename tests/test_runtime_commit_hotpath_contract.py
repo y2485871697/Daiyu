@@ -72,7 +72,13 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first)'),
                         self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'))
         self.assertLess(self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'),
-                        self.commit.index('checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)'))
+                        self.commit.index('checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)'))
+        self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first)'),
+                        self.commit.index('frameWrite?.verify(db)'))
+        self.assertLess(self.commit.index('frameWrite?.verify(db)'),
+                        self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'))
+        self.assertLess(self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'),
+                        self.commit.index('runningFrames[messageKey] = frameWrite.frame'))
         self.assertNotIn('runCatching', self.commit)
         self.assertNotIn('launch(', self.commit)
 

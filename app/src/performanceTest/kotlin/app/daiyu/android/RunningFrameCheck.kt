@@ -11,6 +11,26 @@ import app.daiyu.android.storage.SQLiteRuntimeStore
 
 /** Android JSON, CursorWindow, triggers and the actual cold reader, before timing. */
 internal object RunningFrameCheck {
+    private fun verifyMixedProofs(input: RunCheckpoint) {
+        val pool = app.daiyu.android.storage.RuntimeCheckpointReuse().apply { enablePacking() }
+        val rows = List(20) { i -> input.copy(message = input.message.copy(id = MessageId("proof-$i")),
+            history = emptyList(), owner = "writer-$i") }
+        val proofs = List(20) { i -> ByteArray(if (i == 5) 310 * 1024 else 1024 + i) { i.toByte() } }
+        rows.forEachIndexed { i, cp -> pool.committed(cp, "p", proofs[i], linked = i != 5) }
+        rows.forEachIndexed { i, cp ->
+            val stamp = app.daiyu.android.storage.RuntimeCheckpointStamp.of(cp, "p")
+            check(pool.expectedPayload(stamp.message) === proofs[i])
+            check(pool.preservation(stamp, true) != null && pool.preservation(stamp, false) == null)
+            check(pool.preservation(stamp.copy(owner = "other"), true) == null)
+            check(pool.preservation(stamp.copy(revision = 2L), true) == null)
+        }
+        val tight = app.daiyu.android.storage.RuntimeCheckpointReuse(3072).apply { enablePacking() }
+        rows.forEachIndexed { i, cp -> tight.committed(cp, "p", ByteArray(1024), linked = i != 1) }
+        check(rows.count { tight.expectedPayload(it.message.id.value).isNotEmpty() } == 3)
+        check(tight.expectedPayload(rows[1].message.id.value).isEmpty())
+        tight.clear(); pool.clear()
+    }
+
     fun verify() {
         val db = SQLiteDatabase.create(null)
         try {
@@ -23,6 +43,7 @@ internal object RunningFrameCheck {
             val blocks = mutableListOf<MessageBlock>(MessageBlock.Text("item", "界xyz".repeat(180000)))
             val old = owner.copy(id = MessageId("past"), runId = RunId("past"), status = RunStatus.COMPLETED, blocks = blocks)
             val cp = RunCheckpoint(owner, listOf(old), ExecutionPhase.STREAMING, owner = "writer", revision = 1L)
+            verifyMixedProofs(cp)
             for (logical in listOf(false, true)) {
                 val input = if (logical) cp.copy(logicalTail = true, history = listOf(old, old)) else cp
                 val write = checkNotNull(RunningHistoryFrame.prepare(input, "p", null, writer))

@@ -273,6 +273,7 @@ internal class SQLiteRuntimeStore private constructor(
                     }
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
                     else {
+                        if (frameWrite != null) pressure?.linkedCold?.incrementAndGet()
                         val previous = requireNotNull(read(db, m.id.value)).value
                         preparations.preserve(previous, checkpoint)
                         if (supplement == null && m.status == RunStatus.RUNNING) decodedPrior = previous.message
@@ -324,9 +325,10 @@ internal class SQLiteRuntimeStore private constructor(
             }
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
+            if (frameWrite != null) pressure?.linkedWrites?.incrementAndGet()
             if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)
             val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
-            checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)
+            checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)
             if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()

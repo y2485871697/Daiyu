@@ -496,7 +496,37 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 for ((i, lane) in plan.order.withIndex()) {
                     phase = "visit_$i"
                     live.beginVisit()
-                    try { driver.cycle(chats[lane], i, lane) } finally { peaks.put(live.endVisit(i, lane)) }
+                    val firstSegment = driver.intervals.length()
+                    try { driver.cycle(chats[lane], i, lane) } finally {
+                        val sample = live.endVisit(i, lane)
+                        peaks.put(sample)
+                        // Correlation with existing timestamps only. 0 = not over,
+                        // 1 = between segments, including picker dialogs. No payloads.
+                        fun at(t: Long): Int {
+                            if (t == 0L) return 0
+                            for (k in firstSegment until driver.intervals.length()) {
+                                val interval = driver.intervals.getJSONObject(k)
+                                if (t in interval.getLong("start_ns")..interval.getLong("end_ns")) return when (interval.getString("kind")) {
+                                    "drawer_enter", "drawer_exit" -> 2
+                                    "switch_draw" -> 3
+                                    "workflow_live" -> 4
+                                    "long_older" -> 5
+                                    "long_newer" -> 6
+                                    "settings_enter" -> 7
+                                    "release" -> 8
+                                    else -> 9
+                                }
+                            }
+                            return 1
+                        }
+                        log("visit_low=${sample.getLong("min_bytes")}")
+                        log("first_over_stage=${at(sample.getLong("first_over_ns"))}")
+                        log("peak_stage=${at(sample.getLong("max_ns"))}")
+                        RuntimeDiagnostics.checkpointPressure?.let { p ->
+                            log("visit_cold_total=${p.linkedCold.get()}")
+                            log("visit_reads_total=${p.frameReads.get()}")
+                        }
+                    }
                     check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                     val row = probe.rows.getJSONObject(i)
                     log("visit=$i lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
@@ -515,6 +545,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
                         "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
                         "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",
+                        "cp_link_cold", "cp_link_writes", "cp_frame_reads", "cp_frame_bytes", "cp_packed", "cp_small",
+                        "cp_medium", "cp_large", "cp_four",
                         "cp_new_payload_b", "cp_reuse_payload_b", "cp_before_rows_us", "cp_finish_us", "cp_publish_us")) {
                         if (counters.has(key)) log("$key=${counters.getLong(key)}")
                     }

@@ -128,7 +128,8 @@ internal class RuntimeCheckpointReuse(
         if (data.segmented) timing?.historyFrame(data.sharesHistory(old), checkNotNull(prefix).length)
         return true
     }
-    private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
+    private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation,
+        val linked: Boolean)
     private val entries = LinkedHashMap<String, Entry>()
     private var retainedBytes = 0
     // Count only full-cache misses with identical large buckets. No extra stamps or data.
@@ -273,7 +274,7 @@ internal class RuntimeCheckpointReuse(
 
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
-        frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null) {
+        frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null, linked: Boolean = false) {
         val id = checkpoint.message.id.value
         val previousProof = packed.remove(id)?.takeIf { it === restored }
         restored = null
@@ -310,20 +311,25 @@ internal class RuntimeCheckpointReuse(
             else -> (scanMisses + 1) % (4 * MAX_ENTRIES)
         }
         var reusable = previous
-        // A round-robin of five small streams otherwise evicts the very next proof on
-        // every commit. Bound the small-only cohort by both count and the same byte
-        // budget. A mixed or large cohort keeps its four slots and scan policy.
-        val slots = if (compact && encoded.size <= SMALL_LIMIT &&
-            entries.values.all { it.encoded.size <= SMALL_LIMIT }) SMALL_SLOTS else MAX_ENTRIES
+        // A single larger response must not evict the entire linked cohort.
+        // These entries still hold only their own exact hot bytes + stamp. The
+        // same lease byte cap, packed reservation and SQL equality check apply.
+        val mixedFrames = linked || entries.values.any { it.linked }
+        val slots = if (compact && (mixedFrames || (encoded.size <= SMALL_LIMIT &&
+            entries.values.all { it.encoded.size <= SMALL_LIMIT }))) SMALL_SLOTS else MAX_ENTRIES
         pressure()?.committedProof(encoded.size, false, slots)
         while (entries.size >= slots || retainedBytes > maxBytes - encoded.size) {
             // A full uniform set always has room after exactly one replacement.
-            val victim = if (scan) entries.keys.last() else entries.keys.first()
+            val victim = if (mixedFrames) {
+                // Prefer a cold full payload over a linked proof: losing the latter
+                // also entails a cold read of the separate history on the next miss.
+                entries.entries.firstOrNull { !it.value.linked }?.key ?: entries.keys.first()
+            } else if (scan) entries.keys.last() else entries.keys.first()
             val evicted = checkNotNull(entries.remove(victim)).encoded
             if (reusable == null && evicted.size == encoded.size) reusable = evicted
             retainedBytes -= evicted.size
         }
-        entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
+        entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint), linked)
         retainedBytes += encoded.size
         retire(reusable, encoded)
     }

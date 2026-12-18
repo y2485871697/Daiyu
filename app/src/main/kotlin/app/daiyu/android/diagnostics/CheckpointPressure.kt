@@ -221,6 +221,10 @@ internal class CheckpointPressure {
     private val encodeUs = AtomicLong()
     private val priorUs = AtomicLong()
     private val cohorts = Array(5) { AtomicLong() }
+    val linkedCold = AtomicLong()
+    val linkedWrites = AtomicLong()
+    val frameReads = AtomicLong()
+    val frameReadBytes = AtomicLong()
     fun committedProof(bytes: Int, packed: Boolean, slots: Int) {
         val bucket = when {
             packed -> 0
@@ -334,6 +338,8 @@ internal class CheckpointPressure {
 
     fun appendTo(row: JSONObject) {
         row.put("cp_pending", pending.get()).put("cp_admitted_total", admissions.get())
+            .put("cp_link_cold", linkedCold.get()).put("cp_link_writes", linkedWrites.get())
+            .put("cp_frame_reads", frameReads.get()).put("cp_frame_bytes", frameReadBytes.get())
             .put("cp_wait_us_total", waitUs.get()).put("cp_proven_total", proven.get())
             .put("cp_absent_total", absent.get()).put("cp_mismatch_total", mismatch.get())
             .put("cp_retire_budget_total", retireBudget.get()).put("cp_retire_added_total", retireAdded.get())

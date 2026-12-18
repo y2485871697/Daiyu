@@ -37,7 +37,7 @@ class SettingsSwitchSizeContractTest(unittest.TestCase):
 
     def test_settings_entry_points_use_one_shared_compact_switch(self):
         alias = 'import app.daiyu.android.ui.screens.settings.SettingsSwitch as Switch'
-        for name in ('SettingsUiComponents.kt', 'HapticsSettingsScreen.kt', 'SkillManagementScreen.kt'):
+        for name in ('SettingsUiComponents.kt', 'HapticsSettingsScreen.kt'):
             text = (SETTINGS / name).read_text()
             self.assertIn(alias, text)
             self.assertNotIn('import app.daiyu.android.ui.haptics.material.Switch', text)

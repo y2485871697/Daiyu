@@ -23,7 +23,6 @@ interface AssistantAssets {
 }
 
 data class AssistantMemorySnapshot(val content: String, val revision: String)
-data class AssistantSkill(val id: String, val name: String, val description: String)
 
 /** Local implementation, deliberately independent of the agent/runtime skill repository. */
 class FileAssistantAssets(context: Context) : AssistantAssets {

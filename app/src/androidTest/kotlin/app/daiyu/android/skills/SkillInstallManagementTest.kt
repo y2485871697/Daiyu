@@ -294,7 +294,7 @@ class SkillInstallManagementTest : InstrumentationTestCase() {
 
     fun testInstallDoesNotEnableGlobalSettingAndMainThreadIsRejected() {
         SkillInstallFixture(instrumentation.targetContext).use { f ->
-            f.manager.setGlobalEnabled(false)
+            f.registry.enabled = false
             val preview = f.preview()
             var rejected = false
             instrumentation.runOnMainSync {

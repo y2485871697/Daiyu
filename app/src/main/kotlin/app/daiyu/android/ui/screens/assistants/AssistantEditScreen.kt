@@ -204,10 +204,9 @@ fun AssistantEditScreen(
                             Spacer(Modifier.height(3.dp * s))
                             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
                         }
-                        AssistantSkillSwitchRow(skill, enabledSkillIds.contains(skill.id), !saving) { enabled ->
+                        AssistantSkillSwitchRow(skill, skill.selectedBy(enabledSkillIds), !saving) { enabled ->
                             if (session.isActive && !saving) {
-                                val next = if (enabled) enabledSkillIds + skill.id else enabledSkillIds - skill.id
-                                enabledSkillIds = next
+                                enabledSkillIds = skill.toggle(enabledSkillIds, enabled)
                             }
                         }
                     }

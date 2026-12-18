@@ -113,6 +113,7 @@ import kotlinx.coroutines.ensureActive
 import app.daiyu.android.model.LegacySearchDisplay
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.assistants.AssistantSkill
+import app.daiyu.android.assistants.assistantSkills
 import app.daiyu.android.assistants.AssistantSelectionOwner
 import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.ContextManagementOwner
@@ -1258,14 +1259,13 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val state = controller.skillManagement().snapshot()
                         val selected = app.daiyu.android.references.PromptReferences.skillIds(expected)
-                        val assistantId = pick.owner.conversationId?.let { controller.database.assistantId(it) }
-                            ?: assistantStore.selectedId.value
-                        val enabled = assistantStore.read(assistantId)?.enabledSkillIds.orEmpty().toSet()
-                        if (!state.enabled) emptyList() else state.entries.filter {
-                            it.skill.enabled && it.id !in selected && (it.id in enabled || it.skill.name in enabled)
-                        }
+                        val conversation = pick.owner.conversationId
+                        val assistantId = if (conversation == null) assistantStore.selectedId.value
+                            else controller.database.assistantId(conversation)
+                        val enabled = assistantId?.let { assistantStore.read(it) }?.enabledSkillIds.orEmpty().toSet()
+                        state.assistantSkills().filter { it.id !in selected && it.selectedBy(enabled) }
                             .map { app.daiyu.android.ui.screens.chat.conversation.ComposerShortcutChoice(
-                                it.id, it.skill.name, it.skill.description) }
+                                it.id, it.name, it.description) }
                     }
                 }
                 if (shortcutPickPresented(pick)) pick.choices = choices
@@ -3627,9 +3627,8 @@ class MainActivity : ComponentActivity() {
                     var skills by remember(id) { mutableStateOf(emptyList<AssistantSkill>()) }
                     LaunchedEffect(id) {
                         skills = withContext(Dispatchers.IO) {
-                            try { controller.skillManagement().snapshot().entries.map { entry ->
-                                AssistantSkill(entry.id, entry.skill.name, entry.skill.description)
-                            } } catch (_: Exception) { emptyList() }
+                            try { controller.skillManagement().snapshot().assistantSkills() }
+                            catch (_: Exception) { emptyList() }
                         }
                     }
                     AssistantEditScreen(assistantId = id, onBack = { closeAssistantEditor() },

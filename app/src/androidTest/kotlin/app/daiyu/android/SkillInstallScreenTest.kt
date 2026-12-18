@@ -58,11 +58,12 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
                 }
             }
         }
-        ready(if (engineeringUi) "skills-global" else "skills-import-zip")
+        ready("skills-import-zip")
+        node("skills-global").assertDoesNotExist()
     }
 
     private fun ready(tag: String) {
-        if (tag == "skills-global" || tag == "skills-import-zip") reveal(tag, "技能")
+        if (tag == "skills-import-zip") reveal(tag, "技能")
         ui.waitUntil(timeoutMillis = 10_000) {
             ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.config?.let {
                 it.getOrNull(SemanticsProperties.Disabled) == null
@@ -147,7 +148,7 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         mainThread { visible.value = false }
         ui.waitForIdle()
         mainThread { visible.value = true }
-        ready("skills-global")
+        ready("skills-import-zip")
         node("skill-row:user:demo").assertDoesNotExist()
         assertTrue(skills.manager.snapshot().entries.isEmpty())
     }
@@ -340,8 +341,8 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
     fun testBuiltinReinstallNeedsConfirmationCancelDoesNotWriteAndKeepsGlobalOff() {
         useFixtureBuiltins()
         val original = skills.manager.snapshot().entries.single { it.id == "builtin:builtin-demo" }
-        skills.manager.setEnabled(original.id, false, original.skill.revision)
-        skills.manager.setGlobalEnabled(false)
+        skills.registry.setEnabled(original.id, false, original.skill.revision)
+        skills.registry.enabled = false
         show()
         reveal("skill-row:${original.id}", "技能").performClick()
         node("skill-reinstall:${original.id}").performClick()
@@ -352,8 +353,8 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         node("skill-reinstall:${original.id}").performClick()
         node("skills-confirm-reinstall").performClick()
         ui.waitUntil(10_000) { skills.builtin.list().single { it.name == "builtin-demo" }.enabled }
-        ready("skills-global")
-        node("skills-global").assertIsOff()
+        ready("skills-import-zip")
+        node("skills-global").assertDoesNotExist()
         assertFalse(skills.registry.enabled)
         assertTrue(skills.calls.isEmpty())
     }
@@ -466,7 +467,7 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         } finally { fresh.close() }
     }
 
-    fun testDamagedListKeepsGlobalToggleButRejectsRevisionSensitiveActions() {
+    fun testDamagedListRejectsRevisionSensitiveActions() {
         val root = java.io.File(instrumentation.targetContext.cacheDir, "damaged-skills-${java.util.UUID.randomUUID()}")
         val prefs = "damaged-skills-${java.util.UUID.randomUUID()}"
         val context = object : android.content.ContextWrapper(instrumentation.targetContext) {
@@ -483,17 +484,10 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
                 app.daiyu.android.skills.InstalledSkill("demo", "demo", "old", true, "user", null), false)
             mainThread {
                 assertTrue(page.controller.state!!.entriesUnavailable)
-                assertTrue(page.controller.globalConfirmed); assertFalse(page.controller.confirmed)
-                page.controller.setEnabled(entry, false); page.controller.prepareRemoval(entry)
+                assertFalse(page.controller.confirmed)
+                page.controller.prepareRemoval(entry)
                 assertEquals(0, page.worker.pending)
-                page.controller.setGlobalEnabled(false)
             }
-            page.finishNext()
-            mainThread {
-                assertFalse(page.controller.state!!.enabled)
-                assertTrue(page.controller.globalConfirmed); assertFalse(page.controller.confirmed)
-            }
-            assertFalse(app.daiyu.android.skills.SkillToolRegistry(context).enabled)
             assertEquals("not a directory", blocked.readText())
         } finally {
             page.close(); root.deleteRecursively()

@@ -18,7 +18,8 @@ class SkillToolRegistry(
         retiredNames = BuiltinSkillCatalog.RETIRED_NAMES)
     private val builtinCatalog by lazy(builtinCatalogFactory)
     private val userStore by lazy { user ?: SkillStore(File(context.filesDir, "runtime-skills-v1"), this.builtin.installedNamesForRun() + builtinCatalog.names) }
-    private val preferences = context.getSharedPreferences("runtime-skills-v1-settings", Context.MODE_PRIVATE)
+    // Legacy unscoped API only. Neither the installed list nor an assistant run opens this preference.
+    private val preferences by lazy { context.getSharedPreferences("runtime-skills-v1-settings", Context.MODE_PRIVATE) }
     var enabled: Boolean
         get() = synchronized(capabilityPolicyLock) {
             // One authorized migration of the obsolete global ceiling only. Never touch the
@@ -74,7 +75,7 @@ class SkillToolRegistry(
     /**
      * Trusted worker entry; never accept capabilities, authorization or selection from tool JSON.
      * null/omitted selection preserves the legacy enabled catalog (builtin precedence).
-     * An explicit empty set selects nothing. Exact builtin:name/user:name never fall back;
+     * An assistant selection replaces both legacy switches; an explicit empty set selects nothing. Exact builtin:name/user:name never fall back;
      * a bare name selects only a unique installed origin, even if its namesake is disabled.
      * Unknown, malformed or ambiguous tokens select nothing, never the full catalog.
      * Selection is copied and resolved before reading bodies or charging capture bytes.
@@ -87,19 +88,20 @@ class SkillToolRegistry(
         require(capabilities.sessionId == authorization.sessionId) { "session_mismatch" }
         val selected = selection?.toSet()
         val permissions = capabilities.enabled.intersect(SkillRunSession.READ_CAPABILITIES)
-        if (!enabled || SkillRunSession.READ !in permissions) {
+        if (SkillRunSession.READ !in permissions || (selected == null && !enabled)) {
             return SkillRunSession.create(authorization, emptySet(), emptyList())
         }
+        if (selected != null && selected.isEmpty()) return SkillRunSession.create(authorization, permissions, emptyList())
         seedBuiltins()
         val resolved = selected?.let(::resolveRunSelection)
-        val app = builtin.captureForRun(SkillRunSession.MAX_CAPTURE_BYTES, resolved?.first)
+        val app = builtin.captureForRun(SkillRunSession.MAX_CAPTURE_BYTES, resolved?.first, assistantSelected = resolved != null)
         val used = app.lastOrNull()?.capturedBytes ?: 0
         require(used <= SkillRunSession.MAX_CAPTURE_BYTES) { "snapshot_too_large" }
         // Omitted selection alone keeps legacy builtin precedence. Explicit IDs are exact,
         // so selecting user:shared must not silently substitute or include builtin:shared.
         val usersSelected = resolved?.second ?: (userStore.installedNamesForRun() - app.map { it.name }.toSet())
         val users = if (usersSelected.isEmpty()) emptyList() else
-            userStore.captureForRun(SkillRunSession.MAX_CAPTURE_BYTES - used, usersSelected)
+            userStore.captureForRun(SkillRunSession.MAX_CAPTURE_BYTES - used, usersSelected, assistantSelected = resolved != null)
         val entries = app.map { SkillRunSession.Entry("builtin:${it.name}", it, builtin) } +
             users.map { SkillRunSession.Entry("user:${it.name}", it, userStore) }
         return SkillRunSession.create(authorization, permissions, entries)
@@ -132,14 +134,13 @@ class SkillToolRegistry(
         return app to users
     }
     internal fun managementState(): SkillManagement.State {
-        val global = enabled
         return try {
             seedBuiltins()
-            SkillManagement.State(global, Collections.unmodifiableList(
+            SkillManagement.State(Collections.unmodifiableList(
                 builtin.list().map { SkillManagement.Entry("builtin:${it.name}", it, true) } +
                     userStore.list().map { SkillManagement.Entry("user:${it.name}", it, false) }))
         } catch (_: Exception) {
-            SkillManagement.State(global, emptyList(), entriesUnavailable = true)
+            SkillManagement.State(emptyList(), entriesUnavailable = true)
         }
     }
     private fun seedBuiltins() {

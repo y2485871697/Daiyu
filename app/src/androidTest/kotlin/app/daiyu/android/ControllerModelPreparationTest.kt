@@ -539,8 +539,10 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
             assertFalse(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
             if(!changed) {
                 changed=true
-                app.daiyu.android.skills.SkillToolRegistry(f.app).enabled=false
                 installSkill(f,"new-body",old.revision)
+                val store = f.controller.assistantStore
+                val current = checkNotNull(store.read("default"))
+                store.compareAndSet(current, current.copy(enabledSkillIds = emptyList()))
             }
         }
         finish(f,c)

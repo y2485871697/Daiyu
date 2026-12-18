@@ -126,7 +126,8 @@ class SkillCompatibilityIntegrationTest : InstrumentationTestCase() {
                 val owner = TaskAuthorization("legacy-compatibility", "parent")
                 val caps = SessionCapabilities(owner.sessionId, setOf(SkillRunSession.READ))
                 registry.enabled = true
-                registry.captureForRun(caps, owner, setOf("user:portable", "user:disabled")).use { run ->
+                incompatible { registry.captureForRun(caps, owner, setOf("user:disabled")) }
+                registry.captureForRun(caps, owner, setOf("user:portable")).use { run ->
                     assertEquals(listOf("user:portable"), run.index(owner).map { it.id })
                     assertEquals(String(markdown(name = "portable"), Charsets.UTF_8), run.read(owner, "user:portable", portable))
                 }
@@ -144,7 +145,7 @@ class SkillCompatibilityIntegrationTest : InstrumentationTestCase() {
                 }
                 registry.captureForRun(caps, owner, emptySet()).use { assertTrue(it.index(owner).isEmpty()) }
                 registry.enabled = false
-                registry.captureForRun(caps, owner, setOf("user:blocked")).use { assertTrue(it.availableTools.isEmpty()) }
+                incompatible { registry.captureForRun(caps, owner, setOf("user:blocked")) }
                 registry.enabled = true
                 registry.captureForRun(SessionCapabilities(owner.sessionId, emptySet()), owner, setOf("user:blocked")).use { assertTrue(it.availableTools.isEmpty()) }
                 // Integrity is checked before policy, not accepted as a fresh compatibility assessment.

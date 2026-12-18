@@ -4,7 +4,6 @@ import app.daiyu.android.ui.app.destructiveColors
 
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
-import app.daiyu.android.ui.app.DaiyuPalette
 
 import app.daiyu.android.ui.components.materialImeCursorColor
 import app.daiyu.android.ui.components.managedInput
@@ -44,8 +43,6 @@ import androidx.compose.foundation.verticalScroll
 import app.daiyu.android.ui.haptics.material.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import app.daiyu.android.ui.haptics.material.IconButton
-import app.daiyu.android.ui.screens.settings.SettingsSwitch as Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +52,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,7 +60,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.components.DaiyuDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
-import app.daiyu.android.skills.SkillConflict
 import app.daiyu.android.skills.SkillManagement
 import app.daiyu.android.ui.components.DaiyuDropdownMenu
 import app.daiyu.android.ui.components.subagent.ConversationAgentButton
@@ -110,7 +105,7 @@ internal fun SkillManagementScreen(
     }
 
     val state = controller.state
-    val switchesEnabled = !controller.busy && controller.confirmed
+    val actionsEnabled = !controller.busy && controller.confirmed
     val colors = MiuixTheme.colorScheme
     val importZip: () -> Unit = {
         val request = controller.beginLocalPick()
@@ -136,19 +131,6 @@ internal fun SkillManagementScreen(
             }
         },
     ) {
-        if (engineeringUi) item(key = "skills_global") {
-            SkillSettingsCard(Modifier.padding(top = 16.dp)) {
-                SettingsRow("启用技能", trailing = {
-                    SkillSwitch(
-                        checked = state?.enabled ?: false,
-                        enabled = !controller.busy && controller.globalConfirmed,
-                        label = "启用技能",
-                        modifier = Modifier.testTag("skills-global"),
-                        onCheckedChange = controller::setGlobalEnabled,
-                    )
-                })
-            }
-        }
         item(key = "skills_install_title") { SettingsSectionTitle("安装") }
         item(key = "skills_install") {
             SkillSettingsCard {
@@ -182,7 +164,7 @@ internal fun SkillManagementScreen(
         if (engineeringUi || controller.busy || controller.installMessage != null) item(key = "skills_install_status") {
             Column(Modifier.padding(horizontal = 28.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (controller.busy) Text("正在处理，请稍候…", style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
-                if (engineeringUi) Text("仅安装静态技能资源，不执行脚本；安装后供新运行使用。",
+                if (engineeringUi) Text("仅安装静态资源，不执行脚本。请在助手设置中启用技能。",
                     style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
                 controller.installMessage?.let { Text(it, style = MiuixTheme.textStyles.body2, color = colors.onSurface) }
             }
@@ -262,15 +244,6 @@ internal fun SkillManagementScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.width(16.dp))
-                        SkillSwitch(
-                            checked = entry.skill.enabled,
-                            enabled = switchesEnabled,
-                            muted = !state.enabled,
-                            label = entry.skill.name,
-                            modifier = Modifier.testTag("skill-switch:${entry.id}"),
-                            onCheckedChange = { enabled -> controller.setEnabled(entry, enabled) },
-                        )
                     }
                 }
             }
@@ -283,10 +256,10 @@ internal fun SkillManagementScreen(
     controller.localPreview?.let { local -> LocalSkillInstallSheet(controller, local) }
     details?.let { entry ->
         SkillDetailsSheet(entry = entry, onDismiss = { if (details === entry) details = null },
-            canReinstall = engineeringUi && switchesEnabled && entry.builtin,
+            canReinstall = engineeringUi && actionsEnabled && entry.builtin,
             onReinstall = { details = null; controller.prepareReinstall(entry) },
             engineeringUi = engineeringUi,
-            canRemove = engineeringUi && switchesEnabled && !entry.builtin,
+            canRemove = engineeringUi && actionsEnabled && !entry.builtin,
             onRemove = { details = null; controller.prepareRemoval(entry) })
     }
     controller.reinstall?.let { approved ->
@@ -295,7 +268,7 @@ internal fun SkillManagementScreen(
         SkillConfirmationSheet("重装内置技能", cancel, "确认重装", "skills-confirm-reinstall",
             confirmEnabled = !controller.busy, cancelEnabled = !controller.busy,
             onConfirm = { controller.reinstall(approved) }) {
-            Text("用当前应用自带正文替换 ${entry.skill.name}？\n当前版本：${entry.skill.revision}\n重装会启用此技能，全局开关不变；当前运行保留原快照。此操作需要可读取的已安装版本。")
+            Text("用当前应用自带正文替换 ${entry.skill.name}？\n当前版本：${entry.skill.revision}\n重装不会改变助手的技能选择；当前任务不受影响。此操作需要可读取的已安装版本。")
         }
     }
     controller.removal?.let { removal ->
@@ -399,7 +372,7 @@ private fun SkillInstallSheet(controller: SkillManagementPageState, inspection: 
                             }
                         } ?: Text("新安装（仅创建，不覆盖）", color = colors.onSurfaceVariantSummary)
                     }
-                    Text("确认仅用于上述 commit、目录和版本，使用一次即失效。安装将启用所选技能，全局开关保持不变。", color = colors.onSurfaceVariantSummary)
+                    Text("确认仅用于上述 commit、目录和版本，使用一次即失效。使用前请在助手设置中启用技能。", color = colors.onSurfaceVariantSummary)
                 }
                 controller.error?.let { Text(it, color = colors.error) }
                 if (controller.busy) Text(if (controller.installing) "安装等待或处理中；离页撤销尚未开始的安装，已开始的安装不回滚。" else "正在静态校验…", color = colors.onSurface)
@@ -544,39 +517,6 @@ private fun SkillSettingsCard(modifier: Modifier = Modifier, content: @Composabl
     SettingsCard(modifier, content)
 }
 
-@Composable
-private fun SkillSwitch(
-    checked: Boolean,
-    enabled: Boolean,
-    label: String,
-    modifier: Modifier = Modifier,
-    muted: Boolean = false,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = MiuixTheme.colorScheme
-    val checkedTrack = if (muted) colors.onSurfaceVariantSummary else DaiyuPalette.switchTrack
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        enabled = enabled,
-        modifier = modifier.semantics { contentDescription = label },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = if (muted) colors.surface else colors.onPrimary,
-            checkedTrackColor = checkedTrack,
-            checkedBorderColor = checkedTrack,
-            uncheckedThumbColor = colors.onSurfaceVariantSummary,
-            uncheckedTrackColor = colors.surface,
-            uncheckedBorderColor = colors.onSurfaceVariantSummary,
-            disabledCheckedThumbColor = colors.surface,
-            disabledCheckedTrackColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f),
-            disabledCheckedBorderColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f),
-            disabledUncheckedThumbColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f),
-            disabledUncheckedTrackColor = colors.surface,
-            disabledUncheckedBorderColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f),
-        ),
-    )
-}
-
 /**
  * One-way page ownership, independent of the worker queue and SkillManagement's I/O lock.
  * Issuing a ticket is NOT admission. Only the worker's successful CAS admits that ticket;
@@ -613,8 +553,6 @@ internal class SkillManagementPageState(
     var busy by mutableStateOf(false)
         private set
     var confirmed by mutableStateOf(false)
-        private set
-    var globalConfirmed by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
         private set
@@ -713,8 +651,8 @@ internal class SkillManagementPageState(
             result to runCatching { management.snapshot() }
         }) { (result, refreshed) ->
             removal = null
-            refreshed.fold(onSuccess = { state = it; globalConfirmed = true; confirmed = !it.entriesUnavailable },
-                onFailure = { globalConfirmed = false; confirmed = false })
+            refreshed.fold(onSuccess = { state = it; confirmed = !it.entriesUnavailable },
+                onFailure = { confirmed = false })
             installMessage = when (result) {
                 is SkillManagement.RemovalResult.Removed -> if (result.cleanupPending)
                     "删除已提交，清理待完成；请刷新，不要重复删除。" else "技能已删除，当前运行保留原正文快照。"
@@ -757,11 +695,11 @@ internal class SkillManagementPageState(
 
     private fun finishInstall(result: SkillManagement.InstallResult, refreshed: Result<SkillManagement.State>, operation: String = "安装") {
         inspection = null; preview = null; localPreview = null; selected = emptySet()
-        refreshed.fold(onSuccess = { state = it; globalConfirmed = true; confirmed = !it.entriesUnavailable },
-                onFailure = { globalConfirmed = false; confirmed = false })
+        refreshed.fold(onSuccess = { state = it; confirmed = !it.entriesUnavailable },
+                onFailure = { confirmed = false })
         installMessage = when (result) {
             is SkillManagement.InstallResult.Installed -> if (result.cleanupPending)
-                "${operation}已提交，清理待完成；请刷新，不要重复提交。" else "${operation}成功，新运行可见；当前运行保持原快照。"
+                "${operation}已提交，清理待完成；请刷新，不要重复提交。" else "${operation}成功，请在需要使用的助手中启用技能。"
             is SkillManagement.InstallResult.Rejected -> "${operation}未获确认（${result.code}），请刷新后重新确认。"
             SkillManagement.InstallResult.Unknown -> "${operation}结果未知，请刷新核对。"
         }
@@ -798,7 +736,7 @@ internal class SkillManagementPageState(
                 busy = false; installing = false
                 result.fold(onSuccess = accept, onFailure = { failure ->
                     if (writing) {
-                        inspection = null; preview = null; localPreview = null; removal = null; reinstall = null; selected = emptySet(); globalConfirmed = false; confirmed = false
+                        inspection = null; preview = null; localPreview = null; removal = null; reinstall = null; selected = emptySet(); confirmed = false
                         installMessage = "修改结果未知，请刷新核对。"
                     } else {
                         error = when (failure.message) {
@@ -816,40 +754,23 @@ internal class SkillManagementPageState(
     fun refresh() {
         if (!active || busy) return
         reinstall = null
-        load { management.snapshot() }
-    }
-
-    fun setGlobalEnabled(enabled: Boolean) {
-        if (!globalConfirmed) return
-        load { management.setGlobalEnabled(enabled) }
-    }
-
-    fun setEnabled(entry: SkillManagement.Entry, enabled: Boolean) {
-        if (!confirmed) return
-        load { management.setEnabled(entry.id, enabled, entry.skill.revision) }
-    }
-
-    private fun load(operation: () -> SkillManagement.State) {
-        if (!active || busy) return
         busy = true
         worker.execute {
             if (!active) return@execute
-            val result = runCatching(operation)
+            val result = runCatching { management.snapshot() }
             postToMain {
                 if (!active) return@postToMain
                 busy = false
                 result.fold(
                     onSuccess = { freshState ->
                         state = freshState
-                        globalConfirmed = true
                         confirmed = !freshState.entriesUnavailable
                         error = null
                     },
-                    onFailure = { failure ->
+                    onFailure = {
                         // Keep the old values visible, but never write using unconfirmed revisions.
-                        globalConfirmed = false
                         confirmed = false
-                        error = if (failure is SkillConflict) "技能版本已变化，请刷新" else "操作结果未确认，请刷新"
+                        error = "技能列表读取失败，请刷新"
                     },
                 )
             }

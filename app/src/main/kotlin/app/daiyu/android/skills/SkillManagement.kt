@@ -11,27 +11,11 @@ class SkillManagement private constructor(private val registry: SkillToolRegistr
         }
     }
     data class Entry(val id: String, val skill: InstalledSkill, val builtin: Boolean)
-    data class State(val enabled: Boolean, val entries: List<Entry>, val entriesUnavailable: Boolean = false)
+    data class State(val entries: List<Entry>, val entriesUnavailable: Boolean = false)
 
     fun snapshot(): State {
         workerOnly()
         return synchronized(this) { registry.managementState() }
-    }
-
-    fun setGlobalEnabled(enabled: Boolean): State {
-        workerOnly()
-        return synchronized(this) {
-            registry.enabled = enabled
-            registry.managementState()
-        }
-    }
-
-    fun setEnabled(id: String, enabled: Boolean, revision: String): State {
-        workerOnly()
-        return synchronized(this) {
-            registry.setEnabled(id, enabled, revision)
-            registry.managementState()
-        }
     }
 
     /** Explicit trusted restoration of the APK-supplied package; never a model tool. */

@@ -58,14 +58,14 @@ class BuiltinSkillManagementTest : InstrumentationTestCase() {
         try {
             assertEquals(setOf("builtin:builtin-demo"), run.index(owner).map { it.id }.toSet())
             val body = run.read(owner, "builtin:builtin-demo", old.revision)
-            manager.setGlobalEnabled(false)
+            registry.enabled = false
             assertEquals(SkillManagement.InstallResult.Rejected("skill_conflict"), manager.reinstallBuiltin("builtin:builtin-demo", "0".repeat(64)))
             assertEquals(old.revision, builtin.list().single { it.name == old.name }.revision)
             assertTrue(manager.reinstallBuiltin("builtin:builtin-demo", old.revision) is SkillManagement.InstallResult.Installed)
             assertFalse(registry.enabled)
             assertFalse(old.revision == builtin.list().single { it.name == old.name }.revision)
             assertEquals(body, run.read(owner, "builtin:builtin-demo", old.revision))
-            manager.setGlobalEnabled(true)
+            registry.enabled = true
             val next = registry.captureForRun(capabilities, owner, setOf("builtin-demo"))
             try { assertFalse(next.read(owner, "builtin:builtin-demo", next.index(owner).single().revision).contains("previous")) }
             finally { next.close() }

@@ -6,7 +6,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.*
 import androidx.lifecycle.lifecycleScope
 import app.daiyu.android.model.ProviderHeaders
@@ -785,51 +784,33 @@ class IntegrationSettingsActivityTest : ComposeActivityTestCase() {
         openSettings(); reveal("settings-row:Skills", "设置").performClick()
         node("page:技能").assertIsDisplayed()
     }
-    private fun skillSwitch(tag: String, on: Boolean): SemanticsNodeInteraction {
-        reveal(tag, "技能")
-        ui.waitUntil(timeoutMillis = 5_000) {
-            ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.config?.let { config ->
-                config.getOrNull(SemanticsProperties.Disabled) == null &&
-                    config.getOrNull(SemanticsProperties.ToggleableState) == (if (on) ToggleableState.On else ToggleableState.Off)
-            } == true
-        }
-        return ui.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed().assertIsEnabled().also { if (on) it.assertIsOn() else it.assertIsOff() }
-    }
-    fun testSkillsEntryPersistsIndividualAndGlobalSwitchesAndClosesWithActivity() {
+    fun testSkillLibraryHasNoEnableSwitchesAndClosesWithActivity() {
         val name = "integration-demo"
-        SkillStore(fixture.application).install(listOf(SkillBundle(mapOf("SKILL.md" to "---\nname: $name\ndescription: UI fixture\n---\nFixture instructions".toByteArray()))))
+        val store = SkillStore(fixture.application)
+        val original = store.install(listOf(SkillBundle(mapOf("SKILL.md" to "---\nname: $name\ndescription: UI fixture\n---\nFixture instructions".toByteArray())))).single()
         val id = "user:$name"
-        openSkills()
-        skillSwitch("skills-global", on = true)
-        reveal("skill-row:$id", "技能").assertIsDisplayed()
-        skillSwitch("skill-switch:$id", on = true).performClick()
-        skillSwitch("skill-switch:$id", on = false)
-        assertFalse(SkillStore(fixture.application).list().single().enabled)
-        reveal("skills-global", "技能")
-        skillSwitch("skills-global", on = true).performClick()
-        skillSwitch("skills-global", on = false)
-        assertFalse(SkillToolRegistry(fixture.application).enabled)
+        fun checkLibrary() {
+            openSkills()
+            reveal("skill-row:$id", "技能").assertIsDisplayed()
+            node("skills-global").assertDoesNotExist()
+            node("skill-switch:$id").assertDoesNotExist()
+            assertEquals(original, store.list().single())
+        }
+        checkLibrary()
         activity = recreateActivity(activity)
-        node("page:技能").assertDoesNotExist(); node("skills-global").assertDoesNotExist()
+        node("page:技能").assertDoesNotExist()
         node("chat-draft").assertExists()
-        openSkills()
-        skillSwitch("skills-global", on = false)
-        reveal("skill-row:$id", "技能").assertIsDisplayed()
-        skillSwitch("skill-switch:$id", on = false)
-        assertTrue(SkillToolRegistry(fixture.application).snapshot().skills.isEmpty())
+        checkLibrary()
     }
-    fun testDamagedSkillListStillAllowsGlobalOffAndDefaultNextCaptureDoesNotReadIt() {
+    fun testDamagedSkillListDoesNotBlockAssistantWithEmptySelection() {
         val blocked = File(fixture.application.filesDir, "agent-builtin-skills-v1/installed")
         check(blocked.parentFile!!.mkdirs()); blocked.writeText("not a directory"); openSkills()
-        skillSwitch("skills-global", on = true)
-        ui.onNodeWithText("技能列表暂不可用", substring = true).assertExists()
-        node("skills-global").performClick()
-        skillSwitch("skills-global", on = false)
-        val reopened = SkillToolRegistry(fixture.application); assertFalse(reopened.enabled)
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("技能列表暂不可用", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        node("skills-global").assertDoesNotExist()
         val owner = app.daiyu.android.domain.tools.TaskAuthorization("disabled-skill-test", "next")
-        val scope = reopened.captureForRun(app.daiyu.android.domain.tools.SessionCapabilities(owner.sessionId, setOf(app.daiyu.android.skills.SkillRunSession.READ)), owner)
-        try { assertTrue(scope.availableTools.isEmpty()) } finally { scope.close() }
-        assertTrue(blocked.isFile)
+        val scope = SkillToolRegistry(fixture.application).captureForRun(app.daiyu.android.domain.tools.SessionCapabilities(
+            owner.sessionId, setOf(app.daiyu.android.skills.SkillRunSession.READ)), owner, emptySet())
+        scope.use { assertTrue(it.index(owner).isEmpty()) }
         assertEquals("not a directory", blocked.readText())
     }
     fun testUnavailableRequestPolicyRequiresExplicitReplacementWithoutLosingOriginalOnFailure() {

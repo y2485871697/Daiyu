@@ -14,7 +14,8 @@ internal data class CapturedSkill(
     val revision: String,
     val instructions: String,
     val resources: Map<String, String>,
-    val capturedBytes: Int
+    val capturedBytes: Int,
+    val assistantSelected: Boolean = false
 )
 
 data class SkillRunIndex(val id: String, val description: String, val revision: String)
@@ -78,7 +79,7 @@ class SkillRunSession private constructor(
         // No cache: bounded reads retain neither arbitrary resources nor mutable JSON objects.
         val text = if (path == "SKILL.md") {
             entry.skill.instructions.also { require(it.toByteArray(Charsets.UTF_8).size <= maxBytes) { "resource_too_large" } }
-        } else entry.store.readCapturedResource(entry.skill.name, path, revision, hash, maxBytes)
+        } else entry.store.readCapturedResource(entry.skill, path, hash, maxBytes)
         delivered(caller, RESOURCE, text.toByteArray(Charsets.UTF_8).size.toLong())
         return text
     }

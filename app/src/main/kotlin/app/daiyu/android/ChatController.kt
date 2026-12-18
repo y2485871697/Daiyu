@@ -5034,7 +5034,8 @@ class ChatController internal constructor(private val application:Application,
                 screenControl.enabled(conversationId.value)
             val ordinaryBrowserSettings = if (ordinaryRun || voiceConversation) browserSettings.snapshot() else null
             val ordinaryAssistant = if (ordinaryRun || voiceConversation) checkNotNull(assistantStore.read(assistantContext.assistantId)).let {
-                it.copy(enabledSkillIds = it.enabledSkillIds.toList())
+                // Execution children must not acquire a later edit than their parent turn.
+                it.copy(enabledSkillIds = assistantContext.enabledSkillIds.toList())
             } else null
             val runMode = app.daiyu.android.runningmode.AndroidRunningModeStore.get(application).mode.value
             val androidCommands = RunCommandTools.androidConfiguration(application, workspace.resolved.hostDirectory, runMode)

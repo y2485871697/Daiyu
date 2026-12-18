@@ -50,15 +50,13 @@ class SettingsSwitchAccentContractTest(unittest.TestCase):
             self.assertIn(retained, haptics)
 
 
-    def test_skill_muted_and_disabled_states_stay_distinct(self):
-        skill = (SETTINGS / 'SkillManagementScreen.kt').read_text().split('private fun SkillSwitch(', 1)[1].split('private class SkillInstallPageOwner', 1)[0]
-        self.assertIn(f'val checkedTrack = if (muted) colors.onSurfaceVariantSummary else {TOKEN}', skill)
-        for retained in ('checkedTrackColor = checkedTrack', 'checkedBorderColor = checkedTrack',
-                         'checkedThumbColor = if (muted) colors.surface else colors.onPrimary',
-                         'disabledCheckedTrackColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f)',
-                         'disabledCheckedBorderColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f)',
-                         'disabledUncheckedTrackColor = colors.surface'):
-            self.assertIn(retained, skill)
+    def test_skill_switches_exist_only_in_the_assistant_editor(self):
+        skill = (SETTINGS / 'SkillManagementScreen.kt').read_text()
+        for removed in ('SkillSwitch(', 'skills-global', 'skill-switch:', 'setGlobalEnabled(', 'globalConfirmed'):
+            self.assertNotIn(removed, skill)
+        editor = (SRC / 'ui/screens/assistants/AssistantEditScreen.kt').read_text()
+        self.assertIn('AssistantSkillSwitchRow(skill, skill.selectedBy(enabledSkillIds)', editor)
+        self.assertIn('skill.toggle(enabledSkillIds, enabled)', editor)
 
     def test_balance_direct_switch_keeps_track_and_authority_and_profiles_have_no_switch(self):
         subagent = (SRC / 'ui/SubAgentSettingsScreen.kt').read_text()

@@ -58,15 +58,15 @@ class SkillManagementTest : InstrumentationTestCase() {
         val run = registry.captureForRun(capabilities, owner)
         try {
             val body = run.read(owner, "user:sample", old.revision)
-            manager.setEnabled("user:sample", false, old.revision)
-            manager.setGlobalEnabled(false)
+            user.setEnabled("sample", false, old.revision)
+            registry.enabled = false
             val approved = manager.previewRemoval("user:sample", old.revision)
             assertTrue(manager.remove(approved) is SkillManagement.RemovalResult.Removed)
             assertFalse(registry.enabled)
             assertTrue(user.list().isEmpty())
             assertEquals(body, run.read(owner, "user:sample", old.revision))
             assertEquals("user:sample", run.index(owner).single().id)
-            manager.setGlobalEnabled(true)
+            registry.enabled = true
             val next = registry.captureForRun(capabilities, owner)
             try { assertTrue(next.index(owner).isEmpty()) } finally { next.close() }
         } finally { run.close() }
@@ -81,33 +81,34 @@ class SkillManagementTest : InstrumentationTestCase() {
         assertTrue(manager.snapshot().entries.isEmpty())
     }
 
-    fun testListIncludesDisabledAndPreservesIndividualSettingAcrossGlobalToggle() = fixture { builtin, user, _, manager ->
+    fun testListIncludesLegacyDisabledAndDoesNotChangeSettings() = fixture { builtin, user, registry, manager ->
         builtin.install(listOf(bundle("builtin")))
         val installed = user.install(listOf(bundle())).single()
-        manager.setEnabled("user:sample", false, installed.revision)
-        val off = manager.setGlobalEnabled(false)
-        assertFalse(off.enabled)
-        assertEquals(setOf("builtin:sample", "user:sample"), off.entries.map { it.id }.toSet())
-        assertTrue(off.entries.single { it.builtin }.skill.enabled)
-        assertFalse(manager.setGlobalEnabled(true).entries.single { !it.builtin }.skill.enabled)
+        user.setEnabled("sample", false, installed.revision)
+        registry.enabled = false
+        val state = manager.snapshot()
+        assertEquals(setOf("builtin:sample", "user:sample"), state.entries.map { it.id }.toSet())
+        assertTrue(state.entries.single { it.builtin }.skill.enabled)
+        assertFalse(state.entries.single { !it.builtin }.skill.enabled)
+        assertFalse(registry.enabled)
     }
 
     fun testStaleRevisionCannotDisableReplacement() = fixture { _, user, _, manager ->
         val old = user.install(listOf(bundle())).single()
         val replacement = user.install(listOf(bundle("new")), mapOf("sample" to old.revision)).single()
-        try { manager.setEnabled("user:sample", false, old.revision); fail("stale revision accepted") }
+        try { user.setEnabled("sample", false, old.revision); fail("stale revision accepted") }
         catch (_: SkillConflict) { }
         assertEquals(replacement.revision, manager.snapshot().entries.single().skill.revision)
         assertTrue(manager.snapshot().entries.single().skill.enabled)
     }
 
-    fun testDisabledGlobalOmitsNextCaptureWithoutChangingCapturedBody() = fixture { _, user, registry, manager ->
+    fun testLegacyUnscopedCaptureRetainsGlobalGate() = fixture { _, user, registry, _ ->
         user.install(listOf(bundle()))
         val capabilities = SessionCapabilities("management-test", setOf(SkillRunSession.READ))
         val owner = TaskAuthorization("management-test", "run")
         val captured = registry.captureForRun(capabilities, owner)
         val entry = captured.index(owner).single()
-        manager.setGlobalEnabled(false)
+        registry.enabled = false
         val next = registry.captureForRun(capabilities, TaskAuthorization("management-test", "next"))
         assertTrue(next.availableTools.isEmpty())
         assertTrue(captured.read(owner, entry.id, entry.revision).contains("instructions"))
@@ -134,10 +135,12 @@ class SkillManagementTest : InstrumentationTestCase() {
         assertEquals(0, calls)
     }
 
-    fun testGlobalEnableSurvivesRegistryReopen() = fixture { builtin, user, _, manager ->
-        manager.setGlobalEnabled(false)
+    fun testInventoryReopenDoesNotConsultOrChangeLegacyGlobalEnable() = fixture { builtin, user, registry, _ ->
+        user.install(listOf(bundle()))
+        registry.enabled = false
         val reopened = SkillManagement.create { SkillToolRegistry(instrumentation.targetContext, builtin = builtin, user = user) }
-        assertFalse(reopened.snapshot().enabled)
+        assertEquals("user:sample", reopened.snapshot().entries.single().id)
+        assertFalse(registry.enabled)
     }
 
     fun testManagementRejectsMainThreadBeforeStorageAccess() = fixture { _, _, _, manager ->
@@ -179,7 +182,7 @@ class SkillManagementTest : InstrumentationTestCase() {
     }
 
     fun testLocalPreviewFreezesBytesClosesStreamAndInstallsOnceWithGlobalOff() = fixture { _, user, registry, manager ->
-        manager.setGlobalEnabled(false)
+        registry.enabled = false
         val bytes = localZip()
         var closes = 0
         val preview = manager.previewLocalZip {

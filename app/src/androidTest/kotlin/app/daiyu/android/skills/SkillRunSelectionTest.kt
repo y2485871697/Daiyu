@@ -113,7 +113,7 @@ class SkillRunSelectionTest : InstrumentationTestCase() {
         }
         f.user.setEnabled(user.name, false, user.revision)
         f.registry.captureForRun(f.capabilities, f.owner, setOf("user:shared")).use { run ->
-            assertTrue("Disabled exact origin must not fall back to builtin", run.index(f.owner).isEmpty())
+            assertEquals(listOf("user:shared"), run.index(f.owner).map { it.id })
         }
     } }
 
@@ -192,12 +192,18 @@ class SkillRunSelectionTest : InstrumentationTestCase() {
         }
     } }
 
-    fun testSelectionCannotOverrideGlobalIndividualReadOrResourcePermissions() { Fixture().use { f ->
+    fun testAssistantSelectionReplacesLegacyFlagsButNotReadOrResourcePermissions() { Fixture().use { f ->
         val skill = f.install(f.user, "selected")
         val selection = setOf("selected")
         f.registry.enabled = false
-        f.registry.captureForRun(f.capabilities, f.owner, selection).use { assertTrue(it.availableTools.isEmpty()) }
-        f.registry.enabled = true
+        f.user.setEnabled(skill.name, false, skill.revision)
+        f.registry.captureForRun(f.capabilities, f.owner, selection).use { run ->
+            assertEquals("user:selected", run.index(f.owner).single().id)
+            assertTrue(run.read(f.owner, "user:selected", skill.revision).endsWith("selected"))
+            assertEquals("Resource: selected", run.readResource(f.owner, "user:selected", skill.revision, "references/guide.md"))
+        }
+        assertFalse(f.registry.enabled)
+        assertFalse(f.user.list().single().enabled)
         f.registry.captureForRun(SessionCapabilities(f.owner.sessionId, setOf(SkillRunSession.RESOURCE)), f.owner, selection).use {
             assertTrue(it.availableTools.isEmpty())
         }
@@ -205,8 +211,7 @@ class SkillRunSelectionTest : InstrumentationTestCase() {
             assertEquals(setOf("skills_list", "skills_read"), run.availableTools)
             rejected("skills_not_authorized") { run.readResource(f.owner, "user:selected", skill.revision, "references/guide.md") }
         }
-        f.user.setEnabled(skill.name, false, skill.revision)
-        f.registry.captureForRun(f.capabilities, f.owner, selection).use { assertTrue(it.index(f.owner).isEmpty()) }
+        f.registry.captureForRun(f.capabilities, f.owner, emptySet()).use { assertTrue(it.index(f.owner).isEmpty()) }
         rejected("session_mismatch") {
             f.registry.captureForRun(SessionCapabilities("other", setOf(SkillRunSession.READ)), f.owner, emptySet()).close()
         }

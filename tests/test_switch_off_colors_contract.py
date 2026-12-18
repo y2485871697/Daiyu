@@ -35,9 +35,7 @@ class SwitchOffColorsContractTest(unittest.TestCase):
         for line in copied.splitlines():
             if 'Color =' in line:
                 self.assertTrue(line.strip().startswith(('unchecked', 'disabledUnchecked')), line)
-        skill = (SRC / 'ui/screens/settings/SkillManagementScreen.kt').read_text()
-        self.assertIn('checkedTrack = if (muted) colors.onSurfaceVariantSummary else DaiyuPalette.switchTrack', skill)
-        self.assertIn('disabledCheckedTrackColor = colors.onSurfaceVariantSummary.copy(alpha = 0.38f)', skill)
+        self.assertNotIn('SettingsSwitch', (SRC / 'ui/screens/settings/SkillManagementScreen.kt').read_text())
 
     def test_explicit_compact_palettes_and_defaults_use_the_shared_off_colors(self):
         text = (SRC / 'ui/screens/settings/SettingsSwitch.kt').read_text()
@@ -48,7 +46,7 @@ class SwitchOffColorsContractTest(unittest.TestCase):
         self.assertIn('daiyuSwitchColors(SwitchDefaults.colors(', (SRC / 'balance/ui/BalanceSettingsScreen.kt').read_text())
         self.assertIn('enabled = enabled,', text)
         self.assertIn('onCheckedChange = null', text)
-        for name in ('HapticsSettingsScreen.kt', 'AppearanceSettingsScreen.kt', 'SkillManagementScreen.kt',
+        for name in ('HapticsSettingsScreen.kt', 'AppearanceSettingsScreen.kt',
                      'PetSettingsScreen.kt', 'SettingsUiComponents.kt'):
             self.assertIn('SettingsSwitch', (SRC / 'ui/screens/settings' / name).read_text())
         self.assertIn('SettingsSwitch as Switch', (SRC / 'balance/ui/BalanceSettingsScreen.kt').read_text())

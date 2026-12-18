@@ -70,7 +70,10 @@ class ConversationReferenceContractTest(unittest.TestCase):
     def test_explicit_skill_marker_keeps_existing_run_scope_and_on_demand_body(self):
         main = (A / 'MainActivity.kt').read_text()
         self.assertIn('"/skill:${choice.id} "', main)
-        self.assertIn('it.id in enabled || it.skill.name in enabled', main)
+        self.assertIn('state.assistantSkills().filter { it.id !in selected && it.selectedBy(enabled) }', main)
+        skill = (A / 'assistants/AssistantSkill.kt').read_text()
+        self.assertIn('id in ids || (uniqueName && name in ids)', skill)
+        self.assertNotIn('it.skill.enabled', main)
         controller = (A / 'ChatController.kt').read_text()
         self.assertIn('selection = assistantContext.enabledSkillIds.toSet()', controller)
         scoped = (A / 'integration/tools/ScopedSkillTools.kt').read_text()

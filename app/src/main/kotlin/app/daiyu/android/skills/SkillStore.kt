@@ -64,14 +64,16 @@ class SkillStore(
     internal fun installedNamesForRun(): Set<String> = access {
         installed.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.toSet()
     }
-    internal fun captureForRun(maxBytes: Int, selectedNames: Set<String>? = null): List<CapturedSkill> {
+    internal fun captureForRun(maxBytes: Int, selectedNames: Set<String>? = null,
+        assistantSelected: Boolean = false): List<CapturedSkill> {
+        require(!assistantSelected || selectedNames != null)
         // A previous store may exhaust the budget; only an empty/disabled selection can fit zero.
         require(maxBytes in 0..SkillRunSession.MAX_CAPTURE_BYTES) { "invalid_limit" }
         val selected = selectedNames?.toSet()
         if (selected != null && selected.isEmpty()) return emptyList()
         return access {
             var total = 0L
-            val captured = listLocked(selected).filter { it.enabled }.map { info ->
+            val captured = listLocked(selected).filter { assistantSelected || it.enabled }.map { info ->
                 val directory = File(installed, info.name)
                 val metadata = JSONObject(SkillFiles.text(SkillFiles.readAtomic(SkillFiles.path(directory, ".skill.json"), MAX_FILE_BYTES)))
                 val files = metadata.getJSONObject("files")
@@ -89,20 +91,25 @@ class SkillStore(
                     hashes.entries.sumOf { it.key.toByteArray(Charsets.UTF_8).size.toLong() + it.value.length } + info.name.length + info.revision.length
                 require(total <= maxBytes) { "snapshot_too_large" }
                 CapturedSkill(info.name, info.description, info.revision, markdown,
-                    Collections.unmodifiableMap(hashes), total.toInt())
+                    Collections.unmodifiableMap(hashes), total.toInt(), assistantSelected)
             }
             Collections.unmodifiableList(captured)
         }
     }
-    internal fun readCapturedResource(name: String, path: String, revision: String, hash: String, maxBytes: Int): String {
-        val text = readResource(name, path, revision, maxBytes)
+    internal fun readCapturedResource(skill: CapturedSkill, path: String, hash: String, maxBytes: Int): String {
+        // Follow the same frozen selection for SKILL.md and resources. Revalidate live bytes below.
+        val text = readCheckedResource(skill.name, path, skill.revision, maxBytes, skill.assistantSelected)
         require(SkillFiles.hash(text.toByteArray(Charsets.UTF_8)) == hash) { "resource_changed" }
         return text
     }
-    fun readResource(name: String, relativePath: String, expectedRevision: String, maxBytes: Int = 64 * 1024): String = access {
+    fun readResource(name: String, relativePath: String, expectedRevision: String, maxBytes: Int = 64 * 1024): String =
+        readCheckedResource(name, relativePath, expectedRevision, maxBytes, assistantSelected = false)
+
+    private fun readCheckedResource(name: String, relativePath: String, expectedRevision: String,
+        maxBytes: Int, assistantSelected: Boolean): String = access {
         require(maxBytes in 1..MAX_FILE_BYTES) { "invalid_limit" }
         val info = infoLocked(name) ?: error("skill_not_found")
-        require(info.enabled) { "skill_disabled" }
+        require(assistantSelected || info.enabled) { "skill_disabled" }
         if (info.revision != expectedRevision) throw SkillConflict(name, info.revision)
         require(!relativePath.split('/').any { it.startsWith('.') }) { "unsafe_path" }
         val directory = File(installed, name)

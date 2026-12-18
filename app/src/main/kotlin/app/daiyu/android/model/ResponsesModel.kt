@@ -326,7 +326,7 @@ class ResponsesModel internal constructor(
                 while (limitRows != null) advance(emptyList()) { event -> sink(checkNotNull(outputLimit).map(event)) }
                 retry.completed()
             } catch (failure: Exception) {
-                if (hostedImage || consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
+                if (sessionContext?.mediaSend != null || hostedImage || consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
                     authenticationRetry = failure is ModelRequestException && failure.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null,
                     encryptedReasoningRepair = !hadReasoningRepair && excludedReasoning.isNotEmpty() &&
                         (failure as? ModelRequestException)?.diagnostic?.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED)
@@ -405,6 +405,7 @@ class ResponsesModel internal constructor(
             ReasoningRequestPolicy.validate(request, ProviderProtocol.RESPONSES, if (summaryRequest) null else settings.reasoningOverride,
                 if (summaryRequest) null else request.opt("model") as? String)
             val sessionHeaders = SessionGateway.headers(finalUrl, sessionContext, settings.requestOptions.sessionGateway)
+            sessionContext?.mediaSend?.apply(settings, request, hostedImage)
             // Video-only allowlist and exact history binding apply to the final merged payload
             // on EVERY round, before serialization/connect. Ordinary provider options stay flexible.
             videoPlan?.validateRequest(settings, request, videoWireInput)

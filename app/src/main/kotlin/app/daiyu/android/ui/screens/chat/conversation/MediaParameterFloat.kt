@@ -56,7 +56,20 @@ import top.yukonga.miuix.kmp.basic.Text
 /** Request selection is visit-local. Only the supported combinations and previous choice survive. */
 @Stable
 internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
-    private val scope: CoroutineScope, context: Context) {
+    private val scope: CoroutineScope, context: Context,
+    private val connection: app.daiyu.android.storage.ModelSettings) {
+    private var publisher: PublisherShape? = null
+    var checking by mutableStateOf(false)
+        private set
+    var blocked by mutableStateOf<String?>(null)
+        private set
+    val wireHint get() = when {
+        checking -> "正在核对请求格式，尚未发送生成请求…"
+        blocked != null -> blocked!!
+        confirmed != null -> confirmed?.wire?.label.orEmpty()
+        MediaWirePlan.hosted(target) || MediaWirePlan.nativeImage(target) -> "确认时自动核对生成参数"
+        else -> "确认时自动读取当前服务的公开接口说明，不带密钥。无法核对则不发送。"
+    }
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
     private val key = "reviewed-v2:${target.cacheKey}"
@@ -82,7 +95,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     var resolution by mutableStateOf<String?>(null)
     var duration by mutableStateOf<Int?>(null)
     private var job: Job? = null
-    val ready get() = pending == null && confirmed != null && (!expanded || minimized) && !querying
+    val ready get() = pending == null && !checking && confirmed?.wire != null && (!expanded || minimized) && !querying
     val choice get() = caps?.choice(ratio, resolution, duration)
     val title get() = if (target.video) "视频" else "图片"
 
@@ -117,7 +130,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         }
         effort = savedEffort(agent)
     }
-    val canChoose get() = pending == null && !initialLoading && !querying && picker.idle
+    val canChoose get() = !checking && pending == null && !initialLoading && !querying && picker.idle
     fun pick() {
         if (!canChoose) return
         scope.launch {
@@ -162,7 +175,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         if (pending !== evidence || querying || !scope.isActive) return
         pending = null
         val approved = evidence.resolve(target, accept)
-        if (approved == null) error = "未采用此次来源，未发起新查询" else publish(approved)
+        if (approved == null) error = "未采用此次来源，未发起新查询" else { publisher = evidence.publisher; publish(approved) }
     }
     private fun publish(data: MediaCapabilities) {
         val last = prior?.takeIf { it in data }
@@ -170,14 +183,27 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         caps = data; prior = last; clear(); expanded = true; minimized = false
     }
     fun cancel() { job?.cancel() }
-    fun clear() { confirmed = null; ratio = null; resolution = null; duration = null }
+    fun clear() { if (!checking) { changed(); ratio = null; resolution = null; duration = null } }
+    fun changed() { confirmed = null; blocked = null }
     fun confirm(option: MediaOption) {
-        if (pending != null || querying || caps?.contains(option) != true) return
+        if (pending != null || querying || checking || caps?.contains(option) != true) return
         // A fixed size has no independent ratio filter, including when reopening a prior choice.
         ratio = if (caps?.fixedSizeOnly == true) null else option.ratio
         resolution = option.resolution; duration = option.duration
-        confirmed = MediaSelection(target, option); prior = option; expanded = false; error = null
-        prefs.edit().putString("last:$key", option.encode().toString()).apply()
+        changed(); checking = true; error = null
+        val shape = publisher
+        job = scope.launch {
+            try {
+                val plan = withContext(Dispatchers.IO) { MediaWirePlan.resolve(target, option, connection, shape) }
+                ensureActive()
+                confirmed = MediaSelection(target, option, plan); prior = option; expanded = false
+                prefs.edit().putString("last:$key", option.encode().toString()).apply()
+            } catch (_: TimeoutCancellationException) { blocked = "核对接口超时，未发送生成请求。" }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: MediaConfigurationConflict) { blocked = MediaWirePlan.CONFLICT }
+            catch (_: Exception) { blocked = MediaWirePlan.UNAVAILABLE }
+            finally { checking = false }
+        }
     }
 }
 
@@ -188,7 +214,7 @@ internal fun rememberMediaParameters(controller: ChatController, model: ChatGptS
     return key(target, owner, visit) {
         val app = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()
-        val state = remember { MediaParameterState(target, controller, scope, app) }
+        val state = remember { MediaParameterState(target, controller, scope, app, requireNotNull(model).editing.settings) }
         LaunchedEffect(state) { state.load() }
         state
     }
@@ -294,9 +320,11 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
         .clip(shape).background(colors.background).background(Brush.linearGradient(colors.sheet))
         .border(1.dp, colors.line, shape).testTag("media-parameter-float")) {
         if (!showing || caps == null) {
-            val busy = s.querying
+            val busy = s.querying || s.checking
             val selected = s.confirmed?.option
             val label = when {
+                s.checking -> "核对生成参数"
+                s.blocked != null -> "未发送，点击查看参数"
                 busy -> "${s.agent?.displayName.orEmpty()} 查询中"
                 s.initialLoading -> "读取生成参数"
                 s.error != null -> if (caps == null) "重新查找参数" else "使用已保存参数"
@@ -306,11 +334,11 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 else -> "查找${s.title}参数"
             }
             val subtitle = when {
+                s.checking || s.blocked != null || selected != null -> s.wireHint
                 busy -> "查阅原厂目录和文档，提取参数"
                 s.error != null -> s.error.orEmpty()
                 caps?.viewOnly == true -> "未查到明确搭配，仅供查看"
                 reference -> warning
-                selected != null -> "点击修改本次设置"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
                 s.agent == null -> "请先选择查询模型"
                 else -> "原厂文档直读 · 模型提取可能计费"
@@ -352,7 +380,9 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                     Icon(ChatPreviewIcons.Chevron, "收起参数", Modifier.size(20.dp), tint = colors.toolbar)
                 }
             }
-            if (reference) Text(warning, Modifier.padding(start = 14.dp, bottom = 4.dp),
+            if (!caps.viewOnly) Text(s.wireHint, Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
+                color = if (s.blocked != null) colors.selectionContent else colors.toolbar, fontSize = 12.sp)
+            else if (reference) Text(warning, Modifier.padding(start = 14.dp, bottom = 4.dp),
                 color = colors.selectionContent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
                 val axes = caps.parameters
@@ -362,21 +392,21 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
                 if (caps.viewOnly) Text("只查到单项参数，未查到明确搭配，不能确认。可在来源中重新查找。",
                     color = colors.selectionContent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 if (axes.ratios.isNotEmpty()) MediaOptions("画面比例", axes.ratios, s.ratio,
-                    MediaOption.FOLLOW_IMAGE !in axes.ratios, enabled, { caps.available(it, s.resolution, s.duration) }
-                ) { s.confirmed = null; s.ratio = it }
+                    MediaOption.FOLLOW_IMAGE !in axes.ratios, enabled && !s.checking, { caps.available(it, s.resolution, s.duration) }
+                ) { s.changed(); s.ratio = it }
                 val sizeLabel = if (caps.fixedSizeOnly) s.choice?.let { "图片尺寸 · ${it.ratio}" } ?: "图片尺寸（宽 × 高）" else "分辨率"
-                if (axes.resolutions.isNotEmpty()) MediaOptions(sizeLabel, axes.resolutions, s.resolution, false, enabled,
-                    { caps.available(s.ratio, it, s.duration) }) { s.confirmed = null; s.resolution = it }
+                if (axes.resolutions.isNotEmpty()) MediaOptions(sizeLabel, axes.resolutions, s.resolution, false, enabled && !s.checking,
+                    { caps.available(s.ratio, it, s.duration) }) { s.changed(); s.resolution = it }
                 if (axes.durations.isNotEmpty()) MediaOptions("视频时长", axes.durations.sorted().map { "$it 秒" },
-                    s.duration?.let { "$it 秒" }, false, enabled, { caps.available(s.ratio, s.resolution, it.substringBefore(' ').toInt()) }
-                ) { s.confirmed = null; s.duration = it?.substringBefore(' ')?.toIntOrNull() }
+                    s.duration?.let { "$it 秒" }, false, enabled && !s.checking, { caps.available(s.ratio, s.resolution, it.substringBefore(' ').toInt()) }
+                ) { s.changed(); s.duration = it?.substringBefore(' ')?.toIntOrNull() }
             }
-            val choice = s.choice
+            val choice = s.choice.takeUnless { s.checking }
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                s.prior?.let { last -> Text("沿用上次", Modifier.clickable(enabled) { s.confirm(last) }.padding(end = 14.dp, top = 10.dp, bottom = 10.dp), color = colors.selectionContent, fontSize = 13.sp) }
+                s.prior?.let { last -> Text("沿用上次", Modifier.clickable(enabled && !s.checking) { s.confirm(last) }.padding(end = 14.dp, top = 10.dp, bottom = 10.dp), color = colors.selectionContent, fontSize = 13.sp) }
                 Box(Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(if (choice != null) action.primary else colors.bubble)
                     .clickable(enabled && choice != null) { choice?.let { s.confirm(it) } }.testTag("media-parameter-confirm"), contentAlignment = Alignment.Center) {
-                    Text("确认参数", color = if (choice != null) action.onPrimary else colors.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(if (s.checking) "核对中…" else "确认参数", color = if (choice != null) action.onPrimary else colors.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

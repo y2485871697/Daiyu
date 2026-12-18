@@ -14,6 +14,7 @@ data class SessionGatewayContext(val conversationId: ConversationId,
     val outputImageRatio: String? = null,
     val outputImageTier: String? = null,
     val videoChatTrace: app.daiyu.android.diagnostics.VideoChatTrace? = null,
+    val mediaSend: app.daiyu.android.model.generation.MediaWireSend? = null,
     val screenImageReader: ((callId: String, receipt: String) -> ByteArray?)? = null) {
     /** No trusted project identity is currently available. Do not synthesize one from the app name. */
     val project: String? get() = null

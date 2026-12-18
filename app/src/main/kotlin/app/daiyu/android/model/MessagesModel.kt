@@ -157,6 +157,7 @@ class MessagesModel internal constructor(
             SessionGateway.applyAnthropic(request, sessionContext, settings.requestOptions.sessionGateway)
             val sessionHeaders = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
             request = DaiyuPromptCaching.apply(request, settings.requestOptions.promptCacheRetention)
+            sessionContext?.mediaSend?.apply(settings, request)
             val requestBytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
             var deliveryFailure: Exception? = null
             val eventBuffer = StreamEventBuffer({ event ->
@@ -250,7 +251,7 @@ class MessagesModel internal constructor(
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection)
                 trace.videoChat?.failure(classified)
-                retry.failed(classified)
+                if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
                 throw classified
             } finally {
                 trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)

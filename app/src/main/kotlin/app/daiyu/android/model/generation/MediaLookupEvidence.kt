@@ -13,6 +13,7 @@ internal fun mediaInputMode(video: Boolean, hasImage: Boolean) = when {
  * Keep rows private until the exact result is accepted. No domain-wide approval or model-supplied flag. */
 internal class MediaLookupEvidence(
     private val target: MediaTarget, private val rows: MediaCapabilities, val byCitation: Boolean, val document: Boolean = false,
+    val publisher: PublisherShape? = null,
 ) {
     val source get() = rows.source
     val domain = requireNotNull(URI(source).host)

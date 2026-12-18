@@ -264,6 +264,106 @@ class ChatMediaParametersTest {
         }
     }
 
+    private val videoSettings = settings.copy(model = "grok-imagine-video-1.5")
+    private val portrait = MediaOption("3:4", "480p", 1)
+    private val fields = """"aspect_ratio":{"type":"string","enum":["3:4","16:9","auto"]},
+        "resolution":{"type":"string","enum":["480p","720p"]},"duration":{"type":"integer","minimum":1,"maximum":15}"""
+    private fun schema(options: String = fields, model: String = videoSettings.model,
+                       path: String = "/v1/responses", input: String = "input"): String {
+        val props = JSONObject("""{"model":{"type":"string","enum":["$model"]},"$input":{"type":"array"},$options}""")
+        val body = JSONObject().put("type", "object").put("properties", props)
+        val content = JSONObject().put("application/json", JSONObject().put("schema", body))
+        val post = JSONObject().put("requestBody", JSONObject().put("content", content))
+        return JSONObject().put("openapi", "3.1.0").put("paths", JSONObject().put(path, JSONObject().put("post", post))).toString()
+    }
+    private fun mockSpec(document: String, status: Int = 200) = GenerationHttp { request ->
+        assertEquals("GET", request.method); assertNull(request.body)
+        assertEquals("https://example.invalid/openapi.json", request.url)
+        assertEquals(mapOf("Accept" to "application/json"), request.headers)
+        GenerationHttpResponse(status, document.toByteArray(), "application/json")
+    }
+
+    @Test fun confirmedResponsesWritesExactTypedFieldsOnceAndDoesNotDependOnTrace() = runBlocking {
+        val target = checkNotNull(MediaTarget.from("slot", videoSettings, false))
+        val example = """```json
+            {"model":"grok-imagine-video-1.5","prompt":"example","duration":8,"resolution":"720p","aspect_ratio":"16:9"}
+            ```"""
+        val publisher = checkNotNull(PublisherShape.read(example, target))
+        assertNull(PublisherShape.read(example, target.copy(hasImage = true)))
+        assertEquals("integer", publisher.types["duration"])
+        val plan = MediaWirePlan.resolve(target, portrait, videoSettings, publisher, mockSpec(schema()))
+        assertTrue(plan.label.contains("原厂"))
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("t", "fixture")), RunStatus.COMPLETED)
+        val projected = MediaSelection(target, portrait, plan).project(user)
+        val bytes = ByteArrayOutputStream(); var posts = 0
+        val ctx = SessionGatewayContext(user.conversationId, mediaSend = plan.newSend(videoSettings))
+        val model = ResponsesModel(videoSettings, { posts++; connection(bytes) }, null, sessionContext = ctx)
+        model.open(listOf(projected)).next(emptyList()) {}
+        assertEquals(1, posts)
+        val body = JSONObject(bytes.toString("UTF-8"))
+        assertEquals(1, body.get("duration")); assertEquals("480p", body.get("resolution")); assertEquals("3:4", body.get("aspect_ratio"))
+        val comparison = JSONObject(); VideoWireCheck.read(ProviderProtocol.RESPONSES, body, portrait).writeTo(comparison)
+        for (key in listOf("ratio_field", "resolution_field", "seconds_field")) assertEquals("MATCH", comparison.get(key))
+        assertTrue(runCatching { model.open(listOf(projected)).next(emptyList()) {} }.isFailure)
+        assertEquals(1, posts)
+    }
+
+    @Test fun unknownSchemaWrongPathWrongModelAndPartialDurationNeverGrantAPost() = runBlocking {
+        val t = checkNotNull(MediaTarget.from("slot", videoSettings, false))
+        for (doc in listOf("{}", schema(model = "other"), schema(path = "/v1/videos/generations"),
+            schema(fields.replace("duration", "unsupported")), schema(fields.replace("minimum\":1", "minimum\":2")),
+            schema(fields.replace("480p", "1080p")), schema(fields.replace("integer", "string")),
+            schema(fields + """, "video_config":{"type":"object","properties":{$fields}}"""),
+            schema().replace("3.1.0", "2.0"))) {
+            assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, videoSettings, null, mockSpec(doc)) }.isFailure)
+        }
+        assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, videoSettings, null, mockSpec(schema(),302)) }.isFailure)
+        val config = videoSettings.copy(requestOptions = ProviderRequestOptions("""{"duration":8}"""))
+        assertTrue(runCatching { MediaWirePlan.resolve(checkNotNull(MediaTarget.from("slot", config,false)), portrait,
+            config, null, mockSpec(schema())) }.exceptionOrNull() is MediaConfigurationConflict)
+    }
+
+    @Test fun nestedStringSecondsAndFollowInputAreBoundToCurrentImageAndProtocol() = runBlocking {
+        val config = videoSettings.copy(endpoint = "https://example.invalid/v1", protocol = ProviderProtocol.CHAT_COMPLETIONS)
+        val t = checkNotNull(MediaTarget.from("slot", config, true))
+        val follow = MediaOption(MediaOption.FOLLOW_IMAGE, "480p", 1)
+        val nested = fields.substringBefore("\"duration\"") + """"video_length":{"type":"string","enum":["1","8"]}"""
+        val doc = schema(""""video_config":{"type":"object","properties":{$nested}}""", path = "/v1/chat/completions", input = "messages")
+        val plan = MediaWirePlan.resolve(t, follow, config, null, mockSpec(doc))
+        val parts = JSONArray().put(JSONObject().put("text", follow.instruction))
+        val body = JSONObject().put("model", t.model).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", parts)))
+        assertTrue(runCatching { plan.newSend(config).apply(config, body) }.isFailure)
+        parts.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/png;base64,AA==")))
+        plan.newSend(config).apply(config, body)
+        val wire = body.getJSONObject("video_config")
+        assertEquals("1", wire.get("video_length")); assertEquals("auto", wire.get("aspect_ratio")); assertFalse(body.has("duration"))
+        assertTrue(runCatching { plan.newSend(videoSettings) }.isFailure)
+    }
+
+    @Test fun imageToolAndGeminiStructuredFieldsNeedNoRelayLookup() = runBlocking {
+        val noHttp = GenerationHttp { throw AssertionError("unexpected GET") }
+        val size = checkNotNull(MediaOption.fixedImageSize("1536x1024"))
+        val t = checkNotNull(MediaTarget.from("slot", settings, false))
+        val plan = MediaWirePlan.resolve(t, size, settings, null, noHttp)
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("t", "draw")), RunStatus.COMPLETED)
+        val bytes = ByteArrayOutputStream(); var posts = 0
+        fun submit(message: Message) {
+            val ctx = SessionGatewayContext(user.conversationId, mediaSend = plan.newSend(settings))
+            ResponsesModel(settings, { posts++; connection(bytes) }, null, sessionContext = ctx).open(listOf(message)).next(emptyList()) {}
+        }
+        assertTrue(runCatching { submit(user) }.isFailure); assertEquals(0, posts)
+        submit(MediaSelection(t, size, plan).project(user)); assertEquals(1, posts)
+        assertEquals(size.size, JSONObject(bytes.toString("UTF-8")).getJSONArray("tools").getJSONObject(0).getString("size"))
+        val gemini = settings.copy(endpoint = "https://example.invalid", model = "gemini-3-pro-image", protocol = ProviderProtocol.GEMINI)
+        val gt = checkNotNull(MediaTarget.from("slot", gemini, false)); val opt = MediaOption("3:4", "2K")
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", opt.instruction)))))
+        MediaWirePlan.resolve(gt, opt, gemini, null, noHttp).newSend(gemini).apply(gemini, body)
+        val image = body.getJSONObject("generationConfig").getJSONObject("imageConfig")
+        assertEquals("3:4", image.get("aspectRatio")); assertEquals("2K", image.get("imageSize"))
+    }
+
     private fun connection(bytes: ByteArrayOutputStream) = object : HttpsURLConnection(URL(settings.endpoint)) {
             override fun connect() = Unit
             override fun disconnect() = Unit

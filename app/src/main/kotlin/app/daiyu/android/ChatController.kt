@@ -4589,11 +4589,12 @@ class ChatController internal constructor(private val application:Application,
             localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
         } catch (_:Exception) {localProblem("请在模型设置里配置Responses地址、模型与密钥");notifyChanged();return null}
         val mediaOutput = token.composerSendPause?.output
-        if (token.composerSendPause != null && !voiceConversation && actionRevision == null) {
-            val actual = MediaTarget.from(frozenProvider.editor.slotId, config, imageAttempt != null || videoAttempt?.request?.images != null)
-            if (actual != mediaOutput?.target) {
-                localProblem("生成模型或输入已变化，请重新确认参数"); notifyChanged(); return null
-            }
+        val actualMedia = MediaTarget.from(frozenProvider.editor.slotId, config, imageAttempt != null || videoAttempt?.request?.images != null)
+        if (actualMedia != mediaOutput?.target || (mediaOutput != null &&
+            (voiceConversation || actionRevision != null || sessionModel == null || gui != null ||
+                mediaOutput.wire?.matches(mediaOutput.target, mediaOutput.option) != true))) {
+            localProblem("未核对当前生成模型或输入方式，请在聊天框重新确认参数。未发送。")
+            notifyChanged(); return null
         }
         val provider=try {
             val selected=mcpPreparation?.provider ?: terminalJobPreparation?.provider ?: terminalPreparation?.provider ?: browserPreparation?.provider ?: imageAttempt?.provider ?: synchronized(this) {imageProvider.takeIf { imageProviderConfiguration == frozenProvider }}
@@ -4619,10 +4620,15 @@ class ChatController internal constructor(private val application:Application,
             model = app.daiyu.android.model.ReasoningRequestPolicy.requestModel(provider.model, provider.requestOptions))
         app.daiyu.android.model.VoiceSearchRequestTrace.policy(requestProvider.protocol, requestProvider.requestOptions)
         val requestConfig = requestProvider.asModelSettings()
+        val mediaSend = try { mediaOutput?.let { checkNotNull(it.wire).newSend(requestConfig) } }
+        catch (_: Exception) { localProblem(MediaWirePlan.CONFLICT); notifyChanged(); return null }
         // sendPrepared runs on the preparation worker. Freeze once, AFTER the exact provider;
         // no settings IO on pause/continue/tool rounds, and no fallback on a corrupt/fenced store.
         val frozenReconnect = try {
-            app.daiyu.android.model.reconnect.FrozenReconnectAdapter.freeze(reconnectSettings.snapshot(), requestProvider)
+            val reconnect = reconnectSettings.snapshot()
+            val policy = if (mediaSend == null) reconnect else app.daiyu.android.model.reconnect.ReconnectSettings(
+                app.daiyu.android.model.reconnect.ReconnectDurationPreset.NONE)
+            app.daiyu.android.model.reconnect.FrozenReconnectAdapter.freeze(policy, requestProvider)
         } catch (_: Exception) {
             localProblem("重连配置无效或保存未确认，请重新保存")
             notifyChanged(); return null
@@ -4866,6 +4872,10 @@ class ChatController internal constructor(private val application:Application,
             logSendModelPreparationFailure("image_route", failure)
             localProblem("独立辅助视觉配置或图片历史无法确认");notifyChanged();return null
         }
+        if (mediaSend != null && auxiliaryFrozen != null && mediaOutput?.target?.hasImage == true) {
+            localProblem("图生模式要求原图直接传入生成模型，不能用文字转述替代。未发送。")
+            notifyChanged(); return null
+        }
         val auxiliaryCurrent = { auxiliaryFrozen == null || independentModels.isCurrent(auxiliaryEpoch) }
         if (imageAttempt != null && (imageAttempt.auxiliaryGeneration != auxiliaryEpoch.takeIf { auxiliaryFrozen != null } ||
                 !auxiliaryCurrent())) {
@@ -4883,9 +4893,7 @@ class ChatController internal constructor(private val application:Application,
             videoChatTrace = mediaOutput?.takeIf { it.target.video }?.let {
                 RuntimeDiagnostics.beginVideoChat(requestProvider.protocol, it.target.hasImage, it.option)
             },
-            outputImageSize = mediaOutput?.takeUnless { it.target.video }?.option?.size,
-            outputImageRatio = mediaOutput?.takeUnless { it.target.video }?.option?.ratio,
-            outputImageTier = mediaOutput?.takeUnless { it.target.video }?.option?.resolution?.takeIf { it.endsWith("K") },
+            mediaSend = mediaSend,
             publishReplyImage = { bytes ->
                 val owner = app.daiyu.android.domain.MessageImageOwner(conversationId.value, assistant.id.value)
                 app.daiyu.android.media.ReplyImageCache(application.cacheDir).store(owner, bytes) { isRunUnfenced(assistant) }

@@ -14,6 +14,7 @@ import org.json.JSONObject
 /** A document cannot be constructed from a model answer, search hit or user-supplied address. */
 internal class MediaLookupDocument private constructor(
     private val facts: MediaDocumentFacts, private val target: MediaTarget, val source: String,
+    private val publisher: PublisherShape?,
 ) {
     val excerpt get() = facts.excerpt
     companion object {
@@ -36,7 +37,7 @@ internal class MediaLookupDocument private constructor(
             }
             require(!sensitive(facts.excerpt))
             trace?.sourceCount = 1
-            return MediaLookupDocument(facts, target, source)
+            return MediaLookupDocument(facts, target, source, PublisherShape.read(page, target))
         }
 
         private suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String): String {
@@ -133,6 +134,6 @@ internal class MediaLookupDocument private constructor(
         val caps = MediaCapabilities.parse(raw, target)
         if (!facts.supports(root, target)) throw MediaLookupFailure("提取值与本次原厂配置不一致，未采用", Code.LOOKUP_OPTIONS)
         trace?.check = null
-        return MediaLookupEvidence(target, caps, byCitation = false, document = true)
+        return MediaLookupEvidence(target, caps, byCitation = false, document = true, publisher = publisher)
     }
 }

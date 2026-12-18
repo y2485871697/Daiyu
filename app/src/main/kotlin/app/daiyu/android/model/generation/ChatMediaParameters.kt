@@ -170,7 +170,7 @@ internal data class MediaCapabilities private constructor(
 }
 
 /** Frozen alongside the existing send ticket. Only the pending model input sees the instruction. */
-internal data class MediaSelection(val target: MediaTarget, val option: MediaOption) {
+internal data class MediaSelection(val target: MediaTarget, val option: MediaOption, val wire: MediaWirePlan? = null) {
     fun project(message: Message): Message {
         val instruction = option.instruction
         val index = message.blocks.indexOfLast { it is MessageBlock.Text }

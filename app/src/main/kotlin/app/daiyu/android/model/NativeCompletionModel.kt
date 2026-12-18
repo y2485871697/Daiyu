@@ -140,6 +140,7 @@ class NativeCompletionModel internal constructor(
             ReasoningRequestPolicy.validate(request, settings.protocol, if (summaryRequest) null else settings.reasoningOverride,
                 if (summaryRequest) null else if (settings.protocol == ProviderProtocol.GEMINI) settings.model else request.opt("model") as? String)
             val headers = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
+            sessionContext?.mediaSend?.apply(settings, request)
             val bytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
             var deliveryFailure: Exception? = null
@@ -234,7 +235,7 @@ class NativeCompletionModel internal constructor(
                 checkCancelled()
                 val classified = providerTransportFailure(failure, configuringRequest, trace, owned)
                 trace.videoChat?.failure(classified)
-                retry.failed(classified)
+                if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
                 throw classified
             } finally {
                 trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)

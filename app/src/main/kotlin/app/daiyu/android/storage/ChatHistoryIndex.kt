@@ -16,7 +16,7 @@ class ChatHistoryIndex internal constructor(
     private val source: WeakReference<SQLiteDatabase>? = null,
 ) {
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
-        val revision: Long, val segments: List<String>, val key: String) {
+        val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L) {
         fun matches(messageId: String?, segment: Int?, listKey: String?, conversation: ConversationId): Boolean {
             val ids = segments.ifEmpty { listOf(id) }
             val occurrences = mutableMapOf<String, Int>()
@@ -48,8 +48,11 @@ class ChatHistoryIndex internal constructor(
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
             db.beginTransactionNonExclusive()
             try {
-                val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0)," +
-                    "length(CAST(history_segments AS BLOB)) FROM messages m LEFT JOIN chat_row_revision r " +
+                // Casting TEXT to BLOB for length on *every* hot row can still
+                // touch the large payload. Fetch the size only on a revision miss.
+                val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
+                val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
+                    "FROM messages m LEFT JOIN chat_row_revision r " +
                     "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
                     buildList {
                         while (cursor.moveToNext()) {
@@ -59,20 +62,23 @@ class ChatHistoryIndex internal constructor(
                             val run = cursor.getString(2)
                             val role = cursor.getString(3)
                             val revision = cursor.getLong(4)
-                            val bytes = cursor.getLong(5)
                             // Filtered embedded users may be absent from the previous index.
                             while (old != null && at < old.size && old[at].seq < seq) at++
                             val prior = old?.getOrNull(at)
                             if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
                                 prior.run == run && prior.role == role && prior.revision == revision &&
-                                (bytes > 2) == prior.segments.isNotEmpty()) {
-                                if (stats != null) { stats.reused++; if (bytes > 2) stats.reusedBytes += bytes }
+                                prior.segmentBytes >= 0 && (prior.segmentBytes > 2) == prior.segments.isNotEmpty()) {
+                                if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
                                 add(prior)
                             } else {
+                                val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
+                                    "SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE seq=?").use {
+                                    it.bindLong(1, seq); it.simpleQueryForLong()
+                                }
                                 if (stats != null && bytes > 2) stats.scannedBytes += bytes
                                 val segments = if (bytes <= 2) emptyList() else readSegments(db, rowId)
                                 add(Row(seq, rowId, run, role, revision, segments,
-                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey))
+                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
                             }
                         }
                     }

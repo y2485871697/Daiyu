@@ -14,16 +14,22 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming, private 
     inner class Counter {
         private var calls = 0L
         private var ns = 0L
+        private var maxNs = 0L
+        private var peakHeight = -1
         fun begin(): Long = if (closed.get()) 0L else System.nanoTime()
-        fun end(start: Long) {
+        fun end(start: Long, height: Int = -1) {
             if (start == 0L) return
-            ns += System.nanoTime() - start
+            val elapsed = System.nanoTime() - start
+            if (elapsed > maxNs) { maxNs = elapsed; peakHeight = height }
+            ns += elapsed
             calls++
         }
+        fun peak() = "${maxNs / 1000}:$peakHeight"
         fun sample() = "$calls:${ns / 1000}"
     }
 
     val listMeasure = Counter()
+    val listPlace = Counter()
     val tailCompose = Counter()
     val earlierCompose = Counter()
     val tailMeasure = Counter()
@@ -49,5 +55,6 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming, private 
     }
 
     fun describe() = "fromPublishUs=stage,missing,wall,cpu,listM,tailC,earlierC,tailM,earlierM,replayTextM,replayWrap " +
-        "samples=${marks.joinToString(";")}"
+        "listPlace=${listPlace.sample()} peakUsHeight=${listMeasure.peak()},${listPlace.peak()}," +
+        "${tailMeasure.peak()},${earlierMeasure.peak()} samples=${marks.joinToString(";")}"
 }

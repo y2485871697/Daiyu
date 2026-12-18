@@ -6461,6 +6461,7 @@ class MainActivity : ComponentActivity() {
         val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
             displayReceipts = pass.receipts, load = { row ->
             val started = System.nanoTime()
+            val cpuStart = if (tracing) android.os.Debug.threadCpuTimeNanos() else 0L
             val (item, reused) = database.preparedChatDisplay(pass, row, checkActive) { display ->
                 val (turns, timeline) = mapArchivedDisplay(id, display, timestamps, zone, checkActive, headersOnly = true)
                 val headers = turns.map(ChatTurnUi::archiveSummary)
@@ -6477,7 +6478,9 @@ class MainActivity : ComponentActivity() {
             val content = checkNotNull(item) { "历史记录在准备期间已变更" }
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_display_prepared",
-                    "disk_hit" to reused, "elapsed_us" to ((System.nanoTime() - started) / 1000), "display_bytes" to content.bytes)
+                    "disk_hit" to reused, "elapsed_us" to ((System.nanoTime() - started) / 1000), "display_bytes" to content.bytes,
+                    "begin_tx_us" to pass.lastBeginUs,
+                    "thread_cpu_us" to if (cpuStart > 0) (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000 else -1L)
             }
             content
         }, prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive) },

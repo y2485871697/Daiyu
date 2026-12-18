@@ -47,10 +47,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private val initialDisplay = RetainedDisplayWindow()
     private val chatRows = ChatRowRevision()
+    private val recentIndexes = RecentHistoryIndexes()
 
     @Volatile private var openPool: SQLiteDatabase? = null
     internal fun trimChatCaches() {
-        initialDisplay.clear(); chatRows.clear()
+        initialDisplay.clear(); chatRows.clear(); recentIndexes.clear()
         openPool?.let { app.daiyu.android.context.HistoryReceiptEvidence.clear(it) }
     }
 
@@ -62,7 +63,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     @Synchronized override fun close() {
         awaitDraftWrites()
         initialDisplay.clear()
-        chatRows.clear()
+        chatRows.clear(); recentIndexes.clear()
         openPool?.let { app.daiyu.android.context.HistoryReceiptEvidence.clear(it) }
         openPool = null
         super.close()
@@ -1397,7 +1398,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readDisplayMessages(id, Long.MAX_VALUE, 50, latestRunOnly = true, minimumTailRows = 12, timing = timing)
 
     internal fun chatHistoryIndex(id: ConversationId, previous: ChatHistoryIndex? = null,
-        stats: IndexReadStats? = null): ChatHistoryIndex = ChatHistoryIndex.read(readableDatabase, id, previous, stats)
+        stats: IndexReadStats? = null): ChatHistoryIndex = recentIndexes.read(readableDatabase, id, previous, stats)
 
     internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row): MessageDisplayWindow? {
         val db = writableDatabase
@@ -1416,17 +1417,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     internal fun preparedChatDisplay(pass: PreparedDisplayPass, row: ChatHistoryIndex.Row, checkActive: () -> Unit,
         project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content) =
-        pass.read(writableDatabase, row, checkActive) { preparedChatDisplayTransaction(pass.index, row, pass.variant, checkActive, project) }
+        pass.read(writableDatabase, row, checkActive) { preparedChatDisplayTransaction(pass, row, checkActive, project) }
 
-    private fun preparedChatDisplayTransaction(index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String,
+    private fun preparedChatDisplayTransaction(pass: PreparedDisplayPass, row: ChatHistoryIndex.Row,
         checkActive: () -> Unit, project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content):
         Pair<app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content?, Boolean> {
         val db = writableDatabase
+        val index = pass.index; val variant = pass.variant
         val codec = app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
         val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
+        val waiting = System.nanoTime()
         db.beginTransactionNonExclusive()
-        val held = if (probe) System.nanoTime() else 0L
+        val held = System.nanoTime()
         try {
+            pass.lastBeginUs = (held - waiting) / 1000
             val cached = try { PreparedChatDisplayStore.read(db, row, variant)?.let(codec::decode) }
                 catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
                 catch (cancelled: android.os.OperationCanceledException) { throw cancelled }

@@ -60,6 +60,7 @@ internal class PreparedDisplayPass(val index: ChatHistoryIndex, val variant: Str
         private set
     var decodedBytes = 0L
         private set
+    var lastBeginUs = -1L
     var transactional = 0
         private set
 
@@ -70,6 +71,7 @@ internal class PreparedDisplayPass(val index: ChatHistoryIndex, val variant: Str
 
     fun read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, checkActive: () -> Unit,
         fallback: () -> Pair<IndexedChatHistory.Content?, Boolean>): Pair<IndexedChatHistory.Content?, Boolean> {
+        lastBeginUs = -1L
         checkActive()
         if (!db.inTransaction() && index.belongsTo(db)) {
             val result = try { lookup(db, row) }

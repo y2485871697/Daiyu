@@ -142,6 +142,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val plan = MixedVisitPlan.select(args.getString("dbVisitProfile"), lanes, sendPressure, seconds)
+        val archiveLoad = args.getString("dbArchiveLoad")
+        require(archiveLoad == null || archiveLoad == "roundtrip206_v1" && plan != null)
         val visitHeap = org.json.JSONArray()
         val application = target.applicationContext as ChatApplication
         val original = main { application.controller }
@@ -173,6 +175,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             until("controller_ready") { main { controller.ready } }
             check(main { controller.problem == null })
             sample(if (storageOnly) "storage_setup" else "setup", lanes)
+            val archive = if (archiveLoad == null) null else ArchiveRoundTrip(f.database)
             val conversations = List(lanes) { lane ->
                 seed(f.database, lane, f.context.filesDir, extraRows = plan?.extraRows(lane) ?: 0)
                     .also { sample("seed", lane + 1) }
@@ -247,7 +250,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     if (plan != null) checkNotNull(liveHeap).beginVisit()
                     if (motionRun != null && activity != null) {
                         rates.add(main { activity.window.decorView.display.refreshRate })
-                        motionRun.cycle(c, switches, lane)
+                        if (archive == null) motionRun.cycle(c, switches, lane) else {
+                            archive.start(switches)
+                            try { motionRun.cycle(c, switches, lane) } finally { archive.join() }
+                        }
                         check(main { controller.preferences.getString("selected", null) == c.id.value })
                     } else if (activity == null) {
                         val window = f.database.displayMessages(c.id)
@@ -269,6 +275,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 if (plan != null) {
                     check(System.nanoTime() >= end) { "mixed_duration_short" }
                     plan.verify(checkNotNull(probe).rows, checkNotNull(motionRun).popupRows, visitHeap)
+                }
+                archive?.panes(checkNotNull(motionRun)) {
+                    check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                 }
                 if (timeline != null) {
                     checkNotNull(frames).scenario("db_compression")
@@ -332,7 +341,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
                         .put("send_pressure", sendPressure).put("resend", sendEvidence)
-                        .put("original_flow", flow)
+                        .put("original_flow", flow).put("archive_load", archiveLoad)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
                         .put("visit_plan", plan?.evidence()?.put("heap", visitHeap))

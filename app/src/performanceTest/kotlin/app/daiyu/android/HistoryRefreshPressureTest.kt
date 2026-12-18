@@ -97,6 +97,20 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
             display(warm)
             verifyPreparedDisplayPass(db, warm)
             verifyMeasuredWrap(target)
+            val cache = app.daiyu.android.storage.RecentHistoryIndexes()
+            val first = cache.read(db, a.conversation, a, null)
+            cache.read(db, b.conversation, b, null)
+            val returned = cache.read(db, a.conversation, null, IndexReadStats())
+            check(returned.rows.indices.all { returned.rows[it] === first.rows[it] })
+            db.beginTransaction()
+            try {
+                db.execSQL("UPDATE messages SET history_segments='[]' WHERE id='one-0'")
+                check(cache.read(db, a.conversation, null, null).rows.first().segments.isEmpty())
+            } finally { db.endTransaction() }
+            check(cache.read(db, a.conversation, null, null).rows.first() === first.rows.first())
+            cache.clear()
+            check(cache.read(db, a.conversation, null, null).rows.first() !== first.rows.first())
+            android.util.Log.i("DaiyuHistoryCheck", "cache_return=200 cache_nested=ok cache_trim=ok")
             db.beginTransaction()
             try {
                 db.execSQL("UPDATE messages SET history_segments=? WHERE id='one-0'", arrayOf(payload("rollback", "short")))

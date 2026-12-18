@@ -612,7 +612,7 @@ internal fun StreamingTailContainer(
             val body = chatScrollTrace("daiyu.chat.tail.measure") {
                 measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
             }
-            switchMeasure?.end(measureStart)
+            switchMeasure?.end(measureStart, body.height)
             // Publish H without querying alignment lines: prefetch must measure, not place this subtree.
             state.paintHeight = body.height
             // A trailing blank line lets the ordinary follower prepare space before its first glyph.
@@ -3803,9 +3803,11 @@ private fun ChatMessageListContent(
           viewportHeightPx.intValue = constraints.maxHeight
           val listStart = landingWork?.listMeasure?.begin() ?: 0L
           val list = chatScrollTrace("daiyu.chat.list.measure") { measurables.single().measure(constraints) }
-          landingWork?.listMeasure?.end(listStart)
+          landingWork?.listMeasure?.end(listStart, list.height)
           layout(list.width, list.height) {
+              val placeStart = landingWork?.listPlace?.begin() ?: 0L
               chatScrollTrace("daiyu.chat.list.place") { list.placeRelative(0, 0) }
+              landingWork?.listPlace?.end(placeStart, list.height)
           }
       }
 

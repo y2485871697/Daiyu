@@ -165,7 +165,8 @@ class SyntheticPackageTests(unittest.TestCase):
         self.assertRegex(entry, r'class\s+ReleaseSyntheticPerformanceTest\s*:\s*InstrumentationTestCase\(\)')
         entries = [(path.name, name) for path in sources for name in
                    re.findall(r'^\s*fun\s+(test\w+)\s*\(\s*\)', path.read_text(), re.MULTILINE)]
-        self.assertEqual([('PersistentColdStartPerformanceTest.kt',
+        self.assertEqual([('HistoryRefreshPressureTest.kt', 'testTwoLongHistories'),
+                          ('PersistentColdStartPerformanceTest.kt',
                            'testPreparePersistentColdStartDataset'),
                           ('PersistentColdStartPerformanceTest.kt',
                            'testVerifyPersistentColdStartDataset'),

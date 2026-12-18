@@ -148,7 +148,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
-        if (kind == "switch_draw" || kind == "resend_draw") row.put("draw_ns", drawn.get())
+        if (kind == "switch_draw" || kind == "resend_draw" || kind == "archive_draw") row.put("draw_ns", drawn.get())
         if (rich && strokes > 0) row.put("dispatch_ms", JSONArray(dispatchTimes))
             .put("max_queue_ms", JSONArray(queueDelays)).put("producer_ms", JSONArray(times))
         if (kind.startsWith("long_")) row.put("screens", distance.get() / (1000.0 * height))
@@ -286,11 +286,11 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     fun resendFocused(c: Conversation) = host.hasWindowFocus() && host.window.decorView.isShown &&
         page.invoke(host) == "chat" && drawer.invoke(host) == false && (selected.get(host) as? Conversation)?.id == c.id
 
-    fun switchPane(c: Conversation, round: Int, resend: Boolean) {
+    fun switchPane(c: Conversation, round: Int, resend: Boolean, archive: Boolean = false) {
         check(main { page.invoke(host) == "chat" })
         segment("drawer_enter", 550) { main { open.invoke(host) } }
         check(main { drawer.invoke(host) == true }) { "drawer_not_open" }
-        segment(if (resend) "resend_draw" else "switch_draw", 360) {
+        segment(if (resend) "resend_draw" else if (archive) "archive_draw" else "switch_draw", 360) {
             val requested = System.nanoTime()
             val raw = AtomicLong()
             val afterClose = java.util.concurrent.atomic.AtomicBoolean()

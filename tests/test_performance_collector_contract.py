@@ -224,6 +224,19 @@ class MixedVisitContract(unittest.TestCase):
         self.assertIn('Thread.sleep(15_000L)', runner)
         self.assertIn('350L * 1024 * 1024', runner)
 
+    def test_extra_history_never_replaces_any_mixed_visit(self):
+        runner = (PERFORMANCE / 'StorageSessionPressureTest.kt').read_text()
+        self.assertIn('archiveLoad == null || archiveLoad == "roundtrip206_v1" && plan != null', runner)
+        self.assertIn('if (archiveLoad == null) null else ArchiveRoundTrip(f.database)', runner)
+        self.assertIn('try { motionRun.cycle(c, switches, lane) } finally { archive.join() }', runner)
+        self.assertLess(runner.index('plan.verify('), runner.index('archive?.panes('))
+        self.assertLess(runner.index('archive?.panes('), runner.index('controller.stop(owners.last())'))
+        extra = (PERFORMANCE / 'ArchiveRoundTrip.kt').read_text()
+        for evidence in ('114_531_241L', 'stats.reused == 205', 'stats.scannedBytes == 2_084_864L',
+                         'check(hits == 204', 'repeat(206)', 'owners[visit % 2]', 'archive = true'):
+            self.assertIn(evidence, extra)
+        self.assertNotIn('System.gc(', extra)
+
     def test_actual_lane_is_not_the_order_of_foreground_visits(self):
         motion = (PERFORMANCE / 'ComplexMotionReplay.kt').read_text()
         paint = (PERFORMANCE / 'WorkflowPaintProbe.kt').read_text()

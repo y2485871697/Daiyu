@@ -5,7 +5,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.util.JsonReader
 import android.util.JsonToken
 import app.daiyu.android.domain.Message
-import java.io.StringReader
 
 /** Disposable sidebar projection; direct SQL/import writers invalidate it too. */
 internal object ConversationOutputTimes {
@@ -39,11 +38,18 @@ internal object ConversationOutputTimes {
     private data class Tail(val seq: Long, val id: String, val run: String, val role: String,
         val status: String, val time: Long?, val hasHistory: Boolean)
 
-    private fun metadata(db: SQLiteDatabase, where: String, args: Array<String>): Tail? =
-        db.rawQuery("SELECT seq,id,run_id,role,status,created_at," +
-            "length(history_segments)>2 AND substr(history_segments,1,1)='[' FROM messages WHERE $where ORDER BY seq DESC LIMIT 1", args).use { row ->
-            if (!row.moveToFirst()) null else Tail(row.getLong(0), row.getString(1), row.getString(2),
-                row.getString(3), row.getString(4), if (row.isNull(5)) null else row.getLong(5), row.getInt(6) != 0)
+    // A CursorWindow can otherwise evaluate history_segments for the entire conversation
+    // before moveToFirst. Start with a reply/question pair. Seek (don't OFFSET) only
+    // when running rows or absorbed supplements have hidden this entire page.
+    private const val TAIL_SQL = "SELECT seq,id,run_id,role,status,created_at," +
+        "length(history_segments)>2 AND substr(history_segments,1,1)='[' FROM messages WHERE conversation_id=?"
+    private const val FIRST_PAGE = "$TAIL_SQL ORDER BY seq DESC LIMIT 2"
+    private const val OLDER_PAGE = "$TAIL_SQL AND seq<? ORDER BY seq DESC LIMIT 16"
+
+    private fun segmentTime(db: SQLiteDatabase, conversation: String, run: String, id: String): Long? =
+        db.rawQuery("SELECT created_at FROM messages WHERE conversation_id=? AND run_id=? AND id=? ORDER BY seq DESC LIMIT 1",
+            arrayOf(conversation, run, id)).use { row ->
+            if (row.moveToFirst() && !row.isNull(0)) row.getLong(0) else null
         }
 
     private data class Segment(val id: String, val role: String, val time: Long?)
@@ -60,38 +66,40 @@ internal object ConversationOutputTimes {
                 while (owners.moveToNext()) addAll(history(tail(owners)).users)
             } }
         }
-        return db.rawQuery("SELECT seq,id,run_id,role,status,created_at," +
-            "length(history_segments)>2 AND substr(history_segments,1,1)='[' FROM messages " +
-            "WHERE conversation_id=? ORDER BY seq DESC", arrayOf(conversation)).use { rows ->
-            while (rows.moveToNext()) {
-                val row = tail(rows)
-                if (row.role == Message.USER_ROLE && row.id in coveredUsers(row.run)) continue
-                if (!row.hasHistory) {
-                    if (row.status != "RUNNING") return@use row.time
-                    continue
-                }
-                val projected = history(row)
-                val last = if (row.status == "RUNNING") projected.lastUser else projected.last
-                if (last == null) {
-                    if (row.status != "RUNNING") return@use row.time
-                    continue
-                }
-                return@use last.time ?: metadata(db, "conversation_id=? AND run_id=? AND id=?",
-                    arrayOf(conversation, row.run, last.id))?.time
+        var before: Long? = null
+        while (true) {
+            val bound = before
+            val page = if (bound == null) db.rawQuery(FIRST_PAGE, arrayOf(conversation))
+                else db.rawQuery(OLDER_PAGE, arrayOf(conversation, bound.toString()))
+            page.use { rows ->
+                if (!rows.moveToFirst()) return null
+                do {
+                    val row = tail(rows)
+                    before = row.seq
+                    if (row.role == Message.USER_ROLE && row.id in coveredUsers(row.run)) continue
+                    if (row.hasHistory) {
+                        val projected = history(row)
+                        val last = if (row.status == "RUNNING") projected.lastUser else projected.last
+                        if (last != null) return last.time ?: segmentTime(db, conversation, row.run, last.id)
+                    }
+                    // A visible row with an unknown timestamp still terminates the search.
+                    if (row.status != "RUNNING") return row.time
+                } while (rows.moveToNext())
             }
-            null
         }
     }
 
     private fun tail(row: android.database.Cursor) = Tail(row.getLong(0), row.getString(1), row.getString(2),
         row.getString(3), row.getString(4), if (row.isNull(5)) null else row.getLong(5), row.getInt(6) != 0)
 
-    private fun readHistory(db: SQLiteDatabase, owner: Tail): HistoryTail {
-        val raw = checkNotNull(SQLiteText.read(db, "messages", "history_segments", "id", owner.id))
+    private fun readHistory(db: SQLiteDatabase, owner: Tail): HistoryTail =
+        checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", owner.id, ::parseHistory))
+
+    private fun parseHistory(source: java.io.Reader): HistoryTail {
         val users = mutableSetOf<String>()
         var last: Segment? = null
         var lastUser: Segment? = null
-        JsonReader(StringReader(raw)).use { reader ->
+        JsonReader(source).use { reader ->
             reader.beginArray()
             while (reader.hasNext()) {
                 var id: String? = null

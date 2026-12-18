@@ -120,3 +120,38 @@ class ConversationDateContractTest(unittest.TestCase):
         self.assertNotIn('MessageHistoryCodec.decode', source)
         for event in ('INSERT', 'UPDATE', 'DELETE'):
             self.assertIn('AFTER ' + event + ' ON messages', source)
+
+    def test_output_time_tail_seeks_across_hidden_pages_without_reading_the_whole_conversation(self):
+        import re
+        import sqlite3
+        from contextlib import closing
+        source = (MAIN / 'storage/ConversationOutputTimes.kt').read_text()
+        prefix = source.split('private const val TAIL_SQL = ', 1)[1].split('private const val FIRST_PAGE', 1)[0]
+        fields = ''.join(re.findall(r'"([^"]+)"', prefix))
+        def sql(name):
+            return source.split('private const val ' + name + ' = "', 1)[1].split('"', 1)[0].replace('$TAIL_SQL', fields)
+        first, older = sql('FIRST_PAGE'), sql('OLDER_PAGE')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript('''CREATE TABLE messages(seq INTEGER PRIMARY KEY, id TEXT, conversation_id TEXT,
+                run_id TEXT,role TEXT,status TEXT,created_at INTEGER,history_segments TEXT);
+                CREATE INDEX messages_tail ON messages(conversation_id,seq);''')
+            keys = [2**63 - 1] + list(range(75, 0, -2)) + [0, -1, -(2**63)]
+            db.executemany('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?)',
+                [(k, str(k), 'a', 'r', 'assistant', 'RUNNING' if i < 18 else 'COMPLETED',
+                  None if i == 18 else 0, '[{}]' if i == 17 else '[]') for i, k in enumerate(keys)])
+            db.execute("INSERT INTO messages VALUES(80,'other','b','r','user','COMPLETED',1,'[]')")
+            seen = list(db.execute(first, ('a',)))
+            self.assertEqual(len(seen), 2)
+            for i in range(2, len(keys)+1, 16):
+                page = list(db.execute(older, ('a', str(seen[-1][0]))))
+                self.assertEqual(len(page), min(16, len(keys)-i))
+                seen.extend(page)
+            self.assertEqual([r[0] for r in seen], keys)
+            self.assertEqual(seen[17][6], 1)
+            self.assertEqual(seen[18][4:6], ('COMPLETED', None))
+            self.assertEqual(seen[19][5], 0)
+            self.assertEqual(list(db.execute(older, ('a', str(keys[-1])))), [])
+            self.assertEqual(list(db.execute(first, ('empty',))), [])
+        self.assertIn('before = row.seq', source)
+        self.assertIn('SQLiteText.withReader(', source)
+        self.assertNotIn('SQLiteText.read(', source)

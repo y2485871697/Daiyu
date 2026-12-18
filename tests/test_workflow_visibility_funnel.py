@@ -1,0 +1,104 @@
+"""Source contracts for the synthetic workflow funnel. No build, UI or replay required."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import unittest
+
+SRC = Path(__file__).resolve().parents[1] / 'app/src'
+MAIN = SRC / 'main/kotlin/app/daiyu/android'
+CHAT = MAIN / 'ui/screens/chat/conversation'
+PERF = SRC / 'performanceTest/kotlin/app/daiyu/android'
+PROBE = (PERF / 'WorkflowPaintProbe.kt').read_text()
+CARD = (CHAT / 'WorkProcessCard.kt').read_text()
+
+
+class WorkflowVisibilityFunnel(unittest.TestCase):
+    def test_unfiltered_publication_is_not_reconstructed_from_survivors(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', listing)
+        self.assertIn('it.step.isVisibleInWorkflow', (CHAT / 'AssistantWorkflowContent.kt').read_text())
+        self.assertIn('private var chatState by mutableStateOf(', (MAIN / 'MainActivity.kt').read_text())
+        tap = PROBE.split('private fun observePublication()', 1)[1].split('override fun preparing', 1)[0]
+        for token in ('BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic"', 'Stage.RESUMED',
+                      'Snapshot.withoutReadObservation', 'prep !== window', 'foreground?.invoke() != true',
+                      'page.conversationKey != conversations[lane].id.value', 'state in changes',
+                      'Thread.currentThread() === thread', 'tail.workProcess?.segments?.lastOrNull()?.steps',
+                      'targets[step.toolCallId] ?: continue', 'step.replayPreparing(this, atCard = false)'):
+            self.assertIn(token, tap)
+        self.assertNotIn('withResolvedTerminalCards()', tap)
+        self.assertEqual(2, PROBE.count('publicationTap?.dispose(); publicationTap = null'))
+        for token in ('postFrameCallback', 'Thread.sleep', 'invalidate(', 'requestLayout(', 'delay('):
+            self.assertNotIn(token, tap)
+
+    def test_actual_display_predicate_and_both_preparing_routes(self):
+        self.assertIn('phase == ExecutionPhase.BOUNDARY || phase == ExecutionPhase.IDLE -> ToolActivityUi.PREPARING',
+                      (CHAT / 'ToolActivityUi.kt').read_text())
+        model = (CHAT / 'ChatScreenModels.kt').read_text()
+        self.assertIn('awaitingExecutionTarget && activity == ToolActivityUi.RUNNING', model)
+        self.assertIn('!awaitingDispatch && (category !in setOf("terminal", "background_job")', model)
+        helper = CARD.split('internal fun WorkStepUi.replayPreparing', 1)[1].split('private class WorkflowSurfaceTrace', 1)[0]
+        for token in ('displayActivity != ToolActivityUi.PREPARING', 'replayOwnerId(toolCallId)',
+                      'isVisibleInWorkflow', 'category == "terminal" || category == "background_job"',
+                      'terminal && executionTargetLabel.isNullOrBlank()', 'awaitingDispatch',
+                      'activity == ToolActivityUi.PREPARING'):
+            self.assertIn(token, helper)
+        self.assertNotIn('.copy(', helper)
+        card = CARD.split('internal fun WorkProcessCard(', 1)[1].split('val segments = displayedWork', 1)[0]
+        self.assertIn('ChatGeometryTrace.replayWorkflow', card)
+        self.assertIn('LocalChatPresentationActive.current', card)
+        self.assertLess(card.index('remember(work)'), card.index('step.replayPreparing('))
+        self.assertLess(card.index('step.replayPreparing('), card.index('work.withResolvedTerminalCards()'))
+        self.assertIn('if (!step.isVisibleInWorkflow) return', CARD)
+
+    def test_only_existing_qualified_draw_earns_paint(self):
+        draw = CARD.split('private fun Modifier.replayStepPaint(', 1)[1].split('internal fun Modifier.toolCardPaintFeedback', 1)[0]
+        for token in ('drawContent()', 'bounds.height >= size.height * .9f', 'bounds.width >= size.width * .5f'):
+            self.assertLess(draw.index(token), draw.index('replayWorkflow?.step('))
+        self.assertIn('trace.replayOwnerId(step.toolCallId)', draw)
+        self.assertIn('step.displayActivity.ordinal', draw)
+        self.assertEqual(1, PROBE.count('prep.drawn ='))
+        step = PROBE.split('override fun step(', 1)[1].split('fun finish()', 1)[0]
+        self.assertIn('if (activity == ToolActivityUi.PREPARING.ordinal) prep.drawn = prep.drawn or prep.bit(round, index)', step)
+        gate = PROBE.split('override fun preparing(', 1)[1].split('override fun surface(', 1)[0]
+        self.assertIn('if (visible) prep.allowed = prep.allowed or bit else prep.filtered = prep.filtered or bit', gate)
+        for token in ('states =', 'activities =', 'prep.drawn', 'detailDraws++', 'received ='):
+            self.assertNotIn(token, gate)
+        for phase in (gate, step):
+            for token in ('foreground?.invoke() != true', 'maxOf(0, pass - 2)..pass', 'index in 0..4',
+                          'if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue'):
+                self.assertIn(token, phase)
+
+    def test_fixed_slots_do_not_alias_neighboring_rounds_or_lanes(self):
+        self.assertIn('prep = Preparing(maxOf(0, roundStart - 2))', PROBE)
+        self.assertIn('if (round - first in 0..5) 1 shl ((round - first) * 5 + index) else 0', PROBE)
+        for start in (0, 1, 27):
+            base = max(0, start - 2)
+            slots = {1 << ((r - base) * 5 + i) for r in range(base, base + 6) for i in range(5)}
+            self.assertEqual(30, len(slots))
+            self.assertEqual((1 << 30) - 1, sum(slots))
+        self.assertIn('ToolCallId("wf-$lane-$round-$index")', (PERF / 'WorkflowReplay.kt').read_text())
+        self.assertIn('Thread.sleep(15_000L)', (PERF / 'ComplexMotionReplay.kt').read_text())
+
+    def test_bounded_numeric_additions_and_unchanged_scorecard(self):
+        trace = (MAIN / 'diagnostics/ChatGeometryTrace.kt').read_text()
+        callback = trace.split('fun preparing(', 1)[1].split(') {}', 1)[0]
+        self.assertEqual({'Long', 'Boolean'}, set(re.findall(r': (\w+)', callback)))
+        keys = re.findall(r'\.put\("(\w+)"', PROBE)
+        extra = re.findall(r'\.put\("(p_\w+)", prep\.(\w+)\)', PROBE)
+        self.assertEqual(dict(extra), dict(p_pub='published', p_map='mapped', p_cut='filtered', p_ok='allowed',
+            p_draw='drawn', p_card='card', p_notgt='missingTarget', p_nt='nonTerminal', p_wait='awaitingDispatch', p_raw='raw'))
+        self.assertEqual(keys[-10:], [name for name, _ in extra])
+        payload = json.dumps(dict.fromkeys(keys[-10:], (1 << 30) - 1), separators=(',', ':'))
+        self.assertLessEqual(len(payload.encode()) - 1, 200)  # replace braces with one comma
+        # Pin the ordered original keys and the entire eight-check verify block, not just its labels.
+        self.assertEqual(hashlib.sha256('\n'.join(keys[:-10]).encode()).hexdigest(),
+                         '4fd2be4d8b09e44bdc113ce12bb733124ba97fe8289b06ab95011bedb289b63b')
+        verify = PROBE[PROBE.index('    fun verify('):]
+        self.assertEqual(8, verify.count('check('))
+        self.assertEqual(hashlib.sha256(verify.encode()).hexdigest(),
+                         '21b282bcd5cc3c6e474b89187368e7004d4ed683360b6edb3a1180018d2a7a44')
+
+
+if __name__ == '__main__':
+    unittest.main()

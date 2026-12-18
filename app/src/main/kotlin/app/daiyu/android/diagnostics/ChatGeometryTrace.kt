@@ -16,6 +16,9 @@ internal object ChatGeometryTrace {
         fun content(id: Long, part: Int, chars: Int) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
             painted: Int, visible: Int, thoughtChars: Int)
+        // Eligibility is not paint. Only the existing step callback carries a draw receipt.
+        fun preparing(id: Long, visible: Boolean, terminal: Boolean, missingTarget: Boolean,
+            awaitingDispatch: Boolean, raw: Boolean, atCard: Boolean) {}
         fun step(id: Long, activity: Int, screenshot: Boolean)
     }
     @Volatile internal var replayWorkflow: WorkflowPaint? = null

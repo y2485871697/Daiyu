@@ -61,9 +61,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+// Shared by the isolated replay's unfiltered publication tap and the card's own gate.
+// Never infer eligibility from a phase, target or dispatch bit: use the real predicate.
+internal fun WorkStepUi.replayPreparing(paint: ChatGeometryTrace.WorkflowPaint, atCard: Boolean) {
+    if (displayActivity != ToolActivityUi.PREPARING) return
+    val terminal = category == "terminal" || category == "background_job"
+    paint.preparing(checkNotNull(ChatGeometryTrace.replayOwnerId(toolCallId)), isVisibleInWorkflow,
+        terminal, terminal && executionTargetLabel.isNullOrBlank(), awaitingDispatch,
+        activity == ToolActivityUi.PREPARING, atCard)
+}
 
 private class WorkflowSurfaceTrace {
     val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
@@ -73,7 +84,15 @@ private class WorkflowSurfaceTrace {
 
 @Composable
 internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, closeForQueuedUser: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, deferredArchive: WorkflowVisualScope? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
-    val displayedWork = remember(work) { work.withResolvedTerminalCards() } ?: return
+    val replay = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+        ChatGeometryTrace.replayWorkflow else null
+    val observeCard = replay != null && LocalChatPresentationActive.current
+    val displayedWork = remember(work) {
+        if (observeCard && replay != null) androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            for (segment in work.segments) for (step in segment.steps) step.replayPreparing(replay, atCard = true)
+        }
+        work.withResolvedTerminalCards()
+    } ?: return
     val segments = displayedWork.segments
     val reasoning = segments.mapNotNull { it.reasoning }
     val visualScope = LocalWorkflowVisualScope.current

@@ -1,8 +1,16 @@
 package app.daiyu.android
 
+import androidx.compose.runtime.State
+import androidx.compose.runtime.snapshots.ObserverHandle
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.Conversation
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import app.daiyu.android.ui.screens.chat.conversation.ToolActivityUi
+import app.daiyu.android.ui.screens.chat.conversation.replayPreparing
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,6 +34,24 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var dispatchStart = 0
     private var producedStart = 0
     private var roundStart = 0
+    // Slots never slide with completed: a later round's draw cannot fill an earlier gap.
+    // Six batches cover the two preceding rounds plus this 15 s visit (96 + 32 ticks/round).
+    private class Preparing(val first: Int) {
+        var published = -1 // -1: no projection tap; otherwise a mask, even for non-PREPARING inputs
+        var mapped = 0
+        var filtered = 0
+        var allowed = 0
+        var drawn = 0
+        var missingTarget = 0
+        var nonTerminal = 0
+        var awaitingDispatch = 0
+        var raw = 0
+        var card = 0
+        fun bit(round: Int, index: Int): Int =
+            if (round - first in 0..5) 1 shl ((round - first) * 5 + index) else 0
+    }
+    private var prep = Preparing(0)
+    private var publicationTap: ObserverHandle? = null
     private var thoughtStart = 0
     private var bodyStart = 0
     private var phaseStart = ""
@@ -100,7 +126,63 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         detailDraws = 0; terminalDraws = 0; handoffSamples = 0; waitingForText = 0; waitingForReasoning = 0
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
+        prep = Preparing(maxOf(0, roundStart - 2))
         foreground = focused
+        observePublication()
+    }
+    // Ordered replies apply withResolvedTerminalCards *before* WorkProcessCard. Sample the
+    // same immutable, target-resolved input, not just the survivors. Performance APK only:
+    // no production observer, polling, scheduled frames or subscriptions from composition.
+    private fun observePublication() {
+        if (BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic") return
+        val host = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+            .filterIsInstance<MainActivity>().singleOrNull { it.hasWindowFocus() } ?: return
+        val state = runCatching {
+            MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
+                .get(host) as? State<*>
+        }.getOrNull() ?: return
+        val window = prep
+        val thread = Thread.currentThread()
+        // Construct only synthetic keys, once per visit. Never retain an incoming step or key.
+        val targets = buildMap {
+            for (round in window.first..window.first + 5) for (index in 0..4)
+                put("wf-$lane-$round-$index", window.bit(round, index))
+        }
+        window.published = 0
+        fun sample() = Snapshot.withoutReadObservation {
+            if (prep !== window || foreground?.invoke() != true) return@withoutReadObservation
+            val page = state.value as? ChatScreenState ?: return@withoutReadObservation
+            if (page.conversationKey != conversations[lane].id.value) return@withoutReadObservation
+            val tail = page.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return@withoutReadObservation
+            // Each synthetic batch has its own reasoning segment followed by up to five tools.
+            val steps = tail.workProcess?.segments?.lastOrNull()?.steps ?: return@withoutReadObservation
+            for (step in steps) {
+                val bit = targets[step.toolCallId] ?: continue
+                window.published = window.published or bit
+                step.replayPreparing(this, atCard = false)
+            }
+        }
+        publicationTap = Snapshot.registerApplyObserver { changes, _ ->
+            if (Thread.currentThread() === thread && state in changes) sample()
+        }
+        sample()
+    }
+    override fun preparing(id: Long, visible: Boolean, terminal: Boolean, missingTarget: Boolean,
+        awaitingDispatch: Boolean, raw: Boolean, atCard: Boolean) {
+        if (foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
+            if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
+            val bit = prep.bit(round, index)
+            prep.mapped = prep.mapped or bit
+            if (visible) prep.allowed = prep.allowed or bit else prep.filtered = prep.filtered or bit
+            if (missingTarget) prep.missingTarget = prep.missingTarget or bit
+            if (!terminal) prep.nonTerminal = prep.nonTerminal or bit
+            if (awaitingDispatch) prep.awaitingDispatch = prep.awaitingDispatch or bit
+            if (raw) prep.raw = prep.raw or bit
+            if (atCard) prep.card = prep.card or bit
+            return
+        }
     }
     override fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
         painted: Int, visible: Int, thoughtChars: Int) {
@@ -160,6 +242,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         // Only accept an exact synthetic invocation in this lane. No tool text leaves Compose.
         for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
             if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
+            if (activity == ToolActivityUi.PREPARING.ordinal) prep.drawn = prep.drawn or prep.bit(round, index)
             detailDraws++
             if (index == 2) terminalDraws++
             states = states or (1 shl activity)
@@ -176,6 +259,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     fun finish() {
         check(foreground != null)
         foreground = null
+        publicationTap?.dispose(); publicationTap = null
         val opened = cards.size
         val closed = cards.values.count { it.closed }
         val animated = cards.values.count { it.shrinking && it.closed }
@@ -211,10 +295,15 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
             .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
+            .put("p_pub", prep.published).put("p_map", prep.mapped).put("p_cut", prep.filtered)
+            .put("p_ok", prep.allowed).put("p_draw", prep.drawn).put("p_card", prep.card)
+            .put("p_notgt", prep.missingTarget).put("p_nt", prep.nonTerminal)
+            .put("p_wait", prep.awaitingDispatch).put("p_raw", prep.raw)
         rows.put(row)
         android.util.Log.i("DaiyuDbReplay", row.toString())
     }
     override fun close() {
+        publicationTap?.dispose(); publicationTap = null
         resendFocus = null
         ChatGeometryTrace.replayWorkflow = null
         observer.close()

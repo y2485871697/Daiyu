@@ -34,12 +34,13 @@ internal class WorkspaceImports(private val filesDir: File) {
         check(dir.canonicalFile == dir)
     }
     // Pin the checked directory while publishing/unlinking; never follow a replaced parent.
-    private fun <T> pinned(dir: File, block: (File) -> T): T {
+    private fun <T> pinned(dir: File, attempt: AttachmentAttempt? = null, block: (File) -> T): T {
         check(dir.toPath().startsWith(root.toPath()) && dir.canonicalFile == dir && dir.name == FOLDER)
         val fd = Os.open(dir.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW, 0)
         val handle = try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
         return handle.use {
             val path = File("/proc/self/fd/${it.fd}")
+            attempt?.step = AttachmentAttempt.Step.VERIFY_FOLDER
             check(Os.readlink(path.path) == dir.path)
             block(path)
         }
@@ -59,11 +60,15 @@ internal class WorkspaceImports(private val filesDir: File) {
     private fun MessageDigest.hex() = digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
     fun save(host: File, linux: String, rawName: String, input: InputStream, expected: Long,
-        signal: CancellationSignal, progress: (String, Long, Long) -> Unit): Item {
+        signal: CancellationSignal, attempt: AttachmentAttempt = AttachmentAttempt(), progress: (String, Long, Long) -> Unit): Item {
         signal.throwIfCanceled()
+        attempt.step = AttachmentAttempt.Step.CHECK_ROOT
         check(host.toPath().startsWith(root.toPath()) && host.canonicalFile == host && host != root)
         val dir = File(host, FOLDER)
-        directory(dir); directory(index)
+        attempt.step = AttachmentAttempt.Step.CREATE_FOLDER
+        directory(dir)
+        attempt.step = AttachmentAttempt.Step.CREATE_INDEX
+        directory(index)
         val id = UUID.randomUUID().toString()
         val part = File(index, "$id.part")
         val name = safeName(rawName)
@@ -72,9 +77,11 @@ internal class WorkspaceImports(private val filesDir: File) {
         var published = false
         synchronized(lock) { active.add(id) }
         try {
+            attempt.step = AttachmentAttempt.Step.SPACE
             var available = index.usableSpace - RESERVE
             if (available < 0 || expected > available) throw SpaceLow()
             progress(name, 0, expected)
+            attempt.step = AttachmentAttempt.Step.CREATE_PART
             check(part.createNewFile())
             part.outputStream().use { output ->
                 val buffer = ByteArray(128 * 1024)
@@ -82,28 +89,38 @@ internal class WorkspaceImports(private val filesDir: File) {
                 var checkpoint = 0L
                 while (true) {
                     signal.throwIfCanceled()
+                    attempt.step = AttachmentAttempt.Step.READ
                     val count = input.read(buffer)
                     if (count < 0) break
                     if (size - checkpoint >= 4L * 1024 * 1024) {
+                        attempt.step = AttachmentAttempt.Step.SPACE
                         available = index.usableSpace - RESERVE
                         checkpoint = size
                     }
-                    if (count > available) throw SpaceLow()
+                    if (count > available) { attempt.step = AttachmentAttempt.Step.SPACE; throw SpaceLow() }
                     available -= count
+                    attempt.step = AttachmentAttempt.Step.WRITE
                     output.write(buffer, 0, count); hash.update(buffer, 0, count); size += count
                     if (System.nanoTime() - last >= 150_000_000L) {
                         progress(name, size, expected); last = System.nanoTime()
                     }
                 }
+                attempt.step = AttachmentAttempt.Step.CHECK_LENGTH
+                if (expected >= 0 && size != expected)
+                    attempt.length = if (size < expected) AttachmentAttempt.Length.SHORT else AttachmentAttempt.Length.LONG
                 check(expected < 0 || size == expected) { "incomplete_stream" }
+                attempt.step = AttachmentAttempt.Step.SYNC
                 output.fd.sync()
+                attempt.step = AttachmentAttempt.Step.CLOSE_PART
             }
             progress(name, size, expected)
+            attempt.step = AttachmentAttempt.Step.FINGERPRINT
             val stamp = fingerprint(part)
             val digest = hash.hex()
             val base = name.substringBeforeLast('.')
             val ext = name.removePrefix(base)
-            return pinned(dir) { handle ->
+            attempt.step = AttachmentAttempt.Step.OPEN_FOLDER
+            return pinned(dir, attempt) { handle ->
                 var number = 0
                 while (true) {
                     signal.throwIfCanceled()
@@ -111,10 +128,14 @@ internal class WorkspaceImports(private val filesDir: File) {
                     val target = File(handle, label)
                     val file = File(dir, label)
                     number++
+                    attempt.step = AttachmentAttempt.Step.NAME_CHECK
                     if (Files.exists(target.toPath(), NOFOLLOW_LINKS)) continue
+                    attempt.step = AttachmentAttempt.Step.WRITE_INDEX
                     record(id).writeText(JSONObject().put("path", file.path).put("stamp", stamp).put("hash", digest).toString())
                     // Atomic no-replace publication on the same private filesystem.
+                    attempt.step = AttachmentAttempt.Step.PUBLISH
                     try { Files.createLink(target.toPath(), part.toPath()) } catch (_: FileAlreadyExistsException) { continue }
+                    attempt.step = AttachmentAttempt.Step.CLOSE_FOLDER
                     published = true
                     return@pinned Item(id, file, "${linux.trimEnd('/')}/$FOLDER/$label", size)
                 }

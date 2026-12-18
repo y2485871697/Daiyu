@@ -26,7 +26,9 @@ internal class OpenedFileStore(private val context: Context) {
     fun import(uri: Uri, fallbackMime: String?, cancellation: CancellationSignal,
         grants: PlatformSafGrants, flags: Int,
         workspace: (() -> app.daiyu.android.workspace.ConversationWorkspaceRun)? = null,
-        fromTree: Uri? = null, progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Document {
+        fromTree: Uri? = null, attempt: AttachmentAttempt = AttachmentAttempt(),
+        progress: (String, Long, Long) -> Unit = { _, _, _ -> }): Document {
+        attempt.step = AttachmentAttempt.Step.METADATA
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
         if (fromTree == null) require(!android.provider.DocumentsContract.isTreeUri(uri))
         else require(uri == android.provider.DocumentsContract.buildDocumentUriUsingTree(fromTree,
@@ -54,27 +56,41 @@ internal class OpenedFileStore(private val context: Context) {
             ?: "application/octet-stream"
         cancellation.throwIfCanceled()
         require(mime != android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+        attempt.step = AttachmentAttempt.Step.OPEN_SOURCE
         val asset = context.contentResolver.openAssetFileDescriptor(uri, "r", cancellation)
             ?: throw FileNotFoundException("source_unavailable")
         return asset.use {
             // A pipe may only be opened once. Probe and, if needed, consume the same descriptor.
+            attempt.step = AttachmentAttempt.Step.RESOLVE_PATH
             val path = if (fromTree == null) TerminalReference.resolve(context, uri, false, cancellation, asset) else null
             cancellation.throwIfCanceled()
             if (path != null) {
+                attempt.step = AttachmentAttempt.Step.LOCAL_GRANT
                 val pinned = grants.beginIncoming(uri, flags)
                 val writable = grants.canWrite(uri) || flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
+                attempt.step = AttachmentAttempt.Step.CLOSE_SOURCE
                 Document(uri, name, mime, reportedSize, path, writable, pinned)
             } else {
+                attempt.step = AttachmentAttempt.Step.WORKSPACE
                 val open = workspace ?: throw FileNotFoundException("workspace_unavailable")
                 val item = open().use { run ->
+                    attempt.step = AttachmentAttempt.Step.OPEN_STREAM
                     val input = asset.createInputStream()
                     cancellation.setOnCancelListener { runCatching { input.close() } }
                     try {
-                        val expected = asset.length.takeIf { it >= 0 } ?: reportedSize.takeIf { it > 0 } ?: -1L
+                        attempt.step = AttachmentAttempt.Step.MEASURE
+                        val length = asset.length
+                        val expected = length.takeIf { it >= 0 } ?: reportedSize.takeIf { it > 0 } ?: -1L
+                        attempt.length = when {
+                            length >= 0 -> AttachmentAttempt.Length.DESCRIPTOR
+                            reportedSize > 0 -> AttachmentAttempt.Length.METADATA
+                            else -> AttachmentAttempt.Length.UNKNOWN
+                        }
                         imports.save(run.resolved.hostDirectory, run.resolved.guestDirectory ?: "/workspace", name,
-                            input, expected, cancellation, progress)
+                            input, expected, cancellation, attempt, progress)
                     } finally { cancellation.setOnCancelListener(null) }
                 }
+                attempt.step = AttachmentAttempt.Step.CLOSE_SOURCE
                 Document(uri, item.file.name, mime, item.bytes, item.file.path, writable = true, imported = item)
             }
         }

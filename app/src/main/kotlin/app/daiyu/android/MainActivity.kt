@@ -7,6 +7,7 @@ import app.daiyu.android.ui.screens.chat.conversation.retainedChatActionRoute
 import app.daiyu.android.ui.screens.chat.conversation.traceDeleteDown
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
+import app.daiyu.android.attachments.AttachmentAttempt
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryReason as EntryReason
 import app.daiyu.android.ChatController.VideoRouteInvalidation
 import app.daiyu.android.storage.ChatHistoryPayload
@@ -1408,28 +1409,36 @@ class MainActivity : ComponentActivity() {
                 while (details == null) {
                     request.signal.throwIfCanceled()
                     panel.loading()
+                    val attempt = AttachmentAttempt()
                     try {
                         if (request.tree && child == null) {
                             details = withContext(Dispatchers.IO) {
+                                attempt.step = AttachmentAttempt.Step.TREE_RESOLVE
                                 val path = app.daiyu.android.references.TerminalReference.resolve(applicationContext,
                                     uri, true, request.signal) ?: return@withContext null
+                                attempt.step = AttachmentAttempt.Step.TREE_GRANT
                                 if (!platformSaf.acceptChat(data, true)) return@withContext null
                                 val label = app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, true)
                                 app.daiyu.android.references.TerminalReference.format(uri, path, true, label, platformSaf.canWrite(uri))
                             }
                             if (details != null) break
+                            attempt.step = AttachmentAttempt.Step.TREE_LIST
                             child = panel.choose(uri) ?: return@launch
                         }
                         details = withContext(Dispatchers.IO) {
                             val doc = store.import(child ?: uri, data.type, request.signal, platformSaf, data.flags,
                                 workspace = { controller.freezeConversationWorkspaceOnWorker(request.owner.conversationId) },
-                                fromTree = if (request.tree) uri else null, progress = panel::report)
+                                fromTree = if (request.tree) uri else null, attempt = attempt, progress = panel::report)
+                            attempt.step = AttachmentAttempt.Step.FORMAT
                             received.add(doc)
                             doc.reference()
                         }
                     } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                     catch (failure: Exception) {
-                        referenceTrace(request.tree, EntryPhase.SOURCE_FAILED)
+                        val report = attempt.failure(failure)
+                        val route = EntryRoute.picker(request.tree)
+                        RuntimeDiagnostics.attachmentEntry(route, EntryPhase.SOURCE_FAILED, report.reason, failure = report)
+                        android.util.Log.i("DaiyuReference", "${route.name} SOURCE_FAILED $report")
                         if (!panel.retry(failure)) return@launch
                     }
                 }

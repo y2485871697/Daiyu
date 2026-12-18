@@ -89,22 +89,21 @@ class OpenAttachmentActivity : ComponentActivity() {
                     while (true) {
                         cancellation.throwIfCanceled()
                         panel.loading()
+                        val attempt = AttachmentAttempt()
                         try {
                             withContext(Dispatchers.IO) {
                                 documents += store.import(uri, intent.type, cancellation, grants, intent.flags,
                                     workspace = { controller.freezeConversationWorkspaceOnWorker(
-                                        conversation?.let { app.daiyu.android.domain.ConversationId(it) }) }, progress = panel::report)
+                                        conversation?.let { app.daiyu.android.domain.ConversationId(it) }) }, attempt = attempt, progress = panel::report)
                             }
                             break
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
                         catch (failure: Exception) {
-                            trace(EntryPhase.SOURCE_FAILED, when (failure) {
-                                is SecurityException -> EntryReason.NO_READ_GRANT
-                                is java.io.FileNotFoundException -> EntryReason.SOURCE_UNAVAILABLE
-                                is IllegalArgumentException -> EntryReason.COPY_REJECTED
-                                else -> EntryReason.COPY_FAILED
-                            })
+                            val report = attempt.failure(failure)
+                            RuntimeDiagnostics.attachmentEntry(EntryRoute.EXTERNAL_OPEN, EntryPhase.SOURCE_FAILED,
+                                report.reason, failure = report)
+                            android.util.Log.i("DaiyuReference", "EXTERNAL_OPEN SOURCE_FAILED $report")
                             if (!panel.retry(failure, sources.size > 1)) { failed++; break }
                         }
                     }

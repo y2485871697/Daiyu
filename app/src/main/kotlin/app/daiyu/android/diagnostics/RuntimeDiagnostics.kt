@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.attachments.AttachmentAttempt
 import app.daiyu.android.ChatController.PreparationRevocation
 import app.daiyu.android.ImageSendCancellationSource
 import org.json.JSONArray
@@ -849,13 +850,17 @@ internal object RuntimeDiagnostics {
 
     /** Opt-in, bounded breadcrumbs. There is no parameter for a URI, filename, draft or exception. */
     fun attachmentEntry(route: AttachmentEntryRoute, phase: AttachmentEntryPhase,
-        reason: AttachmentEntryReason? = null, count: Int? = null) {
+        reason: AttachmentEntryReason? = null, count: Int? = null, failure: AttachmentAttempt.Failure? = null) {
         if (!enabled || directory == null) return
         val epoch = generation.get()
         try {
             val detail = JSONObject().put("route", route.name).put("phase", phase.name)
             reason?.let { detail.put("reason", it.name) }
             count?.let { detail.put("count", it) }
+            failure?.let {
+                detail.put("step", it.step.name).put("cause", it.cause.name).put("length_check", it.length.name)
+                it.errno?.let { code -> detail.put("errno", code) }
+            }
             emit(Stage.ATTACHMENT_ENTRY, Code.END, 0, 0, -1, -1, attachment = detail, sourceEpoch = epoch)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }

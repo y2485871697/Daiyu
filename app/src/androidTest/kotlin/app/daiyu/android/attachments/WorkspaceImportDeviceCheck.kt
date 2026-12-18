@@ -44,7 +44,25 @@ object WorkspaceImportDeviceCheck {
         val kept = save("保留.dat"); store.finish(kept, true); check(store.keep(kept.file.path))
         val aborted = save("拒绝.txt"); store.finish(aborted, false); check(!aborted.file.exists())
         check(runCatching { save("取消", cancel = true) }.exceptionOrNull() is android.os.OperationCanceledException)
-        check(runCatching { save("截断", 999) }.isFailure)
+        fun diagnostic(input: java.io.InputStream, expected: Long): AttachmentAttempt.Failure {
+            val attempt = AttachmentAttempt()
+            val error = runCatching {
+                store.save(host, "/workspace", "secret-file.txt", input, expected, CancellationSignal(), attempt) { _, _, _ -> }
+            }.exceptionOrNull() as Exception
+            return attempt.failure(error).also { check(!it.toString().contains("secret")) }
+        }
+        val short = diagnostic(bytes.inputStream(), 999)
+        check(short.step == AttachmentAttempt.Step.CHECK_LENGTH && short.length == AttachmentAttempt.Length.SHORT)
+        val long = diagnostic(bytes.inputStream(), 1)
+        check(long.step == AttachmentAttempt.Step.CHECK_LENGTH && long.length == AttachmentAttempt.Length.LONG)
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("secret-file.txt", android.system.ErrnoException("secret", android.system.OsConstants.EIO))
+        }
+        val read = diagnostic(broken, -1)
+        check(read.step == AttachmentAttempt.Step.READ && read.cause == AttachmentAttempt.Cause.IO && read.errno == android.system.OsConstants.EIO)
+        val low = diagnostic(bytes.inputStream(), Long.MAX_VALUE)
+        check(low.step == AttachmentAttempt.Step.SPACE && low.cause == AttachmentAttempt.Cause.SPACE)
+        println("PASS redacted import diagnostics: short/long, stream failure, errno, space")
         check(runCatching { save("空间不足", Long.MAX_VALUE) }.exceptionOrNull() is WorkspaceImports.SpaceLow)
         check(File(root, "chat-import-index").listFiles()!!.none { it.extension == "part" })
         println("PASS temporary read, pipe, collision, cancel, reject, truncation, reserve")

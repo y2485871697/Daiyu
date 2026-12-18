@@ -23,11 +23,11 @@ internal enum class MediaDocumentCatalog(
     MINIMAX("https://platform.minimax.io/docs/llms.txt", "minimax", Regex("minimax-[a-z0-9.-]+"), null,
         Regex("/docs/guides/(?:video|image)-generation[.]md"));
 
+    fun matches(model: String, isVideo: Boolean): Boolean = (video == null || video == isVideo) &&
+        family.matches(model.lowercase().removePrefix("$vendor/"))
+
     companion object {
-        fun forTarget(t: MediaTarget): MediaDocumentCatalog = entries.singleOrNull { catalog ->
-            val id = t.model.lowercase().removePrefix("${catalog.vendor}/")
-            (catalog.video == null || catalog.video == t.video) && catalog.family.matches(id)
-        } ?: throw MediaLookupFailure("未找到该型号的可信${mediaInputMode(t.video, t.hasImage)}文档目录，未调用查询模型", Code.LOOKUP_DOCUMENT)
+        fun forTarget(t: MediaTarget): MediaDocumentCatalog = entries.singleOrNull { it.matches(t.model, t.video) } ?: throw MediaLookupFailure("未找到该型号的可信${mediaInputMode(t.video, t.hasImage)}文档目录，未调用查询模型", Code.LOOKUP_DOCUMENT)
     }
 
     fun select(t: MediaTarget, directory: String): String {

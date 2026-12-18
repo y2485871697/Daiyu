@@ -69,6 +69,25 @@ class MediaLookupDocumentTest {
         override fun getContentType() = "text/event-stream"
     }
 
+    @Test fun documentNotVersionControlsValuesAndMode() {
+        for (id in listOf(target.model, "grok-imagine-video-future")) {
+            val t = target.copy(model = id)
+            val page = guide.replace(target.model, id).replace("3:2", "7:5").replace("720p", "1440p")
+                .replace("2 to 6 seconds", "2 to 23 seconds")
+            val axes = JSONObject().put("ratios", JSONArray().put("7:5")).put("resolutions", JSONArray().put("1440p"))
+                .put("durations", JSONArray().put(23))
+            val answer = JSONObject().put("parameters", axes).put("allow", JSONArray().put(axes)).put("source", url)
+            val facts = MediaDocumentSections.read(MediaDocumentCatalog.forTarget(t), t, page)
+            assertTrue(facts.supports(answer, t))
+            val caps = MediaCapabilities.parse(answer.toString(), t)
+            val option = requireNotNull(caps.choice("7:5", "1440p", 23))
+            assertEquals(23, requireNotNull(PublisherParameters.resolve(t, option, null)).values["duration"])
+            assertFalse(MediaDocumentSections.read(MediaDocumentCatalog.forTarget(t), t, page.replace("23 seconds", "7 seconds")).supports(answer, t))
+            val ref = t.copy(hasImage = true)
+            assertFalse(MediaDocumentSections.read(MediaDocumentCatalog.forTarget(ref), ref, page).supports(answer, ref))
+        }
+    }
+
     @Test fun directGetAndOneResponsesPostNoSearchOrImageAndSeparateApproval() {
         for (image in listOf(false, true)) {
             val t = target.copy(hasImage = image, model = if (image) "xai/${target.model}" else target.model)

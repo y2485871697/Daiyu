@@ -146,12 +146,10 @@ internal data class MediaCapabilities private constructor(
             val source = obj.get("source") as String
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
             if (target != null) require(MediaCapabilityLookup.safeSource(source))
-            val upstream = target != null && GrokVideoReference.eligible(target.model, video)
-            if (upstream) require(GrokVideoReference.accepts(source, requireNotNull(target).hasImage))
+            if (target != null && GrokVideoReference.eligible(target.model, video))
+                require(GrokVideoReference.accepts(source, target.hasImage, target.model))
             if (obj.has("parameters")) {
                 val rules = MediaCapabilityRules.read(obj, video, target?.hasImage == true)
-                if (upstream) require(GrokVideoReference.validAxes(requireNotNull(target).hasImage, rules.parameters) &&
-                    rules.allowed.none { it.size != null })
                 // Preserve the reviewed document and cache exactly. Do not synthesize allow groups
                 // from independent axes, incomplete video inventories, mixed tiers or defaults.
                 val axes = rules.parameters
@@ -170,9 +168,6 @@ internal data class MediaCapabilities private constructor(
                 require(!follow || target?.hasImage == true)
                 MediaOption.read(row, video, follow)
             }.distinct()
-            if (upstream) require(options.all {
-                GrokVideoReference.validRow(requireNotNull(target).hasImage, it.ratio, it.resolution, it.duration, it.size)
-            })
             require(options.distinctBy { it.summary }.size == options.size)
             return MediaCapabilities(source, options)
         }

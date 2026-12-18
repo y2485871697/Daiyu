@@ -376,7 +376,7 @@ internal object MediaCapabilityLookup {
             stage(Code.LOOKUP_SOURCE)
             val upstream = GrokVideoReference.eligible(model, video)
             fun isReference(link: String): Boolean = try {
-                safeSource(link) && !sensitive(link, settings) && GrokVideoReference.accepts(link, hasImage)
+                safeSource(link) && !sensitive(link, settings) && GrokVideoReference.accepts(link, hasImage, model)
             } catch (_: java.net.URISyntaxException) { false }
             val referenceCount = if (upstream) sources.countCitations(::isReference) else null
             trace?.referenceCitations = referenceCount
@@ -407,7 +407,7 @@ internal object MediaCapabilityLookup {
                 throw MediaLookupFailure("来源链接未通过可信校验")
             // A matching API domain alone is not proof of the model's manufacturer.
             trace?.check = Check.ANSWER_SOURCE_REFERENCE
-            if (upstream && !GrokVideoReference.accepts(url, hasImage)) throw MediaLookupFailure(NO_SOURCE)
+            if (upstream && !GrokVideoReference.accepts(url, hasImage, model)) throw MediaLookupFailure(NO_SOURCE)
             // Reject unrelated pages even on the right domain. Never use model-written prose as a title.
             trace?.check = Check.ANSWER_SOURCE_TOPIC
             val topic = url.substringAfter("://").substringAfter('/') + " " + title
@@ -419,7 +419,7 @@ internal object MediaCapabilityLookup {
             stage(Code.LOOKUP_OPTIONS)
             val ranges = root.has("parameters")
             trace?.check = if (ranges) Check.ANSWER_RULES else Check.ANSWER_OPTIONS
-            if (!ranges) validateRows(root, video, hasImage, upstream)
+            if (!ranges) validateRows(root, video, hasImage)
             // Only the exact receipt URL may reach the review sheet or the existing cache format.
             if (match.byCitation) {
                 require(root.toString().toByteArray().size <= MAX_JSON)
@@ -431,7 +431,7 @@ internal object MediaCapabilityLookup {
             return MediaLookupEvidence(target, caps, match.byCitation)
         }
 
-        private fun validateRows(root: JSONObject, video: Boolean, hasImage: Boolean, upstream: Boolean) {
+        private fun validateRows(root: JSONObject, video: Boolean, hasImage: Boolean) {
             require(root.length() == 2)
             val options = root.getJSONArray("options")
             if (options.length() !in 1..120) throw MediaLookupFailure("参数组合数量应为 1 至 120 项")
@@ -447,8 +447,6 @@ internal object MediaCapabilityLookup {
                 } else require(ratio.matches(RATIO) && (resolution.matches(TIER) || resolution.matches(PIXELS)))
                 val duration = if (video) (row.get("duration") as Int).also { require(it in 1..120) } else null
                 val size = if (row.has("size")) row.get("size") as String else null
-                if (upstream && !GrokVideoReference.validRow(hasImage, ratio, resolution, duration, size))
-                    throw MediaLookupFailure("返回的参数不符合 Grok 1.5 原厂文档或当前输入方式")
                 if (size != null) require(size.matches(PIXELS) && (!resolution.matches(PIXELS) || size == resolution))
                 require(row.length() == listOfNotNull(ratio, resolution, duration, size).size)
                 if (!seen.add(listOf(ratio, resolution, duration, size))) throw MediaLookupFailure("查询返回了重复的参数组合")

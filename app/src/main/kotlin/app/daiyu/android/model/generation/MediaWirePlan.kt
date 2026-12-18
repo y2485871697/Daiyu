@@ -4,13 +4,7 @@ import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ResponsesImageOutput
 import app.daiyu.android.storage.ModelSettings
-import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,18 +33,18 @@ internal data class MediaPlacement(val path: String, val values: Map<String, Any
 
 /** Memory only. No key, URL, schema or field paths are restored from the user's last selection. */
 internal class MediaWirePlan private constructor(private val target: MediaTarget, private val option: MediaOption,
-    private val endpoint: String, private val placement: MediaPlacement) {
+    private val endpoint: String, private val placement: MediaPlacement,
+    private val policy: MediaDocumentPolicy = MediaDocumentPolicy()) {
     val label get() = placement.label
     fun matches(t: MediaTarget, o: MediaOption) = t == target && o == option
     fun newSend(settings: ModelSettings): MediaWireSend {
         require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
         checkCustom(settings.requestOptions.customBody, placement)
-        return MediaWireSend(target, option, endpoint, placement)
+        return MediaWireSend(target, option, endpoint, placement, policy)
     }
     companion object {
         const val UNAVAILABLE = "未识别该型号的参数格式，请核对型号和原厂参数。"
         const val CONFLICT = "自定义请求与本次参数冲突，未发送。请检查模型设置。"
-        private const val LIMIT = 512 * 1024
         private fun checkCustom(raw: String, placement: MediaPlacement) {
             if (raw.isEmpty()) return
             val body = MessagesRequest.jsonObject(raw, 32, true)
@@ -61,9 +55,9 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
         }
         fun hosted(t: MediaTarget) = !t.video && t.protocol == ProviderProtocol.RESPONSES.wireName && ResponsesImageOutput.applies(t.model)
         fun nativeImage(t: MediaTarget) = !t.video && t.protocol == ProviderProtocol.GEMINI.wireName &&
-            t.model.substringAfterLast('/').startsWith("gemini-")
-        suspend fun resolve(t: MediaTarget, option: MediaOption, settings: ModelSettings, publisher: PublisherShape?,
-            http: GenerationHttp = UrlConnectionGenerationHttp()): MediaWirePlan {
+            MediaDocumentCatalog.GEMINI.matches(t.model, t.video)
+        fun resolve(t: MediaTarget, option: MediaOption, settings: ModelSettings, publisher: PublisherShape?,
+            policy: MediaDocumentPolicy = MediaDocumentPolicy()): MediaWirePlan {
             require(!settings.requestOptions.codex && settings.oauth == null && !settings.requestOptions.voiceTextOnly)
             require(t.protocol == settings.protocol.wireName && t.video == (option.duration != null))
             require(option.ratio != MediaOption.FOLLOW_IMAGE || t.hasImage)
@@ -78,30 +72,8 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
                     MediaPlacement("generationConfig.imageConfig", mapOf("aspectRatio" to option.ratio,
                         "imageSize" to option.resolution), "画幅和分辨率将随请求发送")
                 }
-                else -> PublisherParameters.resolve(t, option, publisher) ?: run {
-                    val uri = GenerationRequestPlan.checkedDownload(endpoint)
-                    require(uri.host.equals(t.host, true) && uri.rawPath != "/openapi.json" && uri.rawPath.startsWith('/') &&
-                        uri.rawPath == uri.normalize().rawPath && uri.rawPath == uri.path)
-                    // A single anonymous GET to the configured origin. No model, path, custom headers,
-                    // uploaded inputs, redirect, credentials, provider URL from a document, or second attempt.
-                    val request = GenerationHttpRequest("GET", "https://${uri.rawAuthority}/openapi.json",
-                        mapOf("Accept" to "application/json"), null, LIMIT)
-                    val response = withTimeout(10000L) {
-                        suspendCancellableCoroutine<GenerationHttpResponse> { continuation ->
-                            val cancel = GenerationCancellation()
-                            continuation.invokeOnCancellation { cancel.cancel() }
-                            try {
-                                continuation.context.ensureActive()
-                                continuation.resume(http.execute(request, cancel))
-                            } catch (e: Exception) { continuation.resumeWithException(e) }
-                        }
-                    }
-                    require(response.statusCode == 200 && response.mimeType.substringBefore(';').trim().equals("application/json", true))
-                    val bytes = response.bytes
-                    require(bytes.size in 1..LIMIT)
-                    val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-                    MediaWireContract(MessagesRequest.jsonObject(text, 40, true)).bind(uri.rawPath, t, option, publisher)
-                }
+                else -> PublisherParameters.resolve(t, option, publisher, policy)
+                    ?: error("原厂文档没有明确的参数字段，未调用生成接口")
             }
             try {
                 if (ArkParameters.direct(t)) {
@@ -111,7 +83,7 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
                 checkCustom(settings.requestOptions.customBody, placement)
             }
             catch (_: Exception) { throw MediaConfigurationConflict() }
-            return MediaWirePlan(t, option, endpoint, placement)
+            return MediaWirePlan(t, option, endpoint, placement, policy)
         }
     }
 }
@@ -120,7 +92,8 @@ internal class MediaConfigurationConflict : Exception()
 
 /** A new permit per explicit user send, shared by all sessions, continuations and reconnect paths. */
 class MediaWireSend internal constructor(private val target: MediaTarget, private val option: MediaOption,
-    private val endpoint: String, private val placement: MediaPlacement) {
+    private val endpoint: String, private val placement: MediaPlacement,
+    private val policy: MediaDocumentPolicy = MediaDocumentPolicy()) {
     private val used = AtomicBoolean()
     internal val video get() = target.video
     internal val arkDirect get() = ArkParameters.direct(target)
@@ -129,7 +102,7 @@ class MediaWireSend internal constructor(private val target: MediaTarget, privat
         require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
         require(settings.model == target.model && target.hasImage == images.isNotEmpty())
         require(prompt.contains(option.instruction))
-        return ArkParameters.body(target, prompt, images, option).also { placement.write(it) }
+        return ArkParameters.body(target, prompt, images, option, policy.maxReferences).also { placement.write(it) }
     }
     internal fun apply(settings: ModelSettings, body: JSONObject, hosted: Boolean = false) {
         require(!arkDirect && used.compareAndSet(false, true)) { "生成请求不允许重复提交" }

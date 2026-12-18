@@ -21,7 +21,7 @@ class MediaLookupCatalogDeviceTest {
             check(listOf("duration", "resolution", "aspect_ratio").all { it in prompt })
             check(listOf("/video/", "https://", "720p", "16:9").none { it in prompt })
             check("site:" !in MediaCapabilityLookup.instructions(false, image, model))
-            check("site:" !in MediaCapabilityLookup.instructions(true, image, "$model-lite"))
+            check("site:" in MediaCapabilityLookup.instructions(true, image, "$model-lite"))
         }
     }
 

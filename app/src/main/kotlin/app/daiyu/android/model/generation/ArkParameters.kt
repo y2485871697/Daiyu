@@ -60,25 +60,36 @@ internal object ArkParameters {
                 progress()
                 val page = MediaLookupDocument.read(http, source, 256 * 1024, "文档")
                 require("`POST https://$HOST/api/v3${suffix(t.video)}`" in page)
-                val rows = if (t.video) video(t, version, page) else image(t, version, page)
-                MediaLookupEvidence(t, rows, byCitation = false, document = true)
+                if (t.video) video(t, version, page) else image(t, version, page)
             } catch (e: CancellationException) { throw e }
             catch (e: MediaLookupFailure) { throw e }
             catch (_: Exception) { throw MediaLookupFailure("方舟当前公开文档未能核实该版本或生成方式，未调用生成接口", Code.LOOKUP_DOCUMENT) }
         }
     }
 
-    private fun image(t: MediaTarget, version: String, page: String): MediaCapabilities {
-        val name = version.replaceFirstChar { it.uppercase() }
-        val header = when (name) {
-            "Seedream-4.0" -> "**Seedream-4.0**"
-            "Seedream-5.5" -> "**Seedream-5.5（图片生成场景）**"
-            "Seedream-5.0-pro", "Seedream-5.0-flash" -> "**Seedream-5.0-pro / Seedream-5.0-flash（图片生成场景）**"
-            else -> error("unsupported version")
+    // A series applies to suffix variants only when the document says 系列.
+    private fun covers(label: String, name: String): Boolean {
+        val clean = label.replace(Regex("<sup>.*?</sup>"), "").replace("Doubao-", "").replace("**", "")
+        return clean.split('、', '/', '和', '，').any {
+            val part = it.trim()
+            val base = part.removeSuffix("系列").trim()
+            base == name || (part.endsWith("系列") && name.startsWith("$base-"))
         }
-        val modes = page.substringBefore("## 鉴权").split("\n* **").single { name in it.substringBefore('\n') }
+    }
+
+    private fun image(t: MediaTarget, version: String, page: String): MediaLookupEvidence {
+        val name = version.replaceFirstChar { it.uppercase() }
+        val modes = page.substringBefore("## 鉴权").split("\n* **").drop(1).single {
+            covers(it.substringBefore('\n'), name)
+        }
         require(mediaInputMode(false, t.hasImage) in modes && "**image** `string / string[]`" in page)
-        val section = page.substringAfter("**size** `string`", "").substringAfter("\n$header\n", "").substringBefore("\n**")
+        val max = Regex("多图生图：输入多张参考图片（[0-9]+[-–]([0-9]+)）").find(modes)?.groupValues?.get(1)?.toInt()
+        val sizes = page.substringAfter("**size** `string`", "").substringBefore("**size** `string`")
+        val header = sizes.lineSequence().single { line ->
+            line.startsWith("**") && line.endsWith("**") &&
+                covers(line.removeSurrounding("**").removeSuffix("（图片生成场景）"), name)
+        }
+        val section = sizes.substringAfter("\n$header\n", "").substringBefore("\n**")
         val table = section.substringAfter("| 分辨率 | 宽高比 | 宽高像素值 |", "").trim().lines().drop(1)
         val options = JSONArray()
         var tier = ""
@@ -86,46 +97,54 @@ internal object ArkParameters {
             val cells = line.trim().removeSurrounding("|").split('|').map { it.trim() }
             require(cells.size == 3)
             if (cells[0] !in setOf("", "^^")) tier = cells[0]
-            require(tier.matches(Regex("[124](?:[.]5)?K")) && "`$tier`" in section)
+            require(tier.matches(Regex("[1-9][0-9]?(?:[.][0-9])?K")) && "`$tier`" in section)
             options.put(MediaOption(cells[1], tier, size = cells[2]).encode())
         }
-        return MediaCapabilities.parse(JSONObject().put("source", IMAGE).put("options", options).toString(), t)
+        val caps = MediaCapabilities.parse(JSONObject().put("source", IMAGE).put("options", options).toString(), t)
+        return MediaLookupEvidence(t, caps, false, document = true, policy = MediaDocumentPolicy(max))
     }
 
-    private fun video(t: MediaTarget, version: String, page: String): MediaCapabilities {
+    private fun video(t: MediaTarget, version: String, page: String): MediaLookupEvidence {
         val name = version.replaceFirstChar { it.uppercase() }
-        val newer = name in setOf("Seedance-2.6", "Seedance-2.5", "Seedance-2.5-flash")
-        require(newer || name in setOf("Seedance-2.0", "Seedance-2.0-mini", "Seedance-2.0-fast"))
         val mode = if (t.hasImage) "图生视频-首帧" else "文生视频"
-        val intro = page.substringBefore("**参数传入方式说明**").split("\n* **Doubao-")
-        require(mode in intro.single { (if (newer) "Seedance-2.5" else "Seedance-2.0") in it.substringBefore('\n') })
+        val intro = page.substringBefore("**参数传入方式说明**").split("\n* **Doubao-").drop(1)
+        require(mode in intro.single { covers(it.substringBefore("**").substringBefore('\n'), name) })
+        val refs = page.substringAfter("**数量上限**", "").substringBefore("**role**").lineSequence()
+            .filter { "**：" in it && covers(it.substringAfter("**").substringBefore("**："), name) }
+            .map { it.substringAfter("**：").substringBefore(" 张").toInt() }.toList()
+        require(refs.size <= 1)
         val res = page.substringAfter("**resolution** `string`", "").substringBefore("**ratio**")
             .lines().single { it.startsWith("* **$name**：") }.substringAfter("可选值", "")
         val tiers = Regex("`([0-9]+[pk])`").findAll(res).map { it.groupValues[1].replace('k','K') }.toList()
         val section = page.substringAfter("**ratio** `string`", "").substringBefore("**duration**")
         val row = section.lines().single { it.startsWith("* 可选值：") }
-        val ratios = if (newer && t.hasImage) {
-            require("首帧 / 首尾帧生视频任务" in section && "仅支持配置`ratio`为 `adaptive`" in section)
-            listOf(MediaOption.FOLLOW_IMAGE)
-        } else Regex("`([0-9]+:[0-9]+)`").findAll(row).map { it.groupValues[1] }.toList()
+        val adaptive = section.lineSequence().filter { "首帧 / 首尾帧生视频任务" in it }.any {
+            val scope = it.removePrefix(">").trim().substringBefore("在").trim()
+            val applies = !scope.contains("Seedance-") || covers(scope, name)
+            if (applies && t.hasImage) require("仅支持配置`ratio`为 `adaptive`" in it)
+            applies
+        }
+        val ratios = if (adaptive && t.hasImage) listOf(MediaOption.FOLLOW_IMAGE)
+            else Regex("`([0-9]+:[0-9]+)`").findAll(row).map { it.groupValues[1] }.toList()
         val rule = page.substringAfter("**duration** `integer`", "").substringBefore("**generate_audio**").lines()
-            .single { it.startsWith(if (newer) "* **Seedance-2.6、Seedance-2.5 系列**" else "* **Seedance-2.0 系列**") }
+            .single { it.startsWith("* **") && covers(it.substringAfter("* **").substringBefore("**"), name) }
         val range = requireNotNull(Regex("取值范围 `\\[([0-9]+), ([0-9]+)]`").find(rule)).groupValues
         val axes = JSONObject().put("ratios", JSONArray(ratios)).put("resolutions", JSONArray(tiers))
             .put("durationRange", JSONObject().put("min", range[1].toInt()).put("max", range[2].toInt()).put("step", 1))
-        return MediaCapabilities.parse(JSONObject().put("source", VIDEO).put("parameters", axes)
+        val caps = MediaCapabilities.parse(JSONObject().put("source", VIDEO).put("parameters", axes)
             .put("allow", JSONArray().put(axes)).toString(), t)
+        return MediaLookupEvidence(t, caps, false, document = true, policy = MediaDocumentPolicy(refs.singleOrNull()))
     }
 
-    fun body(t: MediaTarget, prompt: String, images: List<String>, option: MediaOption): JSONObject {
+    fun body(t: MediaTarget, prompt: String, images: List<String>, option: MediaOption, maxReferences: Int?): JSONObject {
         val body = JSONObject().put("model", t.model)
         require(images.isNotEmpty() == t.hasImage)
         if (!t.video) {
-            require(images.size <= if (id(t).startsWith("seedream-4")) 14 else 10)
+            if (images.size > 1) require(images.size <= requireNotNull(maxReferences))
             if (images.isNotEmpty()) body.put("image", JSONArray(images))
             return body.put("prompt", prompt).put("response_format", "b64_json")
         }
-        require(images.size <= 9)
+        if (images.size > 1 && option.ratio != MediaOption.FOLLOW_IMAGE) require(images.size <= requireNotNull(maxReferences))
         val content = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
         for ((i, data) in images.withIndex()) {
             val role = when {

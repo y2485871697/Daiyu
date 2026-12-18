@@ -46,9 +46,7 @@ class GenerationModelProfile(
             item.parameters.filterKeys { it !in GenerationRequestPlan.imageParameterKeys }.forEach { (key, value) ->
                 body.put(key, GenerationRequestPlan.parameterValue(value))
             }
-            val prepared = if (GrokImageProfile.applies(endpoint, model, body))
-                GrokImageProfile.prepare(body, parsed.options, explicit, item.references.size, item.mask != null)
-            else ImageRequestParameters.prepare(body, parsed.options, explicit, 1)
+            val prepared = ImageRequestParameters.prepare(body, parsed.options, explicit, 1)
             val count = prepared.options.count ?: 1
             if (prepared.options.concurrency == null || count == 1) listOf(item) else (0 until count).map { index ->
                 GenerationRunConfig.Item("${item.id}_$index", item.prompt, item.references, item.mask,

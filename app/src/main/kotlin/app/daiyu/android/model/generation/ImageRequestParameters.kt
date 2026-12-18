@@ -57,6 +57,9 @@ internal object ImageRequestParameters {
             config.opt(key) as? String ?: ImageGenerationOptions.invalid("$key 必须是字符串。")
         fun obj(key: String): JSONObject = if (!config.has(key)) JSONObject() else
             config.optJSONObject(key) ?: ImageGenerationOptions.invalid("$key 必须是对象。")
+        // Old explicit size profiles migrate to the normal pixel conversion, never a host/model preset.
+        if (text("profile", "generic") !in setOf("generic", "grok_verified_size"))
+            ImageGenerationOptions.invalid("未知生图 profile。")
         val endpoint = text("endpoint", "openai_images")
         if (endpoint !in setOf("openai_images", "novelai_native"))
             ImageGenerationOptions.invalid("不支持该生图端点协议；Chat/Responses/Anthropic 不能冒充 Images。")

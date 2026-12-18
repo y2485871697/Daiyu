@@ -65,8 +65,10 @@ class MediaCapabilityRulesTest {
             } })
             assertEquals(caps, MediaCapabilities.parse(caps.encode(), model))
         }
-        assertTrue(runCatching { MediaCapabilities.parse(raw.replace(":15", ":16"), known) }.isFailure)
-        assertTrue(runCatching { MediaCapabilities.parse(raw, known.copy(hasImage = true)) }.isFailure)
+        val updated = MediaCapabilities.parse(raw.replace(":15", ":16"), known)
+        assertNotNull(updated.choice("16:9", "720p", 16))
+        assertNull(updated.choice("16:9", "720p", 17))
+        assertTrue(runCatching { MediaCapabilities.parse(raw.replace(guide, source), known) }.isFailure)
         assertEquals(0, MediaCapabilities.parse(answer(axes).replace(source, guide), known).groupCount)
     }
 

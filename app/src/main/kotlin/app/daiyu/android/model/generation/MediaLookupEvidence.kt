@@ -13,13 +13,13 @@ internal fun mediaInputMode(video: Boolean, hasImage: Boolean) = when {
  * Keep rows private until the exact result is accepted. No domain-wide approval or model-supplied flag. */
 internal class MediaLookupEvidence(
     private val target: MediaTarget, private val rows: MediaCapabilities, val byCitation: Boolean, val document: Boolean = false,
-    val publisher: PublisherShape? = null,
+    val publisher: PublisherShape? = null, val policy: MediaDocumentPolicy = MediaDocumentPolicy(),
 ) {
     val source get() = rows.source
     val domain = requireNotNull(URI(source).host)
     val mode = mediaInputMode(target.video, target.hasImage)
     private val verified = !document && !byCitation && GrokVideoReference.eligible(target.model, target.video) &&
-        GrokVideoReference.accepts(source, target.hasImage)
+        GrokVideoReference.accepts(source, target.hasImage, target.model)
     private var consumed = false
 
     fun verifiedOnly(): MediaCapabilities? = if (verified && !consumed) rows else null

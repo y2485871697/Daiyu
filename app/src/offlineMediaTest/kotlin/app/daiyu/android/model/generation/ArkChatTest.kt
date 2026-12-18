@@ -19,7 +19,6 @@ class ArkChatTest {
     private val base = "https://ark.cn-beijing.volces.com"
     private val image = ModelSettings("$base/api/coding/v3", "doubao-seedream-4-0-260415", "fixture", false)
     private val video = image.copy(model = "doubao-seedance-2-5-260628")
-    private val noProbe = GenerationHttp { error("unexpected schema probe") }
     private val size = MediaOption("16:9", "2K", size = "2848x1600")
     private val clip = MediaOption("16:9", "720p", 6)
     private val user = Message(MessageId("m"), ConversationId("c"), RunId("r"), "user",
@@ -82,7 +81,7 @@ class ArkChatTest {
             val settings = conf.copy(endpoint = "https://example.invalid/v1")
             val t = target(settings, ref)
             val option = if (!t.video) size else if (ref) clip.copy(ratio = MediaOption.FOLLOW_IMAGE) else clip
-            val plan = MediaWirePlan.resolve(t, option, settings, null, noProbe)
+            val plan = MediaWirePlan.resolve(t, option, settings, null)
             val send = plan.newSend(settings)
             assertFalse(send.arkDirect)
             val parts = JSONArray().put(JSONObject().put("text", option.instruction))
@@ -105,7 +104,7 @@ class ArkChatTest {
             val t = target(settings,true)
             val media = StreamingMedia(3, sha) { bytes.inputStream() }
             val option = if (t.video) clip.copy(ratio = MediaOption.FOLLOW_IMAGE) else size
-            val send = MediaWirePlan.resolve(t,option,settings,null,noProbe).newSend(settings)
+            val send = MediaWirePlan.resolve(t,option,settings,null).newSend(settings)
             val request = send.arkBody(settings, option.instruction, listOf("data:image/png;base64,${media.token}"))
             val buffer = ByteArrayOutputStream()
             PreparedRequestBody.prepareBound(request,listOf(media),!t.video) { false }.use { it.writeTo(buffer) { false } }
@@ -144,7 +143,7 @@ class ArkChatTest {
         for (settings in listOf(video,image)) {
             val t = target(settings,false)
             val option = if (t.video) clip else size
-            val plan = MediaWirePlan.resolve(t,option,settings,null,noProbe)
+            val plan = MediaWirePlan.resolve(t,option,settings,null)
             val events = mutableListOf<ModelEvent>()
             val link = "https://media.example.com/result.mp4?a=b&x=y"
             val transport = Transport(if (t.video) listOf("""{"id":"job1"}""", """{"id":"job1","status":"running"}""",

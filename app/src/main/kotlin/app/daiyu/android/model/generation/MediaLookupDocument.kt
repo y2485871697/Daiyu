@@ -26,7 +26,7 @@ internal class MediaLookupDocument private constructor(
             val directory = read(http, catalog.index, 128 * 1024, "目录")
             val source = catalog.select(target, directory)
             require(!sensitive(source))
-            if (GrokVideoReference.eligible(target.model, target.video)) require(GrokVideoReference.accepts(source, target.hasImage))
+            if (GrokVideoReference.eligible(target.model, target.video)) require(GrokVideoReference.accepts(source, target.hasImage, target.model))
             progress()
             trace?.captureLink("DOCUMENT", source, mediaInputMode(target.video, target.hasImage), JSONObject())
             val page = read(http, source, catalog.limitKiB * 1024, "文档")

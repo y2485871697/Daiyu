@@ -135,9 +135,7 @@ class GenerationRequestPlan private constructor(
                         extras.put(ImageRequestParameters.CONFIG_KEY, config)
                     }
                     if (forced != null && inputs.isEmpty()) fail(GenerationFailure.UNSUPPORTED_REFERENCE)
-                    val prepared = if (GrokImageProfile.applies(target, request.model, extras))
-                        GrokImageProfile.prepare(extras, parsed.options, explicit, inputs.size, mask != null)
-                    else ImageRequestParameters.prepare(extras, parsed.options, explicit, defaultCount = 1)
+                    val prepared = ImageRequestParameters.prepare(extras, parsed.options, explicit, defaultCount = 1)
                     val plan = ImageEndpointPlan.create(prepared, inputs.size, mask != null)
                     effectiveProtocol = when (plan.kind) {
                         ImageEndpointPlan.Kind.GENERATIONS -> GenerationProtocol.OPENAI_IMAGES_JSON

@@ -90,12 +90,15 @@ internal object MediaDocumentSections {
         val r = config.section("### Aspect ratio").joinToString("\n")
         val res = config.section("### Resolution")
         val range = requireNotNull(Regex("(?i)\\bduration`? from (\\d+) to (\\d+) seconds").find(d)).groupValues
-        val ratios = if (t.hasImage) {
-            require(r.contains("matches the input image", true)); setOf(MediaOption.FOLLOW_IMAGE)
+        val ratios = if (t.hasImage && r.contains("matches the input image", true)) {
+            setOf(MediaOption.FOLLOW_IMAGE)
+        } else if (t.hasImage) {
+            r.lines().single { it.contains("image-to-video", true) && it.contains("supports", true) }.ratios()
         } else Regex("`([0-9]+:[0-9]+)`").findAll(r).map { it.groupValues[1] }.toSet()
         val ceiling = Regex("`${Regex.escape(id)}` supports up to ([0-9]+)p").find(block)?.groupValues?.get(1)?.toInt()
         val resolutions = res.filter { it.startsWith("| `") && "` |" in it }.map { it.substringAfter('`').substringBefore('`') }
-            .filter { ceiling == null || it.removeSuffix("p").toInt() <= ceiling }.toSet()
+            .map { it.replace('k', 'K').replace('P', 'p') }
+            .filter { ceiling == null || it.endsWith('p') && it.dropLast(1).toInt() <= ceiling }.toSet()
         require(resolutions.isNotEmpty() && ratios.isNotEmpty())
         val defaults = buildMap {
             Regex("default is (\\d+)").find(d)?.let { put("duration", it.groupValues[1]) }

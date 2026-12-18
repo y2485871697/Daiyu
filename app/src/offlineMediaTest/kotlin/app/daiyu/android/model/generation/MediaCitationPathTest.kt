@@ -182,13 +182,13 @@ class MediaCitationPathTest {
     @Test fun searchScopeUsesOnlyKnownVideoSitesAndNeverAnAnswerOrRoute() {
         val model = "grok-imagine-video-1.5"
         for (image in listOf(false, true)) {
-            for (name in listOf(model, "xai/$model", model.uppercase())) {
+            for (name in listOf(model, "xai/$model", model.uppercase(), "$model-lite")) {
                 val prompt = MediaCapabilityLookup.instructions(true, image, name)
                 assertTrue("site:docs.grok.com" in prompt && "site:docs.x.ai" in prompt)
                 assertTrue("站点提示不是来源" in prompt && "示例值不是默认值" in prompt)
                 assertFalse(listOf("/video/", "https://", "720p", "480p", "16:9", name).any { it in prompt })
             }
-            for (name in listOf("vendor/$model", "$model-lite", "unknown"))
+            for (name in listOf("vendor/$model", "other-video-lite", "unknown"))
                 assertEquals(MediaCapabilityLookup.instructions(true, image), MediaCapabilityLookup.instructions(true, image, name))
             assertEquals(MediaCapabilityLookup.instructions(false, image), MediaCapabilityLookup.instructions(false, image, model))
         }

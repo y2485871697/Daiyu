@@ -57,6 +57,7 @@ import top.yukonga.miuix.kmp.basic.Text
 internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
     private val scope: CoroutineScope, context: Context,
     private val connection: app.daiyu.android.storage.ModelSettings) {
+    private var policy = MediaDocumentPolicy()
     private var publisher: PublisherShape? = null
     var checking by mutableStateOf(false)
         private set
@@ -74,7 +75,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     }
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
-    private val key = "reviewed-v2:${target.cacheKey}"
+    private val key = "document-v3:${target.cacheKey}"
     val picker = MediaLookupPicker()
     val agent get() = picker.catalog?.selectedModel
     var effort by mutableStateOf(ReasoningEffort.DEFAULT)
@@ -101,14 +102,19 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     suspend fun load() {
         try {
             val (cached, previous) = withContext(Dispatchers.IO) {
-                val saved = runCatching { prefs.getString(key, null)?.let { MediaCapabilities.parse(it, target) } }.getOrNull()
+                val saved = runCatching { prefs.getString(key, null)?.let {
+                    val entry = JSONObject(it)
+                    require(System.currentTimeMillis() - entry.getLong("checked") in 0L until 86_400_000L)
+                    MediaCapabilities.parse(entry.getString("caps"), target) to MediaDocumentPolicy.decode(entry.getJSONObject("policy"))
+                } }.getOrNull()
                 saved to runCatching { prefs.getString("last:$key", null)?.let {
                     val row = JSONObject(it)
                     MediaOption.read(row, target.video, target.hasImage && row.opt("ratio") == MediaOption.FOLLOW_IMAGE)
                 } }.getOrNull()
             }
-            caps = cached
-            prior = previous?.takeIf { cached?.contains(it) == true }
+            caps = cached?.first
+            policy = cached?.second ?: MediaDocumentPolicy()
+            prior = previous?.takeIf { caps?.contains(it) == true }
             if (!table) refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = "读取模型失败，请重新选择" }
@@ -190,9 +196,15 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         // Only a locally checked document for this exact target can update the parameter cache.
         require(evidence.document && !evidence.byCitation && scope.isActive)
         val data = requireNotNull(evidence.resolve(target, true))
+        policy = evidence.policy
         publisher = evidence.publisher
         val last = prior?.takeIf { it in data }
-        prefs.edit().putString(key, data.encode()).putString("last:$key", last?.encode()?.toString()).apply()
+        val entry = JSONObject().put("checked", System.currentTimeMillis()).put("policy", policy.encode()).put("caps", data.encode())
+        // An example-only mapping is intentionally in-memory: never recover just its options.
+        val cacheable = publisher == null || table || MediaDocumentCatalog.entries.any {
+            it.matches(target.model, target.video) && !(it == MediaDocumentCatalog.MINIMAX && target.video)
+        }
+        prefs.edit().putString(key, entry.toString().takeIf { cacheable }).putString("last:$key", last?.encode()?.toString()).apply()
         caps = data; prior = last; clear(); expanded = true; minimized = false
     }
     fun cancel() { job?.cancel() }
@@ -205,9 +217,10 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         resolution = option.resolution; duration = option.duration
         changed(); checking = true; error = null
         val shape = publisher
+        val rules = policy
         job = scope.launch {
             try {
-                val plan = withContext(Dispatchers.IO) { MediaWirePlan.resolve(target, option, connection, shape) }
+                val plan = withContext(Dispatchers.IO) { MediaWirePlan.resolve(target, option, connection, shape, policy = rules) }
                 ensureActive()
                 confirmed = MediaSelection(target, option, plan); prior = option; expanded = false
                 prefs.edit().putString("last:$key", option.encode().toString()).apply()

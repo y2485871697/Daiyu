@@ -28,6 +28,20 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     }
     private val cards = mutableMapOf<Long, Card>()
     private var foreground: (() -> Boolean)? = null
+    private var flingFocus: (() -> Boolean)? = null
+    private var flingRow: String? = null
+    @Volatile private var fling: ReplayFlowWindow.Fling? = null
+    // Begins after the live window's main-thread finish barrier. The driver
+    // only hands off a passive counter; no additional event, invalidation or wait.
+    fun beginFling() {
+        val focused = flingFocus ?: return
+        if (expandCards) fling = ReplayFlowWindow.Fling(lane, sessions[lane], flingRow, focused)
+    }
+    fun endFling(): JSONObject? {
+        val current = fling
+        fling = null
+        return current?.finish()
+    }
     private var lane = -1
     private var visit = -1
     private var readyStart = 0
@@ -127,6 +141,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
         prep = Preparing(maxOf(0, roundStart - 2))
+        flingRow = null; flingFocus = focused
         foreground = focused
         observePublication()
     }
@@ -154,6 +169,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             val page = state.value as? ChatScreenState ?: return@withoutReadObservation
             if (page.conversationKey != conversations[lane].id.value) return@withoutReadObservation
             val tail = page.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return@withoutReadObservation
+            flingRow = tail.listKey
             // Each synthetic batch has its own reasoning segment followed by up to five tools.
             val steps = tail.workProcess?.segments?.lastOrNull()?.steps ?: return@withoutReadObservation
             for (step in steps) {
@@ -210,6 +226,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = focused
     }
     override fun content(id: Long, part: Int, chars: Int) {
+        fling?.paint(id, part, chars)
+        if (part == 4) return
         if (resendOwner == id && part == 0 && chars > 0 && resendFocus?.invoke() == true) {
             if (firstInk == 0) firstInk = chars
             if (chars > firstInk) resendInk = maxOf(chars, resendInk)
@@ -304,6 +322,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     }
     override fun close() {
         publicationTap?.dispose(); publicationTap = null
+        flingFocus = null; flingRow = null; fling = null
         resendFocus = null
         ChatGeometryTrace.replayWorkflow = null
         observer.close()

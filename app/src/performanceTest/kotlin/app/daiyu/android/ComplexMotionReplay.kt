@@ -128,6 +128,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val shortStart = timing?.shortGeometrySnapshot()
         val textStart = timing?.completedWork()
         val drawStart = timing?.draws?.completedWork()
+        val motionProbe = if (kind == "long_older" || kind == "long_newer") workflow else null
+        motionProbe?.beginFling()
         val start = System.nanoTime()
         val before = moves.get()
         action()
@@ -141,6 +143,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val tableEnd = timing?.tableWorkSnapshot()
         val shortEnd = timing?.shortGeometrySnapshot()
         val costEnd = timing?.tableClockSnapshot()
+        val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw" || kind == "resend_draw") row.put("draw_ns", drawn.get())
@@ -162,6 +165,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         // Additional counters live only in the isolated raw frame header. Snapshots
         // straddle the interval and count calls by completion, not clipped slices.
         android.util.Log.i("DaiyuMotion", row.toString())
+        if (flow != null) row.put("fling_flow", flow)
         if (timing != null) {
             row.put("work_owned", owned && ScrollTextTiming.replay === timing)
             val costs = JSONObject()

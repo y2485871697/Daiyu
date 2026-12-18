@@ -4519,7 +4519,11 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
         val displayed = accepted?.sources?.getOrNull(index)?.takeIf { text.text.startsWith(it) } ?: text.text
         val tableCount = if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             remember(accepted, index) { accepted?.blocksAt(index).orEmpty().count { it is app.daiyu.android.MarkdownBlock.Table } } else 0
-        val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else modifier.drawWithContent {
+        val sampled = if (replayExpandedCards && streamAnswer && traceRow != null && text.itemId.startsWith("body-")) {
+            val key = remember(traceRow, text.itemId) { "body:${traceRow.length}:$traceRow:${text.itemId}" }
+            modifier.replayContentPaint(key, 4) { minOf(displayed.length, currentReveal.value.limit(text.itemId)) }
+        } else modifier
+        val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else sampled.drawWithContent {
             drawContent()
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {

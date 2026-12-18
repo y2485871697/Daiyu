@@ -203,6 +203,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             var probe: WorkflowPaintProbe? = null
             val sessions = ArrayList<ControlledPerformanceModel.Session>()
             val owners = ArrayList<Message>()
+            val flow = org.json.JSONArray()
+            fun markFlow(point: String) {
+                if (plan != null && workflow) ReplayFlowWindow.capture(flow, point, sessions)
+            }
             val rates = linkedSetOf<Float>()
             val lifetime = if (sendPressure && motion) ReplayHistoryLifetime() else null
             if (lifetime != null) controller.replayHistoryObserver = lifetime::observe
@@ -229,6 +233,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe, expanded) else null
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)
+                markFlow("entered")
                 sample("begin", lanes)
                 lifetime?.sample("entered")
                 // Use the asynchronous pane loader rather than the synchronous fixture shortcut.
@@ -284,11 +289,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     motionDriver.switchPane(resend, switches, resend = true)
                     check(main { motionDriver.resendFocused(resend) }) { "resend_window_not_drawn" }
                     check(controller.activeRunOwners() == expected)
+                    markFlow("before_stop")
                     main { check(controller.stop(owners.last())) }
                     val remaining = owners.dropLast(1).map { Triple(it.conversationId, it.id, it.runId) }.toSet()
                     until("resend_slot_not_drained") {
                         controller.activeRunOwners() == remaining && sessions.last().drained.count == 0L
                     }
+                    markFlow("drained")
                     main { paint.armResend(lanes) { motionDriver.resendFocused(resend) } }
                     checkNotNull(frames).scenario("db_resend")
                     sendEvidence.put("lanes", lanes).put("prior_active", remaining.size)
@@ -300,6 +307,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     extra = owner to replacement
                     val running = remaining + Triple(resend.id, owner.id, owner.runId)
                     check(controller.activeRunOwners() == running && running.size == lanes)
+                    markFlow("replaced")
                     sample("resend_entered", lanes)
                     val post = SendHistoryPressure.HeapInterval()
                     post.start()
@@ -308,6 +316,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     sendEvidence.put("stage", "resend_paint").put("ink", main { paint.resendInk })
                         .put("archive_seen", replacement.archiveSeen).put("retained", running.size)
                     android.util.Log.i("DaiyuDbReplay", sendEvidence.toString())
+                    markFlow("after_resend")
                     sample("resend_end", lanes)
                     lifetime?.sample("after")
                 }
@@ -323,11 +332,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
                         .put("send_pressure", sendPressure).put("resend", sendEvidence)
+                        .put("original_flow", flow)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
                         .put("visit_plan", plan?.evidence()?.put("heap", visitHeap))
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
+            markFlow("before_drain")
             val stop = extra?.let { owners.dropLast(1) + it.first } ?: owners
             stop.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } &&
@@ -336,7 +347,16 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val saved = f.database.messages(owner.conversationId, limit = 1).last().second
                 check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
             }
+            markFlow("final")
             sample("persisted", owners.size)
+            if (flow.length() > 0) {
+                // The frame file closes before stop/drain. Preserve the final two
+                // snapshots separately in bounded log rows, never by reopening it.
+                for (i in (flow.length() - 2).coerceAtLeast(0) until flow.length()) {
+                    val record = flow.getJSONObject(i)
+                    android.util.Log.i("DaiyuDbReplay", record.put("stage", "original_flow").toString())
+                }
+            }
             if (workflow) sessions.forEachIndexed { lane, session ->
                 val stream = checkNotNull(session.stream)
                 android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "workflow_source").put("lane", lane)

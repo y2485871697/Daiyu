@@ -420,10 +420,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val model = ControlledPerformanceModel(true, true)
         var fixture: PerformanceFixture? = null
         var host: MainActivity? = null
-        var phase = "import"
+        var phase = "startup"
         fun log(value: String) { android.util.Log.i("DyPrivate", value) }
         try {
             until("original_ready") { main { original.ready } }
+            phase = "import"
             val f = PerformanceFixture(target, UUID.randomUUID().toString(), diagnosticsEnabled = true,
                 controlledModel = model, privateHistory = input).also { fixture = it }
             val ctl = f.controller
@@ -492,6 +493,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             log("private_pass=1")
         } catch (failure: Exception) {
             log("failed=$phase type=${failure.javaClass.simpleName}")
+            // No exception messages, paths, arguments, IDs, owners or stack text.
+            var cause: Throwable? = failure
+            repeat(4) {
+                val item = cause ?: return@repeat
+                val local = item.stackTrace.firstOrNull { frame -> frame.fileName in setOf(
+                    "PrivateChatReplay.kt", "StorageSessionPressureTest.kt", "ReleaseSyntheticPerformanceTest.kt") }
+                log("fault_line=${local?.lineNumber?.coerceAtLeast(0) ?: 0}")
+                cause = item.cause
+            }
             throw IllegalStateException("private_replay_$phase")
         } finally {
             try { fixture?.stopController() } finally {

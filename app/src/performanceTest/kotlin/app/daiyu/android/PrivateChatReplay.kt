@@ -20,19 +20,30 @@ internal class PrivateChatReplay(private val digest: String) {
     private fun report(stage: String, count: Long) = android.util.Log.i("DyPrivate", "$stage=$count")
 
     fun load(base: Context, context: Context, store: ConversationDatabase) {
+        report("step", 1L)
         check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
+        report("step", 2L)
         check(digest.matches(Regex("[0-9a-f]{64}")))
         val bundle = File(base.noBackupFilesDir, "private-$digest.zip")
+        report("step", 3L)
+        report("regular", if (bundle.isFile) 1L else 0L)
+        report("readable", if (bundle.canRead()) 1L else 0L)
+        report("canonical", if (bundle.canonicalFile == bundle.absoluteFile) 1L else 0L)
         check(bundle.isFile && bundle.canonicalFile == bundle.absoluteFile)
+        report("step", 4L)
         val bytes = ByteArray(128 * 1024)
         val sha = MessageDigest.getInstance("SHA-256")
         bundle.inputStream().use { input -> while (true) {
             val n = input.read(bytes); if (n < 0) break; sha.update(bytes, 0, n)
         } }
+        report("step", 5L)
         check(sha.digest().joinToString("") { "%02x".format(it) } == digest)
+        report("step", 6L)
         val source = File(context.cacheDir, "private.sqlite")
         var entries = 0L; var total = 0L
+        report("step", 7L)
         ZipInputStream(bundle.inputStream().buffered(131072)).use { zip -> while (true) {
+            if (entries % 256L == 0L) report("entries", entries)
             val entry = zip.nextEntry ?: break
             val name = entry.name
             check(!entry.isDirectory && ++entries <= 100000 && name.length <= 512)
@@ -49,16 +60,20 @@ internal class PrivateChatReplay(private val digest: String) {
             } }
             zip.closeEntry()
         } }
+        report("step", 8L)
         check(source.isFile); report("files", entries - 1)
+        report("step", 9L)
         val db = store.writableDatabase
         fun scalar(sql: String) = db.compileStatement(sql).use { it.simpleQueryForLong() }
         check(scalar("SELECT count(*) FROM conversations") == 0L)
         // Only attach a data-only snapshot prepared locally. No secrets/config,
         // tool dispatch ledger, pending sends or checkpoints enter the test DB.
+        report("step", 10L)
         db.execSQL("ATTACH DATABASE ? AS incoming", arrayOf(source.path))
         try {
             check(scalar("PRAGMA incoming.user_version") == 36L)
             check(scalar("SELECT count(*) FROM incoming.sqlite_master WHERE type NOT IN ('table','index')") == 0L)
+            report("step", 11L)
             db.beginTransaction()
             try {
                 for (table in tables) {
@@ -71,16 +86,21 @@ internal class PrivateChatReplay(private val digest: String) {
                     val count = scalar("SELECT count(*) FROM main.$table")
                     check(count == scalar("SELECT count(*) FROM incoming.$table")); report(table, count)
                 }
+                report("step", 12L)
                 check(scalar("SELECT count(*) FROM main.messages a JOIN incoming.messages b ON a.id=b.id WHERE a.seq=b.seq AND a.conversation_id=b.conversation_id AND a.role=b.role AND a.run_id=b.run_id AND a.status=b.status AND a.created_at IS b.created_at AND a.error IS b.error AND CAST(a.blocks AS BLOB)=CAST(b.blocks AS BLOB) AND CAST(a.protocol AS BLOB)=CAST(b.protocol AS BLOB) AND CAST(a.history_segments AS BLOB)=CAST(b.history_segments AS BLOB)") == scalar("SELECT count(*) FROM incoming.messages"))
+                report("step", 13L)
                 check(scalar("SELECT count(*) FROM child_tasks WHERE status NOT IN ('COMPLETED','FAILED','STOPPED','UNKNOWN','INTERRUPTED')") == 0L)
                 check(scalar("SELECT count(*) FROM conversations WHERE workspace_binding IS NOT NULL OR assistant_id IS NOT 'default'") == 0L)
                 // Never resume a physical owner from the source device.
+                report("step", 14L)
                 report("interrupted", db.compileStatement("UPDATE messages SET status='INTERRUPTED' WHERE status='RUNNING'").use { it.executeUpdateDelete() }.toLong())
                 check(scalar("SELECT count(*) FROM runtime_checkpoints") == 0L)
+                report("step", 15L)
                 db.rawQuery("PRAGMA main.foreign_key_check", null).use { check(!it.moveToFirst()) }
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
         } finally { store.close() }
+        report("step", 16L)
         check(source.delete()); report("import_ok", 1)
     }
 

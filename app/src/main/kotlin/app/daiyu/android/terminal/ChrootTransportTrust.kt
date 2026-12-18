@@ -46,7 +46,9 @@ internal object ChrootTransportTrust {
 
     private fun identity(file: File, component: Component?): String {
         verify(android.os.Process.myUid() >= 10000, Check.CALLER)
-        return requireTrusted(file) { path ->
+        var direct = file.path == SuTransportRenewal.PATH
+        var leaf: android.system.StructStat? = null
+        val raw = requireTrusted(file) { path ->
             val stat = try { Os.lstat(path.path) } catch (failure: ErrnoException) {
                 if (component == null) throw failure
                 val check = when {
@@ -56,7 +58,9 @@ internal object ChrootTransportTrust {
                 }
                 throw Unavailable(component, check, failure.errno)
             }
+            if (path == file) leaf = stat
             val target = if (OsConstants.S_ISLNK(stat.st_mode)) {
+                direct = false
                 try { Os.readlink(path.path) } catch (failure: ErrnoException) {
                     if (component == null) throw failure
                     throw Unavailable(component, Check.READLINK, failure.errno)
@@ -64,6 +68,7 @@ internal object ChrootTransportTrust {
             } else null
             Entry(stat.st_uid, stat.st_mode, target, stat.st_dev, stat.st_ino)
         }
+        return if (direct) SuTransportRenewal.capture(raw, checkNotNull(leaf)) else raw
     }
 
     // Only after strict equality failed. The pin itself stays opaque to the caller and unchanged.
@@ -82,8 +87,8 @@ internal object ChrootTransportTrust {
                 snapshot.substring(start, pos)
             }
         }
-        val before = cursor(pinned)
-        val after = cursor(observed)
+        val before = cursor(SuTransportRenewal.raw(pinned))
+        val after = cursor(SuTransportRenewal.raw(observed))
         var location = "target"
         while (true) {
             for (field in fields) {

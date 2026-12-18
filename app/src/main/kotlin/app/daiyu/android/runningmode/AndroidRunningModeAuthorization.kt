@@ -2,6 +2,8 @@ package app.daiyu.android.runningmode
 
 import app.daiyu.android.shizuku.ShizukuAuthorization
 import app.daiyu.android.shizuku.ShizukuAvailability
+import app.daiyu.android.terminal.ChrootTransportTrust
+import app.daiyu.android.terminal.SuTransportRenewal
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -15,9 +17,21 @@ internal class AndroidRunningModeAuthorization(private val shizuku: ShizukuAutho
             System.getenv("PATH").orEmpty().split(':').filter { it.startsWith('/') }.map { "$it/su" })
             .distinct().firstOrNull { File(it).isFile && File(it).canExecute() }
     }
+    @Volatile private var verifiedSu: String? = null
+
+    // Called by the foreground settings page only, after the mode was saved successfully.
+    internal fun confirmRootSelection() {
+        val proof = verifiedSu ?: return
+        verifiedSu = null
+        SuTransportRenewal.confirmForNewLaunches(proof)
+    }
+
     override suspend fun requestRoot(): Boolean = withContext(Dispatchers.IO) {
+        verifiedSu = null
         // Discover only; execute one fixed UID probe, never try a second su after a denial.
         val executable = rootExecutable() ?: return@withContext false
+        val before = if (executable == SuTransportRenewal.PATH)
+            ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) else null
         val process = try { ProcessBuilder(executable, "-c", "/system/bin/id -u").redirectErrorStream(true).start() }
             catch (_: Exception) { return@withContext false }
         try {
@@ -27,7 +41,12 @@ internal class AndroidRunningModeAuthorization(private val shizuku: ShizukuAutho
             if (process.isAlive || process.exitValue() != 0) return@withContext false
             val output = ByteArray(128)
             val size = process.inputStream.read(output)
-            size > 0 && String(output, 0, size, Charsets.UTF_8).trim() == "0"
+            if (size <= 0 || String(output, 0, size, Charsets.UTF_8).trim() != "0") return@withContext false
+            if (before != null) {
+                if (ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) != before) return@withContext false
+                verifiedSu = before
+            }
+            true
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { false }
         finally {

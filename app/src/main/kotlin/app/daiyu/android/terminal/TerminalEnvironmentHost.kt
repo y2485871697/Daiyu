@@ -521,6 +521,8 @@ internal class TerminalTrustedLinuxSelection(
         }
     }
 
+    fun requireTransportIdle() = checkNotNull(rootfsAccess).checkStorageIdle()
+
     fun checkStorageIdle(reference: LinuxGenerationRef) = store.checkStorageIdle(trusted(reference))
 
     fun acquireSelectedRootfsBackup(reference: LinuxGenerationRef): LinuxEnvironmentStore.BackupHandle =

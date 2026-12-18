@@ -68,9 +68,17 @@ internal fun RunningModeSettingsScreen(onBack: () -> Unit, modifier: Modifier = 
                                     editor.select(mode) {
                                         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
                                     }
+                                    if (mode == RunningMode.ROOT && editor.state.value.pending == null &&
+                                        editor.state.value.rootFailure == null && store.mode.value == RunningMode.ROOT &&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                        (permissions as? AndroidRunningModeAuthorization)?.confirmRootSelection()
+                                    }
                                 }
                             })) {
-                        SettingsRow(title = if (failure == null) name else "$name · $failure", trailing = {
+                        SettingsRow(title = if (failure == null) name else "$name · $failure",
+                            summary = if (selected == RunningMode.ROOT && mode == RunningMode.ROOT)
+                                "确认已更新 Root 组件后，再点一次可重新验证，供新任务使用。" else null,
+                            trailing = {
                             if (selected == mode) DaiyuIcon(DaiyuIcons.Check, "已选择",
                                 tint = DaiyuPalette.selectionAccent, size = 24.dp)
                         })

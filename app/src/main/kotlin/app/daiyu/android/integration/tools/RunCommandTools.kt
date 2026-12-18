@@ -426,12 +426,17 @@ internal class RunCommandTools(
             var factoryEntered = false
             try {
                 if (environment == "linux") {
-                    checkNotNull(linux).revalidate()
+                    val launch = checkNotNull(linux)
+                    try { launch.revalidate() }
+                    catch (failure: IllegalStateException) {
+                        if (failure.message != "linux_installation_changed") throw failure
+                        return ExecutionReceipt.NotExecuted("linux_installation_changed")
+                    }
                     if (synchronized(lock) { closed }) return ExecutionReceipt.NotExecuted("terminal_run_closed")
                     if (!linuxClaimed) {
-                        linux.claim()
+                        launch.claim()
                         linuxClaimed = true
-                        linux.claimCommandExecution()
+                        launch.claimCommandExecution()
                     }
                 }
                 val config = checkNotNull(configuration(environment))

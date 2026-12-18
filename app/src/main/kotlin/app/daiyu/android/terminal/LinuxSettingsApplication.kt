@@ -66,7 +66,14 @@ class LinuxSettingsApplication private constructor(
             check(mode != LinuxExecutionMode.CHROOT || allowChroot()) { "linux_root_mode_required" }
             LinuxRuntimePlatform.requireSupported(mode)
             val freeze: (LinuxEnvironmentStore) -> TerminalPtyLaunch.Linux = { store ->
-                TerminalPtyLaunch.Linux.freeze(store, reference, tempDirectory, hostWorkingDirectory, workspace)
+                val launch = TerminalPtyLaunch.Linux.freeze(store, reference, tempDirectory, hostWorkingDirectory, workspace)
+                try {
+                    if (mode == LinuxExecutionMode.CHROOT) {
+                        requireWorkspaceGenerationUnchanged(reference)
+                        launch.revalidate()
+                    }
+                    launch
+                } catch (failure: Throwable) { launch.close(); throw failure }
             }
             if (workspace == null) terminalSelection.withSelection(reference, freeze)
             else terminalSelection.withInstallation(reference, freeze)
@@ -127,7 +134,7 @@ class LinuxSettingsApplication private constructor(
         return handle.use { pack(it.installation) }
     }
 
-    /** Approved startup snapshots only. Pure inspection: no selection, mkdir or installation. */
+    /** Approved installations only. Recheck the transport without selecting, writing or starting Linux. */
     internal fun workspaceRootsOnWorker(): List<LinuxInstallation> = inspectWorkspaceRoots { _, _ -> }
 
     // One inspection for both admission and diagnostics. Never report another generation's failure.
@@ -140,6 +147,19 @@ class LinuxSettingsApplication private constructor(
 
     internal data class CommandRoot(val installation: LinuxInstallation?, val rejection: Code?)
 
+    // Accessed only while holding admission.freeze. A new binary is a new trust epoch:
+    // wait for all prior rootfs reservations and durable runner pins, including UNKNOWN, to clear.
+    private val renewed = mutableMapOf<LinuxGenerationRef, List<String>>()
+    private fun matchesWorkspace(ref: LinuxGenerationRef, startup: List<String>, current: List<String>): Boolean {
+        val pin = renewed[ref] ?: startup
+        if (SuTransportRenewal.installationMatches(pin, current)) return true
+        if (executionModes[ref] != LinuxExecutionMode.CHROOT || !allowChroot() ||
+            !SuTransportRenewal.installationMatches(pin, current, newLaunch = true)) return false
+        terminalSelection.requireTransportIdle()
+        renewed[ref] = current.toList()
+        return true
+    }
+
     private fun inspectWorkspaceRoots(rejected: (LinuxGenerationRef, Code) -> Unit): List<LinuxInstallation> {
         check(Looper.myLooper() != Looper.getMainLooper()) { "terminal_freeze_requires_worker" }
         val selected = terminalOwner.host.state.value.linux.selected
@@ -150,7 +170,8 @@ class LinuxSettingsApplication private constructor(
                 admission.freeze(ref) {
                     rejection = Code.LINUX_WORKSPACE_INSPECTION_FAILED
                     val current = workspaceInspector.installationIdentity(installation)
-                    if (current == identity) installation.copy(sharedMounts = installation.sharedMounts.toMap())
+                    if (matchesWorkspace(ref, identity, current))
+                        installation.copy(sharedMounts = installation.sharedMounts.toMap())
                     else {
                         rejection = workspaceSnapshotChange(identity, current)
                         null
@@ -170,7 +191,7 @@ class LinuxSettingsApplication private constructor(
         val (installation, identity) = workspaceSnapshot.single {
             LinuxGenerationRef(it.first.environmentId, it.first.generation) == reference
         }
-        check(workspaceInspector.installationIdentity(installation) == identity) { "linux_installation_changed" }
+        check(matchesWorkspace(reference, identity, workspaceInspector.installationIdentity(installation))) { "linux_installation_changed" }
     }
 
     /** Non-executing approved-generation pin, independent of global selection.

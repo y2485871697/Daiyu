@@ -120,7 +120,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             }
             val binding = checkNotNull(journal) { "run_session_not_configured" }.verifyBinding()
             check(binding.optBoolean("ok")) { binding.optString("error", "operation_binding_unavailable") }
-            val b = backend()
+            val (b, dispatchPaths) = verified()
             check(b.name.startsWith("linux:")) { "linux_backend_required" }
             val session = synchronized(sessions) {
                 check(!closed) { "run_session_closed" }
@@ -147,7 +147,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     current.state = "dispatching"
                 }
             }
-            if (backendOverride == null && BackendSelection.paths(context, configuration) != selectedPaths)
+            if (backendOverride == null && BackendSelection.paths(context, configuration) != dispatchPaths)
                 throw BackendUnavailable("backend_path_changed_not_executed")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
             val process = try {
@@ -276,28 +276,50 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             pathChange = "$phase:${BackendSelection.describeChange(configuration, expected, actual)}")
     }
 
+    private fun previousDispatchSettled(): Boolean = synchronized(jobs) {
+        jobs.values.filter { it.scope == scope && it.owner == conversationOwner }.all { job ->
+            releaseFinishedResources(job)
+            synchronized(job) {
+                val done = job.completion
+                job.dispatchFinished && job.startupCleanup == null && !job.unknown &&
+                    (job.state in setOf("start_failed", "cancelled_before_dispatch") ||
+                        (done?.execution == "executed" && done.exitCode != null &&
+                            (job.backend.rootScope == null || done.scopeDrained)))
+            }
+        }
+    }
+
+    private data class Verified(val backend: SelectedBackend, val paths: List<BackendPathIdentity>?)
+    private fun verified(): Verified = synchronized(backendLock) { Verified(backend(), selectedPaths) }
+
     private fun backend():SelectedBackend {
         return synchronized(backendLock) {
             backendOverride?.let { return@synchronized it }
             selectionError?.let { throw BackendUnavailable(it) }
             try {
-                selectedPaths?.let { pin ->
-                    pathError(pin, BackendSelection.paths(context, configuration), "reuse")?.let { throw it }
+                // Revalidate only between requests. From this first observation until dispatch the
+                // actual inode is strict, even when a second replacement contains identical bytes.
+                val candidate = selectedPaths?.let { pin ->
+                    val current = BackendSelection.paths(context, configuration)
+                    if (current != pin && (!SuTransportRenewal.canReuse(pin, current) || !previousDispatchSettled()))
+                        throw checkNotNull(pathError(pin, current, "reuse"))
+                    current
                 }
                 if (configuration.backend == "linux" && configuration.linux == null) throw BackendUnavailable("linux_backend_not_configured")
                 if (configuration.backend == "android" && configuration.root)
                     BackendSelection.requireRootExecutable(configuration.rootExecutable)
                 val before = BackendSelection.paths(context, configuration)
-                selectedPaths?.let { pin -> pathError(pin, before, "before_probe")?.let { throw it } }
+                candidate?.let { pin -> pathError(pin, before, "before_probe")?.let { throw it } }
                 val fresh = BackendSelection.select(context, configuration)
                 val paths = BackendSelection.paths(context, configuration)
                 pathError(before, paths, "probe")?.let { throw it }
-                selected?.let { if (fresh != it || paths != selectedPaths) throw BackendUnavailable("backend_identity_changed_not_executed") }
-                if (selected == null) { selected = fresh; selectedPaths = paths }
+                selected?.let { if (fresh != it || paths != candidate) throw BackendUnavailable("backend_identity_changed_not_executed") }
+                if (selected == null) selected = fresh
+                selectedPaths = paths
                 fresh
             } catch(e:BackendUnavailable) {
                 e.cleanup?.let { synchronized(probeCleanups) { probeCleanups.add(it) } }
-                // Preserve the original pin. Never retry this request or accept a new baseline.
+                // A failed probe never changes the pin or retries the request.
                 if (!e.canRecheckPaths(selected != null && selectedPaths != null)) selectionError = e.code
                 throw e
             }
@@ -314,7 +336,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         val command=args.getString("command"); require(command.isNotBlank() && command.length<=32768 && !command.contains('\u0000'))
         val mode=args.optString("mode","sync"); require(mode in setOf("sync","async","daemon"))
         val timeout=args.optLong("timeout_ms",30000); require(timeout in 1..120000)
-        val b=backend()
+        val (b, dispatchPaths) = verified()
         val argv=if(mode=="daemon" && b.rootScope == null) {
             if(!b.daemonSupported) return error("daemon_not_supported_by_backend")
             val executable=daemonExecutable() ?: return error("daemon_detach_unavailable")
@@ -356,7 +378,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 }
             }
             if (backendOverride == null) {
-                pathError(selectedPaths, BackendSelection.paths(context, configuration), "dispatch")?.let { failure ->
+                pathError(dispatchPaths, BackendSelection.paths(context, configuration), "dispatch")?.let { failure ->
                     job.state = "start_failed"
                     return error(failure.code).put("job_id", id).put("path_change", failure.pathChange)
                 }

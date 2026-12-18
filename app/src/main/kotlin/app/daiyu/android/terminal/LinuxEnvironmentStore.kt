@@ -166,12 +166,12 @@ class LinuxEnvironmentStore internal constructor(private val directory: File,
         internal fun assertMatches(expected: LinuxInstallation) = synchronized(control) {
             check(!closed) { "linux_environment_lease_closed" }
             check(installation == expected) { "linux_trusted_installation_mismatch" }
-            check(validate(installation) == identities) { "linux_installation_changed" }
+            check(SuTransportRenewal.installationMatches(identities, validate(installation))) { "linux_installation_changed" }
         }
         private val workspaceIdentities = mutableMapOf<LinuxWorkspaceDirectory, List<String>>()
         fun backend(tempDirectory: File, workspace: LinuxWorkspaceDirectory? = null): LinuxBackend = synchronized(control) {
             check(!closed) { "linux_environment_lease_closed" }
-            check(validate(installation) == identities) { "linux_installation_changed" }
+            check(SuTransportRenewal.installationMatches(identities, validate(installation))) { "linux_installation_changed" }
             require(tempDirectory.isAbsolute && tempDirectory.isDirectory && tempDirectory.canWrite())
             if (workspace != null) {
                 val identity = workspace.validateFor(installation).map { file ->
@@ -234,7 +234,7 @@ class LinuxEnvironmentStore internal constructor(private val directory: File,
             val pin = try {
                 runnerPins.claim(LinuxGenerationRef(installation.environmentId, installation.generation), identities, allowRetained = true) {
                     check(load() == installation) { "linux_selection_changed" }
-                    check(validate(installation) == identities) { "linux_installation_changed" }
+                    check(SuTransportRenewal.installationMatches(identities, validate(installation))) { "linux_installation_changed" }
                 }
             } catch (failure: Throwable) {
                 // No process has started: release only the claim owned by this attempt.

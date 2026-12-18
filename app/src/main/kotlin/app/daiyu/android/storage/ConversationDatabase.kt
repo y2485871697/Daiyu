@@ -760,6 +760,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         strictBlocks: Boolean = false, decodeReuse: CommitMessageDecodeReuse? = null): Boolean {
         check(db.inTransaction())
         var scratch: ContextMessageColumns.Proof? = null
+        var verifiedBytes = 0L
         // Route by the bytes actually present, not the proposed message shape.
         // A trigger can replace a tiny row with a large one between the two passes.
         SendHistoryRead.guard()
@@ -768,6 +769,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             for (row in expected) {
                 if (!cursor.moveToNext() || cursor.getString(0) != row.id.value || cursor.isNull(1)) return@use false
                 val bytes = cursor.getLong(1)
+                verifiedBytes += bytes - ChatHistoryPayload.ROW_OVERHEAD
                 if (bytes >= SendHistoryRead.LARGE || cursor.position % 16 == 0) SendHistoryRead.guard()
                 if (bytes >= SendHistoryRead.LARGE) {
                     val local = scratch ?: ContextMessageColumns.Proof().also { scratch = it }
@@ -777,7 +779,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 }
                 if (storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row) return@use false
             }
-            !cursor.moveToNext()
+            val complete = !cursor.moveToNext()
+            if (complete) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONTEXT_READ,
+                RuntimeDiagnostics.Code.HISTORY_VERIFIED_BYTES, size = verifiedBytes, count = expected.size.toLong())
+            complete
         }
     }
 

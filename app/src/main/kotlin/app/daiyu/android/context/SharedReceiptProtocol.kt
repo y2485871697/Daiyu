@@ -26,6 +26,7 @@ internal class SharedReceiptProtocol private constructor(
     /** Do not keep an extra expanded tool body alive for a compact, immutable
      * history projection. Construction proves a lossless UTF-8 round trip. */
     internal class Body private constructor(private val packed: PackedSqlBytes, original: String) {
+        internal val units = original.length
         private var current = WeakReference(original)
         val charge get() = packed.charge
         // make() has already checked the UTF-8 round trip. On that domain
@@ -44,6 +45,9 @@ internal class SharedReceiptProtocol private constructor(
     }
     internal class ToolList(private val tool: MessageBlock.Tool, private val body: Body) : AbstractList<MessageBlock.Tool>() {
         init { require(tool.result == null) }
+        // Do not inflate the body to count or remove it.
+        internal fun invocationOnly() = tool
+        internal val bodyUnits get() = body.units
         override val size get() = 1
         override fun get(index: Int): MessageBlock.Tool {
             if (index != 0) throw IndexOutOfBoundsException()

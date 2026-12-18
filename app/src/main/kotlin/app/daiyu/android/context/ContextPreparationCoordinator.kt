@@ -85,7 +85,9 @@ class PreparedSendContext internal constructor(
     internal val physicalHistory: List<Message>? = null,
 ) {
     val history: PreparedContext = history.copy(messages = freezeContextMessages(history.messages))
-    val messages: List<Message> = freezeContextMessages(this.history.messages + frozen.pendingMessages)
+    // Both inputs already own deeply frozen rows. Only join their references.
+    val messages: List<Message> = if (frozen.pendingMessages.isEmpty()) this.history.messages else
+        Collections.unmodifiableList(this.history.messages + frozen.pendingMessages)
     val archiveId: String? get() = history.archiveId
 }
 
@@ -178,7 +180,11 @@ class ContextPreparationCoordinator(
         var physical: List<Message>? = null
         val (history, revision) = service.prepareSendWithRevision(frozen.conversationId, frozen.policy, frozen.summarizer,
             pendingMessages = frozen.pendingMessages, cancelled = { frozen.cancellation.isCancelled },
-            captureOriginals = { physical = freezeContextMessages(it) })
+            captureOriginals = {
+                HistoryShape.record(it, Code.HISTORY_PHYSICAL_UNITS)
+                physical = freezeContextMessages(it)
+            })
+        HistoryShape.record(history.messages, Code.HISTORY_EFFECTIVE_UNITS)
         // Do not add a fallible post-publication phase: cancellation/commit fencing belongs to
         // the parent. Service has already checked cancellation in its publication transaction.
         return PreparedSendContext(frozen, history, revision, physical)

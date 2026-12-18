@@ -1,5 +1,8 @@
 package app.daiyu.android.references
 
+import app.daiyu.android.context.HistoryShape
+import app.daiyu.android.context.SharedReceiptProtocol
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.tools.*
 import app.daiyu.android.domain.tools.ToolDefinition
@@ -278,33 +281,39 @@ class MessageReferenceReader internal constructor(private val owner: Conversatio
     internal companion object {
         const val NAME = "message_reference_read"
 
+        private fun positionBlocks(blocks: List<MessageBlock>): List<MessageBlock> {
+            if (blocks is SharedReceiptProtocol.ToolList) return listOf(blocks.invocationOnly())
+            return blocks.map { block -> when (block) {
+                is MessageBlock.Tool -> block.copy(result = null)
+                is MessageBlock.Text -> block.copy(text = "")
+                else -> block
+            } }
+        }
+
         // Only accepted USER text can authorize a grant. Preserve even malformed markers,
         // including supplements inside an assistant owner. A user absent from this snapshot
         // still resolves entirely against the separate original history, never these rows.
         fun forRun(owner: ConversationId, frozen: List<Message>, originals: () -> List<Message>): MessageReferenceReader {
             fun marker(role: String, blocks: List<MessageBlock>) = role == Message.USER_ROLE &&
                 blocks.any { it is MessageBlock.Text && MessageQuote.PREFIX in it.text }
-            if (frozen.none { it.protocolItems is app.daiyu.android.context.SharedReceiptProtocol } ||
-                frozen.any { row -> marker(row.role, row.blocks) ||
+            if (frozen.any { row -> marker(row.role, row.blocks) ||
                     row.historySegments.any { marker(it.role, it.blocks) } }) {
+                HistoryShape.record(frozen, Code.HISTORY_INDEX_UNITS)
                 return MessageReferenceReader(owner, frozen, originals)
             }
-            // This view is private to the reference index. Preserve positions, ids, and all
-            // user/media records. Never use it for replay, revision checks or persistence.
+            // No accepted user here can grant a reference. Missing users still
+            // resolve entirely against originals(). Keep every user, supplement,
+            // media record, identity and occurrence for expansion/validation.
+            // Never pass this private index to the model, storage or revision checks.
             val index = frozen.map { row ->
-                if (row.role != Message.ASSISTANT_ROLE || row.status != RunStatus.COMPLETED || row.error != null ||
-                    row.protocolItems !is app.daiyu.android.context.SharedReceiptProtocol ||
-                    row.blocks is app.daiyu.android.context.SharedReceiptProtocol.ToolList) return@map row
-                val segment = row.historySegments.singleOrNull() ?: return@map row
-                if (segment.role != row.role || segment.messageId != row.id ||
-                    segment.protocolItems !is app.daiyu.android.context.SharedReceiptProtocol ||
-                    segment.blocks is app.daiyu.android.context.SharedReceiptProtocol.ToolList) return@map row
-                val tool = row.blocks.singleOrNull() as? MessageBlock.Tool ?: return@map row
-                if (tool.invocation.name != "screen" || tool != segment.blocks.singleOrNull()) return@map row
-                val bare = listOf(tool.copy(result = null))
-                row.copy(blocks = bare, protocolItems = emptyList(),
-                    historySegments = listOf(segment.copy(blocks = bare, protocolItems = emptyList())))
+                if (row.role != Message.ASSISTANT_ROLE) return@map row
+                row.copy(blocks = positionBlocks(row.blocks), protocolItems = emptyList(),
+                    historySegments = row.historySegments.map { segment ->
+                        if (segment.role != Message.ASSISTANT_ROLE) segment else
+                            segment.copy(blocks = positionBlocks(segment.blocks), protocolItems = emptyList())
+                    })
             }
+            HistoryShape.record(index, Code.HISTORY_INDEX_UNITS)
             return MessageReferenceReader(owner, index, originals)
         }
     }

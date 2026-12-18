@@ -6436,8 +6436,21 @@ class MainActivity : ComponentActivity() {
 
     private fun createHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)? = null): IndexedChatHistory {
+        return prepareHistoryIndex(id, before, timestamps, onPreview, null)
+    }
+
+    private fun prepareHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
+        onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val database = controller.database
-        val index = database.chatHistoryIndex(id)
+        val tracing = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+        val stats = if (tracing) app.daiyu.android.storage.IndexReadStats() else null
+        val runtime = Runtime.getRuntime()
+        fun used() = runtime.totalMemory() - runtime.freeMemory()
+        val start = if (tracing) used() else 0L
+        val index = database.chatHistoryIndex(id, previous?.index, stats)
+        if (stats != null) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_scan",
+            "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
+            "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
         val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
         val zone = java.time.ZoneId.systemDefault()
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
@@ -6562,7 +6575,11 @@ class MainActivity : ComponentActivity() {
         historyIndexRequest = request
         val generation = editorGeneration
         historyIndexJob = lifecycleScope.launch {
-            val next = try { runInterruptible(Dispatchers.IO) { createHistoryIndex(id, before, timestamps) } }
+            val prior = existing?.takeIf { it.index.conversation == id && !it.preview && indexedHistoryTimestamps == timestamps }
+            val next = try {
+                if (prior == null) runInterruptible(Dispatchers.IO) { createHistoryIndex(id, before, timestamps) }
+                else runInterruptible(Dispatchers.IO) { prepareHistoryIndex(id, before, timestamps, null, prior) }
+            }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
             historyIndexJob = null

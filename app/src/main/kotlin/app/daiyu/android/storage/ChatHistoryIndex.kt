@@ -1,7 +1,10 @@
 package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
-import android.util.JsonReader
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.lang.ref.WeakReference
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
 import app.daiyu.android.timeline.TimelineAnchor
@@ -10,6 +13,7 @@ import app.daiyu.android.timeline.TimelineAnchor
 class ChatHistoryIndex internal constructor(
     internal val conversation: ConversationId,
     internal val rows: List<Row>,
+    private val source: WeakReference<SQLiteDatabase>? = null,
 ) {
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
         val revision: Long, val segments: List<String>, val key: String) {
@@ -32,21 +36,42 @@ class ChatHistoryIndex internal constructor(
     }
 
     internal companion object {
-        fun read(db: SQLiteDatabase, id: ConversationId): ChatHistoryIndex {
+        fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex? = null,
+            stats: IndexReadStats? = null): ChatHistoryIndex {
+            // Never promote uncommitted metadata or share across databases. ChatRowRevision
+            // changes on every message mutation, including direct writes and re-insertion.
+            val standalone = !db.inTransaction()
+            val old = previous?.takeIf { standalone && it.conversation == id && it.source?.get() === db }?.rows
+            var at = 0
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
             db.beginTransactionNonExclusive()
             try {
                 val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0)," +
-                    "length(CAST(history_segments AS BLOB))>2 FROM messages m LEFT JOIN chat_row_revision r " +
+                    "length(CAST(history_segments AS BLOB)) FROM messages m LEFT JOIN chat_row_revision r " +
                     "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
                     buildList {
                         while (cursor.moveToNext()) {
                             checkActive()
+                            val seq = cursor.getLong(0)
                             val rowId = cursor.getString(1)
                             val run = cursor.getString(2)
-                            val segments = if (cursor.getInt(5) == 0) emptyList() else readSegments(db, rowId)
-                            add(Row(cursor.getLong(0), rowId, run, cursor.getString(3), cursor.getLong(4), segments,
-                                TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey))
+                            val role = cursor.getString(3)
+                            val revision = cursor.getLong(4)
+                            val bytes = cursor.getLong(5)
+                            // Filtered embedded users may be absent from the previous index.
+                            while (old != null && at < old.size && old[at].seq < seq) at++
+                            val prior = old?.getOrNull(at)
+                            if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
+                                prior.run == run && prior.role == role && prior.revision == revision &&
+                                (bytes > 2) == prior.segments.isNotEmpty()) {
+                                if (stats != null) { stats.reused++; if (bytes > 2) stats.reusedBytes += bytes }
+                                add(prior)
+                            } else {
+                                if (stats != null && bytes > 2) stats.scannedBytes += bytes
+                                val segments = if (bytes <= 2) emptyList() else readSegments(db, rowId)
+                                add(Row(seq, rowId, run, role, revision, segments,
+                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey))
+                            }
                         }
                     }
                 }
@@ -55,13 +80,16 @@ class ChatHistoryIndex internal constructor(
                 }.toHashSet()
                 val rows = physical.filterNot { it.role == Message.USER_ROLE && (it.run to it.id) in embeddedUsers }
                 db.setTransactionSuccessful()
-                return ChatHistoryIndex(id, rows)
+                return ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null)
             } finally { db.endTransaction() }
         }
 
         private fun readSegments(db: SQLiteDatabase, id: String): List<String> = try {
             SQLiteText.withReader(db, "messages", "history_segments", "id", id) { source ->
-                val reader = JsonReader(source)
+                // android.util.JsonReader.skipValue can still grow a StringBuilder for
+                // escaped strings. Gson skips quoted bodies in the reader buffer. Only
+                // direct segment IDs and property names are materialized by this scan.
+                val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
                 reader.beginArray()
                 buildList {
                     while (reader.hasNext()) {
@@ -76,6 +104,7 @@ class ChatHistoryIndex internal constructor(
                         add(requireNotNull(messageId))
                     }
                     reader.endArray()
+                    require(reader.peek() == JsonToken.END_DOCUMENT)
                 }
             }.orEmpty()
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
@@ -86,4 +115,11 @@ class ChatHistoryIndex internal constructor(
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
         }
     }
+}
+
+/** Per-read counters only. No chat identifiers, message bodies or previous snapshots. */
+internal class IndexReadStats {
+    var reused = 0
+    var scannedBytes = 0L
+    var reusedBytes = 0L
 }

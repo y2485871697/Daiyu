@@ -1,0 +1,121 @@
+package app.daiyu.android
+
+import android.content.pm.ApplicationInfo
+import android.database.sqlite.SQLiteDatabase
+import android.os.Debug
+import android.test.InstrumentationTestCase
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.storage.ChatRowRevision
+import app.daiyu.android.storage.IndexReadStats
+import app.daiyu.android.storage.RetainedDisplayWindow
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
+import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
+import app.daiyu.android.ui.screens.chat.conversation.MessageContentUi
+import app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
+import app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryMarkdown
+
+/** Separate from mixed10_v1. No user DB, controller, network, files or changes to the timed run. */
+@Suppress("DEPRECATION")
+class HistoryRefreshPressureTest : InstrumentationTestCase() {
+    private fun schema(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+            "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+        RetainedDisplayWindow.install(db)
+        ChatRowRevision.install(db)
+    }
+
+    private fun payload(id: String, body: String) = """[{"blocks":[{"message_id":"ignored","text":"$body"}],"message_id":"$id","protocol":["$body"]},{"message_id":"$id"}]"""
+
+    private fun insert(db: SQLiteDatabase, owner: String, i: Int, body: String) {
+        db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,history_segments) VALUES(?,?,?,?,?)",
+            arrayOf("$owner-$i", owner, "run-$i", "assistant", payload("segment-$i", body)))
+    }
+
+    private fun allocated() = checkNotNull(Debug.getRuntimeStat("art.gc.bytes-allocated")).toLong()
+
+    private fun read(db: SQLiteDatabase, owner: String, previous: ChatHistoryIndex?, warm: Boolean): ChatHistoryIndex {
+        val stats = IndexReadStats()
+        val start = allocated()
+        val result = ChatHistoryIndex.read(db, ConversationId(owner), previous, stats)
+        val charge = allocated() - start
+        check(result.rows.size == 200)
+        for ((i, row) in result.rows.withIndex()) {
+            check(row.segments == listOf("segment-$i", "segment-$i"))
+            check(row.matches("segment-$i", 1, null, result.conversation))
+            if (warm) check(row === previous!!.rows[i])
+        }
+        if (warm) check(stats.reused == 200 && stats.scannedBytes == 0L && stats.reusedBytes > 8_000_000L)
+        else check(stats.reused == 0 && stats.scannedBytes > 8_000_000L)
+        android.util.Log.i("DaiyuHistoryCheck", "warm=$warm reused=${stats.reused} scan=${stats.scannedBytes} allocated=$charge")
+        return result
+    }
+
+    private fun display(index: ChatHistoryIndex) {
+        var built = 0
+        var loaded = 0
+        val text = "正文 **排版**".repeat(16)
+        fun render(previous: IndexedChatHistory?, changed: Boolean): IndexedChatHistory =
+            IndexedChatHistory.prepare(index, 200, {}, load = { row ->
+                loaded++
+                val source = if (changed && row === index.rows[171]) "更新后的正文" else text
+                val block = MessageContentUi.Text("answer", source)
+                val turn = ChatTurnUi.Assistant(row.id, finalText = source, content = listOf(block), finalContent = listOf(block))
+                val content = IndexedChatHistory.Content(listOf(turn), emptyList(), mapOf(row.id to source), emptyList(), 500)
+                PreparedHistoryCodec.decode(PreparedHistoryCodec.encode(content))
+            }, prepareMarkdown = { built++; PreparedHistoryMarkdown(it.turns) {} }, previous = previous,
+                detail = { _, _ -> error("unexpected detail read") })
+        val first = render(null, false)
+        val same = render(first, false)
+        check(built == 200 && loaded == 400)
+        val next = render(same, true)
+        check(built == 201 && loaded == 600)
+        for (i in 0 until 200) {
+            check(first.content(i) === same.content(i) && first.markdown(i) === same.markdown(i))
+            check((same.content(i) === next.content(i)) == (i != 171))
+            check((same.markdown(i) === next.markdown(i)) == (i != 171))
+        }
+        check(next.copyText(index.rows[171].id) == "更新后的正文")
+        check(same.copyText(index.rows[171].id) == text)
+        check(next.markdown(171)!!.projection(listOf("更新后的正文"), emptyList()) != null)
+        check(next.markdown(171)!!.projection(listOf(text), emptyList()) == null)
+        android.util.Log.i("DaiyuHistoryCheck", "display_loads=$loaded built=$built same=200 changed=1")
+    }
+
+    fun testTwoLongHistories() {
+        val target = instrumentation.targetContext
+        check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
+        check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        SQLiteDatabase.create(null).use { db ->
+            schema(db)
+            val long = """多字节\n\"\\\u0041""".repeat(70_000)
+            for (owner in listOf("one", "two")) repeat(200) { insert(db, owner, it, if (it % 50 == 0) long else "short") }
+            val a = read(db, "one", null, false)
+            val b = read(db, "two", a, false)
+            val warm = read(db, "one", a, true)
+            read(db, "two", b, true)
+            display(warm)
+            db.beginTransaction()
+            try {
+                db.execSQL("UPDATE messages SET history_segments=? WHERE id='one-0'", arrayOf(payload("rollback", "short")))
+                val nested = ChatHistoryIndex.read(db, warm.conversation, warm)
+                check(nested.rows[0].segments.first() == "rollback" && nested.rows[1] !== warm.rows[1])
+            } finally { db.endTransaction() }
+            check(ChatHistoryIndex.read(db, warm.conversation, warm).rows[0] === warm.rows[0])
+            db.execSQL("UPDATE messages SET history_segments=? WHERE id='one-0'", arrayOf(payload("new", "short")))
+            db.execSQL("UPDATE messages SET history_segments='[{]' WHERE id='one-1'")
+            val changed = ChatHistoryIndex.read(db, warm.conversation, warm)
+            check(changed.rows[0].segments.first() == "new" && changed.rows[1].segments.isEmpty())
+            check(changed.rows[2] === warm.rows[2])
+            val retry = ChatHistoryIndex.read(db, warm.conversation, changed)
+            check(retry.rows[1] !== changed.rows[1])
+            SQLiteDatabase.create(null).use { other ->
+                schema(other)
+                insert(other, "one", 0, "short")
+                val row = ChatHistoryIndex.read(other, warm.conversation, warm).rows.single()
+                check(row.revision == warm.rows[0].revision && row !== warm.rows[0])
+            }
+            android.util.Log.i("DaiyuHistoryCheck", "rollback=true update=true corrupt=true other_db=true")
+        }
+    }
+}

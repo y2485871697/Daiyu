@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -338,6 +339,20 @@ internal fun TextLayoutResult.completePaintBottom(available: Float, painted: Int
     return 0f
 }
 
+// A restored cell normally paints its native BasicText result. Do not allocate two
+// paragraph caches for it until a held-back prefix or a future line actually needs one.
+// These live on the same UI thread as native measure and the display admission check.
+private class ClearanceMeasurements(
+    private val resolver: androidx.compose.ui.text.font.FontFamily.Resolver,
+    private val density: androidx.compose.ui.unit.Density,
+    private val direction: LayoutDirection,
+) {
+    private var prepared: TextMeasurer? = null
+    private var future: TextMeasurer? = null
+    fun candidate() = prepared ?: TextMeasurer(resolver, density, direction, cacheSize = 1).also { prepared = it }
+    fun nextLine() = future ?: TextMeasurer(resolver, density, direction, cacheSize = 2).also { future = it }
+}
+
 private class MarkdownTextFrame(nativeResult: State<TextLayoutResult?>) {
     private var boundsText: String? = null
     private var cachedBounds: MarkdownTextBoundaries? = null
@@ -441,11 +456,11 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         }
         val playback = LocalReplyPlayback.current
         val followIntent = LocalChatBottomFollowIntent.current
-        val measurer = rememberTextMeasurer(cacheSize = 1)
-        val lineMeasurer = rememberTextMeasurer(cacheSize = 2)
+        val resolver = LocalFontFamilyResolver.current
+        val measurements = remember(resolver, density, direction) { ClearanceMeasurements(resolver, density, direction) }
         val publication = LocalMarkdownPaintPublication.current
         val latestCandidateText by rememberUpdatedState(text)
-        val displayedText by remember(frame, playback, measurer, style, softWrap,
+        val displayedText by remember(frame, playback, measurements, style, softWrap,
             density.density, density.fontScale, direction) {
             derivedStateOf {
                 if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
@@ -461,6 +476,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     if (available == Float.POSITIVE_INFINITY) latestCandidateText
                     else {
                         val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->
+                            val measurer = measurements.candidate()
                             ScrollTextTiming.timed(Part.PREPARE) { measurer.measure(latestCandidateText, style, softWrap = softWrap,
                                 constraints = constraints.copy(minHeight = 0)) }
                         } else null
@@ -543,6 +559,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     input.density.density == density.density && input.density.fontScale == density.fontScale && input.layoutDirection == direction
             }
             val candidate = native ?: ScrollTextTiming.timed(Part.CANDIDATE) {
+                val measurer = measurements.candidate()
                 measurer.measure(candidateText, style, softWrap = softWrap, constraints = textConstraints) }
             val previous = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.layout }
             if (previous == null || previous.multiParagraph !== candidate.multiParagraph ||
@@ -552,6 +569,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             // The viewport only consumes this reservation while following the tail. Observe the intent
             // in measure so a return to the bottom re-arms it without recomposing the text leaf.
             val future = nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let {
+                val lineMeasurer = measurements.nextLine()
                 ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }
             }
             frame.nextAdvance = future?.let { (inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0) } ?: 0

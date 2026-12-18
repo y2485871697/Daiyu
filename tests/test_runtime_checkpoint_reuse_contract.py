@@ -49,7 +49,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
     def test_atomic_writes_and_cas_still_precede_cache_publication(self):
         commit = STORE.split("private fun commit(input: RunCheckpoint", 1)[1].split(
             "if (contextChanged) contextUsageRevision++", 1)[0]
-        publish = commit.index("checkpointReuse.committed(checkpoint, processOwner, encoded)")
+        publish = commit.index("checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)")
         for call in ["database.insertRuntimeSupplement", "database.writeRuntimeMessage", "ConversationUsageStore.record",
                      "CloudContextUsageStore.record", "publishRunCompression", "publishRunArchive"]:
             self.assertLess(commit.index(call), publish)
@@ -60,7 +60,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("payload=CAST(? AS TEXT)", write)
         self.assertIn("statement.bindBlob(8, encoded)", write)
         self.assertIn("} catch (failure: Throwable) {\n            checkpointReuse.clear()\n            checkpointJsonWriter.clear()\n            messageDecodeReuse.clear()\n            throw failure", commit)
-        self.assertRegex(commit, r"publishRunArchive\(db, checkpoint\)(?:\s*}){2}\s*pressure\?\.transactionFinished\(finishStart\)\s*val publishStart = pressure\?\.mark\(\) \?: 0L\s*val frame = messageDecodeReuse.packPayload\(checkpoint.message.id.value, encoded, copied\)\s*if \(frame == null\) checkpointReuse.committed")
+        self.assertRegex(commit, r"publishRunArchive\(db, checkpoint\)(?:\s*}){2}\s*pressure\?\.transactionFinished\(finishStart\)\s*val publishStart = pressure\?\.mark\(\) \?: 0L\s*val frame = messageDecodeReuse.packPayload\(checkpoint.message.id.value, encoded, copied\)\s*checkpointReuse\.committed\(checkpoint, processOwner, encoded, frame, projection\?\.result\)")
         close = STORE.split("@Synchronized override fun close()", 1)[1].split("companion object", 1)[0]
         self.assertLess(close.index("checkpointReuse.clear()"), close.index("lock.release()"))
 
@@ -103,7 +103,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
                      "MessageHistoryCodec.encode(message.historySegments, historyReceipts)"]:
             self.assertIn(call, archive)
         self.assertIn("ArchiveCodec.checkpointArray(rows, historyReceipts)", codec)
-        self.assertIn("val root = buildRoot(value, historyReceipts)", codec)
+        self.assertIn("val root = buildRoot(value, historyReceipts, projection)", codec)
         self.assertLess(history.index("MessageHistory.validateSegment(segment)"),
                         history.index("reuse?.validate(segment.protocolItems, segment.blocks, index, ::proof)"))
         self.assertIn("MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)", database)
@@ -113,10 +113,11 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
             "if (contextChanged) contextUsageRevision++", 1)[0]
         encoded = re.search(
             r"RunCheckpointCodec\.encodeUtf8\(\s*checkpoint,\s*checkpointJsonWriter,"
-            r"\s*historyReceipts\s*=\s*messageDecodeReuse\.historyReceipts\s*\)", commit)
+            r"\s*historyReceipts\s*=\s*messageDecodeReuse\.historyReceipts,\s*projection\s*=\s*projection\s*\)", commit)
         self.assertIsNotNone(encoded)
+        self.assertLess(commit.index("projection = checkpointReuse.projectedHistory(checkpoint, processOwner)"), encoded.start())
         self.assertLess(commit.index("CheckpointPreservation.freeze(input)"), encoded.start())
-        self.assertIn("checkpointReuse.committed(checkpoint, processOwner, encoded)", commit)
+        self.assertIn("checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)", commit)
         facts = (APP / "context/CheckpointPreservation.kt").read_text()
         for token in ["usageRequests = value.usageRequests.toList()", "usage = value.usage.toList()",
                       "it.copy(summaries = it.summaries.toList())"]:
@@ -129,7 +130,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
                   'checkpointReuse.preservation(stamp, c.getInt(6) == 1)', 'preparations.preserve(preserved, checkpoint)',
                   'database.runtimeMessage(db, m, decodeReuse)', 'check(persisted.status == RunStatus.RUNNING)',
                   'encoded = output.finish(checkpointReuse, prior)', 'writeCheckpoint(db, checkpoint, encoded, prior?.first)',
-                  'checkpointReuse.committed(checkpoint, processOwner, encoded)']
+                  'checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result)']
         offsets = [commit.index(token) for token in tokens]
         self.assertEqual(offsets, sorted(offsets))
         self.assertEqual(1, commit.count('output.finish('))

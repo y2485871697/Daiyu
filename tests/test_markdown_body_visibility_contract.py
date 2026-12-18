@@ -95,7 +95,11 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('constraints = constraints.copy(minHeight = 0)', native)
         self.assertNotIn('frame.layout', native)
         self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', native)
-        self.assertIn('else frame.committed?.layoutInput?.text ?: latestCandidateText', native)
+        fallback = native.index('val fallback = frame.committed?.layoutInput?.text')
+        early = native.index('if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText')
+        self.assertLess(fallback, early)
+        self.assertLess(early, native.index('clearance.availableHeight(coordinates)'))
+        self.assertLess(native.index('inkHeight(prepared) <= available + .01f'), native.index('else fallback'))
         self.assertIn('frame.drawn?.layoutInput?.text ?: AnnotatedString("")', native)
         measure = leaf.split('nativeInput = displayedText\n        nativeModifier = modifier.layout { measurable, constraints ->', 1)[1].split('.onPlaced(::placed)', 1)[0]
         self.assertIn(
@@ -260,7 +264,14 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('probe.size.height', helper)
         self.assertNotIn('visibleEnd = true', helper)
         self.assertNotIn('trimEnd(', helper)
-        self.assertIn('val lineMeasurer = rememberTextMeasurer(cacheSize = 2)', clearance)
+        caches = ui.split('private class ClearanceMeasurements(', 1)[1].split('private class MarkdownTextFrame', 1)[0]
+        self.assertIn('fun nextLine() = future ?: TextMeasurer(resolver, density, direction, cacheSize = 2)', caches)
+        self.assertIn('fun candidate() = prepared ?: TextMeasurer(resolver, density, direction, cacheSize = 1)', caches)
+        self.assertIn('remember(resolver, density, direction) { ClearanceMeasurements(resolver, density, direction) }', clearance)
+        self.assertEqual(2, clearance.count('measurements.candidate()'))
+        self.assertEqual(1, clearance.count('measurements.nextLine()'))
+        self.assertLess(future.index('followIntent.value'), future.index('val lineMeasurer = measurements.nextLine()'))
+        self.assertNotIn('rememberTextMeasurer(', clearance)
         self.assertNotIn('val bottomPadding =', clearance)
         self.assertIn('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }\n                ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }', clearance)
         self.assertIn('frame.nextAdvance = future?.let {', clearance)
@@ -332,7 +343,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                       'frame.measureConstraints?.let { constraints ->',
                       'constraints = constraints.copy(minHeight = 0)',
                       'inkHeight(prepared) <= available + .01f',
-                      'else frame.committed?.layoutInput?.text ?: latestCandidateText'):
+                      'val fallback = frame.committed?.layoutInput?.text',
+                      'if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText',
+                      'else fallback'):
             self.assertIn(token, native_input)
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',
                           'publication?.setPending', 'painted[paintOffset] ='):

@@ -116,7 +116,9 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'frame.measureConstraints?.let { constraints ->',
                       'constraints = constraints.copy(minHeight = 0)',
                       'inkHeight(prepared) <= available + .01f',
-                      'else frame.committed?.layoutInput?.text ?: latestCandidateText'):
+                      'val fallback = frame.committed?.layoutInput?.text',
+                      'if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText',
+                      'else fallback'):
             self.assertIn(token, native_input)
         self.assertNotIn('frame.layout', native_input)
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',

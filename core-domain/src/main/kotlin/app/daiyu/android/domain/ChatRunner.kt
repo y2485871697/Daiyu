@@ -507,105 +507,20 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val calls = linkedMapOf<ToolCallId, ToolInvocation>()
         val results = mutableMapOf<ToolCallId, String>()
         val unknownOperations = mutableSetOf<Pair<String, String>>()
-        fun awaitPause(admitSteering: Boolean = false) {
-            while (true) {
-                val hadPending = admitSteering && synchronized(terminalLock) { pendingSupplements.isNotEmpty() }
-                if (hadPending) {
-                    if (options.replyAdmission?.requireWorkflowClosure(current) == true) options.onWorkflowClosureRequested()
-                    options.replyAdmission?.awaitReady(initial.conversationId,
-                        cancelled = { stopped.get() || terminalReserved },
-                        needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } })
-                }
-                var waitingForPresentation = false
-                var pending: PendingSupplement? = null
-                val needsCheckpoint = synchronized(terminalLock) {
-                    if (stopped.get() || terminalReserved) { boundaryWaiter = null; return }
-                    if (admitSteering && pendingSupplements.isNotEmpty() && options.replyAdmission?.pending(initial.conversationId) == true) {
-                        waitingForPresentation = true
-                        return@synchronized false
-                    }
-                    if (admitSteering && !hadPending && pendingSupplements.isNotEmpty()) {
-                        waitingForPresentation = true
-                        return@synchronized false
-                    }
-                    if (admitSteering) pending = pendingSupplements.pollFirst()
-                    admittingSupplement = pending?.message
-                    if (pending != null) { setPhase(ExecutionPhase.BOUNDARY); false }
-                    else {
-                        if (!pauseRequested) { boundaryWaiter = null; return }
-                        boundaryWaiter = Thread.currentThread()
-                        val changed = execution.phase != ExecutionPhase.PAUSED
-                        setPhase(ExecutionPhase.PAUSED)
-                        changed
-                    }
-                }
-                val admission = pending
-                if (admission != null) {
-                    val expected = snapshot().copy(supplements = synchronized(terminalLock) { supplements.toList() } + admission.message)
-                    try {
-                        diagnostic(RunDiagnosticStage.SUPPLEMENT_DURABLE) {
-                            (options.runtimeStore as AtomicSupplementRuntimeStore).commitSupplement(expected, admission.message)
-                        }
-                    } catch (failure: Exception) {
-                        synchronized(terminalLock) { admittingSupplement = null }
-                        completeAdmission(admission, SupplementAdmission.Unconfirmed(admission.message.id))
-                        throw PersistenceException(failure)
-                    }
-                    revision = expected.revision
-                    synchronized(terminalLock) {
-                        admittingSupplement = null
-                        supplements.add(admission.message)
-                        execution = execution.copy(queuedSupplements = supplements.size)
-                    }
-                    completeAdmission(admission, SupplementAdmission.Accepted(admission.message.id))
-                    continue
-                }
-                if (needsCheckpoint) checkpoint()
-                if (waitingForPresentation) continue
-                LockSupport.park()
-            }
-        }
-        fun boundary(rebind: Boolean = false): Boolean {
-            segmentHistory.finishReasoning()
-            current = segmentHistory.project(current)
-            setPhase(if (pauseRequested) ExecutionPhase.PAUSED else ExecutionPhase.BOUNDARY)
-            checkpoint()
-            awaitPause(admitSteering = true)
-            if (stopped.get() || terminalReserved) throw InterruptedException()
-            val acceptedUsers = synchronized(terminalLock) {
-                if (stopped.get() || terminalReserved) throw InterruptedException()
-                if (!rebind && !breakStream && supplements.isEmpty()) null
-                else supplements.toList().also {
-                    supplements.clear(); breakStream = false
-                    execution = execution.copy(queuedSupplements = 0)
-                }
-            }
-            if (acceptedUsers != null) {
-                pressureChecked = false
-                val sealed = segmentHistory.sealSession(current, acceptedUsers)
-                segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
-                outputs = emptyList()
-                modelHistory = if (contextRuntime == null) sourceHistory + sealed.copy(status = RunStatus.COMPLETED, error = null)
-                    else effectiveHistory()
-                if (contextRuntime != null) acceptedContextSegments = sealed.historySegments.size
-                apply(sealed)
-            }
-            setPhase(ExecutionPhase.BOUNDARY)
-            checkpoint()
-            return acceptedUsers != null
-        }
         fun compactAtBoundary(cloudPressure: Long? = null,
             boundaryRuntime: RunContextRuntime? = null, smallerWindowEstimate: Long? = null): Boolean {
             val base = boundaryRuntime ?: contextRuntime?.compressionSnapshot() ?: return false
             if (!base.canCompact) return false
+            // Only already committed users need sealing first. The pending FIFO is not
+            // part of history and remains withdrawable until the summary is durable.
             val selected = synchronized(terminalLock) {
-                if (stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()) return false
+                if (stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty()) return false
                 if (pendingCompact == null && cloudPressure == null && smallerWindowEstimate == null) return false
                 (pendingCompact to pauseEpoch).also { pendingCompact = null; compacting = true }
             }
             val manual = selected.first
             val compactEpoch = selected.second
-            val cancelled = { compactEpoch != pauseEpoch || stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty() }
+            val cancelled = { compactEpoch != pauseEpoch || stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty() }
             var applied = false
             var error: String? = null
             var runtime: RunContextRuntime? = null
@@ -733,13 +648,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             preparedContextHeader = header
             contextHeaderPrepared = true
         }
-        fun awaitContextCapacity(beforeCompletion: Boolean = false) {
-            if (stopped.get() || terminalReserved) throw InterruptedException()
-            val controls = synchronized(terminalLock) {
-                pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()
-            }
-            if (controls && beforeCompletion) return
-            if (controls && boundary()) { reopenAfterCompaction = true; pressureChecked = false }
+        fun checkContextCapacity() {
             val runtime = contextRuntime?.compressionSnapshot() ?: return
             if (synchronized(terminalLock) { pendingCompact != null }) compactAtBoundary(boundaryRuntime = runtime)
             if (pressureChecked || !runtime.automatic || !runtime.canCompact) return
@@ -754,6 +663,117 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             }
             runtime.automaticCompactionDecision(input, threshold, attempted = true)
             compactAtBoundary(cloudPressure = input, boundaryRuntime = runtime)
+        }
+        fun awaitPause(admitSteering: Boolean = false) {
+            var admittedHere = false
+            while (true) {
+                val hadPending = admitSteering && synchronized(terminalLock) { !pauseRequested && pendingSupplements.isNotEmpty() }
+                if (hadPending) {
+                    // The queue is still cancellable. Check once before the first durable
+                    // admission, without holding the control lock across summary I/O.
+                    val checkCapacity = ownerBound && contextRuntime != null && synchronized(terminalLock) {
+                        !stopped.get() && !terminalReserved && !pauseRequested && !breakStream && supplements.isEmpty()
+                    }
+                    if (checkCapacity) checkContextCapacity()
+                    if (options.replyAdmission?.requireWorkflowClosure(current) == true) options.onWorkflowClosureRequested()
+                    options.replyAdmission?.awaitReady(initial.conversationId,
+                        cancelled = { stopped.get() || terminalReserved },
+                        needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } })
+                }
+                var retryAdmission = false
+                var pending: PendingSupplement? = null
+                val needsCheckpoint = synchronized(terminalLock) {
+                    if (stopped.get() || terminalReserved) { boundaryWaiter = null; return }
+                    if (admitSteering && !pauseRequested && pendingSupplements.isNotEmpty()) {
+                        // Bind the owner or seal interrupted/already committed history first.
+                        val mustSeal = supplements.isNotEmpty() && (!admittedHere || pendingCompact != null)
+                        if (!ownerBound || breakStream || mustSeal) {
+                            boundaryWaiter = null
+                            return
+                        }
+                        // Recheck under the same lock as pollFirst: a manual request may
+                        // have arrived during the display wait.
+                        if (!hadPending || pendingCompact != null ||
+                            options.replyAdmission?.pending(initial.conversationId) == true) {
+                            retryAdmission = true
+                            return@synchronized false
+                        }
+                        pending = pendingSupplements.pollFirst()
+                    }
+                    admittingSupplement = pending?.message
+                    if (pending != null) { setPhase(ExecutionPhase.BOUNDARY); false }
+                    else {
+                        if (!pauseRequested) { boundaryWaiter = null; return }
+                        boundaryWaiter = Thread.currentThread()
+                        val changed = execution.phase != ExecutionPhase.PAUSED
+                        setPhase(ExecutionPhase.PAUSED)
+                        changed
+                    }
+                }
+                val admission = pending
+                if (admission != null) {
+                    val expected = snapshot().copy(supplements = synchronized(terminalLock) { supplements.toList() } + admission.message)
+                    try {
+                        diagnostic(RunDiagnosticStage.SUPPLEMENT_DURABLE) {
+                            (options.runtimeStore as AtomicSupplementRuntimeStore).commitSupplement(expected, admission.message)
+                        }
+                    } catch (failure: Exception) {
+                        synchronized(terminalLock) { admittingSupplement = null }
+                        completeAdmission(admission, SupplementAdmission.Unconfirmed(admission.message.id))
+                        throw PersistenceException(failure)
+                    }
+                    revision = expected.revision
+                    synchronized(terminalLock) {
+                        admittingSupplement = null
+                        supplements.add(admission.message)
+                        execution = execution.copy(queuedSupplements = supplements.size)
+                    }
+                    admittedHere = true
+                    completeAdmission(admission, SupplementAdmission.Accepted(admission.message.id))
+                    continue
+                }
+                if (needsCheckpoint) checkpoint()
+                if (retryAdmission) continue
+                LockSupport.park()
+            }
+        }
+        fun boundary(rebind: Boolean = false): Boolean {
+            segmentHistory.finishReasoning()
+            current = segmentHistory.project(current)
+            setPhase(if (pauseRequested) ExecutionPhase.PAUSED else ExecutionPhase.BOUNDARY)
+            checkpoint()
+            awaitPause(admitSteering = true)
+            if (stopped.get() || terminalReserved) throw InterruptedException()
+            val acceptedUsers = synchronized(terminalLock) {
+                if (stopped.get() || terminalReserved) throw InterruptedException()
+                if (!rebind && !breakStream && supplements.isEmpty()) null
+                else supplements.toList().also {
+                    supplements.clear(); breakStream = false
+                    execution = execution.copy(queuedSupplements = 0)
+                }
+            }
+            if (acceptedUsers != null) {
+                pressureChecked = false
+                val sealed = segmentHistory.sealSession(current, acceptedUsers)
+                segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
+                outputs = emptyList()
+                modelHistory = if (contextRuntime == null) sourceHistory + sealed.copy(status = RunStatus.COMPLETED, error = null)
+                    else effectiveHistory()
+                if (contextRuntime != null) acceptedContextSegments = sealed.historySegments.size
+                apply(sealed)
+            }
+            setPhase(ExecutionPhase.BOUNDARY)
+            checkpoint()
+            return acceptedUsers != null
+        }
+        fun awaitContextCapacity(beforeCompletion: Boolean = false) {
+            if (stopped.get() || terminalReserved) throw InterruptedException()
+            val controls = synchronized(terminalLock) {
+                pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()
+            }
+            if (controls && beforeCompletion) return
+            if (controls && boundary()) { reopenAfterCompaction = true; pressureChecked = false }
+            checkContextCapacity()
         }
         fun open(): ModelSession {
             while (true) {

@@ -29,6 +29,16 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
         }
         override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession =
             open(history).also { it.definitions = definitions.size }
+        // A real historical image takes the three-argument overload. Verify the
+        // frozen plan against the exact offline provider, then consume one slot.
+        override fun open(history: List<Message>, definitions: List<ToolDefinition>,
+            images: app.daiyu.android.domain.ModelImagePlan): ModelSession {
+            val plan = images as app.daiyu.android.model.images.FrozenMessageImagePlan
+            val offline = app.daiyu.android.storage.ModelSettings("https://example.invalid", "performance", "synthetic-key", false)
+            check(plan.hasImages)
+            plan.validate(offline, offline.protocol, true, history)
+            return open(history).also { it.definitions = definitions.size; it.imagePlanVerified = true }
+        }
         override fun open(history: List<Message>, tools: Set<ReadOnlyTool>): ModelSession =
             open(history).also { it.definitions = tools.size }
     }
@@ -39,6 +49,7 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
     class Session(private val parts: List<String> = emptyList(), val stream: WorkflowReplay.Stream? = null) : ModelSession {
         @Volatile var archiveSeen = false
         var definitions = 0
+        @Volatile var imagePlanVerified = false
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)
         val emitted = AtomicInteger()

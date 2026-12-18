@@ -140,6 +140,14 @@ class ControlledWorkloadContract(unittest.TestCase):
         self.assertIn('titleModelFactory = { error("external_title_request_forbidden") }', binding)
         self.assertNotRegex(binding, r'\bModelFactory\b')
 
+    def test_controlled_transport_checks_frozen_image_overload_before_dequeue(self):
+        source = (PERFORMANCE / 'ControlledPerformanceModel.kt').read_text()
+        route = source.split('images: app.daiyu.android.domain.ModelImagePlan', 1)[1].split('override fun open', 1)[0]
+        self.assertIn('check(plan.hasImages)', route)
+        self.assertLess(route.index('plan.validate('), route.index('return open(history)'))
+        self.assertIn('it.imagePlanVerified = true', route)
+        self.assertNotIn('ModelFactory', route)
+
     def test_input_connection_never_falls_back_to_semantics(self):
         source = (PERFORMANCE / 'ReleaseSyntheticPerformanceTest.kt').read_text()
         start = source.index('val connection = main')

@@ -100,6 +100,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val streamed = session.entered.await(45, TimeUnit.SECONDS)
             android.util.Log.i("DyPrivate", "opened_defs=${session.definitions}")
             android.util.Log.i("DyPrivate", "streamed=${if (streamed) 1 else 0}")
+            android.util.Log.i("DyPrivate", "image_verified=${if (session.imagePlanVerified) 1 else 0}")
             check(streamed)
         } else {
             check(done.await(45, TimeUnit.SECONDS) && accepted) { "send_failed_$lane" }
@@ -506,6 +507,25 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 plan.verify(probe.rows, driver.popupRows, peaks)
             } finally {
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
+                RuntimeDiagnostics.checkpointPressure?.let { pressure ->
+                    val counters = JSONObject().also { pressure.appendTo(it) }
+                    for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
+                        "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
+                        "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",
+                        "cp_new_payload_b", "cp_reuse_payload_b", "cp_before_rows_us", "cp_finish_us", "cp_publish_us")) {
+                        if (counters.has(key)) log("$key=${counters.getLong(key)}")
+                    }
+                }
+                sessions.forEachIndexed { lane, session ->
+                    session.stream?.let { stream ->
+                        log("progress_lane=$lane")
+                        log("reason_ticks=${stream.thinking.get()}")
+                        log("body_ticks=${stream.bodyTicks}")
+                        log("dispatches=${stream.dispatched.get()}")
+                        log("receipts=${stream.produced.get()}")
+                        log("sink_ms=${TimeUnit.NANOSECONDS.toMillis(stream.sinkNs())}")
+                    }
+                }
                 sessions.forEach { session ->
                     log("sent_events=${session.emitted.get()}")
                     log("completed_flows=${session.stream?.completed?.get() ?: 0}")

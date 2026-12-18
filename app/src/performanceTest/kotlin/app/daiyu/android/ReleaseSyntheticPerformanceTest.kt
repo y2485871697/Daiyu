@@ -714,6 +714,16 @@ internal class PerformanceFixture(private val base: Context, id: String, createC
                 check(!base.getDatabasePath(name).exists() || base.deleteDatabase(name)) {
                     "synthetic_database_cleanup_failed"
                 }
+                // Fixture-specific advisory lock, distinct from SQLite sidecars.
+                // Controller, workers and database have already been closed.
+                if (failure == null && name == "${prefix}conversations.db") {
+                    val db = base.getDatabasePath(name)
+                    val lock = File(db.parentFile, "${db.name}.runtime-owner")
+                    if (!db.exists() && lock.exists()) {
+                        check(lock.canonicalFile == File(db.canonicalPath + ".runtime-owner") &&
+                            lock.isFile && lock.length() == 0L && lock.delete())
+                    }
+                }
             }
         }
         synchronized(preferences) { preferences.toList() }.forEach { name ->

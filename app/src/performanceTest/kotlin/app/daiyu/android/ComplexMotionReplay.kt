@@ -4,6 +4,8 @@ import android.app.Instrumentation
 import android.os.SystemClock
 import android.view.MotionEvent
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.domain.Conversation
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,7 +57,26 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     @Volatile private var settingsReady = false
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
+    private val timing = if (rich && expanded) ScrollTextTiming() else null
+    private val textNames = ScrollTextTiming.Part.entries.map { it.name } +
+        ScrollTextTiming.MeasurePath.entries.map { it.label } + ScrollTextTiming.InputChange.entries.map { it.label }
+    private val drawNames = ScrollDrawTiming.Kind.entries.map { it.name }
+    private fun workDelta(names: List<String>, before: LongArray, after: LongArray): JSONObject {
+        check(after.size == before.size && after.size == names.size * 2)
+        return JSONObject().apply {
+            names.forEachIndexed { i, name ->
+                val count = after[2 * i] - before[2 * i]
+                val ns = after[2 * i + 1] - before[2 * i + 1]
+                check(count >= 0 && ns >= 0 && (count > 0 || ns == 0L))
+                put(name, JSONArray().put(count).put(ns))
+            }
+        }
+    }
     init {
+        if (timing != null) {
+            check(ScrollTextTiming.active == null)
+            ScrollTextTiming.active = timing
+        }
         if (rich) {
             ChatGeometryTrace.replaySettingsReady = { settingsReady = it }
             ChatGeometryTrace.replayScroll = { y, fromFinger ->
@@ -66,6 +87,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     override fun close() {
+        if (timing != null && ScrollTextTiming.active === timing) ScrollTextTiming.active = null
         if (rich) {
             ChatGeometryTrace.replaySettingsReady = null
             ChatGeometryTrace.replayScroll = null
@@ -104,6 +126,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
+        val textStart = timing?.completedWork()
+        val drawStart = timing?.draws?.completedWork()
         val start = System.nanoTime()
         val before = moves.get()
         action()
@@ -112,6 +136,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (rich && kind == "settings_enter") await("settings_not_ready") { settingsReady }
         if (kind == "release" && released?.third == false) await("cancel_not_settled") { settingsReady }
         val end = System.nanoTime()
+        val textEnd = timing?.completedWork()
+        val drawEnd = timing?.draws?.completedWork()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
         if (kind == "switch_draw" || kind == "resend_draw") row.put("draw_ns", drawn.get())
@@ -129,8 +155,15 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             check(kotlin.math.abs(result.first - target) < .005f) { "back_release_position_mismatch" }
             check(row.getBoolean("chat") == result.third) { "back_outcome_mismatch" }
         }
-        intervals.put(row)
+        // Keep the original interval/logcat schema and all acceptance data intact.
+        // Additional counters live only in the isolated raw frame header. Snapshots
+        // straddle the interval and count calls by completion, not clipped slices.
         android.util.Log.i("DaiyuMotion", row.toString())
+        if (timing != null) {
+            row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
+            row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
+        }
+        intervals.put(row)
     }
     private fun drag(horizontal: Boolean, reverse: Boolean, duration: Long, travel: Float = .84f, hold: Long = 0L) {
         val view = main { host.window.decorView }

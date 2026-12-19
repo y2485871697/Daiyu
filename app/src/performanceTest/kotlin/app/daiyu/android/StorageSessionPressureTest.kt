@@ -97,6 +97,17 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val signalled = done.await(45, TimeUnit.SECONDS)
             android.util.Log.i("DyPrivate", "send_callback=${if (signalled) 1 else 0}")
             android.util.Log.i("DyPrivate", "accepted=${if (accepted) 1 else 0}")
+            if (signalled && !accepted) {
+                // Never log the error string, which can contain private user input.
+                val category = when (f.controller.problem) {
+                    null -> 0
+                    "会话未绑定助手，请选择助手", "会话助手不存在，请重新选择", "助手配置或记忆读取失败" -> 1
+                    "请先配置并选择可用提供商", "请在模型设置里配置Responses地址、模型与密钥" -> 2
+                    "未核对当前生成模型或输入方式，请在聊天框重新确认参数。未发送。" -> 3
+                    else -> 4
+                }
+                android.util.Log.i("DyPrivate", "reject_category=$category")
+            }
             check(signalled && accepted)
             val streamed = session.entered.await(45, TimeUnit.SECONDS)
             android.util.Log.i("DyPrivate", "opened_defs=${session.definitions}")
@@ -479,6 +490,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             var motion: ComplexMotionReplay? = null
             var visitStats: PrivateVisitStats? = null
             var sendPeak = 0L
+            var visitPeak = 0L
             live.start()
             try {
                 log("cap=${Runtime.getRuntime().maxMemory()}")
@@ -534,6 +546,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         val sample = live.endVisit(i, lane)
                         stats.finish(::log)
                         peaks.put(sample)
+                        visitPeak = maxOf(visitPeak, sample.getLong("max_bytes"))
+                        log("interaction_peak=$visitPeak")
                         // Correlation with existing timestamps only. 0 = not over,
                         // 1 = between segments, including picker dialogs. No payloads.
                         fun at(t: Long): Int {
@@ -618,7 +632,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             log("frames_drained=1")
             phase = "budget"
             check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
-            check(sendPeak <= 350L * 1024 * 1024)
+            check(maxOf(sendPeak, visitPeak) <= 350L * 1024 * 1024)
             phase = "draw"
             checkNotNull(motion).verify(); checkNotNull(paint).verify(plan)
             if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")

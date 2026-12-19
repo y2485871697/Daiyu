@@ -68,6 +68,16 @@ internal class PrivateChatReplay(private val digest: String) {
         RunningFrameCheck.verify()
         report("frame_checked", 1L)
         checkSharing()
+        val encoder = app.daiyu.android.storage.PackedSqlBytes.Encoder()
+        val raw = ByteArray(17 * 1024) { (it % 128).toByte() }
+        val page = checkNotNull(encoder.packColdPrefix(raw, raw.size, 14 * 1024))
+        val both = ByteArray(2 * raw.size + 2) { -1 }
+        page.restoreAt(both, 1)
+        page.restoreAt(both, 1 + raw.size)
+        check(both.first().toInt() == -1 && both.last().toInt() == -1)
+        check(String(both, 1, 2 * raw.size, Charsets.US_ASCII) == String(raw, Charsets.US_ASCII).repeat(2))
+        check(runCatching { page.restoreAt(both, raw.size + 3) }.exceptionOrNull() is IllegalArgumentException)
+        report("cold_verified", 1L)
         report("step", 2L)
         check(digest.matches(Regex("[0-9a-f]{64}")))
         // Android may expose different absolute names for the same user-0 data root.

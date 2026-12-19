@@ -88,11 +88,21 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
 /** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
  * parse protocol JSON or treat a compressed size as a SQL revision witness. */
 private class ColdText private constructor(private val units: Int, private val pages: List<PackedSqlBytes>,
-    original: String) : () -> String {
+    original: String, private val ascii: Boolean) : () -> String {
     private var recent = WeakReference(original)
     @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }
 
     private fun restore(): String {
+        if (ascii) {
+            val bytes = ByteArray(units)
+            var offset = 0
+            for (page in pages) {
+                page.restoreAt(bytes, offset)
+                offset += page.size
+            }
+            check(offset == units)
+            return String(bytes, Charsets.US_ASCII)
+        }
         val chars = CharArray(units)
         val buffer = ByteArray(pages.maxOf { it.size })
         var at = 0
@@ -110,6 +120,10 @@ private class ColdText private constructor(private val units: Int, private val p
         const val MIN = 16 * 1024
         const val CHUNK = 128 * 1024
         fun make(value: String, encoder: PackedSqlBytes.Encoder, bytes: ByteArray): ColdText? {
+            // Only exact ASCII (including NUL) can use one byte per unit. All
+            // other inputs keep the original UTF-16 path, including lone surrogates.
+            val ascii = value.all { it.code < 128 }
+            val width = if (ascii) 1 else 2
             val pages = ArrayList<PackedSqlBytes>()
             var total = 160L
             var pos = 0
@@ -117,24 +131,27 @@ private class ColdText private constructor(private val units: Int, private val p
                 if (Thread.currentThread().isInterrupted) throw CancellationException()
                 val left = value.length - pos
                 val count = if (left < CHUNK + MIN) left else CHUNK
-                for (i in 0 until count) {
+                if (ascii) {
+                    for (i in 0 until count) bytes[i] = value[pos + i].code.toByte()
+                } else for (i in 0 until count) {
                     val code = value[pos + i].code
                     bytes[2 * i] = code.toByte()
                     bytes[2 * i + 1] = (code ushr 8).toByte()
                 }
-                val packed = encoder.packColdPrefix(bytes, count * 2, count * 2 * 7 / 8) ?: return null
+                val packed = encoder.packColdPrefix(bytes, count * width, count * width * 7 / 8) ?: return null
                 total += packed.charge + 64L
-                if (total >= value.length * 2L) return null
+                if (total >= value.length.toLong() * width) return null
                 // Verify one chunk at a time; never require another whole string to verify it.
                 packed.restorePrefix(bytes)
                 for (i in 0 until count) {
-                    val code = ((bytes[2 * i].toInt() and 255) or (bytes[2 * i + 1].toInt() shl 8)).toChar()
+                    val code = if (ascii) (bytes[i].toInt() and 255).toChar()
+                        else ((bytes[2 * i].toInt() and 255) or (bytes[2 * i + 1].toInt() shl 8)).toChar()
                     check(code == value[pos + i]) { "历史文本压缩回读不一致" }
                 }
                 pages.add(packed)
                 pos += count
             }
-            return ColdText(value.length, pages, value)
+            return ColdText(value.length, pages, value, ascii)
         }
     }
 }

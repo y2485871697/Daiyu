@@ -32,6 +32,16 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             item = history?.protocolItems?.lastOrNull()?.takeIf { it.length >= 64 * 1024 }
         }
 
+        // A candidate only. No output until tryPlain checks the whole token and closing quote.
+        fun candidate(first: Char): String? = hint ?: if (sendBudget == null) null else
+            body?.takeIf { it[0] == first } ?: item?.takeIf { it[0] == first }
+
+        fun releaseRow() {
+            spare = null
+            body = null
+            item = null
+        }
+
         fun copyOrShare(text: StringBuilder): String {
             if (text.length >= 64 * 1024) {
                 // StringBuilder is private and cannot change during comparison.
@@ -128,7 +138,10 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             if (at != stop) break
         }
         if (n == hint.length && fill() && input[at] == '"') return true
-        if (n > 0) text.append(hint, 0, n)
+        if (n > 0) {
+            scratch.sendBudget?.checkSpace()
+            text.append(hint, 0, n)
+        }
         return false
     }
 
@@ -142,7 +155,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         // Do not take a partial escape. Unicode, control characters, bad
         // escapes, and any oversized suffix remain with the strict parser.
         val limit = 4 * 1024 * 1024
-        val hint = scratch.hint
+        val hint = scratch.candidate(input[at])
         if (hint != null && hint.length in (64 * 1024)..limit && tryPlain(hint, text)) {
             matched = hint
             return
@@ -156,8 +169,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 at++
             }
             if (at > start) {
-                if (text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
-                    scratch.sendBudget?.checkSpace()
+                if (scratch.sendBudget == null && text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
                     text.ensureCapacity(1536 * 1024)
                 }
                 if (at - start > text.capacity() - text.length)

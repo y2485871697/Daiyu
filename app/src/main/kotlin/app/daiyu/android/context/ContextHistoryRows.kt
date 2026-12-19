@@ -93,8 +93,15 @@ internal class ContextHistoryRows(
             // A manual compression already owns an immutable snapshot. Never trust its id or
             // digest alone: share only after decoding and comparing every field, timestamps too.
             val message = frozen?.getOrNull(index)?.takeIf { it == decoded } ?: decoded
-            scratch.previous(message)
-            adjacent = message.historySegments
+            // The last uncompressed row and decoder slab have no successor. Drop
+            // both before validation may lazily restore earlier compressed leaves.
+            if (sendBudget != null && index == keys.lastIndex) {
+                scratch.releaseRow()
+                adjacent = emptyList()
+            } else {
+                scratch.previous(message)
+                adjacent = message.historySegments
+            }
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
             if (frozen == null) {
                 if (sendBudget != null) sendBudget.retain(message)

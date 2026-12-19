@@ -18,6 +18,24 @@ internal class PackedSqlBytes private constructor(
     // pays for the entire compressed history, even on a hit.
     private class Split(val head: ByteArray, val middle: ByteArray, val tail: ByteArray,
         val at: Int, val length: Int)
+    // Cold prefix pages are independent deflate streams, never split or folded.
+    // Inflate directly into a single exact-length result, not a second page slab.
+    internal fun restoreAt(out: ByteArray, offset: Int) {
+        require(offset in 0..(out.size - size))
+        val encoded = checkNotNull(compressed)
+        val inflater = java.util.zip.Inflater()
+        try {
+            inflater.setInput(encoded)
+            var written = 0
+            while (written < size) {
+                val n = inflater.inflate(out, offset + written, size - written)
+                check(n > 0)
+                written += n
+            }
+            check(inflater.finished() && inflater.remaining == 0)
+        } finally { inflater.end() }
+    }
+
     fun restore(out: ByteArray) = restore(out, null)
     internal fun restore(out: ByteArray, timing: CheckpointPressure?) {
         require(out.size == size)

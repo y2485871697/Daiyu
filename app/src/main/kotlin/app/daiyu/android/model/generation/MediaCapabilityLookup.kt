@@ -32,6 +32,7 @@ internal class MediaLookupFailure(message: String, val code: Code? = null) : Exc
 
 /** Only call from an explicit lookup action. The target is data, never the connection to use. */
 internal object MediaCapabilityLookup {
+    private class NoPageSelected : Exception()
     private const val MAX_JSON = 24 * 1024
     private const val MAX_WIRE = 512 * 1024
     private const val NO_SOURCE = "未找到与生成接口匹配的可靠检索依据"
@@ -178,7 +179,7 @@ internal object MediaCapabilityLookup {
                     val document = if (browse == null) {
                         MediaLookupDocument.load(direct, http, trace, documentReady) { sensitive(it, settings) }
                     } else {
-                        val (url, body) = withContext(trace?.browser ?: kotlin.coroutines.EmptyCoroutineContext) {
+                        suspend fun selectPage() = withContext(trace?.browser ?: kotlin.coroutines.EmptyCoroutineContext) {
                             browse(direct, documentReady) { candidates ->
                                 ensureActive()
                                 require(candidates.size in 1..24 && candidates.sumOf { it.length } <= 24000)
@@ -190,7 +191,18 @@ internal object MediaCapabilityLookup {
                                 trace?.browser?.noteChoice(pick, candidates.size)
                                 require(pick.length() == 1)
                                 phase = Code.LOOKUP_DOCUMENT
-                                (pick.opt("index") as? Int)?.takeIf { it in candidates.indices } ?: -1
+                                val index = pick.opt("index") as? Int
+                                if (index == -1) throw NoPageSelected()
+                                index?.takeIf { it in candidates.indices } ?: -1
+                            }
+                        }
+                        val (url, body) = try {
+                            selectPage()
+                        } catch (_: NoPageSelected) {
+                            // Only a completed, explicit decline. No model retry or implicit extraction call.
+                            ensureActive()
+                            return@withContext MediaLookupDocument.fromIndex(direct, http, documentReady) {
+                                sensitive(it, settings)
                             }
                         }
                         ensureActive()

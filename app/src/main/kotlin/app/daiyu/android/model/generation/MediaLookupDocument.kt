@@ -5,6 +5,7 @@ import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ProviderProtocol
 import java.nio.ByteBuffer
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -22,6 +23,20 @@ internal class MediaLookupDocument private constructor(
     companion object {
         fun rendered(t: MediaTarget, url: String, text: String, sensitive: (String) -> Boolean) =
             MediaLookupDocument(t, MediaPublicGuide.rendered(t, url, text, sensitive))
+
+        suspend fun fromIndex(target: MediaTarget, http: GenerationHttp, progress: () -> Unit,
+            sensitive: (String) -> Boolean): MediaLookupEvidence {
+            val result = try {
+                val guide = MediaPublicGuide.find(target, http, progress, sensitive, indexOnly = true)
+                currentCoroutineContext().ensureActive()
+                MediaLookupDocument(target, guide).direct()?.takeIf { it.selectable }
+            } catch (_: MediaLookupFailure) {
+                // The ordinary direct reader's error says no model ran. Selection already ran here.
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            return result ?: throw MediaLookupFailure("查询模型未选定接口页，公开索引也未能核实可用参数", Code.LOOKUP_DOCUMENT)
+        }
 
         suspend fun load(target: MediaTarget, http: GenerationHttp, trace: LookupSearchTrace?,
             progress: () -> Unit = {}, sensitive: (String) -> Boolean = { false }): MediaLookupDocument {

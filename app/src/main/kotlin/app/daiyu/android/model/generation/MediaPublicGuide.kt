@@ -4,6 +4,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
 import app.daiyu.android.model.MessagesRequest
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 import java.net.URLEncoder
 import kotlinx.coroutines.currentCoroutineContext
@@ -70,7 +71,11 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             return MediaPublicGuide(url, clean)
         }
 
-        suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean): MediaPublicGuide {
+        suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean) =
+            find(t, http, progress, sensitive, indexOnly = false)
+
+        suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean,
+            indexOnly: Boolean): MediaPublicGuide {
             val input = if (t.hasImage) "image" else "text"
             val output = if (t.video) "video" else "image"
             val mode = "$input-to-$output"
@@ -78,8 +83,8 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 t.video -> if (t.hasImage) imageVideo else textVideo
                 else -> if (t.hasImage) imageEdit else textImage
             }
-            val guides = search(t.model,t.host,mode,marker,http,progress,sensitive)
-            return guides.distinctBy { it.excerpt }.singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
+            val guides = search(t.model,t.host,mode,marker,http,progress,sensitive, if (indexOnly) t else null)
+            return (if (indexOnly) guides else guides.distinctBy { it.excerpt }).singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
                 else "多个原厂页面同时匹配，无法确定对应接口")
         }
 
@@ -105,7 +110,8 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         }
 
         private suspend fun search(model: String, host: String, mode: String, marker: Regex,
-            http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean): List<MediaPublicGuide> {
+            http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean,
+            indexTarget: MediaTarget? = null): List<MediaPublicGuide> {
             val id = model.substringAfterLast('/')
             if (!id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}")) || sensitive(id) ||
                 id.contains(host, true) || id.matches(Regex("(?i)[0-9a-f]{24,}"))) fail("型号不适合公开检索")
@@ -113,9 +119,21 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             val index = MediaLookupDocument.read(http,"https://www.bing.com/search?format=rss&q=$query", 128*1024, "公开检索结果", search = true)
             progress()
             val candidates = linkedSetOf<String>()
-            fun safe(url: String) = !sensitive(url) && runCatching { MediaDiscovery.allowed(url,host) }.getOrDefault(false)
+            fun safe(url: String) = !sensitive(url) && runCatching {
+                MediaDiscovery.allowed(url,host) && (indexTarget == null ||
+                    url.toHttpUrlOrNull()?.let { MediaSearchResults.document(it, indexTarget) } == true)
+            }.getOrDefault(false)
             val publishers = linkedSetOf<String>()
-            for (item in items.findAll(index).take(32)) {
+            if (indexTarget != null) {
+                // A fresh search locates roots only. Never fetch a suggested result path.
+                for ((origin, title) in MediaSearchResults.indexRoots(index)) {
+                    val label = origin.split('.').dropLast(1).lastOrNull() ?: continue
+                    val root = "https://$origin/llms.txt"
+                    if (label.length < 3 || unrelated.containsMatchIn(title) || title.contains(host, true) ||
+                        !exact(label).containsMatchIn(title.lowercase()) || !safe(root)) continue
+                    if (model.split('/', '-', '_', '.').any { it.equals(label, true) }) candidates.add(root)
+                }
+            } else for (item in items.findAll(index).take(32)) {
                 val hit = item.groupValues[1]
                 val url = links.find(hit)?.groupValues?.get(1)?.substringBefore('#') ?: continue
                 val origin = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: continue
@@ -169,13 +187,14 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
                     continue
                 }
+                if (indexTarget != null && !URI(url).path.endsWith("/llms.txt")) continue
                 val next = MediaGuideLinks.discover(URI(url),clean,id,marker)
                     .filter { safe(it) && it !in visited && it !in pending }
                 pending.addAll(0, next.take((12 - pending.size).coerceAtLeast(0)))
             }
             // A brand homepage may have no developer index. A localised release can link
             // to the publisher's documentation under an unrelated product brand.
-            if (guides.isEmpty() && (candidates.isEmpty() || candidates.any { it.endsWith("/llms.txt") }) && visited.size + 3 <= budget) {
+            if (indexTarget == null && guides.isEmpty() && (candidates.isEmpty() || candidates.any { it.endsWith("/llms.txt") }) && visited.size + 3 <= budget) {
                 val term = URLEncoder.encode("$id 模型 API 文档", "UTF-8")
                 val regional = MediaLookupDocument.read(http,
                     "https://www.bing.com/search?format=rss&setlang=zh-cn&mkt=zh-CN&q=$term",128*1024,"公开检索结果",search=true)

@@ -97,6 +97,18 @@ internal object MediaSearchResults {
         }.getOrNull()
     }
 
+    // The fallback accepts only actual RSS item roots, not snippets or links embedded in markup.
+    fun indexRoots(xml: String): List<Pair<String, String>> {
+        val rows = JSONArray(feedRows(xml) ?: return emptyList())
+        return (0 until rows.length()).mapNotNull { i ->
+            val row = rows.getJSONArray(i)
+            val url = row.getString(0)
+            val host = url.toHttpUrlOrNull()?.host ?: return@mapNotNull null
+            if (!url.equals("https://$host", true) && !url.equals("https://$host/", true)) return@mapNotNull null
+            host to row.getString(1)
+        }
+    }
+
     data class Candidate(val url: HttpUrl, val description: String)
 
     private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?): List<Candidate> {

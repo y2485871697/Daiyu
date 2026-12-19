@@ -23,6 +23,8 @@ class SummaryCompressionChainContract(unittest.TestCase):
         running, idle = submit.split("val token = IdleCompression(owner.conversationId)", 1)
         self.assertIn("else null", adapter.split("override fun submitCompression(selection:", 1)[1].split("private fun selectCompressionLegacy", 1)[0])
         self.assertLess(running.index("running.requestCompaction(create ="), running.index("backend.snapshotForCompression(lease)"))
+        self.assertLess(running.index("if (!accepted) return"), running.index("postCompressionActivity(waiting)"))
+        self.assertEqual(1, running.count("postCompressionActivity(waiting)"))
         self.assertNotIn("reservePreparation(", idle)
         self.assertLess(idle.index("contextManagementExecutor.execute"), idle.index("backend.snapshotForCompression(lease)"))
         self.assertLess(idle.index("backend.snapshotForCompression(lease)"), idle.index("backend.selectCompression(lease, snapshot, selection)"))
@@ -31,10 +33,10 @@ class SummaryCompressionChainContract(unittest.TestCase):
     def test_live_manual_request_only_queues_without_cancelling_the_tool_or_stream(self):
         runner = (DOMAIN / "ChatRunner.kt").read_text()
         queued = runner.split("fun requestCompaction(", 1)[1].split("@Volatile private var pauseRequested", 1)[0]
-        self.assertIn("pendingCompact = CompactRequest", queued)
+        self.assertLess(queued.index("!compactionAvailableLocked()"), queued.index("compactionSlot = CompactRequest"))
         self.assertNotIn("cancel", queued)
         self.assertIn("pendingCompact == null && cloudPressure == null", runner)
-        self.assertIn("compactAtBoundary(cloudPressure = input, boundaryRuntime = runtime)", runner)
+        self.assertIn("compactAtBoundary(cloudPressure = CloudPressure(input, threshold), boundaryRuntime = runtime)", runner)
         opened = runner.split("fun open(): ModelSession", 1)[1].split("val token =", 1)[0]
         self.assertIn("compactAtBoundary()", opened)
 

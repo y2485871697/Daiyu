@@ -714,7 +714,9 @@ class ChatController internal constructor(private val application:Application,
         // still be RUNNING. Keep the write fence until durable recovery has happened.
         val target = owner.conversationId
         if (target in failedPresentation || mainRuns[target]?.recoveryRequired == true) return CompressionAdmission.RECOVERY
-        if (target in idleCompressions) return CompressionAdmission.COMPRESSING
+        if (target in idleCompressions || compressionActivitiesById.values.any {
+                it.running && it.taskId == null && it.conversationId == target.value
+            }) return CompressionAdmission.COMPRESSING
         if (dataBusy) return CompressionAdmission.BUSY
         val original = activeFor(owner.conversationId)?.takeIf { it.status == RunStatus.RUNNING }
         val running = mainRuns[owner.conversationId]?.runner
@@ -740,8 +742,6 @@ class ChatController internal constructor(private val application:Application,
                 }
                 override fun finish() = Unit
             }
-            // Publish the queued state first: the runner can reach its boundary immediately.
-            postCompressionActivity(waiting)
             val accepted = running.requestCompaction(create = { capacity ->
                 val backend = contextManagementBackend(owner.conversationId)
                 val snapshot = expected ?: backend.snapshotForCompression(lease)
@@ -755,8 +755,11 @@ class ChatController internal constructor(private val application:Application,
                     if (!closed && runFor(original)?.runner === running) { problem = reason ?: "暂无可压缩的内容"; notifyChanged() }
                 } }
             })
-            if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
-            return if (accepted) CompressionAdmission.ACCEPTED else CompressionAdmission.RUNNING
+            if (!accepted) return CompressionAdmission.RUNNING
+            // Admission and progress publication share this controller monitor. Even an immediate
+            // boundary cannot publish its progress ahead of this accepted wait.
+            postCompressionActivity(waiting)
+            return CompressionAdmission.ACCEPTED
         }
         // Only the other conversations' summary reservations can overlap. All other
         // preparation, storage, child and exclusive-device guards still apply.

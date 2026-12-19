@@ -57,6 +57,7 @@ class RunnerCompactionPlacementTest {
                 finished = true
             }
         }
+        lateinit var runner: ChatRunner
         val model = ModelPort {
             opens++
             if (opens > 1) assertTrue(finished)
@@ -66,6 +67,7 @@ class RunnerCompactionPlacementTest {
                     if (nexts == 1) {
                         sink(ModelEvent.TextFinal("before", "before compression"))
                         sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("read"), "read", "{}")))
+                        assertTrue(runner.requestCompaction())
                         sink(ModelEvent.Usage(900, 10))
                     } else sink(ModelEvent.TextFinal("after", "after compression"))
                 }
@@ -76,12 +78,8 @@ class RunnerCompactionPlacementTest {
             override fun commitCheckpoint(checkpoint: RunCheckpoint) { checkpoints += checkpoint }
             override fun reconcileCheckpoint(checkpoint: RunCheckpoint) = error("no recovery")
         }
-        lateinit var runner: ChatRunner
         runner = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
-            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime,
-                onRequestCompletedBoundary = {
-                    if (nexts == 1) assertTrue(runner.requestCompaction())
-                })) {}
+            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
         val result = runner.run(initial, listOf(user))
         assertEquals(RunStatus.COMPLETED, result.status)
         assertTrue(finished); assertEquals(1, tools); assertEquals(2, nexts)
@@ -113,6 +111,7 @@ class RunnerCompactionPlacementTest {
             override fun failed(reason: String) { failures++; assertEquals(ModelFailure.NETWORK.userMessage, reason) }
             override fun finishedCompaction() { finished++ }
         }
+        lateinit var runner: ChatRunner
         val model = ModelPort {
             opens++
             object : ModelSession {
@@ -121,6 +120,10 @@ class RunnerCompactionPlacementTest {
                     assertEquals(1, nexts)
                     sink(ModelEvent.TextFinal("before", "before failed compression"))
                     sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("read"), "read", "{}")))
+                    if (manual) assertTrue(runner.requestCompaction { applied, reason ->
+                        completions += applied to reason
+                        assertFalse(runner.canAcceptCompactionRequest())
+                    })
                     sink(ModelEvent.Usage(900, 10))
                 }
                 override fun cancel() { sessionCancelled.countDown() }
@@ -130,15 +133,8 @@ class RunnerCompactionPlacementTest {
             override fun commitCheckpoint(checkpoint: RunCheckpoint) { checkpoints += checkpoint }
             override fun reconcileCheckpoint(checkpoint: RunCheckpoint) = error("no recovery")
         }
-        lateinit var runner: ChatRunner
         runner = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
-            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime,
-                onRequestCompletedBoundary = {
-                    if (manual) assertTrue(runner.requestCompaction { applied, reason ->
-                        completions += applied to reason
-                        assertFalse(runner.canAcceptCompactionRequest())
-                    })
-                })) {}
+            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
         val result = runner.run(initial, listOf(user))
         assertEquals(RunStatus.FAILED, result.status)
         assertEquals("上下文压缩失败，本轮已停止", result.error)
@@ -203,16 +199,17 @@ class RunnerCompactionPlacementTest {
             override fun commitCheckpoint(checkpoint: RunCheckpoint) { checkpoints += checkpoint }
             override fun reconcileCheckpoint(checkpoint: RunCheckpoint) = error("no recovery")
         }
+        lateinit var runner: ChatRunner
         val model = ModelPort { object : ModelSession {
             override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
-                sink(ModelEvent.TextFinal("answer", "retained")); sink(ModelEvent.Usage(900, 10))
+                sink(ModelEvent.TextFinal("answer", "retained"))
+                assertTrue(runner.requestCompaction())
+                sink(ModelEvent.Usage(900, 10))
             }
             override fun cancel() {}
         } }
-        lateinit var runner: ChatRunner
         runner = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
-            BatteryTool { error("no tools") }, RunnerOptions(runtimeStore = store, contextRuntime = runtime,
-                onRequestCompletedBoundary = { assertTrue(runner.requestCompaction()) })) {}
+            BatteryTool { error("no tools") }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
         val result = runner.run(initial, listOf(user))
         assertEquals(RunStatus.FAILED, result.status); assertTrue(finished)
         assertTrue(checkpoints.all { it.context?.compactions == 0 })

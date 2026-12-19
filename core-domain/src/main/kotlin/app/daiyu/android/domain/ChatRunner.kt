@@ -72,20 +72,29 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
     @Volatile private var terminal = false
     @Volatile private var terminalReserved = false
     private var started = false
-    private class CompactRequest(val create: (RunContextRuntime) -> RunContextRuntime, val completed: (Boolean, String?) -> Unit)
-    private var pendingCompact: CompactRequest? = null
+    // One slot per runner, guarded by terminalLock. Unlike the supplement gate (compacting),
+    // it also covers the wait for a safe boundary and delivery of the last progress callback.
+    private sealed interface CompactionSlot
+    private class CompactRequest(val create: (RunContextRuntime) -> RunContextRuntime,
+        val completed: (Boolean, String?) -> Unit) : CompactionSlot
+    private object AutomaticWait : CompactionSlot
+    private object Claimed : CompactionSlot
+    private data class CloudPressure(val input: Long, val threshold: Long)
+    private var compactionSlot: CompactionSlot? = null
+    private val pendingCompact: CompactRequest? get() = compactionSlot as? CompactRequest
     @Volatile private var compactingRuntime: RunContextRuntime? = null
     private var compacting = false
     fun isCompacting(): Boolean = synchronized(terminalLock) { compacting }
+    private fun compactionAvailableLocked() = compactionSlot == null && !terminal && !terminalReserved && !stopped.get()
     fun canAcceptCompactionRequest(): Boolean = synchronized(terminalLock) {
-        options.contextRuntime?.canCompact == true && !terminal && !terminalReserved && !stopped.get() && pendingCompact == null
+        options.contextRuntime?.canCompact == true && compactionAvailableLocked()
     }
 
     /** Maintenance only: never cancel the streaming response or an executing tool batch. */
     fun requestCompaction(create: (RunContextRuntime) -> RunContextRuntime, completed: (Boolean, String?) -> Unit = { _, _ -> }): Boolean {
         val waiter = synchronized(terminalLock) {
-            if (options.contextRuntime?.canCompact != true || terminal || terminalReserved || stopped.get() || pendingCompact != null) return false
-            pendingCompact = CompactRequest(create, completed)
+            if (options.contextRuntime?.canCompact != true || !compactionAvailableLocked()) return false
+            compactionSlot = CompactRequest(create, completed)
             boundaryWaiter
         }
         waiter?.let { LockSupport.unpark(it) }
@@ -399,11 +408,22 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         var acceptedContextSegments = 0
         var reopenAfterCompaction = false
         var pressureChecked = false
-        var automaticWaiting = false
+        fun reserveAutomaticWait(): Boolean {
+            if (synchronized(terminalLock) { !compactionAvailableLocked() }) return false
+            // Read settings outside the control lock; manual admission can win during the read.
+            val configured = contextRuntime?.compressionSnapshot() ?: return false
+            if (!configured.automatic || !configured.canCompact) return false
+            synchronized(terminalLock) {
+                if (!compactionAvailableLocked()) return false
+                compactionSlot = AutomaticWait
+                return true
+            }
+        }
         fun finishAutomaticWaiting() {
-            if (!automaticWaiting) return
-            automaticWaiting = false
+            // A configuration or header change can invalidate a wait before it is claimed.
+            if (synchronized(terminalLock) { compactionSlot !== AutomaticWait }) return
             try { contextRuntime?.clearCompactionWaiting() } catch (_: Exception) { }
+            finally { synchronized(terminalLock) { compactionSlot = null } }
         }
         var sessionAwaitingFirstNext = false
         var requestDefinitions = emptyList<ToolDefinition>()
@@ -508,7 +528,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val calls = linkedMapOf<ToolCallId, ToolInvocation>()
         val results = mutableMapOf<ToolCallId, String>()
         val unknownOperations = mutableSetOf<Pair<String, String>>()
-        fun compactAtBoundary(cloudPressure: Long? = null,
+        fun compactAtBoundary(cloudPressure: CloudPressure? = null,
             boundaryRuntime: RunContextRuntime? = null, smallerWindowEstimate: Long? = null): Boolean {
             val base = boundaryRuntime ?: contextRuntime?.compressionSnapshot() ?: return false
             if (!base.canCompact) return false
@@ -517,9 +537,10 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val selected = synchronized(terminalLock) {
                 if (stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty()) return false
                 if (pendingCompact == null && cloudPressure == null && smallerWindowEstimate == null) return false
-                (pendingCompact to pauseEpoch).also { pendingCompact = null; compacting = true }
+                if (compactionSlot === Claimed) return false
+                (compactionSlot to pauseEpoch).also { compactionSlot = Claimed; compacting = true }
             }
-            val manual = selected.first
+            val manual = selected.first as? CompactRequest
             val compactEpoch = selected.second
             val cancelled = { compactEpoch != pauseEpoch || stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty() }
             var applied = false
@@ -533,6 +554,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 catch (failure: PersistenceException) { persistenceFailure = failure; throw failure }
             }
             try {
+                if (manual == null && cloudPressure != null) {
+                    base.automaticCompactionDecision(cloudPressure.input, cloudPressure.threshold, attempted = true)
+                }
                 val selectedRuntime = manual?.create?.invoke(base) ?: base
                 runtime = selectedRuntime
                 compactingRuntime = selectedRuntime
@@ -627,11 +651,15 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 contextState = checkNotNull(contextState).copy(pressure = null)
                 throw CompactionFailure(failure)
             } finally {
-                finishAutomaticWaiting()
-                synchronized(terminalLock) { compacting = false }
-                try { (runtime ?: base).finishedCompaction() } catch (_: Exception) { }
-                compactingRuntime = null
-                try { manual?.completed?.invoke(applied, error) } catch (_: Exception) { }
+                try {
+                    if (selected.first === AutomaticWait) {
+                        try { contextRuntime?.clearCompactionWaiting() } catch (_: Exception) { }
+                    }
+                    synchronized(terminalLock) { compacting = false }
+                    try { (runtime ?: base).finishedCompaction() } catch (_: Exception) { }
+                    compactingRuntime = null
+                    try { manual?.completed?.invoke(applied, error) } catch (_: Exception) { }
+                } finally { synchronized(terminalLock) { compactionSlot = null } }
             }
         }
         var preparedContextHeader: String? = null
@@ -643,6 +671,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val header = runtime.headerIdentity(requestDefinitions)
             if (contextHeaderPrepared && preparedContextHeader != header) {
                 pressureChecked = false
+                finishAutomaticWaiting()
                 contextState = contextState?.copy(input = null, calibration = null, pressure = null,
                     meter = ContextMeterCheckpoint())
             }
@@ -652,18 +681,18 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         fun checkContextCapacity() {
             val runtime = contextRuntime?.compressionSnapshot() ?: return
             if (synchronized(terminalLock) { pendingCompact != null }) compactAtBoundary(boundaryRuntime = runtime)
-            if (pressureChecked || !runtime.automatic || !runtime.canCompact) return
+            if (!runtime.automatic || !runtime.canCompact) return finishAutomaticWaiting()
+            if (pressureChecked) return
             pressureChecked = true
-            val meter = contextState?.meter ?: return
-            val input = meter.pressureTokens ?: meter.cloudInputTokens ?: return
-            if (meter.anchorHeader != preparedContextHeader) return
-            val threshold = runtime.pressureThresholdTokens ?: return
+            val meter = contextState?.meter ?: return finishAutomaticWaiting()
+            val input = meter.pressureTokens ?: meter.cloudInputTokens ?: return finishAutomaticWaiting()
+            if (meter.anchorHeader != preparedContextHeader) return finishAutomaticWaiting()
+            val threshold = runtime.pressureThresholdTokens ?: return finishAutomaticWaiting()
             if (input < threshold || meter.cloudCompactionAttempted) {
                 runtime.automaticCompactionDecision(input, threshold, attempted = false)
-                return
+                return finishAutomaticWaiting()
             }
-            runtime.automaticCompactionDecision(input, threshold, attempted = true)
-            compactAtBoundary(cloudPressure = input, boundaryRuntime = runtime)
+            compactAtBoundary(cloudPressure = CloudPressure(input, threshold), boundaryRuntime = runtime)
         }
         fun awaitPause(admitSteering: Boolean = false) {
             var admittedHere = false
@@ -1031,12 +1060,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                             checkpoint(snapshot(usageSnapshot = nextUsage))
                             usage = nextUsage
-                            if (!automaticWaiting && contextState?.meter?.pressureTokens != null) {
-                                val configured = contextRuntime?.compressionSnapshot()
-                                if (configured?.automatic == true && configured.canCompact) {
-                                    automaticWaiting = true
-                                    try { contextRuntime?.waitingForCompaction(segmentHistory.project(current)) } catch (_: Exception) { }
-                                }
+                            if (contextState?.meter?.pressureTokens != null && reserveAutomaticWait()) {
+                                try { contextRuntime?.waitingForCompaction(segmentHistory.project(current)) } catch (_: Exception) { }
                             }
                             try { if (!stagingTransportBatch) options.onUsage(event) } catch (_: Exception) { /* Observer failure cannot invalidate committed usage. */ }
                         }
@@ -1804,7 +1829,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 pendingSupplements.toList().also { pendingSupplements.clear() }
             }
             rejected.forEach { completeAdmission(it, SupplementAdmission.Rejected(it.message.id)) }
-            val abandoned = synchronized(terminalLock) { pendingCompact.also { pendingCompact = null } }
+            val abandoned = synchronized(terminalLock) { pendingCompact.also { compactionSlot = null } }
             try { abandoned?.completed?.invoke(false, "任务已结束，无法压缩") } catch (_: Exception) { }
         }
     }

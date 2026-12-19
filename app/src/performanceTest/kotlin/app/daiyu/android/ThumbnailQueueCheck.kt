@@ -52,6 +52,7 @@ internal fun checkThumbnailQueue(parent: File) {
         }
         release.countDown()
         first.get(5, SECONDS)
+        checkCoverRevocation()
         workers.submit<Unit> {
             VideoThumbnailCache(root).loadDerivative(key, 96, { false }) { error("missing_cover") }.recycle()
         }.get(5, SECONDS)
@@ -60,5 +61,33 @@ internal fun checkThumbnailQueue(parent: File) {
         workers.shutdownNow()
         check(workers.awaitTermination(10, SECONDS))
         check(root.deleteRecursively())
+    }
+}
+
+// A late worker cannot strand the next cover or publish after cancellation.
+private fun checkCoverRevocation() {
+    val decoder = app.daiyu.android.media.video.VideoCoverDecoder
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val late = AtomicReference<Bitmap>()
+    try {
+        try {
+            decoder.await({ started.count == 0L }, 3000L, {}) {
+                started.countDown()
+                check(release.await(10, SECONDS))
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).also { late.set(it) }
+            }
+            error("late frame delivered")
+        } catch (failure: VideoAttachmentException) {
+            check(failure.failure == VideoAttachmentFailure.CANCELLED)
+        }
+        decoder.await({ false }, 3000L, {}) {
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        }.recycle()
+    } finally { release.countDown() }
+    val start = System.nanoTime()
+    while (late.get()?.isRecycled != true) {
+        check(System.nanoTime() - start < SECONDS.toNanos(5))
+        Thread.sleep(10L)
     }
 }

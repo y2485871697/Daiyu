@@ -581,7 +581,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     }
                     check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                     val row = probe.rows.getJSONObject(i)
-                    for (field in listOf("new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
+                    log("paint_png=${if (row.getBoolean("png")) 1 else 0}")
+                    for (field in listOf("receipts", "running_to_result", "states", "expanded_mask", "command_chars", "output_chars",
+                        "step_draws", "terminal_draws", "dispatch_start", "dispatch_end", "produced_start", "produced_end", "new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
                         "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
                         "sink_checkpoint_calls", "sink_checkpoint_held_ns")) log("paint_$field=${row.getLong(field)}")
                     log("visit=$i lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")

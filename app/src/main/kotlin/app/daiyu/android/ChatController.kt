@@ -1886,9 +1886,9 @@ class ChatController internal constructor(private val application:Application,
                     media.openOriginal(conversation, video, cancelled)
                 }
             original.use { stream ->
-                if (probe == null) app.daiyu.android.media.video.decodeVideoThumbnail(stream, video.reference, edge, cancelled)
+                if (probe == null) app.daiyu.android.media.video.VideoCoverDecoder.decode(stream, video.reference, edge, cancelled)
                 else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.VIDEO_DECODE) {
-                    app.daiyu.android.media.video.decodeVideoThumbnail(stream, video.reference, edge, cancelled)
+                    app.daiyu.android.media.video.VideoCoverDecoder.decode(stream, video.reference, edge, cancelled)
                 }
             }
         }

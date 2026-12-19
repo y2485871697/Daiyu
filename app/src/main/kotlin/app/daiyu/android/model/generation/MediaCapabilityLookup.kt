@@ -436,7 +436,7 @@ internal object MediaCapabilityLookup {
             val title = match.title
             trace?.check = Check.ANSWER_SOURCE_UNSAFE
             if (!safeSource(url) || sensitive(url, settings))
-                throw MediaLookupFailure("来源链接未通过可信校验")
+                throw MediaLookupFailure("来源链接未通过可信校验", Code.LOOKUP_SOURCE)
             if (discovery) MediaDiscovery.source(url, match, root, target)
             trace?.check = Check.ANSWER_SOURCE_TOPIC
             val topic = url.substringAfter("://").substringAfter('/') + " " + title

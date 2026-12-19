@@ -31,18 +31,23 @@ class MediaCitationPathTest {
             JSONObject().put("start_index", 3).put("end_index", 8))
         val raw = trace.rawFailureEvidence(listOf(secret))
         val json = raw.toString()
-        assertTrue(json.contains("https://docs.example.org/a"))
-        assertTrue(json.contains("start_index")); assertTrue(json.contains("end_index"))
+        val answer = JSONObject(raw.getString("answer"))
+        assertEquals("https://docs.example.org/a", answer.getString("source"))
+        assertEquals("[REDACTED]", answer.getString("note"))
+        val link = raw.getJSONArray("links").getJSONObject(0)
+        assertEquals("https://docs.example.org/a", link.getString("url").substringBefore('?'))
+        assertEquals(3, link.getInt("start_index")); assertEquals(8, link.getInt("end_index"))
         assertTrue(json.contains("[REDACTED]")); assertFalse(json.contains(secret))
         assertFalse(trace.json().toString().contains("docs.example.org"))
         assertTrue(json.toByteArray(Charsets.UTF_8).size <= 56 * 1024)
 
-        val oversized = LookupSearchTrace()
+        val oversized = LookupSearchTrace(captureRawEvidence = true)
         oversized.captureAnswer("x".repeat(40 * 1024))
         repeat(300) { oversized.captureLink("CITATION", "https://docs.example.org/" + "x".repeat(256) + it,
             "title", JSONObject()) }
         val limited = oversized.rawFailureEvidence(emptyList())
         assertTrue(limited.getBoolean("truncated"))
+        assertTrue(limited.getString("answer").isNotEmpty() && limited.getJSONArray("links").length() > 0)
         assertTrue(limited.toString().toByteArray(Charsets.UTF_8).size <= 56 * 1024)
         assertFalse(limited.getString("answer").contains("sk-"))
     }

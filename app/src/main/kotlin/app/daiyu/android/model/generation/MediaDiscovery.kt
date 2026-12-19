@@ -50,6 +50,7 @@ internal object MediaDiscovery {
             val follow = MediaOption.FOLLOW_IMAGE in caps.parameters.ratios
             if (follow) require(t.hasImage && (shape.ratioCodes.isNotEmpty() || caps.parameters.ratios.size == 1))
             require(("ratio" in fields) == (!follow || shape.ratioCodes.isNotEmpty()))
+            require(caps.parameters.ratios.isNotEmpty() || caps.viewOnly)
         }
         return shape
     }

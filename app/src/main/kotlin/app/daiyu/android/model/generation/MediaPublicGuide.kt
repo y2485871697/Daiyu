@@ -60,19 +60,15 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     catch (_: MediaLookupFailure) { continue }
                 progress()
                 val clean = page.replace(blocks," ")
-                val guide = extract(t,id,marker,clean,url,sensitive)
-                if (guide != null) { guides.add(guide); continue }
-                // Read only published same-origin links, never follow a form, arbitrary redirect or external URL.
-                val base = URI(url)
-                val related = Regex("""(?i)\[([^\]\n]{1,200})\]\(([^)\s]{1,1024})\)|<a\b[^>]{0,512}href=["']([^"']{1,1024})["'][^>]*>([^<]{1,200})""")
-                for (link in related.findAll(clean).take(1024)) {
-                    if (!marker.containsMatchIn(link.value) && !link.value.contains(id,true)) continue
-                    val ref = link.groupValues[2].ifEmpty { link.groupValues[3] }.substringBefore('#')
-                    val next = runCatching { base.resolve(ref) }.getOrNull() ?: continue
-                    if (next.host == base.host && safe(next.toString()) && pending.size < 12) pending.add(next.toString())
+                val guide = if (URI(url).path.endsWith("/llms.txt")) null else extract(t,id,marker,clean,url,sensitive)
+                if (guide != null) {
+                    guides.add(guide)
+                    pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
+                    continue
                 }
-                if (clean.contains("<html",true) && !base.path.substringAfterLast('/').contains('.') && !base.path.endsWith('/'))
-                    pending.add(0,"$url.md")
+                val next = MediaGuideLinks.discover(URI(url),clean,id,marker)
+                    .filter { safe(it) && it !in visited && it !in pending }
+                pending.addAll(0, next.take((12 - pending.size).coerceAtLeast(0)))
             }
             return guides.distinctBy { it.excerpt }.singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
                 else "多个原厂页面同时匹配，无法确定对应接口")
@@ -80,9 +76,10 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
 
         private fun extract(t: MediaTarget, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean): MediaPublicGuide? {
             val main = Regex("""(?is)<main\b[^>]*>(.*?)</main>""").find(page)?.groupValues?.get(1) ?: page
-            val plain = main.replace(Regex("(?i)</?(?:tr|p|h[1-6]|br)\\b[^>]*>"),"\n")
+            val body = MediaGuideLinks.requestSection(main,marker) ?: return null
+            val plain = body.replace(Regex("(?i)</?(?:tr|p|h[1-6]|br)\\b[^>]*>"),"\n")
                 .replace(Regex("(?i)</t[hd]>"),"|").replace(tags," ").replace("&nbsp;"," ").replace("&quot;","\"")
-                .replace(Regex("""https?://\S+""")," ").replace("```","").replace("~~~","").replace("×","x")
+                .replace(Regex("""https?://[^\s"']+""")," ").replace("```","").replace("~~~","").replace("×","x")
                 .replace(Regex("[ \\t]+")," ").trim()
             val first = exact(id).find(plain) ?: return null
             val start = (first.range.first - 6000).coerceIn(0, (plain.length - 16384).coerceAtLeast(0))
@@ -107,7 +104,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 if (field.type == "integer") value is Int else value is String
             }
             require(present(field.path) || example)
-            val lines = exact(field.path).findAll(excerpt).take(32).map { excerpt.drop(it.range.last+1).take(260).substringBefore('\n') }.toList()
+            val lines = exact(field.path).findAll(excerpt).take(32).map { excerpt.drop(it.range.last+1).take(4096).substringBefore('\n') }.toList()
             val types = lines.mapNotNull { Regex("""(?i)^\s*[|:` ()-]*\s*(integer|string|int\b|整数|字符串)""").find(it)?.groupValues?.get(1)?.lowercase() }
             require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
             if (role == "duration") {

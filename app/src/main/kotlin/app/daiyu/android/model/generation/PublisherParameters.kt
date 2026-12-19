@@ -6,7 +6,8 @@ internal object PublisherParameters {
         val follows = o.ratio == MediaOption.FOLLOW_IMAGE
         require(!follows || t.hasImage)
         require(("duration" in shape.fields) == t.video)
-        require("size" in shape.fields || "ratio" in shape.fields || follows)
+        require("size" in shape.fields || "ratio" in shape.fields || follows || (t.hasImage && o.ratio.isEmpty()))
+        if (o.ratio.isEmpty()) require(t.hasImage && "ratio" !in shape.fields && "size" !in shape.fields)
         val values = shape.fields.map { (role, field) ->
             val value: Any = when (role) {
                 "ratio" -> if (shape.ratioCodes.isNotEmpty()) shape.ratioCodes.getValue(o.ratio) else o.ratio.also { require(!follows) }

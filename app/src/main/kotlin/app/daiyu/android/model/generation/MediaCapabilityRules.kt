@@ -8,12 +8,12 @@ internal data class MediaAxes(
     val ratios: List<String>, val resolutions: List<String>, val durations: List<Int>,
 ) {
     fun matches(ratio: String?, resolution: String?, duration: Int?) =
-        (ratio == null || ratio in ratios) && (resolution == null || resolution in resolutions) &&
+        (ratio == null || ratio.isEmpty() && ratios.isEmpty() || ratio in ratios) && (resolution == null || resolution in resolutions) &&
             (duration == null || duration in durations)
 }
 
 internal data class MediaGroup(val axes: MediaAxes, val size: String? = null) {
-    fun overlaps(other: MediaGroup) = axes.ratios.any { it in other.axes.ratios } &&
+    fun overlaps(other: MediaGroup) = (axes.ratios.isEmpty() && other.axes.ratios.isEmpty() || axes.ratios.any { it in other.axes.ratios }) &&
         axes.resolutions.any { it in other.axes.resolutions } &&
         (axes.durations.isEmpty() || axes.durations.any { it in other.axes.durations })
 }
@@ -75,7 +75,7 @@ internal data class MediaCapabilityRules(
                 require(min <= max && (max - min) % step == 0)
                 (min..max step step).toList()
             } else obj.values("durations", ::seconds)
-            if (group) require(ratios.isNotEmpty() && resolutions.isNotEmpty() && video == durations.isNotEmpty())
+            if (group) require((ratios.isNotEmpty() || hasImage && resolutions.all(tier::matches)) && resolutions.isNotEmpty() && video == durations.isNotEmpty())
             return MediaAxes(ratios, resolutions, durations)
         }
 
@@ -92,6 +92,7 @@ internal data class MediaCapabilityRules(
                 for (index in 0 until list.length()) {
                     val row = list.getJSONObject(index)
                     val set = axes(row, video, image, true)
+                    require(inventory.ratios.isEmpty() == set.ratios.isEmpty())
                     require(inventory.ratios.containsAll(set.ratios) && inventory.resolutions.containsAll(set.resolutions) &&
                         inventory.durations.containsAll(set.durations))
                     val size = if (row.has("size")) row.get("size") as String else null

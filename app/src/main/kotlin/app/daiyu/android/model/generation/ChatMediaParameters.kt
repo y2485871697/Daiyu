@@ -44,9 +44,9 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
 }
 
 internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null, val size: String? = null) {
-    val instruction get() = "本次生成要求：画幅 ${ratio}，分辨率 ${resolution}" +
+    val instruction get() = "本次生成要求：" + (if (ratio.isEmpty()) "" else "画幅 ${ratio}，") + "分辨率 ${resolution}" +
             (duration?.let { "，时长 $it 秒" } ?: "") + (size?.takeUnless { it == resolution }?.let { "，尺寸 $it" } ?: "") + "。"
-    val summary get() = listOfNotNull(ratio, resolution, duration?.let { "${it} 秒" }).joinToString(" · ")
+    val summary get() = listOfNotNull(ratio.takeIf { it.isNotEmpty() }, resolution, duration?.let { "${it} 秒" }).joinToString(" · ")
     fun encode(): JSONObject = JSONObject().put("ratio", ratio).put("resolution", resolution).apply {
         duration?.let { put("duration", it) }; size?.let { put("size", it) }
     }
@@ -68,8 +68,8 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
 
         fun read(row: JSONObject, video: Boolean, followImage: Boolean = false): MediaOption {
             val ratio = row.getString("ratio")
-            if (followImage) {
-                require(ratio == FOLLOW_IMAGE && !row.has("size"))
+            if (followImage || ratio.isEmpty()) {
+                require((ratio.isEmpty() || ratio == FOLLOW_IMAGE) && !row.has("size"))
                 val resolution = row.getString("resolution")
                 require(tier.matches(resolution))
                 require(video == row.has("duration"))
@@ -122,14 +122,14 @@ internal data class MediaCapabilities private constructor(
         if (fixedSizeOnly) return fixedSizes[resolution]?.takeIf {
             duration == null && (ratio == null || ratio == it.ratio)
         }
-        if (ratio == null) return null
+        if (ratio == null && parameters.ratios.isNotEmpty()) return null
         if (rules == null) return options.singleOrNull {
             it.ratio == ratio && it.resolution == resolution && it.duration == duration
         }
         val group = rules.allowed.singleOrNull {
             (duration != null) == it.axes.durations.isNotEmpty() && it.axes.matches(ratio, resolution, duration)
         } ?: return null
-        return MediaOption(ratio, resolution, duration, group.size ?: resolution.takeIf { 'x' in it })
+        return MediaOption(ratio.orEmpty(), resolution, duration, group.size ?: resolution.takeIf { 'x' in it })
     }
 
     operator fun contains(option: MediaOption) = choice(option.ratio, option.resolution, option.duration) == option
@@ -162,6 +162,7 @@ internal data class MediaCapabilities private constructor(
             require(rows.length() in 1..120)
             val options = List(rows.length()) {
                 val row = rows.getJSONObject(it)
+                require(row.opt("ratio") != "")
                 val follow = row.opt("ratio") == MediaOption.FOLLOW_IMAGE
                 require(!follow || target?.hasImage == true)
                 MediaOption.read(row, video, follow)

@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 /** Request-local counters and bounded, failure-only answer/source evidence. Never hold a wire object or item ID. */
 internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false) {
+    val browser = if (captureRawEvidence) LookupBrowserTrace() else null
     enum class Check {
         CALL_FIELDS, KIND, PAGE_FIELDS, PAGE_URL, PAGE_METADATA, SIGNATURE, ERROR, ID, STATUS,
         ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
@@ -170,6 +171,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
 
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
+            browser?.appendTo(out)
             out.put("done_items", doneCount)
             mentioned?.let { out.put("http_400_mentions", JSONArray(it)) }
             sourceCount?.let {

@@ -25,6 +25,13 @@ internal enum class CatalogCommitResult { COMMITTED, STALE, CANCELLED, FAILED }
  */
 internal interface SavedModelCatalogPersistence<T> {
     fun read(providerIdentity: String): SavedModelCatalogSnapshot<T>?
+    /** Refresh only input declarations for matching IDs. Return the resulting revision,
+     * unchanged for a no-op, or null if the identity/revision is stale or cancelled. */
+    fun refreshMediaInputs(
+        providerIdentity: String, expectedRevision: Long,
+        inputsByKey: Map<String, CatalogMediaInputs?>, isCancelled: () -> Boolean,
+    ): Long? = expectedRevision
+
     fun compareAndAppend(
         providerIdentity: String,
         expectedRevision: Long,

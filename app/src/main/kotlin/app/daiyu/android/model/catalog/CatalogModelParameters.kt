@@ -2,6 +2,7 @@ package app.daiyu.android.model.catalog
 
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
+import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.storage.EditingSettings
 import app.daiyu.android.storage.ModelSettings
 import org.json.JSONObject
@@ -21,11 +22,16 @@ internal data class CatalogModelParameters(
     val source: CatalogModelSource = CatalogModelSource.LOCAL,
     val upstreamProtocol: ProviderProtocol? = null,
     val output: CatalogOutput? = null,
+    val mediaInputs: CatalogMediaInputs? = null,
 ) {
     init { require(upstreamProtocol != ProviderProtocol.UNKNOWN) }
 
     val reasoningSupported: Boolean get() = reasoningOverride ?: true
     val visionSupported: Boolean get() = visionOverride ?: true
+
+    // A custom body may route to another wire model. Its inputs are not this record's.
+    fun mediaInputsFor(model: String, options: ProviderRequestOptions): CatalogMediaInputs? =
+        mediaInputs?.takeIf { ReasoningRequestPolicy.requestModel(model, options) == model }
 
     /** Retain only the CURRENT connection/credential; model-local policy comes from this record. */
     fun applyTo(current: ModelSettings, model: String): ModelSettings =
@@ -39,6 +45,7 @@ internal data class CatalogModelParameters(
         reasoningOverride = reasoningOverride,
         visionOverride = visionOverride,
         defaultVisionSupported = true, catalogOutput = output,
+        catalogMediaInputs = mediaInputsFor(model, requestOptions),
     )
 
     companion object {
@@ -68,11 +75,15 @@ internal data class CatalogModelParameters(
 
         /** Normal detached new-model defaults, NOT a copy of the active model's overrides. */
         fun newModel(remote: RemoteModel, source: CatalogModelSource = CatalogModelSource.REMOTE) =
-            SavedCatalogModel(remote.id, remote.displayName, CatalogModelParameters(source = source, output = remote.output))
+            SavedCatalogModel(remote.id, remote.displayName, CatalogModelParameters(
+                source = source, output = remote.output, mediaInputs = remote.mediaInputs))
     }
 }
 
 internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelParameters> {
+    override fun withMediaInputs(record: CatalogModelParameters, inputs: CatalogMediaInputs?) =
+        if (record.mediaInputs == inputs) record else record.copy(mediaInputs = inputs)
+
     override fun encode(record: CatalogModelParameters): String = JSONObject()
         .put("source", record.source.name)
         .put("local_identity", record.localIdentity)
@@ -83,12 +94,17 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         .put("reasoning_override", record.reasoningOverride ?: JSONObject.NULL)
         .put("vision_override", record.visionOverride ?: JSONObject.NULL)
         .apply { record.output?.let { put("catalog_output", it.name) } }
+        .apply { record.mediaInputs?.let {
+            put("catalog_media_inputs", JSONObject().put("audio", it.audio ?: JSONObject.NULL)
+                .put("video", it.video ?: JSONObject.NULL))
+        } }
         .apply { record.upstreamProtocol?.let { put("upstream_protocol", it.wireName) } }.toString()
 
     override fun decode(encoded: String): CatalogModelParameters {
         val value = JSONObject(encoded)
         val required = setOf("local_identity", "battery", "device_status", "request_options")
-        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source", "upstream_protocol", "catalog_output")
+        val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source",
+            "upstream_protocol", "catalog_output", "catalog_media_inputs")
         val keys = value.keys().asSequence().toSet()
         require(keys.containsAll(required) && keys.all { it in required || it in optional })
         fun optionalBoolean(key: String): Boolean? = if (!value.has(key) || value.isNull(key)) null
@@ -96,6 +112,13 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         val context = if (!value.has("context_window_override") || value.isNull("context_window_override")) null
             else (value.get("context_window_override") as? Int)?.also { require(it > 0) }
                 ?: error("Invalid context window override")
+        val mediaInputs = if (!value.has("catalog_media_inputs")) null else {
+            val inputs = value.get("catalog_media_inputs") as? JSONObject ?: error("Invalid catalog inputs")
+            require(inputs.keys().asSequence().toSet() == setOf("audio", "video"))
+            fun flag(name: String): Boolean? = if (inputs.isNull(name)) null
+                else inputs.get(name) as? Boolean ?: error("Invalid catalog input flag")
+            CatalogMediaInputs(flag("audio"), flag("video")).takeIf { it.audio != null || it.video != null }
+        }
         val identity = value.get("local_identity") as? String ?: error("Invalid local identity")
         require(UUID.fromString(identity).toString() == identity)
         return CatalogModelParameters(identity,
@@ -104,6 +127,7 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
             ProviderRequestOptions.decode(value.get("request_options") as? String ?: error("Invalid model options")),
             context, optionalBoolean("reasoning_override"), optionalBoolean("vision_override"),
             if (value.has("source")) CatalogModelSource.valueOf(value.getString("source")) else CatalogModelSource.LOCAL,
+            mediaInputs = mediaInputs,
             output = if (value.isNull("catalog_output")) null else CatalogOutput.valueOf(value.getString("catalog_output")),
             upstreamProtocol = if (value.isNull("upstream_protocol")) null else requireNotNull(
                 ProviderProtocol.entries.singleOrNull { it.wireName == value.get("upstream_protocol") }

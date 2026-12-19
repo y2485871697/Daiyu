@@ -3,7 +3,6 @@ package app.daiyu.android.ui.screens.chat.attachments
 import android.graphics.BitmapFactory
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.chat.conversation.ChatIconButton
+import app.daiyu.android.ui.screens.chat.conversation.canDirectVideo
 import app.daiyu.android.ui.screens.chat.conversation.chatChromeColors
+import app.daiyu.android.ui.screens.chat.conversation.mediaAttachmentBackground
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -202,7 +203,8 @@ private fun VideoAttachmentsContent(
         val view = androidx.compose.ui.platform.LocalView.current
         state.items.forEachIndexed { index, item ->
             key(state.owner, state.visit, state.revision, item.key) {
-                if (compact) CompactVideoAttachment(host, state, item, index, canEdit && !picker.selecting,
+                val direct = item is VideoChatHost.Item.Ready && canDirectVideo(item.video.mime, item.video.bytes)
+                if (compact) CompactVideoAttachment(host, state, item, index, canEdit && !picker.selecting, direct,
                     onPreview = {
                         if (sameVideoVisit(state, host.state)) {
                             app.daiyu.android.diagnostics.DraftAttachmentImeTrace.record("preview_tap kind=video", view)
@@ -211,7 +213,7 @@ private fun VideoAttachmentsContent(
                     },
                     onCover = { ready, image -> coverImages[ready.video] = image })
                 else Column(Modifier.width(168.dp).clip(RoundedCornerShape(12.dp))
-                    .background(colors.surfaceContainerHigh).testTag("video_attachments_item:${item.key}")) {
+                    .mediaAttachmentBackground(direct, colors.surfaceContainerHigh).testTag("video_attachments_item:${item.key}")) {
                     Box(Modifier.fillMaxWidth().height(104.dp).then(
                         if (item is VideoChatHost.Item.Ready && state.visible) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null,
@@ -295,6 +297,7 @@ private fun CompactVideoAttachment(
     item: VideoChatHost.Item,
     index: Int,
     canRemove: Boolean,
+    direct: Boolean,
     onPreview: () -> Unit,
     onCover: (VideoChatHost.Item.Ready, ImageBitmap) -> Unit,
 ) {
@@ -307,7 +310,7 @@ private fun CompactVideoAttachment(
         is VideoChatHost.Item.Ready -> composerVideoAttachmentLabel(number, item.video.durationMs)
         is VideoChatHost.Item.Importing -> "正在导入原视频…"
         is VideoChatHost.Item.Failed -> videoFailureText(item.failure)
-    }, removable = canRemove, onRemove = { host.remove(item.key, state) },
+    }, direct = direct, removable = canRemove, onRemove = { host.remove(item.key, state) },
         modifier = Modifier.testTag("video_attachments_item:${item.key}"),
         thumbnailModifier = thumbnailAction.testTag("video_attachments_thumbnail:${item.key}"),
         labelModifier = Modifier.testTag(when (item) {
@@ -329,6 +332,7 @@ internal fun composerVideoAttachmentLabel(number: Int, durationMs: Long) = "视�
 internal fun ComposerVideoAttachmentChip(
     number: Int,
     label: String,
+    direct: Boolean,
     removable: Boolean,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
@@ -339,7 +343,7 @@ internal fun ComposerVideoAttachmentChip(
 ) {
     val colors = chatChromeColors()
     Row(Modifier.width(188.dp).clip(RoundedCornerShape(12.dp))
-        .background(colors.accent.copy(alpha = .08f)).then(modifier).padding(4.dp),
+        .mediaAttachmentBackground(direct, colors.accent.copy(alpha = .08f)).then(modifier).padding(4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).then(thumbnailModifier),
             contentAlignment = Alignment.Center) { thumbnail() }

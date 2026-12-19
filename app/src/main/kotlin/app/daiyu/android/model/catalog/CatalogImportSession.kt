@@ -73,9 +73,11 @@ internal class CatalogImportSession<T>(
         if (snapshot == null || snapshot.providerIdentity != request.providerIdentity || snapshot.revision != request.revision) {
             stale(request); return
         }
-        val remoteIds = remote.map { remoteModelKey(it.id) }.toSet()
+        val inputs = remote.associate { remoteModelKey(it.id) to it.mediaInputs }
+        val remoteIds = inputs.keys
         // Recheck after the last suspending read, immediately before admitting deletion.
-        val obsolete = if (allowCleanup()) snapshot.models.filter { isRemoteModel(it) && remoteModelKey(it.id) !in remoteIds }
+        val canUpdateExisting = allowCleanup()
+        val obsolete = if (canUpdateExisting) snapshot.models.filter { isRemoteModel(it) && remoteModelKey(it.id) !in remoteIds }
             else emptyList()
         if (obsolete.isNotEmpty()) {
             val before = snapshot
@@ -97,6 +99,22 @@ internal class CatalogImportSession<T>(
             request.revision = expected.revision
         }
         val existingIds = snapshot.models.map { remoteModelKey(it.id) }.toSet()
+        // The append-only gate also protects existing records during a run and initial ST import.
+        // A matched card without an input declaration resets stale evidence to unknown.
+        if (canUpdateExisting && existingIds.any { it in remoteIds } && (obsolete.isEmpty() || allowCleanup())) {
+            val revision = try {
+                withContext(Dispatchers.IO) {
+                    persistence.refreshMediaInputs(request.providerIdentity, request.revision, inputs, request::isCancelled)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (isLoading(request)) update(State(status = "模型输入能力未刷新，请重试"))
+                return
+            }
+            if (!isLoading(request)) return
+            if (revision == null) { stale(request); return }
+            request.revision = revision
+        }
         val selection = ModelSelectionState.capture(request.providerIdentity, request.revision,
             remote.filterNot { remoteModelKey(it.id) in existingIds })
         val cleanup = obsolete.takeIf { it.isNotEmpty() }?.let { "已清理 ${it.size} 个过时模型" }

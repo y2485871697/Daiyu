@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal interface CatalogRecordCodec<T> {
     fun encode(record: T): String
     fun decode(encoded: String): T
+    fun withMediaInputs(record: T, inputs: CatalogMediaInputs?): T = record
 }
 
 /**
@@ -214,6 +215,30 @@ internal class FileSavedModelCatalogPersistence<T>(
         Unit
     }
 
+    /** One CAS for the entire refresh. Never replace a local record with remote defaults. */
+    override fun refreshMediaInputs(
+        providerIdentity: String, expectedRevision: Long,
+        inputsByKey: Map<String, CatalogMediaInputs?>, isCancelled: () -> Boolean,
+    ): Long? = exclusive {
+        val old = readDocument()
+        if (old == null || old.identity != providerIdentity || old.revision != expectedRevision || cancelled(isCancelled))
+            return@exclusive null
+        var changed = false
+        val models = old.models.map { encoded ->
+            if (cancelled(isCancelled)) return@exclusive null
+            val key = remoteModelKey(encoded.id)
+            if (key !in inputsByKey) return@map encoded
+            val previous = codec.decode(encoded.record)
+            val refreshed = codec.withMediaInputs(previous, inputsByKey[key])
+            if (previous == refreshed) return@map encoded
+            changed = true
+            encoded.copy(record = encodeRecord(refreshed))
+        }
+        if (!changed) return@exclusive old.revision
+        val next = old.copy(revision = nextRevision(old.revision), models = models)
+        if (writeDocument(next) { cancelled(isCancelled) }) next.revision else null
+    }
+
     override fun compareAndAppend(
         providerIdentity: String,
         expectedRevision: Long,
@@ -268,11 +293,11 @@ internal class FileSavedModelCatalogPersistence<T>(
         require(models.size <= MAX_MODELS)
         require(models.all { it.id.isNotBlank() && it.id == it.id.trim() })
         require(models.map { it.id }.toSet().size == models.size)
-        return models.map { model ->
-            val raw = codec.encode(model.settings)
-            codec.decode(raw) // Reject unreadable new records before changing durable state.
-            EncodedModel(model.id, model.displayName, raw)
-        }
+        return models.map { model -> EncodedModel(model.id, model.displayName, encodeRecord(model.settings)) }
+    }
+
+    private fun encodeRecord(settings: T): String = codec.encode(settings).also {
+        codec.decode(it) // Reject unreadable new records before changing durable state.
     }
 
     private fun snapshot(document: Document): SavedModelCatalogSnapshot<T> = SavedModelCatalogSnapshot(

@@ -36,6 +36,8 @@ class NativeCompletionModel internal constructor(
 
     init { require(settings.protocol in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)) { "Unsupported native completion protocol" } }
 
+    private class UseFileReferences : Exception()
+
     private inner class Session(
         history: List<Message>,
         private var tools: List<ToolDefinition>,
@@ -45,8 +47,11 @@ class NativeCompletionModel internal constructor(
         private val historySnapshot = FrozenMessageImagePlan.snapshot(history)
         private val imagePlan = ImageRequestPreflight.history(
             settings, settings.protocol, imageInputSupported, historySnapshot, images)
-        private var rows = NativeCompletionRequest.history(settings.protocol, historySnapshot, images = imagePlan, references = sessionContext?.messageReferences)
-        private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
+        private var direct = sessionContext?.directMedia?.forHistory(settings, historySnapshot)
+        private fun initialRows() = NativeCompletionRequest.history(settings.protocol, historySnapshot,
+            images = imagePlan, references = sessionContext?.messageReferences, direct = direct)
+        private var rows = initialRows()
+        private var quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
@@ -80,6 +85,26 @@ class NativeCompletionModel internal constructor(
 
         @Synchronized
         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+            val firstMedia = !started && !retry.replaying && outputs.isEmpty() && direct != null
+            try {
+                sendRound(outputs, sink, firstMedia)
+            } catch (_: UseFileReferences) {
+                checkCancelled()
+                // Only before connect, or an explicit unsupported input error on the first POST.
+                // Never retry a timeout, interrupted response, or a tool round as a new request.
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                check(firstMedia)
+                retry.completed()
+                direct = null
+                rows = initialRows()
+                quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
+                started = false
+                usable = true
+                sendRound(outputs, sink, false)
+            }
+        }
+
+        private fun sendRound(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, firstMedia: Boolean) {
             checkCancelled()
             check(usable && (!started || pending.isNotEmpty())) { "Model session cannot be replayed" }
             require(outputs.size == pending.size && outputs.map { it.callId.value }.toSet() == pending.keys) {
@@ -141,7 +166,16 @@ class NativeCompletionModel internal constructor(
                 if (summaryRequest) null else if (settings.protocol == ProviderProtocol.GEMINI) settings.model else request.opt("model") as? String)
             val headers = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
             sessionContext?.mediaSend?.apply(settings, request)
-            val bytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
+            val bytes = try {
+                ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get,
+                    quoted = quotedStreams, direct = direct?.media.orEmpty())
+            } catch (failure: Exception) {
+                checkCancelled()
+                if (firstMedia && !Thread.currentThread().isInterrupted && (failure is DirectSourceUnavailable ||
+                    failure is app.daiyu.android.media.ImageAttachmentException &&
+                    failure.failure == app.daiyu.android.media.ImageAttachmentFailure.TOO_LARGE)) throw UseFileReferences()
+                throw failure
+            }
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null
@@ -172,7 +206,7 @@ class NativeCompletionModel internal constructor(
             var configuringRequest = true
             try {
                 checkCancelled()
-                deliver(ModelEvent.InputEstimate(RequestInputEstimate.from(request, imagePlan, screenInput.imageSizes, settings.protocol)))
+                deliver(ModelEvent.InputEstimate(RequestInputEstimate.from(request, imagePlan, screenInput.imageSizes, settings.protocol, direct?.sizes.orEmpty())))
                 checkCancelled()
                 val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint); owned = conn; connectionTrace = conn to trace; connection = conn
                 checkCancelled()
@@ -202,7 +236,11 @@ class NativeCompletionModel internal constructor(
                 screenInput.response(status)
                 trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()
-                if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
+                if (status !in 200..299) {
+                    val rejection = ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
+                    if (firstMedia && direct?.explicitlyRejected(rejection) == true) throw UseFileReferences()
+                    throw rejection
+                }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true)
                     throw ModelRequestException(ModelFailure.PROTOCOL)
                 trace.phase = ModelTransportPhase.READING_STREAM
@@ -221,6 +259,9 @@ class NativeCompletionModel internal constructor(
                 }
                 checkCancelled()
                 requestCompleted = true
+            } catch (fallback: UseFileReferences) {
+                eventBuffer.discard()
+                throw fallback
             } catch (original: Exception) {
                 var failure = original
                 if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {

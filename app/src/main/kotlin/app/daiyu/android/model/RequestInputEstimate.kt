@@ -30,6 +30,10 @@ internal object RequestInputEstimate {
         fun each(array: JSONArray?, consume: (JSONObject) -> Unit) {
             if (array != null) for (i in 0 until array.length()) array.optJSONObject(i)?.let(consume)
         }
+        fun inlineEstimate(data: JSONObject?) {
+            val bytes = data?.optString("data")?.let(videoBytes::get) ?: return
+            tokens += maxOf(1_200L, bytes / 1024)
+        }
         fun content(value: Any?) {
             when (value) {
                 is String -> add(value)
@@ -42,6 +46,7 @@ internal object RequestInputEstimate {
                         add(value.opt("name")); add(value.opt("input")); add(value.opt("id"))
                     }
                     "tool_result" -> { add(value.opt("tool_use_id")); content(value.opt("content")) }
+                    "input_audio" -> inlineEstimate(value.optJSONObject("input_audio"))
                     "video", "video_url", "input_video" -> {
                         val url = value.optJSONObject("video_url")?.optString("url") ?: value.optString("video_url")
                         val source = value.optJSONObject("source")
@@ -95,6 +100,7 @@ internal object RequestInputEstimate {
             ProviderProtocol.GEMINI -> {
                 fun parts(value: JSONObject) = each(value.optJSONArray("parts")) { part ->
                     add(part.opt("text"))
+                    inlineEstimate(part.optJSONObject("inlineData"))
                     part.optJSONObject("functionCall")?.let { call ->
                         add(call.opt("name")); add(call.opt("args")); add(call.opt("id"))
                     }

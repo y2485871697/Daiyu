@@ -15,7 +15,7 @@ import java.util.UUID
 
 /** The index is private, outside the editable workspace. Never use a path from a message to delete a file. */
 internal class WorkspaceImports(private val filesDir: File) {
-    data class Item(val id: String, val file: File, val guest: String, val bytes: Long) {
+    data class Item(val id: String, val file: File, val guest: String, val bytes: Long, val digest: String = "") {
         fun reference() = "文件引用（未读取）：${file.path}\n附件信息（按需读取）：已导入 · ${file.name}（$bytes 字节）；" +
             "仅读写此工作区文件，不回写来源。Android 用上方路径，Linux 绑定此工作区时用 $guest，路径按字面量安全引用。" +
             TerminalReference.MARK + TerminalReference.tag(file.path)
@@ -137,7 +137,7 @@ internal class WorkspaceImports(private val filesDir: File) {
                     if (!ImportPublication.publish(part, directoryFd, label)) continue
                     attempt.step = AttachmentAttempt.Step.CLOSE_FOLDER
                     published = true
-                    return@pinned Item(id, file, "${linux.trimEnd('/')}/$FOLDER/$label", size)
+                    return@pinned Item(id, file, "${linux.trimEnd('/')}/$FOLDER/$label", size, digest)
                 }
                 @Suppress("UNREACHABLE_CODE") error("unreachable")
             }
@@ -165,6 +165,22 @@ internal class WorkspaceImports(private val filesDir: File) {
             }
         }
     }
+    /** A typed or pasted path is never sufficient. Require the original private index,
+     * current workspace, immutable fingerprint and digest; open relative to the pinned parent. */
+    fun openSelected(host: File, path: String, digest: String): InputStream {
+        val directory = File(host, FOLDER)
+        val file = File(path)
+        require(file.parentFile == directory && File(directory, file.name).path == path)
+        val id = candidates().entries.single { it.value == path }.key
+        val meta = JSONObject(record(id).readText())
+        require(meta.getString("path") == path && meta.getString("hash") == digest)
+        return pinned(directory) { dir, _ ->
+            val entry = File(dir, file.name)
+            require(fingerprint(entry) == meta.getString("stamp"))
+            Files.newInputStream(entry.toPath(), NOFOLLOW_LINKS)
+        }
+    }
+
     fun keep(path: String): Boolean = synchronized(lock) {
         val entry = candidates().entries.firstOrNull { it.value == path } ?: return false
         record(entry.key).delete()

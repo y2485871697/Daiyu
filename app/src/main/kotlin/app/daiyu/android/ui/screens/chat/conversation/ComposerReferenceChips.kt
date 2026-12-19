@@ -1,6 +1,5 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -51,7 +50,7 @@ internal fun ComposerReferenceChips(references: List<ComposerReferences.Referenc
         references.forEachIndexed { index, reference ->
             key(reference.line, reference.serialized) {
                 Row(Modifier.testTag("chat-reference:$index").widthIn(max = 220.dp)
-                    .background(colors.accent.copy(alpha = .08f), RoundedCornerShape(10.dp))
+                    .mediaAttachmentBackground(canDirectFile(reference), colors.accent.copy(alpha = .08f), RoundedCornerShape(10.dp))
                     .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     val quote = reference.quote

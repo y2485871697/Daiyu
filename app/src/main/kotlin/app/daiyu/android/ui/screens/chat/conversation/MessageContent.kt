@@ -12,6 +12,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -351,14 +352,21 @@ private fun MessageImageStatus(label: String, description: String, compact: Bool
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
 }
 
+// A square cover can fill the tile, so tint the existing play background as well.
+@Composable
+private fun videoPlayBackground(direct: Boolean): Color = if (direct)
+    lerp(Color.Black, chatChromeColors().accent, .72f).copy(alpha = .78f)
+else Color.Black.copy(alpha = .45f)
+
 @Composable
 internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier = Modifier,
     result: MessageImageLoadResult = MessageImageLoadResult.Unavailable, interactive: Boolean = true) {
     val openPreview = LocalOpenChatMediaPreview.current
     val ownerMatches = video.expectedOwner == video.reference.owner
     val ready = ownerMatches && result is MessageImageLoadResult.Ready
+    val direct = ownerMatches && canDirectVideo(video.reference.mime, video.reference.bytes)
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        .background(MiuixTheme.colorScheme.surfaceVariant)
+        .mediaAttachmentBackground(direct, MiuixTheme.colorScheme.surfaceVariant)
         .testTag("message-video:$number")
         .clickable(enabled = interactive && ownerMatches, role = Role.Button, onClickLabel = "播放视频") {
             if (interactive && ownerMatches) openPreview(messageVideoPreviewKey(video))
@@ -366,7 +374,7 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
         if (ready) Image((result as MessageImageLoadResult.Ready).bitmap, contentDescription = "消息视频缩略图 $number",
             modifier = Modifier.fillMaxSize().testTag("message-video-thumbnail:$number"), contentScale = ContentScale.Fit)
         if (ownerMatches && result !== MessageImageLoadResult.Unavailable) Icon(Icons.Filled.PlayArrow, contentDescription = "消息视频 $number，播放视频",
-            modifier = Modifier.size(44.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+            modifier = Modifier.size(44.dp).background(videoPlayBackground(direct), RoundedCornerShape(50))
                 .padding(7.dp).testTag("message-video-play:$number"), tint = Color.White)
         else if (!ownerMatches || result === MessageImageLoadResult.Unavailable) {
             MessageImageStatus("视频封面不可用", "视频封面不可用", false)
@@ -434,7 +442,9 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
         val previewKey = tile.preview?.item?.key
         val openPreview = LocalOpenChatMediaPreview.current
         val available = previewKey != null && previewKey in LocalChatMediaPreviewKeys.current
-        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceVariant)
+        val direct = tile.video && canDirectVideo(tile.videoMime, tile.videoBytes)
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
+            .mediaAttachmentBackground(direct, MiuixTheme.colorScheme.surfaceVariant)
             .testTag("pending-message-media:${index + 1}")
             .then(if (available && previewKey != null) Modifier.clickable(role = Role.Button,
                 onClickLabel = if (tile.video) "播放视频" else "查看原始媒体") { openPreview(previewKey) }
@@ -442,7 +452,7 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
             if (bitmap != null) {
                 Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                 if (tile.video) Icon(Icons.Filled.PlayArrow, null,
-                    Modifier.size(44.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    Modifier.size(44.dp).background(videoPlayBackground(direct), RoundedCornerShape(50))
                         .padding(7.dp), tint = Color.White)
             }
         }

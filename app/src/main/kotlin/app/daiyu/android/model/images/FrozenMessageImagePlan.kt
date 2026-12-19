@@ -144,7 +144,7 @@ class FrozenMessageImagePlan private constructor(
         // when malformed syntax or excessive depth prevents structural inspection.
         private val rawUnicodeEscape = Regex("""\\u([0-9a-fA-F]{4})""")
         private val malformedMediaToken = Regex(
-            "(?<![A-Za-z0-9_])(?:image|input_image|image_url|output_image|video|input_video|video_url)(?![A-Za-z0-9_])")
+            "(?<![A-Za-z0-9_])(?:image|input_image|image_url|output_image|video|input_video|video_url|input_audio|audio_url|inlineData|inline_data)(?![A-Za-z0-9_])")
         private fun rejectMalformedRawMedia(raw: String) {
             val decoded = rawUnicodeEscape.replace(raw) { it.groupValues[1].toInt(16).toChar().toString() }
             require(!malformedMediaToken.containsMatchIn(decoded)) { "Raw protocol image/video input is not authorized" }
@@ -161,7 +161,7 @@ class FrozenMessageImagePlan private constructor(
                         rejectRawImageItem(node)
                     } else {
                         // Request/response envelopes. Do not recursively interpret business JSON.
-                        listOf("input", "messages", "output").forEach { key ->
+                        listOf("input", "messages", "output", "contents").forEach { key ->
                             (node.opt(key) as? JSONArray)?.let(::rejectRawImageNode)
                         }
                     }
@@ -173,6 +173,7 @@ class FrozenMessageImagePlan private constructor(
             rejectImageBlock(item)
             if (item.has("role") || item.optString("type") == "message") {
                 rejectRawImageContent(item.opt("content"))
+                rejectRawImageContent(item.opt("parts"))
             }
             // Responses tool outputs can contain typed multimodal content instead of a string.
             if (item.optString("type") in setOf("function_call_output", "computer_call_output")) {
@@ -210,6 +211,10 @@ class FrozenMessageImagePlan private constructor(
             val type = block.optString("type")
             require(type !in setOf("image", "input_image", "image_url", "output_image") && !block.has("image_url")) {
                 "Raw protocol image input is not authorized"
+            }
+            require(type !in setOf("input_audio", "audio_url") && !block.has("input_audio") &&
+                !block.has("audio_url") && !block.has("inlineData") && !block.has("inline_data")) {
+                "Raw protocol media input is not authorized"
             }
             require(type !in setOf("video", "input_video", "video_url") && !block.has("video_url")) {
                 "Raw protocol image/video input is not authorized"

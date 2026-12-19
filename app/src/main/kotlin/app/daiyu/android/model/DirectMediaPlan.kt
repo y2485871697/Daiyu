@@ -1,0 +1,132 @@
+package app.daiyu.android.model
+
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.ModelFailure
+import app.daiyu.android.domain.ModelRequestException
+import app.daiyu.android.media.video.MessageVideoReference
+import app.daiyu.android.model.images.FrozenMessageImagePlan
+import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.storage.videoAssets
+import java.io.InputStream
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class DirectSourceUnavailable : Exception()
+
+/** Created only by the main interactive send, never from a model/tool transcript.
+ * Re-opening a session may project this user again, not a different user or older files. */
+class DirectMediaPlan private constructor(
+    private val endpoint: String,
+    private val model: String,
+    private val protocol: ProviderProtocol,
+    private val conversation: String,
+    private val owner: MessageId,
+    private val videos: Map<MessageVideoReference, StreamingMedia>,
+    private val files: Map<String, Pair<SelectedMedia, StreamingMedia>>,
+) {
+    internal val media = videos.values + files.values.map { it.second }
+    internal val sizes = media.associate { it.token to it.bytes }
+    internal fun matches(row: Message) = row.id == owner && row.conversationId.value == conversation &&
+        row.role == Message.USER_ROLE && row.protocolItems.isEmpty()
+
+    internal fun forHistory(settings: ModelSettings, history: List<Message>): DirectMediaPlan? {
+        require(settings.protocol == protocol && settings.model == model && settings.requestEndpoint() == endpoint)
+        val row = history.singleOrNull(::matches) ?: return null
+        if (videos.isNotEmpty() && row.blocks.videoAssets() != videos.keys.toList()) return null
+        val text = row.blocks.filterIsInstance<MessageBlock.Text>()
+        return takeIf { files.keys.all { ref -> text.any { ref in it.text } } }
+    }
+
+    private fun part(mime: String, stream: StreamingMedia): JSONObject = when {
+        protocol == ProviderProtocol.GEMINI -> JSONObject().put("inlineData",
+            JSONObject().put("mimeType", mime).put("data", stream.token))
+        mime.startsWith("video/") -> JSONObject().put("type", "video_url").put("video_url",
+            JSONObject().put("url", "data:$mime;base64,${stream.token}"))
+        else -> JSONObject().put("type", "input_audio").put("input_audio", JSONObject()
+            .put("format", if (mime == "audio/mpeg") "mp3" else "wav").put("data", stream.token))
+    }
+
+    internal fun project(row: Message, index: Int, images: FrozenMessageImagePlan?): JSONObject {
+        check(matches(row))
+        val parts = JSONArray()
+        row.blocks.forEachIndexed { position, block -> when (block) {
+            is MessageBlock.Text -> if (videos.isEmpty() || block.itemId != "local-video-files") {
+                var text = block.text
+                for ((ref, input) in files) text = text.replace(ref, "[随附原件：${input.first.path.substringAfterLast('/')}]")
+                if (text.isNotEmpty()) parts.put(JSONObject().put("text", text).apply {
+                    if (protocol == ProviderProtocol.CHAT_COMPLETIONS) put("type", "text")
+                })
+            }
+            is MessageBlock.Image -> parts.put(requireNotNull(images).block(index, position))
+            is MessageBlock.Video -> Unit
+            is MessageBlock.Tool -> error("Unexpected tool in user message")
+        } }
+        for ((ref, stream) in videos) parts.put(part(ref.mime, stream))
+        for ((ref, stream) in files.values) parts.put(part(ref.mime, stream))
+        return JSONObject().put("role", Message.USER_ROLE)
+            .put(if (protocol == ProviderProtocol.GEMINI) "parts" else "content", parts)
+    }
+
+    internal fun explicitlyRejected(failure: ModelRequestException): Boolean {
+        val detail = failure.diagnostic ?: return false
+        if (failure.failure != ModelFailure.REQUEST || detail.httpStatus !in setOf(400, 422)) return false
+        val message = detail.providerDetail?.message?.lowercase() ?: return false
+        val terms = buildList {
+            if (videos.isNotEmpty() || files.values.any { it.first.mime.startsWith("video/") }) addAll(listOf("video_url", "input_video", "video"))
+            if (files.values.any { it.first.mime.startsWith("audio/") }) addAll(listOf("input_audio", "audio"))
+            if (protocol == ProviderProtocol.GEMINI) addAll(listOf("inlinedata", "inline_data"))
+        }.joinToString("|")
+        return Regex("""\b(?:unsupported|does not support|not supported)\s+['"]?(?:$terms)\b|\b(?:$terms)['"]?(?: input| format| modality)? (?:is |are )?(?:not supported|unsupported)\b""").containsMatchIn(message)
+    }
+
+    internal companion object {
+        fun capture(settings: ModelSettings, user: Message, openVideo: (MessageVideoReference) -> InputStream,
+                    openFile: (SelectedMedia) -> InputStream): DirectMediaPlan? {
+            if (settings.protocol !in setOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS) ||
+                user.role != Message.USER_ROLE || user.protocolItems.isNotEmpty()) return null
+            val route = DirectMediaRoute.from(settings)
+            if (route == DirectMediaRoute.NONE) return null
+            var budget = DirectMediaRoute.MAX_BYTES
+            val videos = linkedMapOf<MessageVideoReference, StreamingMedia>()
+            val refs = user.blocks.videoAssets()
+            // The local fallback manifest describes the complete video set. Don't hide it for a partial set.
+            if (refs.size <= DirectMediaRoute.MAX_ITEMS && refs.all {
+                    it.owner.messageId == user.id.value && it.owner.conversationId == user.conversationId.value &&
+                        route.acceptsVideo(it.mime, it.bytes)
+                } && refs.sumOf { it.bytes } <= budget) {
+                for (ref in refs) {
+                    videos[ref] = StreamingMedia(ref.bytes, ref.sha256) { openVideo(ref) }
+                    budget -= ref.bytes
+                }
+            }
+            val files = linkedMapOf<String, Pair<SelectedMedia, StreamingMedia>>()
+            for (block in user.blocks) {
+                if (block !is MessageBlock.Text || "；媒体原件：" !in block.text) continue
+                var previous = ""
+                for (line in block.text.lineSequence()) {
+                    if (files.size + videos.size == DirectMediaRoute.MAX_ITEMS) break
+                    if (previous.startsWith("文件引用（未读取）：")) {
+                        val literal = "$previous\n$line"
+                        val selected = route.file(literal)
+                        if (selected != null && selected.bytes <= budget && literal !in files) {
+                            files[literal] = selected to StreamingMedia(selected.bytes, selected.digest) {
+                                try { openFile(selected) } catch (failure: Exception) {
+                                    if (failure is InterruptedException || failure is java.util.concurrent.CancellationException ||
+                                        failure is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) throw failure
+                                    throw DirectSourceUnavailable()
+                                }
+                            }
+                            budget -= selected.bytes
+                        }
+                    }
+                    previous = line
+                }
+            }
+            if (videos.isEmpty() && files.isEmpty()) return null
+            return DirectMediaPlan(settings.requestEndpoint(), settings.model, settings.protocol,
+                user.conversationId.value, user.id, videos, files)
+        }
+    }
+}

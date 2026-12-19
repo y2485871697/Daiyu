@@ -109,7 +109,8 @@ internal object NativeCompletionRequest {
 
     fun history(protocol: ProviderProtocol, history: List<Message>, allowPending: Boolean = false,
                 images: FrozenMessageImagePlan? = null,
-                references: app.daiyu.android.references.MessageReferenceReader? = null): JSONArray {
+                references: app.daiyu.android.references.MessageReferenceReader? = null,
+                direct: DirectMediaPlan? = null): JSONArray {
         requireNative(protocol)
         val expanded = MessageHistory.expand(history)
         FrozenMessageImagePlan.rejectRawImages(expanded, protocol)
@@ -157,7 +158,9 @@ internal object NativeCompletionRequest {
                 val text = message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
                 val tools = message.blocks.filterIsInstance<MessageBlock.Tool>()
                 if (tools.isEmpty()) {
-                    if (hasImages) {
+                    if (direct != null && direct.matches(message)) {
+                        rows.put(direct.project(message, messageIndex, images))
+                    } else if (hasImages) {
                         val plan = requireNotNull(images) { "Images require a frozen plan" }
                         val content = JSONArray()
                         message.blocks.forEachIndexed { blockIndex, block ->

@@ -136,6 +136,7 @@ internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, video
             key(video, loader) {
                 val number = index + 1
                 ComposerVideoAttachmentChip(number, composerVideoAttachmentLabel(number, video.reference.durationMs),
+                    direct = video.expectedOwner == video.reference.owner && canDirectVideo(video.reference.mime, video.reference.bytes),
                     removable = enabled, onRemove = { onRemoveVideo(video) },
                     modifier = Modifier.testTag("message-edit-video:$index"),
                     thumbnailModifier = Modifier.testTag("message-edit-video-thumbnail:$index"),

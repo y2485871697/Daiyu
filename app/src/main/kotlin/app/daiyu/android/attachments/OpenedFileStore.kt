@@ -1,6 +1,8 @@
 package app.daiyu.android.attachments
 
 import android.content.Context
+import app.daiyu.android.model.DirectMediaRoute
+import app.daiyu.android.model.SelectedMedia
 import app.daiyu.android.platform.PlatformSafGrants
 import android.net.Uri
 import android.os.CancellationSignal
@@ -14,8 +16,15 @@ import app.daiyu.android.references.TerminalReference
 /** New shares use a terminal path. The private provider serves historical copies only. */
 internal class OpenedFileStore(private val context: Context) {
     data class Document(val uri: Uri, val name: String, val mime: String, val size: Long, val path: String? = null,
-        val writable: Boolean = false, val pinned: Boolean = false, val imported: WorkspaceImports.Item? = null) {
-        fun reference(): String = imported?.reference() ?: if (path != null) TerminalReference.format(uri, path, false,
+        val writable: Boolean = false, val pinned: Boolean = false, val imported: WorkspaceImports.Item? = null,
+        val mediaDigest: String? = null) {
+        fun reference(): String {
+            val original = literal()
+            val format = DirectMediaRoute.canonicalMime(mime) ?: return original
+            val digest = imported?.digest ?: mediaDigest ?: return original
+            return SelectedMedia.mark(original, format, size, digest)
+        }
+        private fun literal(): String = imported?.reference() ?: if (path != null) TerminalReference.format(uri, path, false,
             "$name（${if (size >= 0) "$size 字节" else "大小未知"}）", writable) else "文件引用（未读取）：$uri\n附件信息（按需读取）：$name（${if (size >= 0) "$size 字节" else "大小未知"}）；" +
             "用 file_metadata 查看元数据；用 read_text_file 按行或 query 检索，按 next_offset_bytes 续读；不支持的文档格式应明确说明。"
     }
@@ -52,7 +61,8 @@ internal class OpenedFileStore(private val context: Context) {
         fun mimeValue(raw: String?): String? = raw?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
             ?.takeIf { it.length <= 127 && MIME.matches(it) }
         val reported = mimeValue(runCatching { context.contentResolver.getType(uri) }.getOrNull()) ?: mimeValue(fallbackMime)
-        val mime = reported ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        val mime = reported?.takeUnless { it == "application/octet-stream" }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
         cancellation.throwIfCanceled()
         require(mime != android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
@@ -64,12 +74,38 @@ internal class OpenedFileStore(private val context: Context) {
             attempt.step = AttachmentAttempt.Step.RESOLVE_PATH
             val path = if (fromTree == null) TerminalReference.resolve(context, uri, false, cancellation, asset) else null
             cancellation.throwIfCanceled()
-            if (path != null) {
+            val length = asset.length.takeIf { it >= 0 } ?: reportedSize
+            val media = DirectMediaRoute.canonicalMime(mime) != null && length in 1..DirectMediaRoute.MAX_BYTES
+            val pinned = if (path == null) false else {
                 attempt.step = AttachmentAttempt.Step.LOCAL_GRANT
-                val pinned = grants.beginIncoming(uri, flags)
+                grants.beginIncoming(uri, flags)
+            }
+            // A transient share may disappear before send. Import it through the existing
+            // workspace transaction if we can't retain read access to this media item.
+            if (path != null && (pinned || !media || workspace == null)) {
                 val writable = grants.canWrite(uri) || flags and android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
                 attempt.step = AttachmentAttempt.Step.CLOSE_SOURCE
-                Document(uri, name, mime, reportedSize, path, writable, pinned)
+                val digest = if (media && pinned) try {
+                    val hash = java.security.MessageDigest.getInstance("SHA-256")
+                    asset.createInputStream().use { source ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            cancellation.throwIfCanceled()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            check(total <= length)
+                            hash.update(buffer, 0, count)
+                        }
+                        check(total == length)
+                    }
+                    hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+                } catch (failure: Exception) {
+                    grants.endIncoming(uri, false)
+                    throw failure
+                } else null
+                Document(uri, name, mime, if (media) length else reportedSize, path, writable, pinned, mediaDigest = digest)
             } else {
                 attempt.step = AttachmentAttempt.Step.WORKSPACE
                 val open = workspace ?: throw FileNotFoundException("workspace_unavailable")
@@ -93,6 +129,22 @@ internal class OpenedFileStore(private val context: Context) {
                 attempt.step = AttachmentAttempt.Step.CLOSE_SOURCE
                 Document(uri, item.file.name, mime, item.bytes, item.file.path, writable = true, imported = item)
             }
+        }
+    }
+
+    fun openSelected(media: SelectedMedia, host: File): java.io.InputStream {
+        if (TerminalReference.tag(media.path) == media.tag) return imports.openSelected(host, media.path, media.digest)
+        val uri = PlatformSafGrants(context).grants().single {
+            !android.provider.DocumentsContract.isTreeUri(it) && TerminalReference.tag(it.toString()) == media.tag
+        }
+        val asset = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw FileNotFoundException()
+        try {
+            require(TerminalReference.resolve(context, uri, false, opened = asset) == media.path)
+            require(asset.length == media.bytes)
+            return asset.createInputStream() // AutoCloseInputStream owns this descriptor.
+        } catch (failure: Exception) {
+            asset.close()
+            throw failure
         }
     }
 

@@ -41,6 +41,7 @@ data class RemoteModel(
     val displayName: String = id,
     val ownedBy: String? = null,
     val output: CatalogOutput? = null,
+    val mediaInputs: CatalogMediaInputs? = null,
 )
 
 data class RemoteModelRequest(
@@ -362,7 +363,7 @@ class RemoteModelFetcher(
                         ?: stringField(item, "name")
                 } ?: rawId
                 val owner = stringField(item, "owned_by") ?: stringField(item, "ownedBy")
-                result += RemoteModel(rawId, display, owner, CatalogOutput.read(item))
+                result += RemoteModel(rawId, display, owner, CatalogOutput.read(item), CatalogMediaInputs.read(item))
             }
             return result
         } catch (_: JSONException) {

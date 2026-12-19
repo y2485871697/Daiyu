@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FormatQuote
@@ -23,7 +24,8 @@ internal fun MessageReferenceChips(references: List<ComposerReferences.Reference
     val colors = conversationColors()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         references.forEachIndexed { index, reference ->
-            Row(Modifier.widthIn(max = 280.dp).testTag("message-reference:$index"),
+            Row(Modifier.widthIn(max = 280.dp).testTag("message-reference:$index")
+                .mediaAttachmentBackground(canDirectFile(reference), shape = RoundedCornerShape(6.dp)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(when (reference.kind) {

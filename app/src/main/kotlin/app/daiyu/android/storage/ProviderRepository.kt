@@ -143,6 +143,16 @@ internal class ProviderRepository(
                     }
                 }
             } catch (_: StaleProviderRegistryException) { null }
+            override fun refreshMediaInputs(providerIdentity: String, expectedRevision: Long,
+                inputsByKey: Map<String, CatalogMediaInputs?>, isCancelled: () -> Boolean,
+            ): Long? = try {
+                withEditor(editor) { store ->
+                    store.modelCatalog.readConfiguration {
+                        store.checkCatalogConfiguration()
+                        store.modelCatalog.refreshMediaInputs(providerIdentity, expectedRevision, inputsByKey, isCancelled)
+                    }
+                }
+            } catch (_: StaleProviderRegistryException) { null }
             override fun compareAndAppend(providerIdentity: String, expectedRevision: Long,
                 additions: List<SavedCatalogModel<CatalogModelParameters>>, isCancelled: () -> Boolean,
             ): CatalogCommitResult = try {

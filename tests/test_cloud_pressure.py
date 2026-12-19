@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -232,9 +233,12 @@ class CloudPressureTest(unittest.TestCase):
         self.assertNotIn('pull_request:', source)
         self.assertNotIn('push:', source)
         self.assertNotIn('test-results', source.split('uses: actions/upload-artifact@')[1])
+        # On Windows, a bare bash can resolve to the System32 WSL launcher rather
+        # than the Git Bash used by the workflow. Pass LF bytes on both platforms.
+        bash = Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe' if os.name == 'nt' else 'bash'
         for section in source.split('        run: |\n')[1:]:
             script = textwrap.dedent(section.split('\n      - ', 1)[0])
-            subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+            subprocess.run([bash, '-n'], input=script.encode('utf-8'), check=True)
         self.assertEqual(len(cp.workload_id()), 64)
         for cls, methods in cp.CASES.items():
             file = cp.PROJ if cls == cp.CARD else cls

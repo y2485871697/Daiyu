@@ -1,24 +1,8 @@
-package app.daiyu.android
+package app.daiyu.android.directmedia
 
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.platform.testTag
-import app.daiyu.android.attachments.WorkspaceImports
 import app.daiyu.android.attachments.OpenedFileStore
-import org.junit.Assert.*
-import org.junit.Rule
-import org.junit.Test
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.*
-import androidx.compose.ui.unit.dp
-import app.daiyu.android.data.model.AppearanceSettings
-import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.attachments.WorkspaceImports
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.MessageVideoReference
@@ -27,9 +11,6 @@ import app.daiyu.android.model.catalog.*
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
 import app.daiyu.android.storage.MessageVideoBlockCodec
 import app.daiyu.android.storage.ModelSettings
-import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.screens.chat.attachments.ComposerVideoAttachmentChip
-import app.daiyu.android.ui.screens.chat.conversation.*
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URL
@@ -39,13 +20,15 @@ import java.util.Base64
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
 
-private fun config(protocol: ProviderProtocol) = ModelSettings("https://fixture.invalid", "unlisted-next", "fixture", false,
+internal fun config(protocol: ProviderProtocol) = ModelSettings("https://fixture.invalid", "unlisted-next", "fixture", false,
     protocol = protocol, catalogMediaInputs = CatalogMediaInputs.read(JSONObject(
         """{"architecture":{"input_modalities":["audio","video","text"]}}""")))
 private fun digestOf(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
     .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-private fun audioRef(bytes: ByteArray) = SelectedMedia.mark(
+internal fun audioRef(bytes: ByteArray) = SelectedMedia.mark(
     "文件引用（未读取）：/storage/clip.mp3\n附件信息（按需读取）：录音.mp3（${bytes.size} 字节）；共享标识：${"a".repeat(64)}",
     "audio/mpeg", bytes.size.toLong(), digestOf(bytes))
 
@@ -165,54 +148,5 @@ class DirectMediaInputTest {
         assertFalse(DirectMediaRoute.from(settings.copy(catalogMediaInputs = null)).acceptsFile(audioRef(audio)))
         val muted = config(ProviderProtocol.GEMINI).copy(catalogMediaInputs = CatalogMediaInputs(false, false))
         assertNull(DirectMediaPlan.capture(muted, user, { error("video") }, { error("audio") }))
-    }
-}
-
-class DirectMediaAppearanceTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
-    @Test fun testModelSwitchKeepsLabelsAndChangesOnlyTheMediaBackground() {
-        var enabled by mutableStateOf(false)
-        var dark by mutableStateOf(false)
-        val refs = ComposerReferences(audioRef(byteArrayOf(1)) + "\n文件引用（未读取）：/storage/notes.txt").references
-        val route = DirectMediaRoute.from(config(ProviderProtocol.CHAT_COMPLETIONS))
-        ui.runOnUiThread { ui.activity.setContent {
-            AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT), false) {
-                CompositionLocalProvider(LocalDirectMediaRoute provides if (enabled) route else DirectMediaRoute.NONE) {
-                    Column(Modifier.safeDrawingPadding().width(322.dp).testTag("media-scene")
-                        .background(if (dark) Color(0xff19181e) else Color.White).padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ComposerReferenceChips(refs, true) {}
-                        ComposerVideoAttachmentChip(1, "视频 1 · 8 秒", canDirectVideo("video/mp4", 200L), true, {}) {
-                            Box(Modifier.fillMaxSize().background(Color(0xff86859a)))
-                        }
-                        MessageReferenceChips(refs)
-                    }
-                }
-            }
-        } }
-        for (night in listOf(false, true)) {
-            ui.runOnUiThread { dark = night; enabled = false }
-            ui.waitForIdle()
-            fun pixels(tag: String = "media-scene") = ui.onNodeWithTag(tag, true).captureToImage()
-                .asAndroidBitmap().copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-            val before = pixels()
-            val ordinary = pixels("message-reference:1")
-            val eligible = pixels("message-reference:0")
-            ui.runOnUiThread { enabled = true }
-            ui.waitForIdle()
-            ui.onNodeWithTag("message-reference:0", true).assertIsDisplayed()
-            ui.onNodeWithTag("chat-reference:0", true).assertIsDisplayed()
-            ui.onAllNodesWithText("直传", substring = true).assertCountEquals(0)
-            val after = pixels()
-            assertEquals(before.width, after.width); assertEquals(before.height, after.height)
-            assertFalse(before.sameAs(after))
-            assertFalse(eligible.sameAs(pixels("message-reference:0")))
-            assertTrue(ordinary.sameAs(pixels("message-reference:1")))
-            if (ui.activity.packageName == "app.daiyu.android.synthetic" && InstrumentationRegistry.getArguments().getString("exportMediaFixture") == "true") {
-                File(ui.activity.cacheDir, "media-fixture-$night.png").outputStream().use {
-                    after.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-                }
-            }
-        }
     }
 }

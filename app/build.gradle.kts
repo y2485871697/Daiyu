@@ -123,10 +123,10 @@ android {
                 setRoot("src/performanceTest")
                 kotlin.directories.clear()
                 kotlin.directories.add(layout.projectDirectory.dir("src/performanceTest/kotlin").asFile.absolutePath)
+                // Keep these renderer and wire tests discoverable from the regular androidTest tree, too.
+                kotlin.directories.add(layout.projectDirectory.dir("src/androidTest/kotlin/app/daiyu/android/directmedia").asFile.absolutePath)
             }
         }
-        // The same direct-input and attachment drawing checks can run without touching the user's app.
-        getByName("androidTest").kotlin.directories.add(layout.projectDirectory.dir("src/directMediaTest/kotlin").asFile.absolutePath)
         // Share only these UI scenarios, not the regular suite, with the isolated handset APK.
         getByName("androidTest").kotlin.directories.add(layout.projectDirectory.dir("src/deviceUiTest/kotlin").asFile.absolutePath)
     }

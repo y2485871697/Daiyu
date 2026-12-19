@@ -71,6 +71,11 @@ internal object ResponsesStream {
         private val reasoningIds = linkedMapOf<Int, String>()
         private val searchIds = linkedMapOf<Int, String>()
         private val reasoningAliases = linkedMapOf<String, String>()
+        // Copy-on-write: an accepted batch owns these bindings, not the next speculative frame.
+        private val splitScope by lazy(LazyThreadSafetyMode.NONE) { java.util.UUID.randomUUID().toString() }
+        private var otherStarts = emptySet<Int>()
+        private var closedReasoning = emptySet<Int>()
+        private var reusedReasoning = emptyMap<Int, String>() // additional slot -> original wire ID
         private val pendingReasoning = linkedMapOf<String, String>()
         // Completed items announced while streaming; some gateways close with an empty output list.
         private val doneItems = linkedMapOf<String, Pair<Int?, String>>()
@@ -89,6 +94,11 @@ internal object ResponsesStream {
             put("search_ids", JSONObject().apply { searchIds.forEach { (index, id) -> put(index.toString(), id) } })
             put("reasoning_ids", JSONObject().apply { reasoningIds.forEach { (index, id) -> put(index.toString(), id) } })
             put("reasoning_aliases", JSONObject().apply { reasoningAliases.forEach { (raw, id) -> put(raw, id) } })
+            if (otherStarts.isNotEmpty()) put("other_starts", org.json.JSONArray(otherStarts.toList()))
+            if (closedReasoning.isNotEmpty()) put("closed_reasoning", org.json.JSONArray(closedReasoning.toList()))
+            if (reusedReasoning.isNotEmpty()) put("reused_reasoning", JSONObject().apply {
+                reusedReasoning.forEach { (slot, raw) -> put(slot.toString(), raw) }
+            })
             put("pending_reasoning", JSONObject().apply { pendingReasoning.forEach { (id, item) -> put(id, item) } })
             put("done_items", org.json.JSONArray(doneItems.values.map { (slot, item) -> JSONObject().put("slot", slot ?: JSONObject.NULL).put("item", item) }))
             put("calls", org.json.JSONArray(calls.values.map { call -> JSONObject().put("id",call.id.value).put("name",call.name).put("arguments",call.arguments) }))
@@ -102,12 +112,14 @@ internal object ResponsesStream {
             val pendingText: Map<String, SortedMap<Int, String>>,
             val summaries: Map<String, SortedMap<Int, String>>,
             val searchIds: Map<Int, String>, val reasoningIds: Map<Int, String>, val aliases: Map<String, String>,
+            val otherStarts: Set<Int>, val closedReasoning: Set<Int>, val reusedReasoning: Map<Int, String>,
             val pendingReasoning: Map<String, String>, val doneItems: Map<String, Pair<Int?, String>>, val chars: Int)
         private fun capture(): Memory {
             fun copy(values: Map<String, SortedMap<Int, String>>) = values.mapValues { java.util.TreeMap(it.value) }
             return Memory(responseId, acknowledgedSequence, output, usage, LinkedHashMap(calls), HashMap(callSlots), copy(parts),
                 LinkedHashMap(textIds), LinkedHashMap(textAliases), copy(pendingText), copy(summaries),
-                LinkedHashMap(searchIds), LinkedHashMap(reasoningIds), LinkedHashMap(reasoningAliases), LinkedHashMap(pendingReasoning), LinkedHashMap(doneItems), chars)
+                LinkedHashMap(searchIds), LinkedHashMap(reasoningIds), LinkedHashMap(reasoningAliases),
+                otherStarts, closedReasoning, reusedReasoning, LinkedHashMap(pendingReasoning), LinkedHashMap(doneItems), chars)
         }
         private fun restore(saved: Memory) {
             responseId = saved.id; acknowledgedSequence = saved.sequence; output = saved.output; usage = saved.usage
@@ -121,6 +133,8 @@ internal object ResponsesStream {
             searchIds.clear(); searchIds.putAll(saved.searchIds)
             reasoningIds.clear(); reasoningIds.putAll(saved.reasoningIds)
             reasoningAliases.clear(); reasoningAliases.putAll(saved.aliases)
+            otherStarts = saved.otherStarts
+            closedReasoning = saved.closedReasoning; reusedReasoning = saved.reusedReasoning
             pendingReasoning.clear(); pendingReasoning.putAll(saved.pendingReasoning)
             doneItems.clear(); doneItems.putAll(saved.doneItems)
             chars = saved.chars
@@ -343,14 +357,48 @@ internal object ResponsesStream {
             }
             return resolved
         }
-        fun reasoningId(rawId: String, outputIndex: Int?): String {
-            val id = resolveBinding(ModelTerminalItemKind.REASONING, reasoningIds, outputIndex, rawId, reasoningAliases[rawId])
+        fun reasoningId(rawId: String, outputIndex: Int?, added: Boolean = false): String {
+            val kind = ModelTerminalItemKind.REASONING
+            // Never make a local display ID a wire alias, or guess the target of an unindexed delta.
+            if (reusedReasoning.isNotEmpty()) {
+                if (outputIndex != null && reusedReasoning[outputIndex] == rawId) return reasoningIds.getValue(outputIndex)
+                if ((outputIndex == null && rawId in reusedReasoning.values) ||
+                    reusedReasoning.keys.any { reasoningIds[it] == rawId })
+                    rejectIdentity(kind, ModelItemIdentityReason.BINDING_CONFLICT, rawId, outputIndex)
+            }
+            val known = reasoningAliases[rawId]
+            // Some Responses relays reuse the exact wire ID after a completed reasoning item.
+            // Only a later, fresh indexed start can split it. A search/tool done is not evidence.
+            if (added && !lookupSources && !summaryRequest && imageOutput == null &&
+                outputIndex != null && known == rawId && rawId.isNotBlank() && rawId !in pendingReasoning &&
+                outputIndex !in otherStarts && outputIndex !in reasoningIds && outputIndex !in searchIds && outputIndex !in textIds &&
+                outputIndex !in callSlots.values && doneItems.values.none { it.first == outputIndex }) {
+                val priorSlots = reasoningIds.filter { (slot, id) -> id == rawId || reusedReasoning[slot] == rawId }.keys
+                val previous = priorSlots.firstOrNull { it !in closedReasoning } ?: priorSlots.lastOrNull()
+                if (previous != null && previous < outputIndex && previous in closedReasoning) {
+                    val local = "local-reasoning@$splitScope:$outputIndex"
+                    if (local in reasoningAliases || local in pendingReasoning || local in summaries)
+                        rejectIdentity(kind, ModelItemIdentityReason.BINDING_CONFLICT, rawId, outputIndex, previous)
+                    reusedReasoning = reusedReasoning + (outputIndex to rawId)
+                    reasoningIds[outputIndex] = local
+                    return local
+                }
+                if (previous != null) rejectIdentity(kind, ModelItemIdentityReason.ID_REUSED, rawId, outputIndex, previous)
+            }
+            val id = resolveBinding(kind, reasoningIds, outputIndex, rawId, known)
             if (outputIndex != null) reasoningIds[outputIndex] = id
             reasoningAliases[rawId] = id
             return id
         }
+        fun markReasoningActive(id: String, slot: Int?) {
+            if (closedReasoning.isEmpty()) return
+            val index = slot ?: reasoningIds.entries.firstOrNull { it.value == id }?.key ?: return
+            if (index in closedReasoning) closedReasoning = closedReasoning - index
+        }
         fun summary(event:JSONObject, value:String, final:Boolean) {
-            val id=reasoningId(event.getString("item_id"), outputIndex(event))
+            val slot = outputIndex(event)
+            val id = reasoningId(event.getString("item_id"), slot)
+            markReasoningActive(id, slot)
             val index=index(event, "summary_index", index(event, "content_index"))
             checkProtocol(index>=0, ModelStreamIssue.INDEX_VALUE)
             val content=summaries.getOrPut(id) {sortedMapOf()}
@@ -459,8 +507,11 @@ internal object ResponsesStream {
                     }
                     if (item.optString("type") == "web_search_call") bindSearch(outputIndex(event), item.getString("id"))
                     searchItem(item)
-                    if (item.optString("type") == "reasoning") outputIndex(event)?.let {
-                        reasoningId(item.getString("id"), it)
+                    if (item.optString("type") == "reasoning") {
+                        outputIndex(event)?.let { markReasoningActive(reasoningId(item.getString("id"), it, added = true), it) }
+                    } else {
+                        // A message/tool start may precede the first delta or any done record.
+                        (event.opt("output_index") as? Int)?.takeIf { it >= 0 }?.let { otherStarts = otherStarts + it }
                     }
                 }
                 "response.web_search_call.in_progress", "response.web_search_call.searching" ->
@@ -520,11 +571,19 @@ internal object ResponsesStream {
                         item.optString("id") in reasoningAliases || summaries.isEmpty())
                         summaryItem(item, outputIndex(event))
                     else pendingReasoning[item.getString("id")] = item.toString()
-                    val doneKey = item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
-                        .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
+                    val doneIndex = outputIndex(event)
+                    val reasoningSlot = doneIndex?.takeIf { item.optString("type") == "reasoning" }
+                    if (reasoningSlot != null) {
+                        closedReasoning = if (!item.has("status") || item.opt("status") == "completed")
+                            closedReasoning + reasoningSlot else closedReasoning - reasoningSlot
+                    }
+                    // Keep both raw snapshots when an empty terminal output is rebuilt from done events.
+                    val doneKey = if (reasoningSlot != null && reasoningSlot in reusedReasoning) "#reasoning@$reasoningSlot"
+                        else item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
+                            .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
                     if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) imageOutput.remember(item)
                     else {
-                        val entry = outputIndex(event) to item.toString()
+                        val entry = doneIndex to item.toString()
                         val previous = doneItems.putIfAbsent(doneKey, entry)
                         lookupDone?.track(entry, previous)
                     }
@@ -611,14 +670,19 @@ internal object ResponsesStream {
                     val terminalReasoningIds = finalReasoning.map { it.second.getString("id") }
                     val seenReasoning = mutableMapOf<String, Int>()
                     terminalReasoningIds.forEachIndexed { position, id ->
-                        checkTerminalId(ModelTerminalItemKind.REASONING, seenReasoning, id, finalReasoning[position].first)
+                        val slot = finalReasoning[position].first
+                        // Duplicate terminal IDs alone do not authorize a split. Require both indexed bindings.
+                        val first = seenReasoning[id]
+                        if (first == null || reusedReasoning[slot] != id ||
+                            (reasoningIds[first] != id && reusedReasoning[first] != id))
+                            checkTerminalId(ModelTerminalItemKind.REASONING, seenReasoning, id, slot)
                     }
                     // Indexed identities take precedence. For old gateways without indices,
                     // only a unique exact match among unmatched items in this response is usable.
                     finalReasoning.filter { (i, item) -> i in reasoningIds || item.optString("id") in reasoningAliases }
                         .forEach { (i, item) -> reasoningId(item.getString("id"), i) }
                     val unmatched = finalReasoning.filter { (_, item) -> item.getString("id") !in reasoningAliases }
-                    val claimed = finalReasoning.mapNotNull { (_, item) -> reasoningAliases[item.getString("id")] }.toSet()
+                    val claimed = finalReasoning.mapNotNull { (i, _) -> reasoningIds[i] }.toSet()
                     val available = summaries.filterKeys { it !in claimed }
                     fun finalSummary(item: JSONObject): String? {
                         val values = item.optJSONArray("summary") ?: return null

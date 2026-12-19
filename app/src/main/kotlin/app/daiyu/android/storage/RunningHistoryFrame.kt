@@ -111,6 +111,8 @@ internal class RunningHistoryFrame private constructor(
                 }
             })
             check(key == (if (logical) "logical:" else "physical:") + hexDigest(hash.digest())) { "runtime_history_frame_invalid" }
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.FRAME, rows, size)
             return rows
         }
     }

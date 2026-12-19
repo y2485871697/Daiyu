@@ -1,6 +1,10 @@
 package app.daiyu.android
 
 import android.os.Debug
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import java.lang.ref.WeakReference
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import java.util.concurrent.atomic.AtomicLong
 
@@ -9,6 +13,10 @@ import java.util.concurrent.atomic.AtomicLong
 internal class PrivateVisitStats : AutoCloseable {
     @Volatile var stage = 1
     private val peaks = LongArray(11)
+    private val evidence = VisitEvidence()
+    private val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+    init { check(pressure.visitProbe == null); pressure.visitProbe = evidence }
+
     private val names = arrayOf("idle", "between", "drawer", "switch", "live", "older", "newer",
         "settings", "release", "assistant", "model")
     private val fields = arrayOf("bytes-allocated", "bytes-freed", "gc-count", "gc-time", "blocking-gc-count")
@@ -39,6 +47,7 @@ internal class PrivateVisitStats : AutoCloseable {
     fun begin() {
         stage = 1; peaks.fill(0L)
         scans.set(0); rows.set(0); render.set(0); built.set(0); indexHeap.set(0)
+        evidence.begin()
         start = counters()
     }
     fun sample(used: Long) {
@@ -47,6 +56,7 @@ internal class PrivateVisitStats : AutoCloseable {
     }
     fun finish(log: (String) -> Unit) {
         val end = counters()
+        evidence.finish(log)
         for (i in fields.indices) if (start[i] >= 0 && end[i] >= start[i])
             log("art_${fields[i].replace('-', '_')}=${end[i] - start[i]}")
         for (i in 1 until names.size) log("heap_${names[i]}=${peaks[i]}")
@@ -54,5 +64,75 @@ internal class PrivateVisitStats : AutoCloseable {
         log("index_render_estimate=${render.get()}"); log("index_markdown=${built.get()}")
         log("index_heap=${indexHeap.get()}")
     }
-    override fun close() = observer.close()
+    override fun close() {
+        if (pressure.visitProbe === evidence) pressure.visitProbe = null
+        observer.close()
+    }
+}
+
+// Buckets count *wrappers*, not the reachability of nested values or retained
+// bytes. Old means from an earlier visit, including still-mounted windows. No
+// manual GC: a non-null weak reference may simply not have been collected yet.
+private class VisitEvidence : VisitProbe {
+    private class Seen(val visit: Int, value: Any) : WeakReference<Any>(value)
+    private class Bucket {
+        val seen = ArrayList<Seen>()
+        var count = 0L
+        var amount = 0L
+        var peak = 0L
+        var skipped = 0L
+        fun reset() { count = 0; amount = 0; peak = 0; skipped = 0 }
+    }
+    private val kinds = Kind.values()
+    private val buckets = Array(kinds.size) { Bucket() }
+    private val fields = longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    private val categories = listOf("other", "blocks", "protocol", "segments", "error", "checkpoint",
+        "display", "video", "composer", "draft", "frame", "prepared")
+    private var visit = 0
+    private var recording = false
+    @Synchronized fun begin() {
+        visit++
+        fields.fill(0L)
+        buckets.forEach { it.reset() }
+        recording = true
+    }
+    @Synchronized override fun field(category: Int, length: Long) {
+        if (recording && category in fields.indices) fields[category] += length
+    }
+    @Synchronized override fun prepared(kind: Kind, value: Any, count: Long) {
+        if (!recording) return
+        val bucket = buckets[kind.ordinal]
+        bucket.count++
+        bucket.amount += count
+        val runtime = Runtime.getRuntime()
+        bucket.peak = maxOf(bucket.peak, runtime.totalMemory() - runtime.freeMemory())
+        if (bucket.seen.size < 1024) bucket.seen.add(Seen(visit, value)) else bucket.skipped++
+    }
+    fun finish(log: (String) -> Unit) {
+        val lines = synchronized(this) {
+            recording = false
+            buildList<String> {
+                for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
+                for (kind in kinds) {
+                    val bucket = buckets[kind.ordinal]
+                    val label = kind.name.lowercase()
+                    var current = 0
+                    var old = 0
+                    val seen = bucket.seen.iterator()
+                    while (seen.hasNext()) {
+                        val ref = seen.next()
+                        if (ref.get() == null) seen.remove()
+                        else if (ref.visit == visit) current++ else old++
+                    }
+                    add("seen_${label}=${bucket.count}")
+                    add("units_${label}=${bucket.amount}")
+                    add("at_${label}=${bucket.peak}")
+                    add("weak_${label}=$current")
+                    add("prior_${label}=$old")
+                    if (bucket.skipped > 0L) add("skipped_${label}=${bucket.skipped}")
+                }
+            }
+        }
+        lines.forEach(log)
+    }
 }

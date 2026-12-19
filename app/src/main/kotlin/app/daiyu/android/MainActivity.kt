@@ -6476,6 +6476,8 @@ class MainActivity : ComponentActivity() {
                     indexedHistoryRenderBytes(headers, timeline, copyText, videoBindings))
             }
             val content = checkNotNull(item) { "历史记录在准备期间已变更" }
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.HEADER, content, 1L)
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_display_prepared",
                     "disk_hit" to reused, "elapsed_us" to ((System.nanoTime() - started) / 1000), "display_bytes" to content.bytes,
@@ -6483,7 +6485,10 @@ class MainActivity : ComponentActivity() {
                     "thread_cpu_us" to if (cpuStart > 0) (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000 else -1L)
             }
             content
-        }, prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive) },
+        }, prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive).also { document ->
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
+        } },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
             onPreview = onPreview, detail = { position, key ->
             try { runInterruptible(Dispatchers.IO) {
@@ -6493,6 +6498,8 @@ class MainActivity : ComponentActivity() {
             } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         })
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
             "rows" to count, "markdown_reused" to count - computed, "markdown_built" to computed, "heap_after" to used(),
             "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,
@@ -6530,6 +6537,8 @@ class MainActivity : ComponentActivity() {
                             edge, cancelled)
                         remaining -= bitmap.allocationByteCount
                         images[ref] = bitmap.asImageBitmap()
+                        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.BITMAP, bitmap, bitmap.allocationByteCount.toLong())
                     }
                     is MessageContentUi.Video -> {
                         val video = media.video
@@ -6537,19 +6546,26 @@ class MainActivity : ComponentActivity() {
                         val bitmap = controller.messageVideoThumbnail(id, video, edge, cancelled)
                         remaining -= bitmap.allocationByteCount
                         videos[video.reference] = bitmap.asImageBitmap()
+                        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.BITMAP, bitmap, bitmap.allocationByteCount.toLong())
                     }
                     else -> Unit
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { checkActive() }
         }
-        return ImageChatHost.QueuedThumbnails(images, videos)
+        return ImageChatHost.QueuedThumbnails(images, videos).also { media ->
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MEDIA, media, (images.size + videos.size).toLong())
+        }
     }
 
     private fun mapArchivedDisplay(id: ConversationId, display: app.daiyu.android.storage.MessageDisplayWindow,
         timestamps: Boolean, zone: java.time.ZoneId, checkActive: () -> Unit, headersOnly: Boolean = false): Pair<List<ChatTurnUi>, List<app.daiyu.android.timeline.ChatTimelineEntry>> {
         val database = controller.database
         checkActive()
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MAPPED, display, display.rows.size.toLong())
         val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
         val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.archivedTimelineHistory(id, anchors))
         val cache = if (headersOnly) ToolPresentationCache(ToolCardPresentations::presentArchiveHeader) else ToolPresentationCache()

@@ -8,6 +8,15 @@ import java.util.concurrent.atomic.AtomicLong
  * Counts are observations, not lock ownership, successful commits or physical disk writes.
  */
 internal class CheckpointPressure {
+    // Only a performance replay installs this receiver. Production never retains
+    // a graph, weak reference, observation history or observer for these samples.
+    internal interface VisitProbe {
+        enum class Kind { HISTORY, RECENT, DISPLAY, INDEX, HEADER, MARKDOWN, MEDIA, FRAME, BITMAP, MAPPED }
+        fun prepared(kind: Kind, value: Any, count: Long)
+        fun field(category: Int, length: Long)
+    }
+    @Volatile internal var visitProbe: VisitProbe? = null
+
     // Opt-in cloud aggregate only; never attach row IDs, payloads or callers.
     internal class HistoryWindow {
         val receiptHits = AtomicLong()

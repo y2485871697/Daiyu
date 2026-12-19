@@ -90,6 +90,11 @@ internal object SQLiteText {
             if (it.isNull(0)) null else {
                 val length = it.getLong(0)
                 require(length in 0..maxBytes)
+                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(when (table) {
+                    "runtime_history_frames" -> 10
+                    "prepared_chat_display" -> 11
+                    else -> diagnosticField(table, column).toInt()
+                }, length)
                 length to if (length == 0L) ByteArray(0) else it.getBlob(1)
             }
         }

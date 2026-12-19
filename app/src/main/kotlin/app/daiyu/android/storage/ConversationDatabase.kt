@@ -1502,6 +1502,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
             db.setTransactionSuccessful()
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.DISPLAY, result, result.rows.size.toLong())
             timing?.apply { finishUs += lap() }
             return result
         } finally {
@@ -1567,6 +1569,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             result
         } finally { db.endTransaction() }
         if (cacheable) chatRows.put(id, next + previous.filterKeys { it !in next })
+        if (result.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.RECENT, result, result.size.toLong())
         return result
     }
     private fun jsonStrings(array:JSONArray) = (0 until array.length()).map {array.getString(it)}

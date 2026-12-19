@@ -693,8 +693,10 @@ class ResponsesWebSearchTest {
         denied(grokMessage(guide.replace("overview", "editing")))
         denied(grokMessage(guide.replace("overview", "image-to-video")))
         denied(grokMessage(ratio = "跟随原图"))
-        denied(grokMessage(resolution = "invalid"))
-        denied(grokMessage(duration = 121))
+        // Invalid raw fields fail the row validator before any evidence can be reviewed.
+        for (item in listOf(grokMessage(resolution = "invalid"), grokMessage(duration = 121))) {
+            reject { lookupResult(search(), item, model = grok, reviewed = guide) }
+        }
         denied(lookupMessage(lookupSource, guide))
         assertTrue(runCatching { lookupResult(grokMessage(), model = grok, reviewed = guide) }.exceptionOrNull() is MediaLookupFailure)
     }

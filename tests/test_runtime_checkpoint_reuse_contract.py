@@ -86,7 +86,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         codec = (APP / "storage/RunCheckpointCodec.kt").read_text()
         self.assertIn("fun decode(text: String): RunCheckpoint = decodeWithRecovery(text).checkpoint", codec)
         self.assertIn(".also(::validate), recoveryOwner)", codec)
-        read = STORE.split("private fun read(db: SQLiteDatabase, messageId: String): Stored?", 1)[1].split("return Stored", 1)[0]
+        read = STORE.split("private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored?", 1)[1].split("return Stored", 1)[0]
         self.assertIn("RunningHistoryFrame.read(db, messageId, key, logical, limit)", read)
         self.assertLess(read.index("metadata to decoded"), read.index("if (ownTransaction) db.endTransaction()"))
         self.assertIn("val (metadata, decoded) = raw", read)

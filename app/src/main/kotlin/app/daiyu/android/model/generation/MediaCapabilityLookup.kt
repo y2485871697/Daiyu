@@ -187,6 +187,7 @@ internal object MediaCapabilityLookup {
                                     |为指定型号的${mediaInputMode(video,hasImage)}选择最直接的 API 请求参数页，核对品牌、版本和输入方式。
                                     |排除聚合商、中转、教程、首页及不同型号。只返回 {"index":从0开始的整数序号}，无法判断填 -1。不返回网址或参数。""".trimMargin(), payload)
                                 val pick = documentReply(snapshot.protocol, items, trace) { phase = it }
+                                trace?.browser?.noteChoice(pick, candidates.size)
                                 require(pick.length() == 1)
                                 phase = Code.LOOKUP_DOCUMENT
                                 (pick.opt("index") as? Int)?.takeIf { it in candidates.indices } ?: -1

@@ -54,6 +54,51 @@ class MediaSearchResultsTest {
         for (text in listOf(url, target.model, target.host, "Request fields")) assertFalse(text in log.toString())
     }
 
+    @Test fun declinedFeedKeepsOnlyAggregateHintsWithoutChangingCandidates() = runBlocking {
+        for (video in listOf(false, true)) for (image in listOf(false, true)) {
+            val t = target.copy(video = video, hasImage = image)
+            val trace = LookupBrowserTrace()
+            val mode = mediaInputMode(video, image)
+            val rows = feed(item("$url/a").replace("Request fields", "Unknown 8 Preview $mode") +
+                item("$url/b").replace("Request fields", "unknown-8-preview-plus tutorial") +
+                item("$url/c").replace("Request fields", "x".repeat(265) + " unknown-8-preview") +
+                item("$url/d").replace("API &amp; Reference", "unknown-8-preview") +
+                item("$url/d") + item("https://docs.newpublisher.org/") + item("https://${t.host}/doc") +
+                item("$url/e").replace("Request fields", t.host) + item("$url/login"))
+            suspend fun load(log: LookupBrowserTrace?) = MediaSearchResults.find(t, query, log) { _, rss, _ ->
+                if (rss) rows else "[]"
+            }
+            val candidates = load(trace)
+            assertEquals(load(null), candidates)
+            assertEquals(4, candidates.size)
+            trace.noteChoice(JSONObject().put("index", -1), candidates.size)
+            val log = JSONObject().also(trace::appendTo)
+            assertEquals("DECLINED", log.getString("browser_choice"))
+            val page = log.getJSONArray("browser_pages").getJSONObject(2)
+            assertEquals(9, page.getInt("rows"))
+            assertEquals(4, page.getInt("accepted"))
+            val hints = page.getJSONObject("candidate_hints")
+            assertEquals(2, hints.getInt("model"))
+            assertEquals(3, hints.getInt("docs"))
+            for (key in listOf("model_in_heading_or_path", "mode", "model_and_mode", "model_mode_docs",
+                "unrelated", "clipped", "model_before_clip", "reject_home", "reject_relay", "reject_mention"))
+                assertEquals(key, 1, hints.getInt(key))
+            for (secret in listOf("newpublisher", t.host, t.model, mode, "Request fields", "Unknown 8 Preview"))
+                assertFalse(secret in log.toString())
+        }
+    }
+
+    @Test fun explicitDeclineIsNotAMalformedSelection() {
+        val trace = LookupBrowserTrace()
+        for ((value, expected) in listOf(0 to "SELECTED", -1 to "DECLINED", 4 to "INVALID_INDEX",
+            -2 to "INVALID_INDEX", "-1" to "INVALID_SHAPE")) {
+            trace.noteChoice(JSONObject().put("index", value), 4)
+            assertEquals(expected, JSONObject().also(trace::appendTo).getString("browser_choice"))
+        }
+        trace.noteChoice(JSONObject().put("index", -1).put("extra", "private"), 4)
+        assertEquals("INVALID_SHAPE", JSONObject().also(trace::appendTo).getString("browser_choice"))
+    }
+
     @Test fun bothFormatsExcludeActionsTrackersRelayCredentialsAndPrivateLocations() = runBlocking {
         val bad = listOf("https://127.0.0.1/local", "https://relay.domain.org/docs", "https://sub.relay.domain.org/docs",
             "https://user:pass@docs.newpublisher.org/api", "https://www.bing.com/other", "https://docs.newpublisher.org/login",

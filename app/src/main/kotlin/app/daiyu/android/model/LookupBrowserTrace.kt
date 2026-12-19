@@ -17,9 +17,22 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
         MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, JSON, FILTER, DONE }
     enum class Reject { DESTINATION, HOST, SEARCH, ACTION, SOURCE, TITLE, DUPLICATE }
+    enum class Choice { DECLINED, SELECTED, INVALID_INDEX, INVALID_SHAPE }
+    private var choice: Choice? = null
+    fun noteChoice(reply: JSONObject, size: Int) {
+        val index = reply.opt("index") as? Int
+        choice = when {
+            reply.length() != 1 || index == null -> Choice.INVALID_SHAPE
+            index == -1 -> Choice.DECLINED
+            index in 0 until size -> Choice.SELECTED
+            else -> Choice.INVALID_INDEX
+        }
+    }
+
     private val pages = mutableListOf<Attempt>()
     fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
     fun appendTo(out: JSONObject) {
+        choice?.let { out.put("browser_choice", it.name) }
         if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.forEach { rows.put(it.json()) } })
     }
 
@@ -34,6 +47,11 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         var resultHint = false
         var rows = -1
         var accepted = 0
+        // Aggregate hints only, never retain a candidate or use these counts to rank or accept it.
+        enum class Hint { MODEL, MODEL_IN_HEADING_OR_PATH, MODE, DOCS, UNRELATED, MODEL_AND_MODE,
+            MODEL_MODE_DOCS, CLIPPED, MODEL_BEFORE_CLIP, REJECT_HOME, REJECT_RELAY, REJECT_MENTION }
+        private val hints = IntArray(Hint.entries.size)
+        fun hint(kind: Hint) { hints[kind.ordinal]++ }
         private val rejected = IntArray(Reject.entries.size)
         fun reject(reason: Reject) { rejected[reason.ordinal]++ }
         fun networkError(e: Exception) {
@@ -50,6 +68,9 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
             .put("elapsed_ms", elapsed).put("page_timeout", timedOut).put("http", status).put("bytes", bytes)
             .put("challenge_hint", challengeHint).put("result_hint", resultHint).also { out ->
                 if (rows >= 0) out.put("rows", rows).put("accepted", accepted)
+                if (rows >= 0) out.put("candidate_hints", JSONObject().also { counts ->
+                    for (kind in Hint.entries) counts.put(kind.name.lowercase(), hints[kind.ordinal])
+                })
                 for (reason in Reject.entries) if (rejected[reason.ordinal] > 0)
                     out.put("reject_${reason.name.lowercase()}", rejected[reason.ordinal])
             }

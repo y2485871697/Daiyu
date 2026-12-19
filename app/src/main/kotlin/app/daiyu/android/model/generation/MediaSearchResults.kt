@@ -3,6 +3,7 @@ package app.daiyu.android.model.generation
 import app.daiyu.android.GenerationPublicNetworkHttp
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
 import app.daiyu.android.model.LookupBrowserTrace.Page
 import app.daiyu.android.model.LookupBrowserTrace.Reject
 import app.daiyu.android.model.LookupBrowserTrace.Stage
@@ -114,11 +115,16 @@ internal object MediaSearchResults {
             val snippet = label(row.optString(2), 260)
             val description = "${url.host}${url.encodedPath} | $title | $snippet"
             if (t.host.isNotBlank() && description.contains(t.host, ignoreCase = true)) {
+                attempt?.hint(Hint.REJECT_MENTION)
                 attempt?.reject(Reject.SOURCE)
                 continue
             }
             if (found.putIfAbsent(url, Candidate(url, description)) != null)
                 attempt?.reject(Reject.DUPLICATE)
+            else if (attempt != null) {
+                MediaPublicGuide.noteCandidate(attempt, t, "${url.host}${url.encodedPath} | $title", description,
+                    label(row.optString(1), 220), label(row.optString(2), 400))
+            }
             if (found.size == 8) break
         }
         attempt?.accepted = found.size
@@ -159,7 +165,13 @@ internal object MediaSearchResults {
             reason = Reject.SOURCE
             MediaDiscovery.allowed(url.toString(), t)
         }.getOrDefault(false)
-        if (!allowed) attempt?.reject(reason)
+        if (!allowed && attempt != null) {
+            attempt.reject(reason)
+            if (reason == Reject.SOURCE) {
+                if (url.encodedPath == "/") attempt.hint(Hint.REJECT_HOME)
+                if (url.host.on(t.host.lowercase()) || t.host.lowercase().on(url.host)) attempt.hint(Hint.REJECT_RELAY)
+            }
+        }
         return allowed
     }
 

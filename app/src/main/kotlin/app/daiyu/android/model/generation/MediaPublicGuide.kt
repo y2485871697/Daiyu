@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
 import app.daiyu.android.model.MessagesRequest
 import java.net.URI
 import java.net.URLEncoder
@@ -19,6 +21,31 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private val unrelated = Regex("(?i)tutorial|aggregator|unofficial|compatible with|third.party|proxy|教程|聚合|中转|非官方|第三方")
         private fun exact(word: String) = Regex("(?<![a-zA-Z0-9_.-])${Regex.escape(word)}(?![a-zA-Z0-9_.-])")
         private fun fail(why: String): Nothing = throw MediaLookupFailure("$why，未调用查询模型", Code.LOOKUP_DOCUMENT)
+
+        // Inspect only the bounded search labels. These observations are not document evidence.
+        internal fun noteCandidate(attempt: Attempt, target: MediaTarget, heading: String, description: String,
+            fullTitle: String, fullSnippet: String) {
+            val name = target.model.substringAfterLast('/')
+            val parts = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
+            if (parts.isEmpty()) return
+            val printed = parts.joinToString("""[ ._-]{0,3}""")
+            val model = Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""")
+            val marker = if (target.video) (if (target.hasImage) imageVideo else textVideo)
+                else if (target.hasImage) imageEdit else textImage
+            val matches = model.containsMatchIn(description)
+            val mode = marker.containsMatchIn(description)
+            val document = docs.containsMatchIn(description)
+            if (matches) attempt.hint(Hint.MODEL)
+            if (model.containsMatchIn(heading)) attempt.hint(Hint.MODEL_IN_HEADING_OR_PATH)
+            if (mode) attempt.hint(Hint.MODE)
+            if (document) attempt.hint(Hint.DOCS)
+            if (unrelated.containsMatchIn(description)) attempt.hint(Hint.UNRELATED)
+            if (matches && mode) attempt.hint(Hint.MODEL_AND_MODE)
+            if (matches && mode && document) attempt.hint(Hint.MODEL_MODE_DOCS)
+            if (fullTitle.length > 140 || fullSnippet.length > 260) attempt.hint(Hint.CLIPPED)
+            if (!matches && (model.containsMatchIn(fullTitle) || model.containsMatchIn(fullSnippet)))
+                attempt.hint(Hint.MODEL_BEFORE_CLIP)
+        }
 
         /** A search snippet cannot supply evidence. Narrow the rendered page to request text,
          * retaining nested JSON examples, never headers, links or response payloads. */

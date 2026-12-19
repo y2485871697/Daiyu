@@ -4,8 +4,8 @@ import app.daiyu.android.model.MessagesRequest
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Vertical request tables describe the inventory. Only complete typed request examples
- * establish combinations. Neither a default, a response nor adjacent rows establish one. */
+/** A complete example proves field placement. A typed, independently configurable request
+ * object can expose more than the example. Flat inventories and defaults cannot. */
 internal object MediaFieldTable {
     private val ratios = Regex("[0-9]+:[0-9]+")
     private val tiers = Regex("[0-9]+(?:[.][0-9]+)?K|[0-9]+p")
@@ -37,7 +37,11 @@ internal object MediaFieldTable {
         val fields = linkedMapOf<String,PublisherField>()
         val inventory = JSONObject()
         val defaults = JSONObject()
-        for (row in lines.drop(header+1).takeWhile { it.size > 1 }) {
+        val rows = lines.drop(header+1).takeWhile { it.size > 1 }
+        val required = labels.indexOfFirst { it in setOf("required", "必填", "是否必填") }
+        val optional = setOf("no", "false", "否", "可选")
+        var independent = required >= 0 && labels.distinct().size == labels.size
+        for (row in rows) {
             require(row.size == labels.size)
             val values = row[enumeration].split(',', '、','，').map(String::trim)
             val role = when {
@@ -57,6 +61,13 @@ internal object MediaFieldTable {
                 "resolution" -> JSONArray(values.filter(tiers::matches))
                 else -> JSONArray(values.map(String::toInt))
             }
+            // A partially recognized enum or a conditional/required control is not independent.
+            independent = independent && row[required].lowercase() in optional &&
+                values.all { value -> when (role) {
+                    "ratio" -> ratios.matches(value) || value == "adaptive"
+                    "resolution" -> tiers.matches(value)
+                    else -> value.toIntOrNull()?.toString() == value
+                } }
             inventory.put(role+"s",axis)
             if (default >= 0) for (i in 0 until axis.length()) {
                 if (row[default] == axis.get(i).toString()) defaults.put(role,axis.get(i))
@@ -82,8 +93,48 @@ internal object MediaFieldTable {
         if (allow.length() == 0) return null
         val root = JSONObject().put("source",page.source).put("parameters",inventory).put("allow",allow)
         if (defaults.length() > 0) root.put("defaults",defaults)
-        val caps = MediaCapabilities.parse(root.toString(),t)
+        // Validate every example against the enum BEFORE considering the larger group.
+        val examplesOnly = MediaCapabilities.parse(root.toString(),t)
+        val parent = fields.values.map { it.path.substringBeforeLast('.', "") }.distinct().singleOrNull()
+        val container = rows.singleOrNull { it[path] == parent }
+        val controls = fields.values.map { it.path }.toSet()
+        val expand = independent && !parent.isNullOrEmpty() && container != null &&
+            container[type].lowercase() in setOf("object", "对象") && container[required].lowercase() in optional &&
+            rows.count { it[path] in controls } == fields.size &&
+            !coupled(body.take(split.range.first), fields)
+        val caps = if (expand) {
+            root.put("allow", JSONArray().put(inventory))
+            MediaCapabilities.parse(root.toString(),t)
+        } else examplesOnly
         return MediaLookupEvidence(t,caps,false,document=true,publisher=shape)
+    }
+
+    // A field note tying two controls together, a second table or an explicit limitation
+    // invalidates the independent-object interpretation. Keep only the verified examples.
+    private val limit = Regex("""(?i)\b(?:combinations?|compatibility|incompatible|mutually exclusive|requires?|depends? on|limited to|restricted to|only supports?|supports? only|only available|only for|only with|only when|only at|only if|exclusive to|not available|not allowed|only valid|cannot exceed|cannot be combined|not supported|maximum|minimum|up to|at most|at least)\b|组合|搭配|互斥|仅支持|只支持|不支持|不得|不能|上限|下限|限制|必须|依赖|最多|最少""")
+    private val resolutionNote = Regex("""(?i)resolution|分辨率|\b\d+(?:\.\d+)?(?:p|k)\b""")
+    private val durationNote = Regex("""(?i)duration|seconds?|时长|\d+\s*(?:s\b|秒)""")
+    private val aspectNote = Regex("""(?i)(?<![a-z])ratio|画幅|比例|\d+:\d+""")
+    private val explicitValue = Regex("""\d+(?:p\b|:\d+|\s*seconds?)""")
+    private fun coupled(request: String, fields: Map<String, PublisherField>): Boolean {
+        val kinds = mapOf("ratio" to aspectNote, "resolution" to resolutionNote, "duration" to durationNote)
+        var tableEnded = false
+        var inTable = false
+        for (line in request.lineSequence()) {
+            val cells = line.trim().trim('|').replace("`", "").split('|').map(String::trim)
+            if (cells.size > 1) {
+                if (tableEnded) return true
+                inTable = true
+                // Container descriptions list the names of their children, not their constraints.
+                if (cells.any { it.lowercase() in setOf("object", "对象") } && !limit.containsMatchIn(line) &&
+                    !explicitValue.containsMatchIn(line)) continue
+            } else if (inTable) tableEnded = true
+            val roles = kinds.count { (role, pattern) -> pattern.containsMatchIn(line) ||
+                fields[role]?.let { line.contains(it.path) } == true }
+            if (roles > 1 || roles > 0 && limit.containsMatchIn(line) ||
+                line.contains("combination", true) || "组合" in line || "搭配" in line) return true
+        }
+        return false
     }
 
     private fun examples(text: String): List<JSONObject> {

@@ -3,6 +3,7 @@ package app.daiyu.android.model.generation
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.IndexStage
+import app.daiyu.android.model.LookupBrowserTrace.IndexEvent
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
 import app.daiyu.android.model.MessagesRequest
@@ -186,7 +187,11 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     indexTrace.indexStage = if (url.endsWith("/llms.txt")) IndexStage.INDEX else IndexStage.REQUEST_PAGE
                 }
                 val page = try { MediaLookupDocument.read(http,url,512*1024,"接口文档",guide = true) }
-                    catch (_: MediaLookupFailure) { continue }
+                    catch (_: MediaLookupFailure) {
+                        currentCoroutineContext().ensureActive()
+                        indexTrace?.indexEvent(IndexEvent.READ_FAILED)
+                        continue
+                    }
                 progress()
                 val clean = page.replace(blocks," ")
                 val guide = if (URI(url).path.endsWith("/llms.txt")) null else extract(host,id,marker,clean,url,sensitive)
@@ -196,10 +201,19 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
                     continue
                 }
-                if (indexTarget != null && !URI(url).path.endsWith("/llms.txt")) continue
-                val next = MediaGuideLinks.discover(URI(url),clean,id,marker)
-                    .filter { safe(it) && it !in visited && it !in pending }
-                pending.addAll(0, next.take((12 - pending.size).coerceAtLeast(0)))
+                if (indexTarget != null && !URI(url).path.endsWith("/llms.txt")) {
+                    indexTrace?.indexEvent(IndexEvent.PAGE_REJECTED)
+                    continue
+                }
+                val discovered = MediaGuideLinks.discover(URI(url),clean,id,marker)
+                val next = discovered.filter { safe(it) && it !in visited && it !in pending }
+                    .take((12 - pending.size).coerceAtLeast(0))
+                indexTrace?.indexEvent(when {
+                    discovered.isEmpty() -> IndexEvent.NO_LINKS
+                    next.isEmpty() -> IndexEvent.FILTERED
+                    else -> IndexEvent.QUEUED
+                })
+                pending.addAll(0, next)
             }
             // A brand homepage may have no developer index. A localised release can link
             // to the publisher's documentation under an unrelated product brand.

@@ -1,6 +1,7 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.storage.ModelSettings
@@ -104,5 +105,98 @@ class MediaIndexSelectionTest {
             assertEquals(1, urls.size)
         }
         assertEquals(5, calls)
+    }
+
+    private fun indexed(image: Boolean, video: Boolean, change: (String) -> String = { it }): Pair<MediaTarget, MediaLookupEvidence> {
+        val target = MediaTarget(id, "relay.domain.org", "chat", video, image, "")
+        val mode = (if (image) "Image" else "Text") + " to " + (if (video) "Video" else "Image")
+        val ratio = if (image) "" else "| frame.aspect_ratio | string | No | adaptive | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16, adaptive | aspect ratio |\n"
+        val clock = if (!video) "" else "| frame.duration | int | No | 30 | ${(3..45).joinToString()} | Target duration in seconds |\n"
+        val sample = JSONObject().put("resolution", if (image) "480p" else "1080p")
+        if (!image) sample.put("aspect_ratio", "16:9")
+        if (video) sample.put("duration", if (image) 10 else 5)
+        val body = "# $mode - Create Task\n- Path: /$mode/$id\n### Request Body\n" +
+            "| Field Path | Type | Required | Default | Enum | Description |\n|---|---|---:|---|---|---|\n" +
+            "| frame | object | No | - | - | Output configuration such as resolution, duration |\n" +
+            "| frame.resolution | string | No | 1080p | 480p, 1080p | Output resolution |\n" + ratio + clock +
+            "\n#### Request Body Field Notes\n- frame.resolution: Setting 480p enables draft mode.\n" +
+            (if (video) "- frame.duration: The duration takes precedence over prompt requests.\n" else "") +
+            "### Response Body\nDuration 51 seconds, 720p only\n### Request Example\n" +
+            "--data '${JSONObject().put("frame",sample)}'\n### Response Example\n{}"
+        val result = runBlocking {
+            MediaLookupDocument.fromIndex(target, GenerationHttp { req ->
+                assertEquals("GET",req.method); assertNull(req.body)
+                val data = when (req.url) {
+                    "$site/llms.txt" -> "[$id $mode Create]($doc)"
+                    doc -> change(body)
+                    else -> {
+                        assertTrue(req.url.startsWith("https://www.bing.com/search?format=rss&"))
+                        "<rss><channel><item><title>$brand AI</title><link>$site/</link></item></channel></rss>"
+                    }
+                }
+                GenerationHttpResponse(200,data.toByteArray(),if (data.startsWith("<rss>")) "text/xml" else "text/markdown")
+            }, {}, { false })
+        }
+        return target to result
+    }
+
+    @Test fun optionalObjectEnumsAreNotLimitedToTheExampleAndWriteTypedNonExampleChoices() {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            val (t,result) = indexed(image,video)
+            val caps = requireNotNull(result.resolve(t,true))
+            val ratios = if (image) listOf(null) else listOf("21:9","16:9","4:3","1:1","3:4","9:16")
+            val durations = if (video) (3..45).toList() else listOf(null)
+            assertEquals(ratios.filterNotNull(), caps.parameters.ratios)
+            assertEquals(durations.filterNotNull(), caps.parameters.durations)
+            for (r in ratios) for (res in listOf("480p", "1080p")) for (d in durations) {
+                assertTrue(caps.available(r,res,d))
+                val option = requireNotNull(caps.choice(r,res,d))
+                val request = JSONObject()
+                PublisherParameters.resolve(t,option,requireNotNull(result.publisher)).write(request)
+                val sent = request.getJSONObject("frame")
+                assertEquals(res,sent.get("resolution")); assertEquals(r,sent.opt("aspect_ratio"))
+                assertEquals(d,sent.opt("duration"))
+            }
+            assertFalse(caps.available(null,"720p",null)); assertFalse(caps.available(null,null,46))
+            if (image) assertFalse(caps.available("16:9",null,null))
+        }
+    }
+
+    @Test fun restrictedPartialOrInvalidEnumsNeverExpandTheExample() {
+        for (edit in listOf<(String) -> String>(
+            { it.replace("Output resolution", "1080p only supports 5 seconds") },
+            { it.replace("### Response Body", "- 480p 仅支持 10 秒\n### Response Body") },
+            { it.replace("int | No", "int | Conditional") },
+            { it.replace("480p, 1080p", "480p, 1080p, custom") },
+            { it.replace("object | No", "object | Yes") },
+        )) {
+            val (t,result) = indexed(false,true,edit)
+            val caps = requireNotNull(result.resolve(t,true))
+            assertNotNull(caps.choice("16:9","1080p",5))
+            assertNull(caps.choice("9:16","480p",45))
+        }
+        assertThrows(MediaLookupFailure::class.java) {
+            indexed(false,true) { it.replace("480p, 1080p", "480p, 960p").replace("No | 1080p", "No | 960p") }
+        }
+    }
+
+    @Test fun indexFailuresDistinguishReadAndNoMatchWithoutLoggingContent() {
+        for (failed in listOf(true,false)) {
+            val trace = LookupBrowserTrace()
+            val target = MediaTarget(id,"relay.domain.org","chat",true,false,"")
+            assertThrows(MediaLookupFailure::class.java) {
+                runBlocking(trace) {
+                    MediaLookupDocument.fromIndex(target,GenerationHttp { req ->
+                        if (req.url == "$site/llms.txt") GenerationHttpResponse(if (failed) 404 else 200,
+                            "private-title".toByteArray(),"text/plain")
+                        else GenerationHttpResponse(200,"<rss><channel><item><title>$brand AI</title><link>$site/</link></item></channel></rss>".toByteArray(),"text/xml")
+                    }, {}, { false })
+                }
+            }
+            val out = JSONObject().also { trace.appendTo(it) }
+            assertEquals("INDEX",out.getString("index_stage"))
+            assertEquals(1,out.getJSONObject("index_counts").getInt(if (failed) "read_failed" else "no_links"))
+            for (text in listOf(brand,"private-title", "https",id)) assertFalse(text in out.toString())
+        }
     }
 }

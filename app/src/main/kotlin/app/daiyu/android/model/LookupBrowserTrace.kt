@@ -20,6 +20,9 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class Choice { DECLINED, SELECTED, INVALID_INDEX, INVALID_SHAPE }
     enum class IndexStage { SEARCH, ROOTS, INDEX, REQUEST_PAGE, AMBIGUOUS, TABLE, NO_OPTIONS }
     var indexStage: IndexStage? = null
+    enum class IndexEvent { READ_FAILED, NO_LINKS, FILTERED, QUEUED, PAGE_REJECTED }
+    private val indexEvents = IntArray(IndexEvent.entries.size)
+    fun indexEvent(event: IndexEvent) { indexEvents[event.ordinal]++ }
     private var choice: Choice? = null
     fun noteChoice(reply: JSONObject, size: Int) {
         val index = reply.opt("index") as? Int
@@ -35,6 +38,9 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
     fun appendTo(out: JSONObject) {
         indexStage?.let { out.put("index_stage", it.name) }
+        if (indexEvents.any { it > 0 }) out.put("index_counts", JSONObject().also { counts ->
+            for (event in IndexEvent.entries) counts.put(event.name.lowercase(), indexEvents[event.ordinal])
+        })
         choice?.let { out.put("browser_choice", it.name) }
         if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.forEach { rows.put(it.json()) } })
     }

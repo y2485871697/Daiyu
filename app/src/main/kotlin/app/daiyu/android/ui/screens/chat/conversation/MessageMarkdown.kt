@@ -31,11 +31,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.offset
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -869,15 +872,51 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
 ) {
     val shown = remember(visibility) { derivedStateOf { visibility.value > 0 } }
     if (!shown.value) return
-    Row {
-        val bullet = when (item.checked) {
-            true -> "☑"; false -> "☐"
-            null -> if (ordered) "$number." else "•"
-        }
+    val bullet = when (item.checked) {
+        true -> "☑"; false -> "☐"
+        null -> if (ordered) "$number." else "•"
+    }
+    val marker: @Composable () -> Unit = {
         ClearanceText(AnnotatedString(if (item.showMarker) bullet else ""), null,
             Modifier.widthIn(min = 24.dp).padding(end = 6.dp), messageBodyStyle())
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)
+    }
+    if (item.blocks.none { it is MarkdownBlock.Code }) {
+        Row {
+            marker()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)
+            }
+        }
+        return
+    }
+    // Keep the original reveal slots. Only a continuation card can use the marker gutter;
+    // a first-line card still shares its row with the bullet/number. Quotes keep their own inset.
+    Layout(modifier = Modifier.fillMaxWidth(), content = {
+        marker()
+        MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)
+    }) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val label = children.first().measure(loose)
+        val gap = 6.dp.roundToPx()
+        val starts = IntArray(children.size - 1)
+        val tops = IntArray(starts.size)
+        var height = 0
+        var width = label.width
+        val blocks = List(starts.size) { index ->
+            val child = children[index + 1]
+            val span = child.layoutId == MarkdownCodeCardId && (index > 0 || !item.showMarker)
+            val start = if (span) 0 else label.width
+            if (index > 0) height += gap
+            starts[index] = start
+            tops[index] = height
+            val block = child.measure(loose.offset(horizontal = -start, vertical = -height))
+            width = maxOf(width, start + block.width)
+            height += if (index == 0 && item.showMarker) maxOf(label.height, block.height) else block.height
+            block
+        }
+        layout(constraints.constrainWidth(width), constraints.constrainHeight(height)) {
+            if (item.showMarker) label.placeRelative(0, 0)
+            blocks.forEachIndexed { index, block -> block.placeRelative(starts[index], tops[index]) }
         }
     }
 }

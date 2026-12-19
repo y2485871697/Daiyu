@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +72,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
+
+internal object MarkdownCodeCardId
 
 @Composable
 internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int, generationComplete: Boolean) {
@@ -178,7 +181,7 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
         }
     }
     DisableSelection {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().layoutId(MarkdownCodeCardId), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)
                 .streamingWorkflowSurface(colors.soft, colors.line, 8.dp).testTag("markdown-code-block")) {
                 Row(Modifier.fillMaxWidth().workflowInkClearance().padding(start = 12.dp, end = 2.dp).testTag("markdown-code-header"),
@@ -232,7 +235,7 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
                     .markdownCodeViewportClearance(block, visibleCharacters, diagnosticOwner)
                     .then(if (verticalScrollEnabled) Modifier.nestedScroll(containedScroll) else Modifier)
                     .verticalScroll(vertical, enabled = verticalScrollEnabled).horizontalScroll(horizontal)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
                     CompositionLocalProvider(LocalStreamingTextClearance provides null) {
                         MarkdownCodeText(block, visibleCharacters, Modifier.testTag("markdown-code-text"),
                             style = TextStyle(color = colors.text, fontFamily = FontFamily.Monospace,

@@ -16,7 +16,7 @@ class MarkdownCodeBlockContract(unittest.TestCase):
     def test_code_block_keeps_symmetric_card_and_left_aligned_body(self):
         branch = self.markdown.split("is MarkdownBlock.Code ->", 1)[1].split("is MarkdownBlock.Quote ->", 1)[0]
         self.assertIn("MarkdownCodeBlock(block, visibility.value, generationComplete)", branch)
-        for token in ["Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center)",
+        for token in ["Box(Modifier.fillMaxWidth().layoutId(MarkdownCodeCardId), contentAlignment = Alignment.Center)",
                       "Modifier.fillMaxWidth().padding(horizontal = 4.dp)", "streamingWorkflowSurface(colors.soft, colors.line, 8.dp)",
                       "textAlign = TextAlign.Left", 'testTag("markdown-code-block")', 'testTag("markdown-code-text")']:
             self.assertIn(token, self.code)
@@ -34,7 +34,7 @@ class MarkdownCodeBlockContract(unittest.TestCase):
         self.assertNotIn("unbounded = true", self.code)
 
     def test_body_uses_compact_vertical_padding_and_display_only_newline_projection(self):
-        self.assertIn(".padding(horizontal = 12.dp, vertical = 4.dp)", self.code)
+        self.assertIn(".padding(horizontal = 12.dp, vertical = 8.dp)", self.code)
         self.assertIn('MarkdownCodeText(block, visibleCharacters, Modifier.testTag("markdown-code-text")', self.code)
         self.assertIn('val display = markdownCodeDisplayText(block, visible)', self.reveal)
         self.assertIn('trailingHiddenChars = visible.length - display.length', self.reveal)

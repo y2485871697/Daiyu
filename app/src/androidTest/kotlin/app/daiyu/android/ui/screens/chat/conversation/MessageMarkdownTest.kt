@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -23,8 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
@@ -59,6 +65,7 @@ import app.daiyu.android.domain.MessageImageReference
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 
 /** Real consumers, isolated component host: no model, browser, network or production controller. */
@@ -75,6 +82,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing" ||
             name == "testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer" ||
             name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw" ||
+            name == "testListContinuationCodeUsesBodyWidthAndKeepsTextIndent" ||
             name == "testStreamingInkDrawsPastAsciiCodeAndItsHiddenFinalNewline"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
@@ -1639,11 +1647,95 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         assertTrue(opened.isEmpty())
     }
 
+    @Composable
+    @Suppress("DEPRECATION")
+    private fun WithCodeClipboard(density: Float, onCopy: (String) -> Unit, content: @Composable () -> Unit) {
+        val clipboard = LocalClipboardManager.current
+        val isolated = androidx.compose.runtime.remember(clipboard, onCopy) {
+            object : androidx.compose.ui.platform.ClipboardManager by clipboard {
+                override fun setText(annotatedString: AnnotatedString) { onCopy(annotatedString.text) }
+            }
+        }
+        CompositionLocalProvider(LocalClipboardManager provides isolated,
+            LocalDensity provides Density(density, fontScale = 1f), content = content)
+    }
+
+    fun testListContinuationCodeUsesBodyWidthAndKeepsTextIndent() {
+        val path = "/workspace/示例/start-demo.sh"
+        val source = "本次按以下步骤操作：\n- 脚本位置：`$path`\n- 直接执行下面的命令：\n" +
+            "  ```bash\n  bash $path\n  ```\n\n  执行前请确认路径。\n\n完成后查看输出。"
+        val density = activity.resources.displayMetrics.density
+        val blocks = MarkdownParser.parse(source)
+        val list = blocks.filterIsInstance<MarkdownBlock.Items>().single()
+        assertTrue(list.items.last().blocks[1] is MarkdownBlock.Code)
+        lateinit var layer: GraphicsLayer
+        var copied: String? = null
+        show {
+            WithCodeClipboard(density, { copied = it }) {
+                layer = rememberGraphicsLayer()
+                Column(Modifier.width(374.dp).drawWithContent {
+                    layer.record { this@drawWithContent.drawContent() }; drawLayer(layer)
+                }.background(top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background).padding(12.dp)) {
+                    ParsedMessageMarkdown(source, blocks, Modifier.testTag("list-code-host"))
+                }
+            }
+        }
+        awaitNodes(hasTestTag("markdown-code-block"))
+        fun bounds(tag: String) = ui.onNodeWithTag(tag, true).fetchSemanticsNode().boundsInRoot
+        val host = bounds("list-code-host")
+        val card = bounds("markdown-code-block")
+        val before = ui.onNodeWithText("直接执行下面的命令：", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val after = ui.onNodeWithText("执行前请确认路径。", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(4f * density, card.left - host.left, 2f)
+        assertEquals(4f * density, host.right - card.right, 2f)
+        assertTrue(before.left > card.left && before.bottom < card.top && card.bottom < after.top)
+        assertEquals(before.left, after.left, 1f)
+        ui.onNodeWithTag("markdown-code-text", true).assertTextEquals("bash $path")
+        if (androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("exportCodeFixture") == "true") {
+            ui.waitForIdle()
+            val bitmap = runBlocking {
+                layer.toImageBitmap().asAndroidBitmap().copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            }
+            java.io.File(activity.cacheDir, "list-code-fixture.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        ui.onNodeWithTag("markdown-code-copy", true).performClick()
+        mainThread { assertEquals("bash $path\n", copied) }
+    }
+
+    fun testListCodeRespectsNumberAndRevealBudget() {
+        val code = MarkdownBlock.Code("echo 1\n", "sh")
+        val lead = MarkdownBlock.Paragraph(listOf(app.daiyu.android.MarkdownInline.Text("执行")))
+        var item by mutableStateOf(MarkdownBlock.Item(listOf(lead, code)))
+        var visible by mutableStateOf(2)
+        show {
+            val numbered = MarkdownBlock.Items(true, 123, listOf(item))
+            Column(Modifier.width(300.dp).testTag("number-code-host")) {
+                ParsedMessageMarkdown("", listOf(numbered), visibleCharacters = visible)
+            }
+        }
+        ui.onNodeWithTag("markdown-code-block", true).assertDoesNotExist()
+        mainThread { visible = 6 }
+        awaitNodes(hasTestTag("markdown-code-text") and hasText("echo"))
+        val host = ui.onNodeWithTag("number-code-host", true).fetchSemanticsNode().boundsInRoot
+        fun card() = ui.onNodeWithTag("markdown-code-block", true).fetchSemanticsNode().boundsInRoot
+        assertEquals(host.center.x, card().center.x, 1f)
+        mainThread { item = MarkdownBlock.Item(listOf(code)); visible = Int.MAX_VALUE }
+        awaitNodes(hasTestTag("markdown-code-text") and hasText("echo 1"))
+        val number = ui.onNodeWithText("123.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("a leading card must not cover its number", number.right <= card().left)
+        mainThread { item = item.copy(showMarker = false) }
+        ui.waitForIdle()
+        assertEquals("continuation window has no marker", host.center.x, card().center.x, 1f)
+    }
+
     fun testClosedCodeHasCompactVerticalSpacingAndKeepsExactPayload() {
         val original = "  echo 代鱼  \n"
         val density = activity.resources.displayMetrics.density
+        var copied: String? = null
         show {
-            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1f)) {
+            WithCodeClipboard(density, { copied = it }) {
                 Column(Modifier.width(300.dp)) {
                     MessageMarkdown("```sh\n${original}```")
                 }
@@ -1657,13 +1749,10 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         assertEquals("closing fence must not add an empty display line", 1, layouts.single().lineCount)
         val textBounds = text.fetchSemanticsNode().boundsInRoot
         val viewportBounds = ui.onNodeWithTag("markdown-code-viewport", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        assertEquals("compact top padding", 4f * density, textBounds.top - viewportBounds.top, 2f)
-        assertEquals("compact bottom padding", 4f * density, viewportBounds.bottom - textBounds.bottom, 2f)
+        assertEquals("compact top padding", 8f * density, textBounds.top - viewportBounds.top, 2f)
+        assertEquals("compact bottom padding", 8f * density, viewportBounds.bottom - textBounds.bottom, 2f)
         ui.onNodeWithTag("markdown-code-copy", useUnmergedTree = true).performClick()
-        mainThread {
-            val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            assertEquals(original, clipboard.primaryClip!!.getItemAt(0).text.toString())
-        }
+        mainThread { assertEquals(original, copied) }
     }
 
     fun testCodeKeepsReadableWidthAndAdaptsHeightAcrossUpdates() {
@@ -1694,7 +1783,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         assertReadableWidth()
         val oneLineHeight = viewportHeight()
         val textHeight = ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
-        assertEquals("one line needs only its text and padding", textHeight + 8f * density, oneLineHeight, 2f)
+        assertEquals("one line needs only its text and padding", textHeight + 16f * density, oneLineHeight, 2f)
         assertTrue("the cap is not a minimum height", oneLineHeight < 128f * density)
         assertEquals(0f, verticalRange().maxValue(), 1f)
         assertEquals(0f, horizontalRange().maxValue(), 1f)
@@ -1714,7 +1803,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         assertTrue("height grows with the visible lines", viewportHeight() > oneLineHeight + 1f)
         assertTrue("three lines do not fill the maximum viewport", viewportHeight() < maxBodyHeightPx - 1f)
         val threeLineTextHeight = ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
-        assertEquals("three lines leave no unused body height", threeLineTextHeight + 8f * density, viewportHeight(), 2f)
+        assertEquals("three lines leave no unused body height", threeLineTextHeight + 16f * density, viewportHeight(), 2f)
         assertEquals(0f, verticalRange().maxValue(), 1f)
         ui.onNodeWithTag("markdown-code-unlock", useUnmergedTree = true).assertDoesNotExist()
 

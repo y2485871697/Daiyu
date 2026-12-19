@@ -71,10 +71,10 @@ jobs:
           adb start-server
           cat > smoke/effort.sh <<'SCRIPT'
           set -euo pipefail
-          adb install delivery/*.apk
-          adb install delivery/tests/platform-test.apk
+          ADB_COMMAND_TIMEOUT=120 adb install delivery/*.apk
+          ADB_COMMAND_TIMEOUT=120 adb install delivery/tests/platform-test.apk
           adb logcat -c
-          adb shell am instrument -w -r -e class "$SMOKE_TEST_CLASSES" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee smoke/results.txt
+          ADB_COMMAND_TIMEOUT=240 adb shell am instrument -w -r -e class "$SMOKE_TEST_CLASSES" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee smoke/results.txt
           adb logcat -d -s System.out:I | grep 'gateway coded=' | tee smoke/levels.txt || true
           grep -q '^INSTRUMENTATION_CODE: -1' smoke/results.txt
           grep -F 'OK (12 tests)' smoke/results.txt

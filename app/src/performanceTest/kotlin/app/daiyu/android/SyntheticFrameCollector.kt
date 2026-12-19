@@ -200,6 +200,30 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             log("nav_early_us=${(early.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
             log("nav_peak_us=${(costs.lastOrNull() ?: 0L) / 1000}")
             log("nav_pninetyfive_us=${(costs.getOrNull((costs.size * 95 + 99) / 100 - 1) ?: 0L) / 1000}")
+            // Report loss at the callback that carries the counter. This cannot
+            // establish which specific missing frames belonged to an interval.
+            log("nav_drop_notices=${window.sumOf { it.dropped.toLong() }}")
+            // Keep the components paired with one actual slow frame, not the
+            // independent maxima of unrelated frames. Missing metrics are not zero.
+            fun peak(prefix: String, samples: List<Frame>) {
+                log("nav_${prefix}_frames=${samples.size}")
+                val frame = samples.maxByOrNull { it.values[total] } ?: return
+                log("nav_${prefix}_start_us=${(frame.values[vsync] - from).coerceAtLeast(0L) / 1000}")
+                log("nav_${prefix}_cross=${if (frame.values[vsync] < from) 1 else 0}")
+                for ((field, id) in metrics) {
+                    if (id == FrameMetrics.FIRST_DRAW_FRAME || id == FrameMetrics.INTENDED_VSYNC_TIMESTAMP ||
+                        id == FrameMetrics.VSYNC_TIMESTAMP) continue
+                    val ns = frame.values[ids.indexOf(id)]
+                    if (ns >= 0) log("nav_${prefix}_${field.removeSuffix("_ns")}_us=${ns / 1000}")
+                }
+                log("nav_${prefix}_slow=${samples.count { it.values[total] > 32_000_000L }}")
+            }
+            peak("onset", early)
+            // Relative-to-action bands, not a claim that the spring finished at 700 ms.
+            peak("tail", window.filter { it.values[vsync] - from in 400_000_000L until 700_000_000L })
+            peak("post", window.filter { it.values[vsync] - from >= 700_000_000L })
+            log("nav_mid_slow=${moving.count { it.values[vsync] >= from + 100_000_000L && it.values[total] > 32_000_000L }}")
+            if (phase == 1) log("nav_dispatch_us=${(row.getLong("returned_ns") - from) / 1000}")
         }
     }
 

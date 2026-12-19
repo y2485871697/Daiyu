@@ -73,7 +73,7 @@ class ProductionCompressionRefreshTest {
         return ProductionRunContext(frozen, parent)
     }
 
-    private fun history() = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+    private fun history() = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
         status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("source", "source evidence ".repeat(120)))) }
     private fun compact(runtime: RunContextRuntime): List<Message> {
         val request = RequestCheckpoint(UUID.randomUUID().toString(), UUID.randomUUID().toString(), "owner", RequestOperation.NEXT)

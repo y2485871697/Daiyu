@@ -83,60 +83,28 @@ internal object DaiyuCompaction {
         }
     }
 
-    fun cut(history: List<Message>, window: Long?, billed: Long? = null, local: Long? = null,
-        overflow: Boolean = false, idle: Boolean = false, protocol: ProviderProtocol? = null,
-        videoTokens: Map<String, Long> = emptyMap()): Int {
-        val system = history.takeWhile { it.role == "system" }.size
-        if (history.size <= system || window == null || window <= 0) return 0
-        val checkpoint = SummaryCheckpoint.isReplayMessage(history[system])
-        val minCut = system + if (checkpoint) 1 else 0
-        val available = TokenTailCompression.availableCuts(history)
-        // Idle compression can consume all finished exchanges, but not an orphaned user suffix.
-        val cuts = available.filter { cut ->
-            if (cut <= minCut) false
-            else if (!idle) cut < history.size
-            else history[cut - 1].let { it.role == Message.ASSISTANT_ROLE && it.status != RunStatus.RUNNING }
-        }
-        if (cuts.isEmpty()) return 0
-        val protectedStart = opaqueTailCut(history, available, protocol)
-        if (protectedStart != null) return protectedStart.takeIf { it in cuts } ?: 0
-        if (idle) return cuts.last()
-        val weights = weights(history, includeScreen = true, videoTokens = videoTokens)
-        fun boundary(budget: Long): Int {
-            var total = 0L
-            var start = history.lastIndex
-            for (index in history.lastIndex downTo system) {
-                start = index
-                total += weights[index]
-                if (total >= budget) break
-            }
-            return cuts.lastOrNull { it <= start } ?: 0
-        }
-        val budget = maxOf(1L, minOf(window, Int.MAX_VALUE.toLong()) * 16 / 100)
-        val calibrated = if (billed != null && billed > 0 && local != null && local > 0)
-            (budget * minOf(local, Int.MAX_VALUE.toLong()) / billed).coerceIn(1L, budget * 3 / 2) else budget
-        if (overflow) return boundary(1)
-        return boundary(calibrated).takeIf { it > 0 }
-            ?: boundary(maxOf(1, weights.drop(system).sum() / 2)).takeIf { it > 0 }
-            ?: boundary(1)
+    /** A handoff consumes every sealed exchange. A trailing request and its supplements
+     * have not received a reply yet and are not history. Neither size nor protocol
+     * can turn a resolved tool batch back into a required raw message. */
+    fun cut(history: List<Message>, window: Long?, idle: Boolean = false): Int {
+        if (window == null || window <= 0) return 0
+        val first = history.indexOfFirst { it.role != "system" }
+        if (first < 0) return 0
+        val minimum = first + if (SummaryCheckpoint.isReplayMessage(history[first])) 1 else 0
+        var end = history.indexOfFirst { it.status == RunStatus.RUNNING || TokenTailCompression.blocksCut(it) }
+            .takeIf { it >= 0 } ?: history.size
+        // Idle histories must end at an answer. In a running request only the open
+        // user batch is protected; older runs can also end without an answer.
+        val pending = history.getOrNull(end - 1)?.runId
+        while (end > minimum && history[end - 1].role == Message.USER_ROLE &&
+            (idle || history[end - 1].runId == pending)) end--
+        return end.takeIf { it > minimum } ?: 0
     }
 
     fun replayedOpaqueItems(row: Message, protocol: ProviderProtocol?): Int {
         if (protocol != ProviderProtocol.RESPONSES || row.role != "assistant" ||
             row.status != RunStatus.COMPLETED) return 0
         return row.protocolItems.count { JSONObject(it).optString("type") == "reasoning" }
-    }
-
-    private fun opaqueTailCut(rows: List<Message>, cuts: List<Int>, protocol: ProviderProtocol?): Int? {
-        val opaque = rows.map { replayedOpaqueItems(it, protocol) > 0 }
-        if (opaque.none { it }) return null
-        val newestComplete = cuts.getOrNull(cuts.lastIndex - 1) ?: return null
-        val lastUser = rows.indexOfLast { it.role == Message.USER_ROLE &&
-            it.blocks.filterIsInstance<MessageBlock.Text>().none { block -> SummaryCheckpoint.unframe(block.text) != null } }
-        val userBoundary = cuts.lastOrNull { it in 1..lastUser } ?: 0
-        return if (userBoundary > 0 && userBoundary <= newestComplete &&
-            opaque.subList(userBoundary, newestComplete).none { it }) userBoundary
-        else newestComplete.takeIf { it > 0 }
     }
 
     fun summaryProgressBudget(window: Long): Long = if (window <= 0) 0 else minOf(

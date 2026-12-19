@@ -135,23 +135,4 @@ internal object TokenTailCompression {
         }
         return cuts
     }
-
-    @Suppress("UNUSED_PARAMETER")
-    fun selectStart(history: List<Message>, window: Long?, billed: Long? = null,
-        local: Long? = null, overflow: Boolean = false, reservedCompletionTokens: Long = 0, codex: Boolean = false): Int {
-        if (history.size < 2 || (!overflow && (window == null || window <= reservedCompletionTokens))) return 0
-        val first = history.takeWhile { it.role == "system" }.size
-        val retain = if (overflow) 0L else ((checkNotNull(window) - reservedCompletionTokens) * 16 / 100)
-            .let { if (codex) minOf(it, CodexTokenEstimate.RECENT_HISTORY_TOKENS) else it }
-        val weights = messageWeights(history, codex = codex)
-        var accumulated = 0L
-        var keepFrom = history.size
-        for (index in history.indices.reversed()) {
-            accumulated += weights[index]
-            keepFrom = index
-            if (accumulated >= retain) break
-        }
-        if (keepFrom <= first) return 0
-        return availableCuts(history).lastOrNull { it <= keepFrom && it > first } ?: 0
-    }
 }

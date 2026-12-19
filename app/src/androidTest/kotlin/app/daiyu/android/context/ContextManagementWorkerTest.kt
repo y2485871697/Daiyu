@@ -143,7 +143,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         assertNotNull(receipt.archiveId)
         val logical = MessageHistory.expand(before.originals)
         val cut = DaiyuCompaction.cut(logical, saved.contextWindowTokens)
-        assertTrue(cut in 1 until logical.size)
+        assertEquals(logical.size, cut)
         assertEquals(logical.drop(cut), service.prepareSend(lease.owner.conversationId).messages.drop(1))
         assertEquals(before.originals, service.displayHistory(lease.owner.conversationId))
         assertEquals(1, requests); assertEquals(1, resolutions)

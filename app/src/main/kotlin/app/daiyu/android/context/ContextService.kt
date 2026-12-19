@@ -191,7 +191,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val changed = !policy.tokenTail && before.messages.isNotEmpty() && summarizer != null &&
             policy.shouldCompress(estimateTokens(before.messages + pending) + before.videoTokens.values.sum()) &&
             RuntimeDiagnostics.measure(Stage.SUMMARY_TOTAL, size = pending.size.toLong()) {
-                compressInternal(id, policy, summarizer, pending, cancelled, {}, true, null, null, null, forSend = true)
+                compressInternal(id, policy, summarizer, pending, cancelled, {}, null, null, null, forSend = true)
             } != null
         val prepared = if (changed) RuntimeDiagnostics.measure(Stage.CONTEXT_READ) {
             transactions.run { db ->
@@ -305,23 +305,24 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val videos = videos(original)
         return PreparedContext(original, if (estimate) estimateTokens(original) + videos.values.sum() else 0L, null, videos)
     }
+    @Suppress("UNUSED_PARAMETER") // retainTail is a legacy call-site argument; no retention policy.
     fun compress(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
         pendingMessages: List<Message> = emptyList(), cancelled: () -> Boolean = { false },
         onStarted: () -> Unit = {}, retainTail: Boolean = true,
         replayProtocol: app.daiyu.android.model.ProviderProtocol? = null, activityId: String? = null): String? =
-        compressChecked(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol,
+        compressChecked(id, policy, summarizer, pendingMessages, cancelled, onStarted, replayProtocol,
             activityId, frozen = null)
 
     internal fun compressChecked(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
-        pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
+        pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit,
         replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?): String? =
         RuntimeDiagnostics.measure(Stage.SUMMARY_TOTAL, size = pendingMessages.size.toLong()) {
-            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol,
+            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, replayProtocol,
                 activityId, frozen)
         }
 
     private fun compressInternal(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
-        pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
+        pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit,
         replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?,
         forSend: Boolean = false): String? {
         checkCancellation(cancelled)
@@ -340,8 +341,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val expanded = if (policy.tokenTail) MessageHistory.expandWithSources(snapshot) else emptyList()
             val originalLogical = expanded.map { it.message }
             val logical = if (policy.tokenTail) MessageHistory.expand(currentSurface) else emptyList()
-            val surfaceCut = if (policy.tokenTail) DaiyuCompaction.cut(logical, policy.contextTokens, idle = !retainTail, protocol = replayProtocol,
-                videoTokens = videoWeights) else null
+            val surfaceCut = if (policy.tokenTail) DaiyuCompaction.cut(logical, policy.contextTokens, idle = true) else null
             var logicalCut: Int? = null
             val count: Int
             val summaryInput: List<Message>
@@ -439,7 +439,8 @@ class ContextService internal constructor(private val store: ConversationDatabas
             ContextHistoryRows(it, checkpoint.message.conversationId).positions(measure = true)
         }
         val cut = originals.size - tail.size
-        if (cut <= 0 || tail.isEmpty() || tail.indices.any { index ->
+        if (tail.isEmpty() && !sealedHandoff(checkpoint, summary, originals, wrapped, text)) return
+        if (cut <= 0 || tail.indices.any { index ->
                 val original = originals[cut + index]
                 val projected = tail[index]
                 checkpoint.message.conversationId != projected.conversationId || original.runId != projected.runId ||
@@ -467,6 +468,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
     private class RunArchive(val id: String, val body: String, val count: Int,
         val prefix: (Int, Int) -> Sequence<Message>)
 
+    /** An empty suffix is valid only for the explicit live resume frame and the
+     * exact sealed assistant at the end of this run, never a legacy/truncated tail. */
+    private fun sealedHandoff(checkpoint: RunCheckpoint, summary: Message,
+        positions: List<ContextHistoryRows.Position>, wrapped: String, text: String): Boolean {
+        val owner = checkpoint.message
+        val last = positions.lastOrNull() ?: return false
+        val archive = summary.id.value.removePrefix("summary-")
+        return last.role == Message.ASSISTANT_ROLE && last.id == owner.id && last.runId == owner.runId &&
+            last.ordinal == owner.historySegments.lastIndex && positions.none { it.blocksCut } &&
+            summary.runId.value == summary.id.value && SummaryCheckpoint.isReplayMessage(summary) &&
+            wrapped == SummaryCheckpoint.frame(SummaryCheckpoint.forReplay(text, archive), resume = true)
+    }
+
     /** Same cut and replay validation for live reads and terminal publication. */
     private fun acceptedRunArchive(db: SQLiteDatabase, checkpoint: RunCheckpoint, requested: String?): RunArchive? {
         val effective = checkpoint.history
@@ -490,7 +504,8 @@ class ContextService internal constructor(private val store: ConversationDatabas
             message.copy(status = RunStatus.COMPLETED, error = null, reportedReasoning = emptyList()))).single()
         // Identity alone is insufficient for a replayable archive. Compare the entire
         // retained tail before publishing a digest or returning even one requested row.
-        if (tail.isEmpty() || cut <= 0 || logical.subList(0, cut).any { it.blocksCut }) return null
+        if (tail.isEmpty() && !sealedHandoff(checkpoint, summary, logical, wrapped, text)) return null
+        if (cut <= 0 || logical.subList(0, cut).any { it.blocksCut }) return null
         val retained = rows.messages(logical, cut, logical.size).iterator()
         for (message in tail) if (normalized(retained.next()) != normalized(message)) return null
         check(!retained.hasNext())
@@ -563,6 +578,27 @@ class ContextService internal constructor(private val store: ConversationDatabas
         db.rawQuery("SELECT a.conversation_id FROM context_archives a JOIN conversations c ON c.id=a.conversation_id WHERE a.id=? AND (a.id NOT LIKE 'tool-prune-%' OR a.summary='ready')",
             arrayOf(archiveId)).use { c -> if (c.moveToFirst()) ConversationId(c.getString(0)) else null }
     }
+
+    /** Metadata only. Include inactive checkpoints, never tool-prune receipts, summaries or locators.
+     * A directory entry is not proof of integrity: every subsequent read revalidates its archive. */
+    internal fun archiveDirectory(scope: ContextRegistryScope, offset: Int, limit: Int): List<ArchiveDirectoryEntry> =
+        transactions.run { db ->
+            val owner = scope.conversationId
+            require(scope.allowsArchive(owner) && offset >= 0 && limit in 1..200)
+            db.rawQuery("""SELECT a.id,a.created,a.active FROM context_archives a
+                JOIN conversations c ON c.id=a.conversation_id
+                WHERE a.conversation_id=? AND a.id NOT LIKE 'tool-prune-%'
+                ORDER BY a.created DESC,a.id DESC LIMIT ? OFFSET ?""",
+                arrayOf(owner.value, (limit + 1).toString(), offset.toString())).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0)
+                        require(id.isNotBlank() && id.length <= ArchiveCodec.MAX_ID_LENGTH)
+                        add(ArchiveDirectoryEntry(id, cursor.getLong(1), cursor.getInt(2) != 0))
+                    }
+                }
+            }
+        }
 
     /** branch_id names the materialized conversation, not an ancestor. Only authoritative
      * message/child ownership can authorize a run; legacy context receipts cannot grant it. */

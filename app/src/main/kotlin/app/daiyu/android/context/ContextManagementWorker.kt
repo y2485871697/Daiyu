@@ -260,9 +260,7 @@ internal class ContextManagementWorker(
             require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
             val archive = service.compressChecked(expected.conversationId, policy, summarizer, frozen = expected.originals,
                 pendingMessages = emptyList(), cancelled = { lease.cancellation.isCancelled },
-                // Explicit manual compression uses the same protected token tail as the runner.
-                // Legacy preconfigured callers retain their original idle-archive semantics.
-                onStarted = lease::compressionStarted, retainTail = expected.selectedProtocol != null,
+                onStarted = lease::compressionStarted,
                 replayProtocol = replayProtocol(),
                 activityId = lease.compressionActivityId)
             // No post-publication history check or second request. Usage close remains in finally;

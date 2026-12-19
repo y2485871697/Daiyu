@@ -218,6 +218,95 @@ class ContextToolDefinitionStabilityTest {
         denied(execute(tools(a, archive = b.archive), "context_archive_page", "{\"offset\":100}"))
     }
 
+    @Test fun historyDirectoryIsOwnerOnlyAndOlderReferencesStillResolveByOriginalOffset() {
+        val a = seed(); val b = seed()
+        val name = "read_compacted_history"
+        val bound = tools(a, archive = null)
+        val db = database.writableDatabase
+        val older = "older-archive"
+        val firstTurn = service.archivePage(a.archive, limit = 2).messages
+        val revision = app.daiyu.android.domain.context.ContextRevision.digest(firstTurn)
+        for (id in listOf(older, "tool-prune-hidden")) {
+            db.execSQL("""INSERT INTO context_archives(id,conversation_id,prefix_count,revision,summary,blob_hash,created,active)
+                VALUES(?,?,2,?,'ready',?,1,0)""", arrayOf(id, a.owner.value, revision, SummaryReference.PHYSICAL.locator))
+        }
+        val directory = JSONObject().put("mode", "archives").put("archive_id", "@current").put("limit", 1)
+        val first = execute(bound, name, directory.toString())
+        assertEquals(a.archive, first.getJSONArray("archives").getJSONObject(0).getString("archive_id"))
+        assertEquals(1, first.getInt("next_offset"))
+        val second = execute(bound, name, directory.put("offset", 1).toString())
+        assertTrue(second.isNull("next_offset"))
+        val old = second.getJSONArray("archives").getJSONObject(0)
+        assertEquals(older, old.getString("archive_id")); assertFalse(old.getBoolean("active"))
+        assertFalse(old.has("summary")); assertFalse(old.has("blob_hash"))
+        val query = JSONObject().put("archive_id", "context-checkpoint:$older").put("keyword", "回答0")
+            .put("role", "assistant").put("message_id", firstTurn.last().id.value).put("limit", 1)
+        val hit = execute(bound, name, query.toString())
+        assertFalse(hit.has("messages")); assertEquals(2, hit.getInt("total"))
+        val position = hit.getJSONArray("index").getJSONObject(0).getInt("offset")
+        assertEquals(1, position)
+        val raw = JSONObject().put("archive_id", older).put("offset", position).put("limit", 1)
+        assertEquals(firstTurn.last().id.value,
+            execute(bound, name, raw.toString()).getJSONArray("messages").getJSONObject(0).getString("id"))
+        assertEquals(position, execute(bound, name, JSONObject(query.toString()).put("archive_id", a.archive).toString())
+            .getJSONArray("index").getJSONObject(0).getInt("offset"))
+        denied(execute(tools(b), name, query.toString()))
+        denied(execute(tools(b), name, directory.put("archive_id", older).toString()))
+        val scoped = registry.forModel(ContextRegistryScope(a.owner, authorizedRuns = emptySet()))
+        denied(scoped.execute(name, directory.put("archive_id", "@current")))
+        denied(scoped.execute(name, query))
+        db.execSQL("UPDATE context_archives SET revision='stale' WHERE id=?", arrayOf(older))
+        denied(execute(bound, name, query.put("offset", 100).toString()))
+    }
+
+    @Test fun historyFiltersAreStrictAndNotAvailableOnOtherRoutes() {
+        val a = seed()
+        val name = "read_compacted_history"
+        val model = registry.forModel(ContextRegistryScope(a.owner))
+        val args = JSONObject().put("archive_id", a.archive).put("mode", "index")
+        denied(model.execute("context_archive_page", args))
+        denied(registry.executeLocal(name, args))
+        for (bad in listOf("owner" to a.owner.value, "fragment_offset" to 0, "keyword" to " ", "role" to "system",
+            "from_ms" to -1L, "to_ms" to 1.5, "from_ms" to "123", "mode" to "unknown")) {
+            denied(model.execute(name, JSONObject(args.toString()).put(bad.first, bad.second)))
+        }
+        denied(model.execute(name, JSONObject(args.toString()).put("from_ms", 2).put("to_ms", 1)))
+        denied(model.execute(name, JSONObject(args.toString()).put("mode", "read").put("keyword", "a")))
+        val time = 1_730_000_000_000L
+        val result = execute(tools(a), name, args.put("from_ms", time).put("to_ms", time).toString())
+        assertTrue(result.toString(), result.getBoolean("ok"))
+    }
+
+    @Test fun sealedHandoffWithoutRawTailRequiresResumeFrameAndResolvesTheEntirePrefix() {
+        val a = seed()
+        val run = RunId("sealed-run")
+        val bound = tools(a, run, archive = null)
+        val user = Message(MessageId("sealed-user"), a.owner, run, "user",
+            listOf(MessageBlock.Text("input", "current input")), RunStatus.COMPLETED)
+        val last = MessageBlock.Text("final", "last sealed output")
+        val replyId = MessageId("sealed-reply")
+        val reply = Message(replyId, a.owner, run, "assistant", listOf(last), RunStatus.RUNNING,
+            historySegments = listOf(MessageHistorySegment(replyId, "assistant", listOf(last))))
+        val archive = "sealed-archive"
+        fun summary(resume: Boolean) = user.copy(id = MessageId("summary-$archive"), runId = RunId("summary-$archive"),
+            blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(SummaryCheckpoint.forReplay("facts", archive), resume))))
+        database.send(user, reply)
+        val base = RunCheckpoint(reply, listOf(summary(false)), ExecutionPhase.TOOL_EXECUTING,
+            owner = "sealed-owner", revision = 1, context = RunContextCheckpoint(compactions = 1,
+                summaries = listOf(RequestCheckpoint("summary-request", "attempt", "sealed-owner", RequestOperation.NEXT))))
+        runtime.commitCheckpoint(base)
+        val args = JSONObject().put("archive_id", archive).put("offset", 9).toString()
+        denied(execute(bound, "read_compacted_history", args))
+        runtime.commitCheckpoint(base.copy(revision = 2, history = listOf(summary(true))))
+        val page = execute(bound, "read_compacted_history", args)
+        assertTrue(page.toString(), page.getBoolean("ok"))
+        assertEquals(10, page.getInt("total"))
+        assertTrue(page.getJSONArray("messages").toString().contains("last sealed output"))
+        val first = execute(bound, "read_compacted_history", JSONObject().put("archive_id", archive).put("limit", 1).toString())
+        assertTrue(first.getJSONArray("messages").toString().contains("事实0"))
+        denied(execute(tools(a), "read_compacted_history", args))
+    }
+
     @Test fun liveSummaryReadsOnlyTheAcceptedPrefixOfItsHostRunBeforePublication() {
         val a = seed(); val b = seed()
         val run = RunId("active-run")
@@ -249,6 +338,12 @@ class ContextToolDefinitionStabilityTest {
         assertTrue(end.isNull("next_offset"))
         assertTrue(end.getJSONArray("messages").toString().contains("archived part"))
         assertFalse(end.toString().contains("retained part"))
+        val search = JSONObject().put("archive_id", archive).put("keyword", "archived part")
+        val hit = execute(bound, name, search.toString()).getJSONArray("index").getJSONObject(0)
+        assertEquals(9, hit.getInt("offset"))
+        assertEquals(0, execute(bound, name, search.put("keyword", "retained part").toString()).getJSONArray("index").length())
+        denied(execute(tools(a), name, search.toString()))
+        denied(execute(tools(b, run), name, search.toString()))
         assertNull(service.archiveOwner(archive))
         assertEquals(a.archive, execute(tools(a, run), "context_archive_page").getString("archive_id"))
         denied(execute(tools(a), name, args.toString()))

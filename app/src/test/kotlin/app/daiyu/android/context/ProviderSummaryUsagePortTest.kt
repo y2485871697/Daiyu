@@ -69,7 +69,7 @@ class ProviderSummaryUsagePortTest {
 
     @Test fun productionRuntimeRebindsRejectedAttemptsToDistinctAdmittedRequestIdentities() {
         val owner = Message(MessageId("parent"), ConversationId("conversation"), RunId("run"), "assistant", emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { n -> owner.copy(id = MessageId("u$n"), role = "user", status = RunStatus.COMPLETED,
+        val history = (0..7).map { n -> owner.copy(id = MessageId("u$n"), runId = RunId("turn-$n"), role = "user", status = RunStatus.COMPLETED,
             blocks = listOf(MessageBlock.Text("source", "original evidence ".repeat(120)))) }
         val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- kept" }
         val wires = listOf(Connection(rejected = true), Connection(terminalText = reply))

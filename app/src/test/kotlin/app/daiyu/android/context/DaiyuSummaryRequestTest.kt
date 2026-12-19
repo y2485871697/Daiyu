@@ -78,13 +78,13 @@ class DaiyuSummaryRequestTest {
         assertEquals(2, DaiyuCompaction.cut(listOf(row, reply, orphan, running), 32_000, idle = true))
     }
 
-    @Test fun opaqueReplayCutKeepsNewestBatchAndOnlyResponsesCountsReduction() {
+    @Test fun opaqueReplayDoesNotPinNewestBatchAndOnlyResponsesCountsReduction() {
         fun assistant(name: String) = row.copy(id = MessageId(name), role = "assistant", blocks = emptyList(),
             protocolItems = listOf("""{"type":"reasoning","encrypted_content":"not-a-token-price"}"""))
         val old = assistant("old")
         val newest = assistant("new")
         val history = listOf(row, old, newest)
-        assertEquals(2, DaiyuCompaction.cut(history, 32_000, protocol = ProviderProtocol.RESPONSES))
+        assertEquals(history.size, DaiyuCompaction.cut(history, 32_000))
         val largerSummary = row.copy(blocks = listOf(MessageBlock.Text("body", "summary ".repeat(60))))
         assertTrue(DaiyuCompaction.reduced(history, listOf(largerSummary, newest), 1, 32_000, ProviderProtocol.RESPONSES))
         assertFalse(DaiyuCompaction.reduced(history, listOf(largerSummary, newest), 1, 32_000, ProviderProtocol.MESSAGES))
@@ -105,9 +105,9 @@ class DaiyuSummaryRequestTest {
         for (status in listOf(RunStatus.INTERRUPTED, RunStatus.STOPPED, RunStatus.FAILED)) {
             val abandoned = unresolved.copy(status = status)
             val history = listOf(previous, abandoned, oversized, newest)
-            val cut = DaiyuCompaction.cut(history, 272_000, protocol = ProviderProtocol.RESPONSES)
-            assertEquals(3, cut)
-            assertEquals(listOf(newest), history.drop(cut))
+            val cut = DaiyuCompaction.cut(history, 272_000)
+            assertEquals(history.size, cut)
+            assertTrue(history.drop(cut).isEmpty())
             val prepared = DaiyuSummaryEvidence.prepare(history.take(cut), ContextPreparationCancellation(), null)
             val evidence = prepared.messages[1]
             assertEquals(invocation, (evidence.blocks.single() as MessageBlock.Tool).invocation)
@@ -121,7 +121,7 @@ class DaiyuSummaryRequestTest {
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
             val blocked = listOf(previous, unresolved.copy(status = status), oversized, newest)
             assertEquals(1, TokenTailCompression.availableCuts(blocked).last())
-            assertEquals(0, DaiyuCompaction.cut(blocked, 272_000, protocol = ProviderProtocol.RESPONSES))
+            assertEquals(0, DaiyuCompaction.cut(blocked, 272_000))
         }
     }
 

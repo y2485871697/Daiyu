@@ -23,7 +23,8 @@ internal object ScopedContextTools {
                 }
                 "read_compacted_history" -> {
                     if (!scope.allowsArchive(conversationId)) return@mapNotNull null
-                    "；archive_id 填原文引用中的档案 ID"
+                    "档案可能是累积前缀，优先查最新引用；archive_id 可带 context-checkpoint:。" +
+                        "筛选页即使为空也按 next_offset 续查；回读时只传 archive_id、index 命中的 offset 和 limit=1"
                 }
                 "context_usage" -> "；省略branch_id时使用当前会话；两个ID均省略时读取本轮任务；" +
                     "仅提供branch_id时读取该会话总量；显式run_id仍按原授权校验；零条回执不代表零消耗，不用估算补齐"
@@ -77,8 +78,12 @@ internal object ScopedContextTools {
             val field = properties.getJSONObject(name)
             val type = when (field.getString("type")) {
                 "string" -> {
-                    require(keys(field) == setOf("type"))
-                    ArgumentType.Text(maxLength = 200, minimumLength = 1)
+                    require(keys(field).all { it == "type" || it == "enum" })
+                    val choices = if (!field.has("enum")) emptySet() else field.getJSONArray("enum").let { values ->
+                        require(values.length() > 0)
+                        (0 until values.length()).map { values.getString(it) }.toSet()
+                    }
+                    ArgumentType.Text(maxLength = 200, minimumLength = 1, choices = choices)
                 }
                 "integer" -> {
                     require(keys(field).all { it in setOf("type", "minimum", "maximum") })

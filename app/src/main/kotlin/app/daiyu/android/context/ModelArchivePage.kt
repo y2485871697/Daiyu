@@ -10,6 +10,56 @@ internal object ModelArchivePage {
     // Bound escaped JSON (up to six bytes per UTF-16 unit) and leave room for the envelope.
     private const val FRAGMENT_UNITS = (MAX_RECEIPT_BYTES - 4096) / 6
 
+    fun directory(entries: List<ArchiveDirectoryEntry>, offset: Int, limit: Int): JSONObject {
+        val receipt = IndexReceipt("archives")
+        for ((i, entry) in entries.withIndex()) {
+            if (i == limit || !receipt.append(JSONObject().put("archive_id", entry.id)
+                    .put("created_at_ms", entry.created).put("active", entry.active))) {
+                return receipt.finish(offset + i)
+            }
+        }
+        return receipt.finish(null)
+    }
+
+    fun index(id: String, offset: Int, limit: Int, page: ArchivePage, filter: ArchiveFilter): JSONObject {
+        val receipt = IndexReceipt("index", id, page.total)
+        var hits = 0
+        for ((i, row) in page.messages.withIndex()) {
+            val position = offset + i
+            val entry = filter.entry(row, position) ?: continue
+            if (!receipt.append(entry)) return receipt.finish(position)
+            if (++hits == limit) return receipt.finish((position + 1).takeIf { it < page.total })
+        }
+        // Sparse searches may have no hits in this window. Advance by scanned rows, not hits.
+        return receipt.finish(page.nextOffset)
+    }
+
+    private class IndexReceipt(key: String, id: String? = null, total: Int? = null) {
+        private val entries = JSONArray()
+        private val result = JSONObject().put("ok", true).put(key, entries).apply {
+            if (id != null) put("archive_id", id)
+            if (total != null) put("total", total)
+        }
+        private var bytes = Utf8Payload.byteCount(result.toString(), MAX_RECEIPT_BYTES.toLong()) + 64
+
+        fun append(entry: JSONObject): Boolean {
+            val size = Utf8Payload.byteCount(entry.toString(), MAX_RECEIPT_BYTES.toLong()) + 1
+            if (bytes + size > MAX_RECEIPT_BYTES) {
+                check(entries.length() > 0)
+                return false
+            }
+            bytes += size
+            entries.put(entry)
+            return true
+        }
+
+        fun finish(next: Int?): JSONObject {
+            result.put("next_offset", next ?: JSONObject.NULL)
+            Utf8Payload.byteCount(result.toString(), MAX_RECEIPT_BYTES.toLong())
+            return result
+        }
+    }
+
     fun encode(id: String, offset: Int, fragmentOffset: Int, page: ArchivePage): JSONObject {
         val messages = JSONArray()
         val sidecars = JSONObject()

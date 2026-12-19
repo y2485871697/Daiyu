@@ -22,13 +22,12 @@ class TokenTailCompressionTest : InstrumentationTestCase() {
         assertEquals(100L, TokenTailCompression.localBudget(100, 100000, 1))
     }
 
-    fun testMinimumSixteenPercentTailAndOverflowKeepLatestSafeNode() {
+    fun testCompleteHistoryIsNotPinnedByWindowSize() {
         val history = (0..9).map { message(it) }
-        assertEquals(8, TokenTailCompression.selectStart(history, 1000))
-        assertEquals(0, TokenTailCompression.selectStart(history, 100000))
-        assertEquals(9, TokenTailCompression.selectStart(history, 100000, overflow = true))
-        assertEquals(0, TokenTailCompression.selectStart(history, null))
-        assertEquals(0, TokenTailCompression.selectStart(history.take(1), 1000))
+        assertEquals(10, DaiyuCompaction.cut(history, 1000))
+        assertEquals(10, DaiyuCompaction.cut(history, 100000))
+        assertEquals(0, DaiyuCompaction.cut(history, null))
+        assertEquals(1, DaiyuCompaction.cut(history.take(1), 1000))
     }
 
     fun testIncompleteToolBatchStaysTogetherAndOpaqueDataDoesNotChangeTextPrices() {
@@ -36,14 +35,14 @@ class TokenTailCompressionTest : InstrumentationTestCase() {
         history[5] = message(5, blocks = listOf(MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "tool", "{}"))))
         assertTrue(TokenTailCompression.isSafeCut(history, 5))
         assertFalse(TokenTailCompression.isSafeCut(history, 6))
-        assertEquals(5, TokenTailCompression.selectStart(history, 1000))
+        assertEquals(5, DaiyuCompaction.cut(history, 1000))
         val opaque = (0..9).map { message(it) }.toMutableList()
         opaque[0] = opaque[0].copy(protocolItems = listOf("""{"type":"reasoning","encrypted_content":"opaque"}"""))
-        assertEquals(8, TokenTailCompression.selectStart(opaque, 1000))
+        assertEquals(10, DaiyuCompaction.cut(opaque, 1000))
         opaque[8] = opaque[8].copy(role = "user")
-        assertEquals(8, TokenTailCompression.selectStart(opaque, 1000))
-        assertEquals(8, TokenTailCompression.selectStart(opaque, 1287))
-        assertEquals(8, TokenTailCompression.selectStart(opaque, 1288))
+        assertEquals(10, DaiyuCompaction.cut(opaque, 1000))
+        assertEquals(10, DaiyuCompaction.cut(opaque, 1287))
+        assertEquals(10, DaiyuCompaction.cut(opaque, 1288))
     }
 
     fun testArchiveEnvelopePreservesPhysicalOwnerAndLegacyArrays() {

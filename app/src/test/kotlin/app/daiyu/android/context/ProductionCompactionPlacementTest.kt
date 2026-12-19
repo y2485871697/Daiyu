@@ -39,7 +39,7 @@ class ProductionCompactionPlacementTest {
     @Test fun automaticWaitingHandsOffTheSameActivityAcrossTheConfigurationSnapshot() {
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
         val events = mutableListOf<CompressionActivity>()
         val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- preserved" }
@@ -75,7 +75,7 @@ class ProductionCompactionPlacementTest {
     @Test fun manualWaitingUsesTheAdmittedIdentityThroughTheSameCompactionPath() {
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
         val waiting = CompressionActivity("manual-admitted", "c", 0, null, runId = "r", waiting = true)
         val events = mutableListOf(waiting)
@@ -130,7 +130,7 @@ class ProductionCompactionPlacementTest {
                 "video/mp4", 987654, "ab".repeat(32), 1000, 32, 24)))
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
         val original = history.toList()
         var summaries = 0
@@ -178,7 +178,7 @@ class ProductionCompactionPlacementTest {
     @Test fun startedCompressionFailureRetainsItsActivityIdAndDoesNotEmitAnotherTerminal() {
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
         val events = mutableListOf<CompressionActivity>()
         val failure = ModelRequestException(ModelFailure.NETWORK)
@@ -206,7 +206,7 @@ class ProductionCompactionPlacementTest {
             MessageHistorySegment(parent.id, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("first", "first request"))),
             MessageHistorySegment(MessageId("supplement"), Message.USER_ROLE, listOf(MessageBlock.Text("user", "supplement"))),
             MessageHistorySegment(parent.id, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("second", "last request")))))
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = Message.USER_ROLE,
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
         val events = mutableListOf<CompressionActivity>()
         val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- kept" }

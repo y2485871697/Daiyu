@@ -132,18 +132,17 @@ internal class ProductionRunContext(
 
     override fun compactRequests(history: List<Message>, billedTokens: Long?, localTokens: Long,
         requests: RunSummaryRequests, cancelled: () -> Boolean): List<Message>? {
-        return compactRegion(history, billedTokens, localTokens, requests, cancelled, overflow = false)
+        return compactRegion(history, requests, cancelled)
     }
 
     override fun compactOverflowRequests(history: List<Message>, billedTokens: Long?, localTokens: Long,
         requests: RunSummaryRequests, cancelled: () -> Boolean): List<Message>? =
-        compactRegion(history, billedTokens, localTokens, requests, cancelled, overflow = true)
+        compactRegion(history, requests, cancelled)
 
-    private fun compactRegion(history: List<Message>, billedTokens: Long?, localTokens: Long,
-        requests: RunSummaryRequests, cancelled: () -> Boolean, overflow: Boolean): List<Message>? {
+    private fun compactRegion(history: List<Message>, requests: RunSummaryRequests,
+        cancelled: () -> Boolean): List<Message>? {
         val logical = MessageHistory.expand(history)
-        val cut = DaiyuCompaction.cut(logical, windowTokens, billedTokens, localTokens, overflow = overflow,
-            protocol = replayProtocol, videoTokens = videoTokens)
+        val cut = DaiyuCompaction.cut(logical, windowTokens)
         if (cut <= 0 || cancelled()) return null
         val requestLock = Any()
         fun usage(): BoundSummaryUsagePort {
@@ -187,7 +186,7 @@ internal class ProductionRunContext(
             val id = "summary-${activity.id}"
             val replay = SummaryCheckpoint.forReplay(text, activity.id.takeIf { taskId == null })
             val summary = Message(MessageId(id), parent.conversationId, RunId(id), Message.USER_ROLE,
-                listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(replay))), RunStatus.COMPLETED)
+                listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(replay, resume = cut == logical.size))), RunStatus.COMPLETED)
             val result = logical.take(systemCount) + summary + logical.drop(cut)
             val candidateTokens = DaiyuCompaction.history(listOf(summary), includeScreen = false, videoTokens = videoTokens)
             val reduced = DaiyuCompaction.reduced(logical.drop(systemCount), result.drop(systemCount),

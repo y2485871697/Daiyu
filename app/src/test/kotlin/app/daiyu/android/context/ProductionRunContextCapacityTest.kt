@@ -9,7 +9,7 @@ import org.junit.Test
 class ProductionRunContextCapacityTest {
     @Test fun compactionAcceptsARealReductionWithoutAnExtraLocalSendGate() {
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"), "assistant", emptyList(), RunStatus.RUNNING)
-        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = "user",
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), runId = RunId("turn-$index"), role = "user",
             status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "source evidence ".repeat(120)))) }
         val policy = CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true)
         val runtime = ProductionRunContext(policy, parent, {
@@ -23,7 +23,18 @@ class ProductionRunContextCapacityTest {
         }, automatic = false)
         val request = RequestCheckpoint("summary", "attempt", "owner", RequestOperation.NEXT)
         val result = checkNotNull(runtime.compact(history, 1000000, 1000000, request, {}, {}, { false }))
+        assertEquals(2, result.size)
+        assertEquals(history.last(), result.last())
         assertTrue(runtime.localTokens(result, emptyList()) < runtime.localTokens(history, emptyList()))
+        val done = parent.copy(status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Tool(
+            ToolInvocation(ToolCallId("done"), "terminal_exec", "{}"), "log".repeat(1600))))
+        val sealed = checkNotNull(runtime.compact(result + done, null, 0, request, {}, {}, { false }))
+        assertTrue(SummaryCheckpoint.isReplayMessage(sealed.single()))
+        val frame = (sealed.single().blocks.single() as MessageBlock.Text).text
+        assertTrue(frame.contains("Continue the current authorized task"))
+        assertFalse(frame.contains("loglog"))
+        assertTrue(frame.contains("context-checkpoint:"))
+        assertNull(runtime.compact(sealed, null, 0, request, {}, {}, { false }))
         assertTrue(result.first().blocks.filterIsInstance<MessageBlock.Text>().single().text.contains("<compacted-summary>"))
     }
 

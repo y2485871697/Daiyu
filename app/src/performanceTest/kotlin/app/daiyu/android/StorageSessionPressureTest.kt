@@ -561,7 +561,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
                         val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
                         collector.scenario("private_cards")
-                        val stats = PrivateVisitStats().also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
+                        val stats = PrivateVisitStats(live::sampleBoundary).also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
                         val startNs = System.nanoTime()
                         val peaks = org.json.JSONArray()
                         for ((i, lane) in order.withIndex()) {
@@ -612,6 +612,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                 "sink_checkpoint_calls", "sink_checkpoint_held_ns", "projection_samples", "projection_running",
                                 "projection_growth", "projection_attached", "surface_calls", "surface_open", "surface_clipped",
                                 "gate_open", "gate_blocked", "prior_body_unsettled", "prior_ready", "prior_displayed", "prior_drawn",
+                                "prior_text", "prior_reason", "prior_hidden", "prior_work", "prior_generation", "prior_unknown",
                                 "thought_clipped", "terminal_clipped", "thought_draws", "first_ink_ms", "first_growth_ms", "last_growth_ms",
                                 "p_notgt", "p_nt", "p_wait", "frontiers", "ready_start", "ready_end", "p_map", "p_card", "p_ok", "p_cut", "p_raw"))
                                 log("paint_$field=${row.getLong(field)}")

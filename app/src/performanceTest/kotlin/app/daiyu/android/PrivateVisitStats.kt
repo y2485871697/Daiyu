@@ -15,12 +15,24 @@ import app.daiyu.android.ui.screens.chat.conversation.markdownProjectionCache
 
 /** Opt-in private replay only. Uses the existing sampler and category counters.
  * No thread dumps, heap dumps, text, identifiers or manual GC. */
-internal class PrivateVisitStats : AutoCloseable {
+internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseable {
+    // A report can start and finish between two 20 ms ticks. Sample both
+    // sides, through the same visit/run high-water marks, without any waits.
     @Volatile var stage = 1
+        set(value) {
+            if (field == value) return
+            boundary()
+            field = value
+            boundary()
+        }
     private val peaks = LongArray(13)
     private var maximum = 0L
     private var peakSlot = 0
     private val atPeak = IntArray(VisitProbe.Work.values().size)
+    private val frameStages = arrayOf(VisitProbe.Work.FRAME_GENERAL, VisitProbe.Work.FRAME_QUESTION,
+        VisitProbe.Work.FRAME_SNAPSHOT, VisitProbe.Work.FRAME_PARSE, VisitProbe.Work.FRAME_DECODE)
+    private val framePeaks = LongArray(frameStages.size)
+    private var outsideFrames = 0L
     private val evidence = VisitEvidence()
     private val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
     init { check(pressure.visitProbe == null); pressure.visitProbe = evidence }
@@ -54,6 +66,7 @@ internal class PrivateVisitStats : AutoCloseable {
     }
     fun begin() {
         stage = 1; peaks.fill(0L); maximum = 0L; peakSlot = 0; atPeak.fill(0)
+        framePeaks.fill(0L); outsideFrames = 0L
         scans.set(0); rows.set(0); render.set(0); built.set(0); indexHeap.set(0)
         evidence.begin()
         start = counters()
@@ -61,6 +74,14 @@ internal class PrivateVisitStats : AutoCloseable {
     fun sample(used: Long) {
         val slot = stage
         if (used > peaks[slot]) peaks[slot] = used
+        var overlapping = false
+        for (i in frameStages.indices) {
+            if (evidence.active(frameStages[i])) {
+                overlapping = true
+                framePeaks[i] = maxOf(framePeaks[i], used)
+            }
+        }
+        if (!overlapping) outsideFrames = maxOf(outsideFrames, used)
         if (used > maximum) {
             maximum = used
             peakSlot = slot
@@ -70,6 +91,11 @@ internal class PrivateVisitStats : AutoCloseable {
     fun finish(log: (String) -> Unit) {
         val end = counters()
         evidence.finish(log)
+        // Intersections with heap samples, not allocation ownership. Missing
+        // intersections are absent; never replace a missing peak with zero.
+        for (i in frameStages.indices) if (framePeaks[i] > 0)
+            log("overlap_${frameStages[i].name.lowercase(java.util.Locale.ROOT)}=${framePeaks[i]}")
+        if (outsideFrames > 0) log("outside_frames=$outsideFrames")
         log("sample_peak_stage=$peakSlot")
         log("sample_peak_bytes=$maximum")
         for (item in VisitProbe.Work.values()) log("peak_active_${item.name.lowercase(java.util.Locale.ROOT)}=${atPeak[item.ordinal]}")
@@ -96,6 +122,7 @@ private class VisitEvidence : VisitProbe {
     // Only the serialized load has a single owner. No thread or object references.
     private val since = AtomicLong()
     private val longestMs = AtomicLong()
+    fun active(kind: VisitProbe.Work) = live.get(kind.ordinal) > 0
     fun capture(counts: IntArray) { for (i in counts.indices) counts[i] = live.get(i) }
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (delta > 0) entered.incrementAndGet(kind.ordinal)

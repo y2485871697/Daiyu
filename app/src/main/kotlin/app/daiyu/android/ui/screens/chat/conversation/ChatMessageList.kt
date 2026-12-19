@@ -4070,7 +4070,8 @@ private fun AssistantTurnContent(
                     }
                     SideEffect {
                         ChatGeometryTrace.replayWorkflow?.sectionGate(checkNotNull(ChatGeometryTrace.replayOwnerId(thought.itemId)),
-                            admitSection, waitingBody, priorMask)
+                            admitSection, waitingBody, priorMask, if (waitingBody) ChatGeometryTrace.replayOwnerId(
+                                workflowSectionKey(turn.listKey, index - 1)) else null)
                     }
                 }
             }
@@ -4297,6 +4298,14 @@ private fun AssistantTurnSection(
     // Layout can settle while workflow narration still paints, even without a send-admission ticket.
     val terminalDrawn = turn.status == RunStatus.COMPLETED && !turn.reasoningStopped && !stoppedAtVisible &&
         revealSettled && workflowSettled.value
+    if (sectionComplete && observedLive && replayExpandedCards) {
+        val mask = (if (!textSettled) 1 else 0) or (if (!reasoningReady) 2 else 0) or
+            (if (!bodyVisible && ordered.body.isNotEmpty()) 4 else 0) or (if (!workflowSettled.value) 8 else 0) or
+            (if (!generationComplete) 16 else 0)
+        SideEffect {
+            ChatGeometryTrace.replayWorkflow?.sectionFrontier(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)), mask)
+        }
+    }
     SideEffect { onRevealSettled(revealSettled) }
     SideEffect { onTerminalDrawn(terminalDrawn) }
     DisposableEffect(turn.listKey) {

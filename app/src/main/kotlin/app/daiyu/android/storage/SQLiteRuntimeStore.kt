@@ -6,6 +6,7 @@ import app.daiyu.android.diagnostics.withCheckpointMonitor
 import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Startup
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work as ReadWork
 import app.daiyu.android.context.CheckpointPreservation
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
@@ -546,12 +547,12 @@ internal class SQLiteRuntimeStore private constructor(
     companion object {
         /** Read-only access to the same validated snapshot; never acquires a lease or recovers. */
         internal fun readCheckpointSnapshot(db: SQLiteDatabase, messageId: String): RunCheckpoint? =
-            read(db, messageId)?.value
+            read(db, messageId, ReadWork.FRAME_SNAPSHOT)?.value
 
         internal fun readQuestionCheckpoint(db: SQLiteDatabase, messageId: String): Pair<RunCheckpoint, String?>? =
-            read(db, messageId)?.let { it.value to it.recoverySourceOwner }
+            read(db, messageId, ReadWork.FRAME_QUESTION)?.let { it.value to it.recoverySourceOwner }
 
-        private fun read(db: SQLiteDatabase, messageId: String): Stored? {
+        private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored? {
             val ownTransaction = !db.inTransaction()
             if (ownTransaction) {
                 // Keep every payload chunk in one snapshot without taking a writer lock on API35+.
@@ -566,8 +567,27 @@ internal class SQLiteRuntimeStore private constructor(
                     listOf(c.getString(0), c.getString(1), c.getString(2), c.getLong(3).toString(), c.getString(4), c.getString(5), size.toString())
                 } } ?: return null
                 val payload = requireNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", messageId))
-                val decoded = RunCheckpointCodec.decodeWithRecovery(payload) { key, logical, limit ->
-                    RunningHistoryFrame.read(db, messageId, key, logical, limit)
+                val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                var resolving = false
+                val decoded = try {
+                    RunCheckpointCodec.decodeWithRecovery(payload) { key, logical, limit ->
+                        if (probe == null) RunningHistoryFrame.read(db, messageId, key, logical, limit)
+                        else {
+                            check(!resolving)
+                            probe.work(purpose, 1)
+                            resolving = true
+                            try {
+                                probe.during(ReadWork.FRAME_PARSE) {
+                                    RunningHistoryFrame.read(db, messageId, key, logical, limit)
+                                }
+                            } finally { probe.work(ReadWork.FRAME_DECODE, 1) }
+                        }
+                    }
+                } finally {
+                    if (resolving) {
+                        probe?.work(ReadWork.FRAME_DECODE, -1)
+                        probe?.work(purpose, -1)
+                    }
                 }
                 metadata to decoded
             } finally {

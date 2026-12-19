@@ -63,6 +63,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var priorReady = 0
         var priorDisplayed = 0
         var priorDrawn = 0
+        val frontiers = HashMap<Long, Int>()
+        val blockedBy = IntArray(6)
         var thoughtClipped = 0
         var terminalClipped = 0
         var thoughtDraws = 0
@@ -261,13 +263,21 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = focused
     }
     // A clipped draw is diagnostic only. Never count it as ink or a terminal pair.
-    override fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int) {
+    override fun sectionFrontier(key: Long, mask: Int) {
+        if (foreground?.invoke() == true) prep.frontiers[key] = mask
+    }
+    override fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int, priorKey: Long?) {
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
         if (admitted) prep.gateOpen++ else prep.gateBlocked++
         if (waitingBody) {
             prep.priorBodyUnsettled++
+            // Correlate only the preceding section's latest composition in this
+            // visit. Multiple conditions may be pending. Never award draw credit.
+            val mask = priorKey?.let { prep.frontiers[it] }
+            if (mask == null) prep.blockedBy[5]++
+            else for (bit in 0..4) if (mask and (1 shl bit) != 0) prep.blockedBy[bit]++
             if (priorMask and 1 != 0) prep.priorReady++
             if (priorMask and 2 != 0) prep.priorDisplayed++
             if (priorMask and 4 != 0) prep.priorDrawn++
@@ -376,6 +386,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
             .put("gate_open", prep.gateOpen).put("gate_blocked", prep.gateBlocked)
             .put("prior_body_unsettled", prep.priorBodyUnsettled)
+            .put("prior_text", prep.blockedBy[0]).put("prior_reason", prep.blockedBy[1])
+            .put("prior_hidden", prep.blockedBy[2]).put("prior_work", prep.blockedBy[3])
+            .put("prior_generation", prep.blockedBy[4]).put("prior_unknown", prep.blockedBy[5])
             .put("prior_ready", prep.priorReady).put("prior_displayed", prep.priorDisplayed).put("prior_drawn", prep.priorDrawn)
             .put("thought_clipped", prep.thoughtClipped).put("terminal_clipped", prep.terminalClipped)
             .put("thought_draws", prep.thoughtDraws).put("first_ink_ms", prep.firstInkMs)

@@ -17,7 +17,8 @@ internal object ChatGeometryTrace {
         val expandCards: Boolean get() = false
         fun content(id: Long, part: Int, chars: Int) {}
         fun clippedContent(id: Long, part: Int) {}
-        fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int) {}
+        fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int, priorKey: Long?) {}
+        fun sectionFrontier(key: Long, mask: Int) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
             painted: Int, visible: Int, thoughtChars: Int)
         // Eligibility is not paint. Only the existing step callback carries a draw receipt.

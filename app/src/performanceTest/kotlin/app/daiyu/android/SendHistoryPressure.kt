@@ -163,6 +163,11 @@ internal object SendHistoryPressure {
             low = minOf(low, used)
             samples++
         }
+        @Synchronized fun sampleBoundary() {
+            if (!visiting) return
+            window.sample()
+            recordVisit()
+        }
         @Synchronized fun beginVisit() {
             check(!visiting)
             samples = 0; high = 0; low = Long.MAX_VALUE

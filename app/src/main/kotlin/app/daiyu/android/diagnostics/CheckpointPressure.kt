@@ -13,7 +13,8 @@ internal class CheckpointPressure {
     internal interface VisitProbe {
         enum class Kind { HISTORY, RECENT, DISPLAY, INDEX, HEADER, MARKDOWN, MEDIA, FRAME, BITMAP, MAPPED }
         enum class Work { ARCHIVE, THUMB_WAIT, THUMB_LOAD, ARCHIVE_WAIT, RECENT_READ, GALLERY, CHECKPOINT, GALLERY_REUSE,
-            COVER_DISK, COVER_SAVE, IMAGE_AUTH, IMAGE_BYTES, IMAGE_DECODE, VIDEO_OPEN, VIDEO_DECODE }
+            COVER_DISK, COVER_SAVE, IMAGE_AUTH, IMAGE_BYTES, IMAGE_DECODE, VIDEO_OPEN, VIDEO_DECODE,
+            FRAME_GENERAL, FRAME_QUESTION, FRAME_SNAPSHOT, FRAME_PARSE, FRAME_DECODE }
         fun <T> during(kind: Work, block: () -> T): T {
             work(kind, 1)
             return try { block() } finally { work(kind, -1) }

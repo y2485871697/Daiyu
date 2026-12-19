@@ -237,9 +237,10 @@ class NativeCompletionModel internal constructor(
                 trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) {
-                    val rejection = ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
-                    if (firstMedia && direct?.explicitlyRejected(rejection) == true) throw UseFileReferences()
-                    throw rejection
+                    val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, request,
+                        if (firstMedia) direct else null)
+                    if (rejection.unsupportedMedia) throw UseFileReferences()
+                    throw rejection.exception
                 }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true)
                     throw ModelRequestException(ModelFailure.PROTOCOL)

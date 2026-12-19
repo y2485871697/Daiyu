@@ -3,8 +3,6 @@ package app.daiyu.android.model
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageId
-import app.daiyu.android.domain.ModelFailure
-import app.daiyu.android.domain.ModelRequestException
 import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.storage.ModelSettings
@@ -69,16 +67,17 @@ class DirectMediaPlan private constructor(
             .put(if (protocol == ProviderProtocol.GEMINI) "parts" else "content", parts)
     }
 
-    internal fun explicitlyRejected(failure: ModelRequestException): Boolean {
-        val detail = failure.diagnostic ?: return false
-        if (failure.failure != ModelFailure.REQUEST || detail.httpStatus !in setOf(400, 422)) return false
-        val message = detail.providerDetail?.message?.lowercase() ?: return false
+    internal fun explicitlyRejected(message: String): Boolean {
         val terms = buildList {
             if (videos.isNotEmpty() || files.values.any { it.first.mime.startsWith("video/") }) addAll(listOf("video_url", "input_video", "video"))
             if (files.values.any { it.first.mime.startsWith("audio/") }) addAll(listOf("input_audio", "audio"))
             if (protocol == ProviderProtocol.GEMINI) addAll(listOf("inlinedata", "inline_data"))
         }.joinToString("|")
-        return Regex("""\b(?:unsupported|does not support|not supported)\s+['"]?(?:$terms)\b|\b(?:$terms)['"]?(?: input| format| modality)? (?:is |are )?(?:not supported|unsupported)\b""").containsMatchIn(message)
+        // A mention of output audio/video, a quoted request or unrelated parameter is not a rejection of input.
+        if (message.any { it == '{' || it == '[' } || message.contains("output", ignoreCase = true)) return false
+        val field = """['"]?(?:$terms)['"]?(?: input| format| modality)?"""
+        return Regex("""\b(?:unsupported|does not support|not supported)\s+$field(?=\s*(?:[.:,;]|$|for\b|on\b|in\b|by\b))|(?<!\w)$field (?:is |are )?(?:not supported|unsupported)\b""",
+            RegexOption.IGNORE_CASE).containsMatchIn(message)
     }
 
     internal companion object {

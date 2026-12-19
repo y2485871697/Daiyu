@@ -121,9 +121,16 @@ class DirectMediaInputTest {
     }
     @Test fun testNoReplayOnServerErrorOrUnrelatedRejection() {
         for (status in listOf(400, 401, 403, 408, 422, 429, 500, 503)) {
-            val error = if (status == 400 || status == 422) "unsupported tool_choice" else "unsupported input_audio"
+            val error = when (status) {
+                400 -> "unsupported tool_choice"
+                422 -> "unsupported audio output"
+                else -> "unsupported input_audio"
+            }
             val failure = runCatching { send(ProviderProtocol.CHAT_COMPLETIONS, status, error) }.exceptionOrNull()
             assertTrue("unexpected retry or error for $status: $failure", failure is ModelRequestException)
+            val detail = (failure as ModelRequestException).diagnostic
+            assertEquals(status, detail?.httpStatus)
+            assertFalse(detail?.providerDetail?.message.orEmpty().contains("input_audio"))
         }
     }
     @Test fun testPartialAndConflictingDeclarations() {

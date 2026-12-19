@@ -26,16 +26,25 @@ internal object ProviderHttpFailure {
     fun from(connection: HttpURLConnection, status: Int, cancelled: () -> Boolean,
              diagnosticTimeoutMillis: Long = 1500, request: JSONObject? = null, extraRedactions: Collection<String> = emptyList()): ModelRequestException =
         from({ connection.errorStream }, connection::disconnect, status, cancelled, diagnosticTimeoutMillis, request,
-            connection::getHeaderField, runCatching { connection.requestProperties.flatMap { (name, values) -> values.flatMap { providerHeaderRedactions(name, it) } } }.getOrDefault(emptyList()) + extraRedactions)
+            connection::getHeaderField, runCatching { connection.requestProperties.flatMap { (name, values) -> values.flatMap { providerHeaderRedactions(name, it) } } }.getOrDefault(emptyList()) + extraRedactions).exception
 
     fun from(connection: ModelHttpConnection, status: Int, cancelled: () -> Boolean,
              diagnosticTimeoutMillis: Long = 1500, request: JSONObject? = null, extraRedactions: Collection<String> = emptyList()): ModelRequestException =
         from({ connection.errorStream }, connection::disconnect, status, cancelled, diagnosticTimeoutMillis, request,
-            connection::responseHeader, connection.diagnosticRedactions + extraRedactions)
+            connection::responseHeader, connection.diagnosticRedactions + extraRedactions).exception
+
+    class ParsedFailure(val exception: ModelRequestException, val unsupportedMedia: Boolean)
+
+    fun nativeInput(connection: ModelHttpConnection, status: Int, cancelled: () -> Boolean,
+                    request: JSONObject, plan: DirectMediaPlan?): ParsedFailure =
+        from({ connection.errorStream }, connection::disconnect, status, cancelled, 1500, request,
+            connection::responseHeader, connection.diagnosticRedactions, plan)
 
     private fun from(errorStream: () -> java.io.InputStream?, disconnect: () -> Unit, status: Int,
                      cancelled: () -> Boolean, diagnosticTimeoutMillis: Long, request: JSONObject?,
-                     responseHeader: (String) -> String?, redactions: Collection<String>): ModelRequestException {
+                     responseHeader: (String) -> String?, redactions: Collection<String>,
+                     plan: DirectMediaPlan? = null): ParsedFailure {
+        var unsupportedMedia = false
         var failure = when (status) {
             401 -> ModelFailure.AUTHENTICATION
             403 -> ModelFailure.PERMISSION
@@ -98,6 +107,15 @@ internal object ProviderHttpFailure {
                         val parsed = diagnostic(error, status, request)
                         val semantic = if (status in setOf(400, 404, 422)) parsed
                             else detail.copy(providerCode = providerCode(error))
+                        // Redaction masks request values (including the literal type "input_audio").
+                        // Classify the bounded response here; only the boolean and sanitized detail escape.
+                        if (plan != null && (status == 400 || status == 422) && failure == ModelFailure.REQUEST &&
+                            semantic.rejection in setOf(RequestRejection.UNSPECIFIED, RequestRejection.UNSUPPORTED_VALUE,
+                                RequestRejection.UNSUPPORTED_PARAMETER) && (semantic.field == null || semantic.field == RequestField.INPUT)) {
+                            val message = scalar(error, "message") ?: scalar(error, "msg") ?:
+                                scalar(error, "error_description") ?: (root.opt("error") as? String)
+                            unsupportedMedia = message != null && message.length <= 4096 && plan.explicitlyRejected(message)
+                        }
                         detail = semantic.copy(providerDetail = providerDetail(error,
                             headerId ?: scalar(error, "request_id") ?: scalar(root, "request_id"), secrets,
                             (root.opt("error") as? String), includeMessage = semantic.rejection != RequestRejection.ENCRYPTED_REASONING_REJECTED))
@@ -108,13 +126,15 @@ internal object ProviderHttpFailure {
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                unsupportedMedia = false
                 checkCancelled(cancelled)
             } finally {
                 timer?.cancel()
             }
         }
         checkCancelled(cancelled)
-        return ModelRequestException(if (detail.rejection == RequestRejection.CONTEXT_LIMIT) ModelFailure.CONTEXT_LIMIT else failure, detail)
+        val reason = if (detail.rejection == RequestRejection.CONTEXT_LIMIT) ModelFailure.CONTEXT_LIMIT else failure
+        return ParsedFailure(ModelRequestException(reason, detail), unsupportedMedia)
     }
 
     fun event(error: JSONObject?, secrets: Collection<String> = emptyList(), requestId: String? = null): ModelRequestException {

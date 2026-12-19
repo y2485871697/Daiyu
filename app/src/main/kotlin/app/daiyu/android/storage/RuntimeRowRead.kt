@@ -14,11 +14,29 @@ internal object RuntimeRowRead {
         "WHERE id=? AND conversation_id=? AND status='RUNNING' AND role='assistant' " +
         "AND ${ChatHistoryPayload.RAW_BYTES_SQL} + length(CAST(run_id AS BLOB)) < $LIMIT"
 
-    fun read(db: SQLiteDatabase, id: String, conversation: String, point: Point): StoredMessageColumns? {
+    // Scoped to one UPDATE. No caller-supplied graph is a read receipt. Compare the
+    // exact current SQL BLOB (including trigger effects) before using a local tree
+    // as parser input. Unknown or different spellings follow the normal decoder.
+    class Written(val writer: CheckpointJsonWriter) {
+        var body: org.json.JSONArray? = null
+        var history: org.json.JSONArray? = null
+        fun verify(index: Int, bytes: ByteArray) {
+            if (index == 4) body = body?.takeIf { writer.matchesColumn(it, bytes) }
+            if (index == 7) history = history?.takeIf { writer.matchesColumn(it, bytes) }
+        }
+    }
+
+    fun read(db: SQLiteDatabase, id: String, conversation: String, point: Point,
+        written: Written? = null): StoredMessageColumns? {
         check(db.inTransaction())
         val row = db.rawQuery(SQL, arrayOf(id, conversation)).use { cursor ->
             if (!cursor.moveToFirst()) return@use null
-            fun text(index: Int) = SQLiteText.decodeBoundUtf8(checkNotNull(cursor.getBlob(index)))
+            fun text(index: Int): String {
+                val bytes = checkNotNull(cursor.getBlob(index))
+                val value = SQLiteText.decodeBoundUtf8(bytes)
+                if (point == Point.AFTER_MESSAGE) written?.verify(index, bytes)
+                return value
+            }
             StoredMessageColumns(id, conversation, cursor.getString(0), cursor.getString(1), cursor.getString(2),
                 if (cursor.isNull(3)) null else cursor.getLong(3), text(4),
                 if (cursor.isNull(5)) null else text(5), text(6), text(7))

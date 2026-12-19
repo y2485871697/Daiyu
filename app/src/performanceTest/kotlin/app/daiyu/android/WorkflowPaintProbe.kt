@@ -52,6 +52,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     // Six batches cover the two preceding rounds plus this 15 s visit (96 + 32 ticks/round).
     private class Preparing(val first: Int) {
         var published = -1 // -1: no projection tap; otherwise a mask, even for non-PREPARING inputs
+        var samples = 0
+        var runningSamples = 0
+        var sourceIncreases = 0
+        var lastSource = 0
+        var surfaceCalls = 0
+        var expandedRunning = 0
+        var clipped = 0
         var mapped = 0
         var filtered = 0
         var allowed = 0
@@ -171,7 +178,14 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             val tail = page.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return@withoutReadObservation
             flingRow = tail.listKey
             // Each synthetic batch has its own reasoning segment followed by up to five tools.
-            val steps = tail.workProcess?.segments?.lastOrNull()?.steps ?: return@withoutReadObservation
+            window.samples++
+            val work = tail.workProcess ?: return@withoutReadObservation
+            if (work.running) window.runningSamples++
+            val last = work.segments.lastOrNull() ?: return@withoutReadObservation
+            val length = last.reasoning?.text?.length ?: 0
+            if (length > window.lastSource) window.sourceIncreases++
+            window.lastSource = length
+            val steps = last.steps
             for (step in steps) {
                 val bit = targets[step.toolCallId] ?: continue
                 window.published = window.published or bit
@@ -203,6 +217,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     override fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
         painted: Int, visible: Int, thoughtChars: Int) {
         if (foreground?.invoke() != true) return
+        prep.surfaceCalls++
+        if (running && expanded) {
+            prep.expandedRunning++
+            if (painted <= header || visible <= header) prep.clipped++
+        }
         // A pre-existing collapsed card, including an archived receipt, cannot establish live evidence.
         if (running && expanded && painted > header && visible > header) cards.getOrPut(id) { Card() }.open = true
         val card = cards[id] ?: return
@@ -313,6 +332,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
             .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
+            .put("projection_samples", prep.samples).put("projection_running", prep.runningSamples)
+            .put("projection_growth", prep.sourceIncreases).put("surface_calls", prep.surfaceCalls)
+            .put("surface_open", prep.expandedRunning).put("surface_clipped", prep.clipped)
+            .put("projection_attached", if (prep.published >= 0) 1 else 0)
             .put("p_pub", prep.published).put("p_map", prep.mapped).put("p_cut", prep.filtered)
             .put("p_ok", prep.allowed).put("p_draw", prep.drawn).put("p_card", prep.card)
             .put("p_notgt", prep.missingTarget).put("p_nt", prep.nonTerminal)

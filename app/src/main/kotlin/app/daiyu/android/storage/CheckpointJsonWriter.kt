@@ -289,7 +289,7 @@ internal class CheckpointJsonWriter(
         // Large Android 15+ columns: compare the two actual ranges, including
         // an unaligned last fragment. No temporary copy or new retained data.
         val compare = if (android.os.Build.VERSION.SDK_INT >= 35 && raw.size >= 65536) null
-            else ByteArray(UTF8_CHUNK_CHARS)
+            else comparisonScratch
         val pieces = if (text != null && text.length >= 65536 && capture != null)
             utf8Strings[FragmentKey(text)]?.takeIf { it.lossless && it.chunks.isNotEmpty() } else null
         var spanStart = -1
@@ -615,6 +615,7 @@ internal class CheckpointJsonWriter(
         return size.toInt()
     }
 
+    private val comparisonScratch by lazy(LazyThreadSafetyMode.NONE) { ByteArray(UTF8_CHUNK_CHARS) }
     private val utf8Scratch = ByteArray(UTF8_CHUNK_CHARS)
 
     private fun plainAscii(c: Char): Boolean =

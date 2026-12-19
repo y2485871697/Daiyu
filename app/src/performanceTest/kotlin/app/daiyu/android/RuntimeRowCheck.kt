@@ -6,7 +6,7 @@ import app.daiyu.android.storage.RuntimeRowRead.Point
 import app.daiyu.android.storage.SQLiteText
 import org.json.JSONObject
 
-/** After all timed work. An independent Android SQLite transaction, never the replay rows. */
+/** An independent Android SQLite transaction, never the replay rows. */
 internal object RuntimeRowCheck {
     fun verify() {
         check(BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
@@ -54,10 +54,25 @@ internal object RuntimeRowCheck {
                 check(read(Point.AFTER_CHECKPOINT) == null)
                 db.execSQL("UPDATE messages SET protocol='[]',status='COMPLETED'")
                 check(read(Point.AFTER_MESSAGE) == null)
+                val writer = app.daiyu.android.storage.CheckpointJsonWriter()
+                val tree = org.json.JSONArray().put("原😃\u0000尾")
+                val data = writer.writeRunningColumnUtf8(tree, 4096)
+                db.execSQL("UPDATE messages SET status='RUNNING',blocks=CAST(? AS TEXT),history_segments=CAST(? AS TEXT)",
+                    arrayOf<Any>(data, data))
+                fun prove() = RuntimeRowRead.Written(writer).also {
+                    it.body = tree; it.history = tree
+                    checkNotNull(RuntimeRowRead.read(db, "m", "c", Point.AFTER_MESSAGE, it))
+                }
+                check(prove().let { it.body === tree && it.history === tree })
+                db.execSQL("CREATE TRIGGER alter_body AFTER UPDATE OF protocol ON messages BEGIN UPDATE messages SET blocks='[]'; END")
+                db.execSQL("UPDATE messages SET protocol='[]'")
+                check(prove().let { it.body == null && it.history === tree })
+                db.execSQL("UPDATE messages SET history_segments='[1]'")
+                check(prove().let { it.body == null && it.history == null })
                 db.execSQL("UPDATE messages SET role='user',status='RUNNING'")
                 check(read(Point.BEFORE) == null)
             } finally { db.endTransaction() }
         }
-        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "runtime_row_verified").put("count", 8).toString())
+        android.util.Log.i("DaiyuDbReplay", JSONObject().put("stage", "runtime_row_verified").put("count", 11).toString())
     }
 }

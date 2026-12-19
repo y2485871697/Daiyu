@@ -469,6 +469,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             phase = "checkpoint_turns"
             checkStreamingTurns()
             log("checkpoint_turns=1")
+            phase = "row_check"
+            RuntimeRowCheck.verify()
+            log("private_row_verified=1")
             ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"
             main { app.controller = ctl }
@@ -606,7 +609,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             for (field in listOf("receipts", "running_to_result", "states", "expanded_mask", "command_chars", "output_chars",
                                 "step_draws", "terminal_draws", "dispatch_start", "dispatch_end", "produced_start", "produced_end", "new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
                                 "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
-                                "sink_checkpoint_calls", "sink_checkpoint_held_ns")) log("paint_$field=${row.getLong(field)}")
+                                "sink_checkpoint_calls", "sink_checkpoint_held_ns", "projection_samples", "projection_running",
+                                "projection_growth", "projection_attached", "surface_calls", "surface_open", "surface_clipped",
+                                "frontiers", "ready_start", "ready_end", "p_map", "p_card", "p_ok", "p_cut", "p_raw"))
+                                log("paint_$field=${row.getLong(field)}")
                             visits[lane]++
                             log("visit=${sweep * order.size + i} lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
                         }
@@ -646,6 +652,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     val counters = JSONObject().also { pressure.appendTo(it) }
                     log("row_proof_before=${pressure.compactBefore.get()}")
                     log("row_proof_after=${pressure.compactAfter.get()}")
+                    log("row_body_tree=${pressure.bodyTree.get()}")
+                    log("row_history_tree=${pressure.historyTree.get()}")
                     val keys = listOf("payload", "second", "columns", "update", "verify")
                     pressure.writeIntervals().forEachIndexed { index, us -> log("write_${keys[index]}_us=$us") }
                     for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",

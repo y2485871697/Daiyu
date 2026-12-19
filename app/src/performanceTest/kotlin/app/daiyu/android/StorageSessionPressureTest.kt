@@ -611,7 +611,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                 "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
                                 "sink_checkpoint_calls", "sink_checkpoint_held_ns", "projection_samples", "projection_running",
                                 "projection_growth", "projection_attached", "surface_calls", "surface_open", "surface_clipped",
-                                "gate_open", "gate_blocked", "prior_body_unsettled",
+                                "gate_open", "gate_blocked", "prior_body_unsettled", "prior_ready", "prior_displayed", "prior_drawn",
                                 "thought_clipped", "terminal_clipped", "thought_draws", "first_ink_ms", "first_growth_ms", "last_growth_ms",
                                 "p_notgt", "p_nt", "p_wait", "frontiers", "ready_start", "ready_end", "p_map", "p_card", "p_ok", "p_cut", "p_raw"))
                                 log("paint_$field=${row.getLong(field)}")
@@ -634,7 +634,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         log("collector_drop=${collector.droppedReports}")
                         log("collector_frames=${collector.frameCount}")
                         collectorOK = collectorOK && collector.overflow == 0L && collector.droppedReports == 0L
-                        motion?.let { collector.reportNavigation(it.intervals, ::log) }
+                        motion?.let { driver ->
+                            collector.reportNavigation(driver.intervals, ::log)
+                            val popups = driver.popupRows
+                            for (i in 0 until popups.length()) {
+                                val popup = popups.getJSONObject(i)
+                                log("popup_overflow=${popup.getLong("collector_overflow_count")}")
+                                log("popup_drop=${popup.getLong("framework_dropped_reports")}")
+                            }
+                        }
                     }
                     phase = "draw_observation"
                     val motionError = observeDraw("motion") { checkNotNull(motion).verify() }
@@ -659,6 +667,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     log("prior_byte_range=${pressure.priorByteRange.get()}")
                     log("prior_sql_changed=${pressure.priorSqlChanged.get()}")
                     log("row_byte_hits=${pressure.compactByteHits.get()}")
+                    log("bound_rows=${pressure.compactBound.get()}")
+                    log("bound_unchanged_body=${pressure.compactUnchangedBody.get()}")
+                    log("bound_proof_bytes=${pressure.compactBoundBytes.get()}")
+                    log("columns_fresh_bytes=${pressure.freshColumnBytes.get()}")
+                    log("columns_reused_bytes=${pressure.reusedColumnBytes.get()}")
                     log("row_body_tree=${pressure.bodyTree.get()}")
                     log("row_history_tree=${pressure.historyTree.get()}")
                     val keys = listOf("payload", "second", "columns", "update", "verify")

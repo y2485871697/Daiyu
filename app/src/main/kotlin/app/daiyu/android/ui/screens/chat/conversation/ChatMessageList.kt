@@ -4062,9 +4062,15 @@ private fun AssistantTurnContent(
                 if (thought != null) {
                     val waitingBody = !admitSection && index > 0 && sections[index - 1].body.isNotEmpty() &&
                         settled[index - 1] != receiptSources[index - 1]
+                    val priorMask = if (!waitingBody) 0 else {
+                        val prior = receiptSources[index - 1]
+                        (if (ready[index - 1] == prior) 1 else 0) or
+                            (if (displayed[index - 1] == prior) 2 else 0) or
+                            (if (drawn[index - 1] == prior) 4 else 0)
+                    }
                     SideEffect {
                         ChatGeometryTrace.replayWorkflow?.sectionGate(checkNotNull(ChatGeometryTrace.replayOwnerId(thought.itemId)),
-                            admitSection, waitingBody)
+                            admitSection, waitingBody, priorMask)
                     }
                 }
             }

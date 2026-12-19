@@ -24,7 +24,8 @@ internal data class StoredMessageColumns(
     // Replaces (never supplements) the raw blocks string for a proven large
     // running column. A distinct ByteArray is a miss even for equal content.
     val blocksWitness: ByteArray? = null,
-    // Fresh cursor BLOBs, never lent, packed, or confused with streamed witnesses.
+    // Cursor BLOBs or private UPDATE buffers proven byte-for-byte by SQL.
+    // Never lent, packed, or confused with streamed witnesses.
     // Their presence replaces the corresponding string in a compact running row.
     val compactBody: ByteArray? = null,
     val compactHistory: ByteArray? = null,
@@ -350,6 +351,43 @@ internal class CommitMessageDecodeReuse(
                 it.simpleQueryForLong() == 1L
             }
         }
+    }
+
+    // Only the private UPDATE may transfer its closed statement's buffers. A
+    // history-only UPDATE may also propose the last private body, never a prior
+    // SQL result. Prove BOTH complete BLOBs again after all triggers, including
+    // any padding. A miss leaves the ordinary cursor and both decoders intact.
+    internal fun compactWritten(db: SQLiteDatabase, message: Message, changedBody: ByteArray?,
+        history: ByteArray, candidate: RuntimeRowRead.Written,
+        encodeBlocks: (List<MessageBlock>) -> org.json.JSONArray): StoredMessageColumns? {
+        if (!packing || message.role != Message.ASSISTANT_ROLE || message.error != null ||
+            message.status != app.daiyu.android.domain.RunStatus.RUNNING || message.protocolItems.isNotEmpty() ||
+            history.size >= SQLiteText.CHUNK_BYTES / 4) return null
+        check(!closed && db.inTransaction())
+        val tree = candidate.history ?: return null
+        val previous = if (changedBody == null) entries.firstOrNull {
+            it.columns.messageId == message.id.value && it.columns.conversationId == message.conversationId.value &&
+                it.columns.runId == message.runId.value && it.columns.smallRunning()
+        } ?: return null else null
+        val body = changedBody ?: previous?.columns?.compactBody ?: return null
+        if (body.size.toLong() + history.size + ChatHistoryPayload.ROW_OVERHEAD + 2L +
+            message.runId.value.toByteArray().size >= SQLiteText.CHUNK_BYTES / 4) return null
+        val c = StoredMessageColumns(message.id.value, message.conversationId.value, message.runId.value,
+            message.role, message.status.name, message.createdAt, "", null, "[]", "",
+            compactBody = body, compactHistory = history)
+        if (!c.smallRunning()) return null
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        if (!sameRunning(db, c, body, history)) return null
+        val blocks = if (previous != null) encodeBlocks(previous.message.blocks) else candidate.body ?: return null
+        if (!candidate.writer.matchesColumn(blocks, body) || !candidate.writer.matchesColumn(tree, history)) return null
+        candidate.body = blocks
+        RuntimeDiagnostics.checkpointPressure?.let {
+            it.observedRuntimeRow(RuntimeRowRead.Point.AFTER_MESSAGE.ordinal, true)
+            it.compactBound.incrementAndGet()
+            if (previous != null) it.compactUnchangedBody.incrementAndGet()
+            it.compactBoundBytes.addAndGet(body.size.toLong() + history.size)
+        }
+        return c
     }
 
     // Full post-UPDATE proof. Unlike a restored row, this still decodes BOTH

@@ -60,6 +60,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var gateOpen = 0
         var gateBlocked = 0
         var priorBodyUnsettled = 0
+        var priorReady = 0
+        var priorDisplayed = 0
+        var priorDrawn = 0
         var thoughtClipped = 0
         var terminalClipped = 0
         var thoughtDraws = 0
@@ -258,12 +261,17 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = focused
     }
     // A clipped draw is diagnostic only. Never count it as ink or a terminal pair.
-    override fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean) {
+    override fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int) {
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
         if (admitted) prep.gateOpen++ else prep.gateBlocked++
-        if (waitingBody) prep.priorBodyUnsettled++
+        if (waitingBody) {
+            prep.priorBodyUnsettled++
+            if (priorMask and 1 != 0) prep.priorReady++
+            if (priorMask and 2 != 0) prep.priorDisplayed++
+            if (priorMask and 4 != 0) prep.priorDrawn++
+        }
     }
     override fun clippedContent(id: Long, part: Int) {
         if (foreground?.invoke() != true) return
@@ -368,6 +376,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
             .put("gate_open", prep.gateOpen).put("gate_blocked", prep.gateBlocked)
             .put("prior_body_unsettled", prep.priorBodyUnsettled)
+            .put("prior_ready", prep.priorReady).put("prior_displayed", prep.priorDisplayed).put("prior_drawn", prep.priorDrawn)
             .put("thought_clipped", prep.thoughtClipped).put("terminal_clipped", prep.terminalClipped)
             .put("thought_draws", prep.thoughtDraws).put("first_ink_ms", prep.firstInkMs)
             .put("first_growth_ms", prep.firstGrowthMs).put("last_growth_ms", prep.lastGrowthMs)

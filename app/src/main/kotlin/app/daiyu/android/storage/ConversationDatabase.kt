@@ -574,7 +574,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
         decodedPrior: Message? = null, priorWriter: CheckpointJsonWriter? = null,
         writtenText: MessageHistorySegment? = null, runtimePoint: RuntimeRowRead.Point? = null,
-        candidate: RuntimeRowRead.Written? = null): Message {
+        candidate: RuntimeRowRead.Written? = null, updated: Message? = null): Message {
         if (!strictBlocks && boundHistory == null && boundBlocks == null && db.inTransaction()) {
             decodeReuse?.runningRow(db, conversation.value, messageId)?.let { return it }
             if (runtimePoint != null) decodeReuse?.compactPrior(db, conversation.value, messageId, runtimePoint)?.let { return it }
@@ -582,7 +582,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (runtimePoint != null && !strictBlocks && decodeReuse != null && db.inTransaction() &&
             (boundHistory?.size ?: 0) < SQLiteText.CHUNK_BYTES && (boundBlocks?.size ?: 0) < SQLiteText.CHUNK_BYTES) {
-            RuntimeRowRead.read(db, messageId, conversation.value, runtimePoint, candidate)
+            val transferred = if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && candidate != null &&
+                updated != null && updated.id.value == messageId && updated.conversationId == conversation && boundHistory != null)
+                decodeReuse.compactWritten(db, updated, boundBlocks, boundHistory, candidate, ::encodeStoredBlocks) else null
+            transferred ?: RuntimeRowRead.read(db, messageId, conversation.value, runtimePoint, candidate)
         } else if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
                 "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < CAST(? AS INTEGER)",
@@ -835,7 +838,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             if ((boundHistory != null || boundBlocks != null) && messageId == writtenId)
                 readMessageRow(db, id, messageId, decodeReuse, strictBlocks = false, compactRead = false,
                     boundHistory = boundHistory, boundBlocks = boundBlocks, textHint = textHint, priorWriter = proofWriter,
-                    writtenText = writtenText, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE, candidate = candidate)
+                    writtenText = writtenText, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE, candidate = candidate,
+                    updated = written)
             else storedMessage(db, id, messageId, decodeReuse = decodeReuse, compactRead = messageId != writtenId && writtenId != null,
                 runtimePoint = if (messageId == writtenId) RuntimeRowRead.Point.AFTER_MESSAGE else null)
         })

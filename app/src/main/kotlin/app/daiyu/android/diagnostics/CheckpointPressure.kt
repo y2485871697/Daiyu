@@ -203,6 +203,9 @@ internal class CheckpointPressure {
     val priorByteRange = AtomicLong()
     val priorSqlChanged = AtomicLong()
     val compactByteHits = AtomicLong()
+    val compactBound = AtomicLong()
+    val compactUnchangedBody = AtomicLong()
+    val compactBoundBytes = AtomicLong()
     val bodyTree = AtomicLong()
     val historyTree = AtomicLong()
     private val runtimeReads = Array(6) { AtomicLong() }

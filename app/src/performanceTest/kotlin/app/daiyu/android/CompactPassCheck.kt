@@ -3,6 +3,8 @@ package app.daiyu.android
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.CommitMessageDecodeReuse
+import app.daiyu.android.storage.CheckpointJsonWriter
+import org.json.JSONArray
 import app.daiyu.android.storage.RuntimeRowRead
 import app.daiyu.android.storage.RuntimeRowRead.Point
 
@@ -45,6 +47,26 @@ internal object CompactPassCheck {
                         cache.read(u, { m.copy(id = MessageId("u$n"), role = Message.USER_ROLE, status = RunStatus.COMPLETED) }, {})
                     }
                     check(cache.retainedEntries == 40 && cache.retainedCharacters <= 20L * 1024 * 1024)
+                    val writer = CheckpointJsonWriter()
+                    val sample = checkNotNull(cache.compactPrior(db, "c1", "r1", Point.BEFORE))
+                    val blockBytes = body.toByteArray()
+                    fun proof(changed: ByteArray?, source: String = body, hist: String = "[]") =
+                        cache.compactWritten(db, sample, changed, hist.toByteArray(), RuntimeRowRead.Written(writer).apply {
+                            if (changed != null) this.body = JSONArray(source)
+                            history = JSONArray()
+                        }) { JSONArray(source) }
+                    val bound = checkNotNull(proof(blockBytes))
+                    check(bound.compactBody === blockBytes)
+                    cache.read(bound, { sample }, {})
+                    check(proof(null)?.compactBody === blockBytes)
+                    check(proof(blockBytes, "[]") == null && proof(blockBytes, hist = "[ ]") == null)
+                    db.execSQL("CREATE TRIGGER swap_body AFTER UPDATE OF history_segments ON messages " +
+                        "WHEN NEW.id='r1' BEGIN UPDATE messages SET blocks=CAST(x'F09F' AS TEXT) WHERE id='r1'; END")
+                    db.execSQL("UPDATE messages SET history_segments='[]' WHERE id='r1'")
+                    check(proof(null) == null && proof(blockBytes) == null)
+                    db.execSQL("DROP TRIGGER swap_body")
+                    db.execSQL("UPDATE messages SET blocks=? WHERE id='r1'", arrayOf<Any>(body))
+                    check(proof(null) != null)
                     for (n in 0 until 20) {
                         val id = "r$n"
                         check(cache.compactPrior(db, "c$n", id, Point.BEFORE)?.id?.value == id)

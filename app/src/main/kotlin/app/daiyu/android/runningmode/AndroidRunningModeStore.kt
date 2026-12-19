@@ -8,7 +8,11 @@ internal object AndroidRunningModeStore {
     private val stores = mutableMapOf<String, RunningModeStore>()
     @Synchronized fun get(context: Context): RunningModeStore {
         val file = File(context.applicationContext.noBackupFilesDir, "running-mode-v1.txt")
-        return stores.getOrPut(file.path) { RunningModeStore(Persistence(file)) }
+        return stores.getOrPut(file.path) {
+            RunningModeStore(Persistence(file)).apply {
+                onRootExit = { app.daiyu.android.terminal.KsuWitness.stop() }
+            }
+        }
     }
 
     private class Persistence(private val file: File) : RunningModePersistence {

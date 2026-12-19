@@ -18,16 +18,19 @@ internal class RunningModeStore(private val persistence: RunningModePersistence)
     private val persisted = runCatching { persistence.read()?.let(RunningMode::valueOf) }.getOrNull()
     private val confirmed = MutableStateFlow(persisted != null)
     val hasSelection = confirmed.asStateFlow()
+    internal var onRootExit: () -> Unit = {}
     private val mutable = MutableStateFlow(persisted ?: RunningMode.NORMAL)
     val mode = mutable.asStateFlow()
     @Synchronized fun invalidate(value: RunningMode) {
         if (!confirmed.value || mutable.value != value) return
         mutable.value = RunningMode.NORMAL
+        if (value == RunningMode.ROOT) onRootExit()
         runCatching { persistence.write(RunningMode.NORMAL.name) }
     }
     @Synchronized fun save(value: RunningMode): Boolean = try {
         persistence.write(value.name)
         mutable.value = value
+        if (value != RunningMode.ROOT) onRootExit()
         confirmed.value = true
         true
     } catch (_: Exception) { false }

@@ -7,7 +7,8 @@ import java.security.MessageDigest
 /** Standalone ART test: real file replacements in a private scratch directory. Never replaces or runs su. */
 object SuTransportDeviceCheck {
     @JvmStatic fun main(args: Array<String>) {
-        val root = File(args.single()).canonicalFile
+        val root = File(args.first()).canonicalFile
+        require(args.size == 1 || (args.size == 2 && args[1] == "--ksu-read-only"))
         check(root.name.startsWith("dy-su-test-") && root.list()?.isEmpty() == true)
         val path = SuTransportRenewal.PATH
         val file = File(root, "fixture")
@@ -72,13 +73,43 @@ object SuTransportDeviceCheck {
         check(!proof.canReuse(registry(old), registry(upgrade)))
         replace("binary-3")
         check(!proof.installationMatches(installation(old), installation(capture()), true))
+        val pins = KsuWitness.Pins(old, hash)
+        check(!pins.record("unseen", copy, hash) && !pins.knows(copy))
+        check(!pins.record(old, copy, "") && !pins.record(old, copy, "f".repeat(64)))
+        check(pins.record(old, copy, hash) && pins.knows(copy))
+        check(!KsuWitness.Pins(copy, hash).knows(old))
+        repeat(40) { check(pins.record(old, "next-$it", hash)) }
+        check(pins.knows(old) && !pins.knows(copy))
+        val expected = KsuWitness.Expected(10, 11, 12, 13, 14, 15, 16)
+        val date = "1970-01-01 00:00:"
+        val frame = "10:11:0:0:81ed:12:13:15|${date}13.000000014 +0000|${date}15.000000016 +0000|$hash"
+        check(expected.accept(frame) == hash)
+        check(expected.copy(ino = 12).accept(frame) == null)
+        check(expected.copy(mNs = 1).accept(frame) == null)
+        check(expected.accept(frame.replace("81ed", "81ff")) == null)
+        check(expected.accept("$frame|extra") == null && expected.accept(frame.dropLast(1)) == null)
         check(file.delete())
+        println("PASS: witness frame validation, hash mismatch, unseen pin, eviction, isolation")
         // Optional real-device read of the fixed path only; never execute it or look for another binary.
         val fixed = try { Os.lstat(path) } catch (_: Exception) { null }
         if (fixed != null && android.system.OsConstants.S_ISREG(fixed.st_mode)) {
             val ino = fixed.st_ino.toString()
             val observation = proof.capture("${ino.length}:${ino}1:0", fixed)
             println("DEVICE: callerUid=${Os.getuid()}, fixed su stat=ok, digest=${proof.readEvidence(observation)}")
+        }
+        if (args.size == 2) {
+            check(Os.getuid() == 0 && fixed != null)
+            val ino = fixed.st_ino.toString()
+            val stamp = checkNotNull(proof.virtualStamp(proof.capture("${ino.length}:${ino}1:0", fixed)))
+            val child = ProcessBuilder("/system/bin/sh", "-c", KsuWitness.SCRIPT).redirectErrorStream(true).start()
+            try {
+                val digest = KsuWitness.measure(child, stamp, 6)
+                check(digest == KsuWitness.measure(child, stamp, 6))
+                check(digest == proof.digestFile("/data/adb/ksud", fixed))
+                child.outputStream.close()
+                check(child.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && child.exitValue() == 0)
+                println("PASS: live virtual su, two Kotlin pipe measurements, direct fd digest, EOF exit")
+            } finally { if (child.isAlive) child.destroyForcibly() }
         }
         println("PASS: closed diagnostic vocabulary, unreadable, different image, multiple trust fields, settlement")
         println("PASS: inode renewal, digest, race, trust, denial, explicit approval, old task isolation")

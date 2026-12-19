@@ -18,7 +18,7 @@ internal object SuTransportRenewal {
             s.st_mtim.tv_sec, s.st_mtim.tv_nsec, s.st_ctim.tv_sec, s.st_ctim.tv_nsec)
     else Stamp(s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode, s.st_size,
         s.st_mtime, 0, s.st_ctime, 0)
-    private data class Sample(val raw: String, val stamp: Stamp, val proof: String)
+    private data class Sample(val raw: String, val stamp: Stamp, val proof: String, val missingOnOpen: Boolean)
     @Volatile private var last: Sample? = null
     @Volatile private var confirmed: String? = null
 
@@ -41,8 +41,9 @@ internal object SuTransportRenewal {
             key.size !in 1..MAX_BYTES -> "size"
             else -> "unstable"
         }
+        var missingOnOpen = false
         val image = if (android.os.Build.VERSION.SDK_INT < 27) null else try {
-            digestFile(PATH, leaf)
+            digestFile(PATH, leaf) { missingOnOpen = true }
         } catch (e: android.system.ErrnoException) {
             cause = when (e.errno) {
                 OsConstants.ENOENT -> "missing"
@@ -54,15 +55,20 @@ internal object SuTransportRenewal {
         catch (_: Exception) { cause = "io"; null }
         val result = encode(raw, leaf, image)
         if (image == null) rememberFailure(result, cause)
-        last = Sample(raw, key, result)
+        last = Sample(raw, key, result, missingOnOpen)
         return result
     }
 
-    internal fun digestFile(path: String, expected: StructStat): String? {
+    internal fun digestFile(path: String, expected: StructStat): String? = digestFile(path, expected) {}
+
+    private fun digestFile(path: String, expected: StructStat, missing: () -> Unit): String? {
         if (!OsConstants.S_ISREG(expected.st_mode) || expected.st_size !in 1..MAX_BYTES) return null
         val key = stamp(expected)
-        val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or
-            0x80000 /* O_CLOEXEC */, 0)
+        val fd = try { Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or
+            0x80000 /* O_CLOEXEC */, 0) } catch (e: android.system.ErrnoException) {
+            if (e.errno == OsConstants.ENOENT) missing()
+            throw e
+        }
         try {
             if (stamp(Os.fstat(fd)) != key) return null
             val digest = MessageDigest.getInstance("SHA-256")
@@ -96,12 +102,27 @@ internal object SuTransportRenewal {
     private fun image(value: String) = value.removePrefix(PREFIX).substringAfter(':').substringBefore(':')
     private val digestPattern = Regex("[0-9a-f]{64}")
 
+    // Only KSU virtual entries with an ENOENT open are candidates. A denied read or a
+    // partially readable file must not become another way to accept a changed binary.
+    internal fun virtualStamp(proof: String): KsuWitness.Expected? {
+        val observation = last ?: return null
+        if (observation.proof != proof || !proof.startsWith(PREFIX) || image(proof) != "-" ||
+            !observation.missingOnOpen || android.os.Build.VERSION.SDK_INT < 27) return null
+        val s = observation.stamp
+        if (s.uid != 0 || s.gid != 0 || s.mode != 0x81ed || s.size !in 1L..MAX_BYTES) return null
+        return KsuWitness.Expected(s.dev, s.ino, s.size, s.mSec, s.mNs, s.cSec, s.cNs)
+    }
+
     internal fun sameProgram(old: String, now: String, approved: String? = null): Boolean {
         if (!old.startsWith(PREFIX) || !now.startsWith(PREFIX) || !digestPattern.matches(shape(old)) ||
             shape(old) != shape(now) || '\n' !in old || '\n' !in now) return false
         if (approved == now) return true
         val hash = image(old)
-        return digestPattern.matches(hash) && hash == image(now)
+        if (digestPattern.matches(hash)) return hash == image(now)
+        if (hash != "-" || image(now) != "-") return false
+        val expected = virtualStamp(now) ?: return false
+        // A channel opened after a replacement cannot vouch for an older, unseen pin.
+        return KsuWitness.equivalent(old, now, expected)
     }
 
     /** Settings only, after explicit user selection and successful UID=0 probe. Never authorizes an old command. */

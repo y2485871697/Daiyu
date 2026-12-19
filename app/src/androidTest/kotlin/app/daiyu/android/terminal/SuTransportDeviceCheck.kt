@@ -51,6 +51,20 @@ object SuTransportDeviceCheck {
         replace("binary-2")
         val upgrade = capture()
         check(!proof.canReuse(registry(old), registry(upgrade)))
+        fun reason(id: String, prior: String = old, eligible: Boolean = false) =
+            proof.rejection(registry(prior), registry(id), eligible)
+        check(reason(copy, eligible = true) == "unconfirmed_exit")
+        check(reason(upgrade) == "different_content")
+        check(proof.workspaceRejection(installation(old), installation(upgrade)) == "different_content")
+        check(proof.workspaceRejection(installation(old), installation(upgrade, "other")) == null)
+        check(reason(capture(ancestor = 9)) == "different_chain")
+        check(reason(capture(readable = false)) == "proof_ok_unknown")
+        val label = "reuse:su:transport:component:inode"
+        fun parse(why: String) = app.daiyu.android.domain.tools.TerminalPathChange.parse(
+            "backend_path_changed_not_executed", label, why)?.renewal
+        check(parse("proof_missing_missing") == "proof_missing_missing")
+        check(parse(reason(upgrade)) == "different_content")
+        check(parse("proof_missing_" + file.path) == null && parse(hash) == null)
         check(!proof.installationMatches(installation(old), installation(upgrade), true))
         proof.confirmForNewLaunches(upgrade)
         check(proof.installationMatches(installation(old), installation(upgrade), true))
@@ -59,6 +73,14 @@ object SuTransportDeviceCheck {
         replace("binary-3")
         check(!proof.installationMatches(installation(old), installation(capture()), true))
         check(file.delete())
+        // Optional real-device read of the fixed path only; never execute it or look for another binary.
+        val fixed = try { Os.lstat(path) } catch (_: Exception) { null }
+        if (fixed != null && android.system.OsConstants.S_ISREG(fixed.st_mode)) {
+            val ino = fixed.st_ino.toString()
+            val observation = proof.capture("${ino.length}:${ino}1:0", fixed)
+            println("DEVICE: callerUid=${Os.getuid()}, fixed su stat=ok, digest=${proof.readEvidence(observation)}")
+        }
+        println("PASS: closed diagnostic vocabulary, unreadable, different image, multiple trust fields, settlement")
         println("PASS: inode renewal, digest, race, trust, denial, explicit approval, old task isolation")
     }
 }

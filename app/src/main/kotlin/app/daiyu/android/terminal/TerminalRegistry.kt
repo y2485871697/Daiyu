@@ -258,6 +258,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     else -> error("unknown_tool")
                 } } catch(e:BackendUnavailable) { error(e.code).apply {
                     e.pathChange?.let { put("path_change", it) }
+                    e.suRenewal?.let { put("su_renewal", it) }
                     if(e.code.startsWith("linux_")) put("installation_entry",configuration.linux?.installationEntry ?: "settings://terminal/linux")
                     if(e.code.startsWith("root_")) put("required_identity","root; user command not executed")
                 } } catch(_:IllegalArgumentException) { error("invalid_arguments") }
@@ -301,8 +302,15 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 // actual inode is strict, even when a second replacement contains identical bytes.
                 val candidate = selectedPaths?.let { pin ->
                     val current = BackendSelection.paths(context, configuration)
-                    if (current != pin && (!SuTransportRenewal.canReuse(pin, current) || !previousDispatchSettled()))
-                        throw checkNotNull(pathError(pin, current, "reuse"))
+                    if (current != pin) {
+                        val eligible = SuTransportRenewal.canReuse(pin, current)
+                        if (!eligible || !previousDispatchSettled()) {
+                            val failure = checkNotNull(pathError(pin, current, "reuse"))
+                            if (failure.pathChange?.startsWith("reuse:su:transport") != true) throw failure
+                            throw BackendUnavailable(failure.code, pathChange = failure.pathChange,
+                                suRenewal = SuTransportRenewal.rejection(pin, current, eligible))
+                        }
+                    }
                     current
                 }
                 if (configuration.backend == "linux" && configuration.linux == null) throw BackendUnavailable("linux_backend_not_configured")

@@ -75,7 +75,7 @@ data class RootScopeLaunch internal constructor(val rootfs: File, val su: File, 
 }
 internal const val BACKEND_PATH_CHANGED = "backend_path_changed_not_executed"
 internal class BackendUnavailable(val code: String, val cleanup: BackendProbeCleanup? = null,
-    val pathChange: String? = null) : Exception(code) {
+    val pathChange: String? = null, val suRenewal: String? = null) : Exception(code) {
     // Only a new request can recheck a previously pinned backend, never a first selection.
     fun canRecheckPaths(pinned: Boolean): Boolean =
         pinned && cleanup == null && code == BACKEND_PATH_CHANGED && pathChange != null

@@ -179,7 +179,8 @@ internal class RunCommandTools(
         }
     private fun rejection(raw: JSONObject, fallback: String): ExecutionReceipt.NotExecuted {
         val code = raw.optString("error", fallback)
-        return ExecutionReceipt.NotExecuted(code, TerminalPathChange.parse(code, raw.opt("path_change") as? String))
+        return ExecutionReceipt.NotExecuted(code, TerminalPathChange.parse(code,
+            raw.opt("path_change") as? String, raw.opt("su_renewal") as? String))
     }
     private fun configuration(environment: String): TerminalConfiguration? =
         if (environment == "android") android else linuxConfiguration

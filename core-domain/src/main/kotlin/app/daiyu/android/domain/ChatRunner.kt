@@ -1831,10 +1831,17 @@ internal fun notExecutedToolResult(toolName: String, code: String,
     }
     if (toolName == "terminal_exec") {
         if (code == "backend_path_changed_not_executed" && pathChange != null) {
-            val hint = if (":su:transport" in pathChange.label)
-                "su 启动链身份变化，未执行。若用户确认刚更新了 Root 组件，可在设置 → 运行模式重新点 Root 验证后发起新任务。不自动重发、切换或重装。"
-            else "后端路径身份变化，未执行。保留原环境，不自动重发或切换。"
-            return original.dropLast(1) + ",\"path_change\":" + jsonQuote(pathChange.label) + ",\"message\":" + jsonQuote(hint) + "}"
+            val reason = pathChange.renewal
+            val hint = when {
+                reason == "unconfirmed_exit" -> "尚未确认旧命令退出或收尾完成。先检查原任务，不要重发。"
+                reason == "different_content" -> "su 内容已变化，未执行。请先核对 Root 组件来源，不自动重发。"
+                reason?.startsWith("proof_") == true -> "su 文件身份变化，无法比对前后内容，并不代表内容不同。确认来源后可在设置 → 运行模式重新点 Root，再发起新任务。勿重发旧命令。"
+                reason != null -> "启动链或其他路径也有变化，未执行。请先核对环境，不自动重发。"
+                ":su:transport" in pathChange.label -> "su 启动链身份变化，未执行。确认来源后可在设置 → 运行模式重新点 Root 验证后发起新任务。不自动重发、切换或重装。"
+                else -> "后端路径身份变化，未执行。保留原环境，不自动重发或切换。"
+            }
+            val detail = reason?.let { ",\"su_renewal\":" + jsonQuote(it) }.orEmpty()
+            return original.dropLast(1) + ",\"path_change\":" + jsonQuote(pathChange.label) + detail + ",\"message\":" + jsonQuote(hint) + "}"
         }
         if (code == "linux_workspace_transport_changed")
             return original.dropLast(1) + ",\"message\":\"启动组件身份变化，Linux 未启动。若用户确认刚更新 Root，可在设置 → 运行模式重新点 Root 验证后发起新任务。可用 terminal_workspace_read 读源码，勿重放命令。\"}"

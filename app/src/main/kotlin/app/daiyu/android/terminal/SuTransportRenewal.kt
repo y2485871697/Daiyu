@@ -22,13 +22,38 @@ internal object SuTransportRenewal {
     @Volatile private var last: Sample? = null
     @Volatile private var confirmed: String? = null
 
+    // Diagnostic metadata is not part of the proof, and cannot change an admission decision.
+    // Keep a bounded history for comparisons against a task pin even after the one-entry cache rolls.
+    private val unavailable = linkedMapOf<String, String>()
+    private fun rememberFailure(proof: String, cause: String) = synchronized(unavailable) {
+        unavailable[proof] = cause
+        if (unavailable.size > 8) unavailable.remove(unavailable.keys.first())
+    }
+    private fun readStatus(proof: String): String = if (digestPattern.matches(image(proof))) "ok"
+        else synchronized(unavailable) { unavailable[proof] ?: "unknown" }
+
     // Only a direct, already trusted regular file. No links, arbitrary command paths or privileged reads.
     internal fun capture(raw: String, leaf: StructStat): String {
         val key = stamp(leaf)
         last?.let { if (it.raw == raw && it.stamp == key) return it.proof }
-        val image = if (android.os.Build.VERSION.SDK_INT < 27) null else
-            try { digestFile(PATH, leaf) } catch (_: Exception) { null }
+        var cause = when {
+            android.os.Build.VERSION.SDK_INT < 27 -> "unsupported"
+            key.size !in 1..MAX_BYTES -> "size"
+            else -> "unstable"
+        }
+        val image = if (android.os.Build.VERSION.SDK_INT < 27) null else try {
+            digestFile(PATH, leaf)
+        } catch (e: android.system.ErrnoException) {
+            cause = when (e.errno) {
+                OsConstants.ENOENT -> "missing"
+                OsConstants.EACCES, OsConstants.EPERM -> "denied"
+                else -> "io"
+            }
+            null
+        } catch (_: SecurityException) { cause = "denied"; null }
+        catch (_: Exception) { cause = "io"; null }
         val result = encode(raw, leaf, image)
+        if (image == null) rememberFailure(result, cause)
         last = Sample(raw, key, result)
         return result
     }
@@ -96,6 +121,35 @@ internal object SuTransportRenewal {
             changed = true
         }
         return changed
+    }
+
+    // Never return the raw proof to a diagnostic consumer.
+    internal fun readEvidence(proof: String): String = readStatus(proof)
+    internal fun workspaceRejection(pin: List<String>, current: List<String>): String? {
+        if (pin.size != current.size) return null
+        val index = pin.indices.singleOrNull { pin[it] != current[it] } ?: return null
+        if (!pin[index].startsWith(TRANSPORT + PREFIX) || !current[index].startsWith(TRANSPORT + PREFIX)) return null
+        return classify(pin[index].removePrefix(TRANSPORT), current[index].removePrefix(TRANSPORT))
+    }
+
+    /** Post-rejection only. No new path lookup, command, probe or raw metadata in the journal. */
+    fun rejection(old: List<BackendPathIdentity>, now: List<BackendPathIdentity>, eligible: Boolean): String {
+        if (eligible) return "unconfirmed_exit"
+        if (old.size != now.size) return "multiple_changes"
+        val i = old.indices.singleOrNull { old[it] != now[it] } ?: return "multiple_changes"
+        val a = old[i] as? BackendPathIdentity.ChrootTransport ?: return "unsupported_path"
+        val b = now[i] as? BackendPathIdentity.ChrootTransport ?: return "unsupported_path"
+        if (a.path != PATH || b.path != PATH) return "unsupported_path"
+        return classify(a.identity, b.identity)
+    }
+
+    private fun classify(first: String, second: String): String {
+        if (!first.startsWith(PREFIX) || !second.startsWith(PREFIX) || shape(first) != shape(second))
+            return "different_chain"
+        val before = readStatus(first)
+        val after = readStatus(second)
+        return if (before != "ok" || after != "ok") "proof_${before}_${after}"
+            else if (image(first) != image(second)) "different_content" else "unsupported_path"
     }
 
     fun canReuse(old: List<BackendPathIdentity>, now: List<BackendPathIdentity>): Boolean {

@@ -155,7 +155,11 @@ class LinuxSettingsApplication private constructor(
         if (SuTransportRenewal.installationMatches(pin, current)) return true
         if (executionModes[ref] != LinuxExecutionMode.CHROOT || !allowChroot() ||
             !SuTransportRenewal.installationMatches(pin, current, newLaunch = true)) return false
-        terminalSelection.requireTransportIdle()
+        try { terminalSelection.requireTransportIdle() }
+        catch (failure: Exception) {
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.TOOL_EXECUTION, Code.SU_RENEWAL_BUSY)
+            throw failure
+        }
         renewed[ref] = current.toList()
         return true
     }
@@ -173,7 +177,18 @@ class LinuxSettingsApplication private constructor(
                     if (matchesWorkspace(ref, identity, current))
                         installation.copy(sharedMounts = installation.sharedMounts.toMap())
                     else {
-                        rejection = workspaceSnapshotChange(identity, current)
+                        val pin = renewed[ref] ?: identity
+                        rejection = workspaceSnapshotChange(pin, current)
+                        SuTransportRenewal.workspaceRejection(pin, current)?.let { reason ->
+                            val code = when {
+                                reason == "different_content" -> Code.SU_DIGEST_CHANGED
+                                "missing" in reason -> Code.SU_DIGEST_MISSING
+                                "denied" in reason -> Code.SU_DIGEST_DENIED
+                                reason.startsWith("proof_") -> Code.SU_DIGEST_UNAVAILABLE
+                                else -> null
+                            }
+                            if (code != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.TOOL_EXECUTION, code)
+                        }
                         null
                     }
                 }

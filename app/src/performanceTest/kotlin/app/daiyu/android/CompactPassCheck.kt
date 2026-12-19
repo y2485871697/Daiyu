@@ -36,7 +36,7 @@ internal object CompactPassCheck {
                         val id = "r$n"
                         val time = if (n % 2 == 0) null else 7L
                         db.execSQL("INSERT INTO messages VALUES(?,?,?,'assistant','RUNNING',?,?,NULL,'[]','[]')",
-                            arrayOf(id, "c$n", id, time, body))
+                            arrayOf<Any?>(id, "c$n", id, time, body))
                         val row = checkNotNull(RuntimeRowRead.read(db, id, "c$n", Point.BEFORE))
                         val m = Message(MessageId(id), ConversationId("c$n"), RunId(id), Message.ASSISTANT_ROLE,
                             listOf(MessageBlock.Text("t", "中🌊")), RunStatus.RUNNING, createdAt = time)

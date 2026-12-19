@@ -4656,6 +4656,7 @@ class ChatController internal constructor(private val application:Application,
             ?.let { EditedUserPreflight(it, user) }
         val heapWindow = RuntimeDiagnostics.checkpointPressure?.sendWindow
         val preparedContext = try {
+            if (actionRevision == null) app.daiyu.android.storage.SendHistoryBudget.awaitHeadroom { preparationCancelled(token) }
             app.daiyu.android.storage.SendHistoryRead.guard()
             // All sends, including the very first message, share the same frozen policy/budget.
             val coordinator = contextPreparation
@@ -6392,6 +6393,9 @@ class ChatController internal constructor(private val application:Application,
                         if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_WORKER_STARTED)
                         val token = checkNotNull(revisionPreparation)
                         val owner = database.conversations().single { it.id == target.conversationId }
+                        if (action == MessageAction.SAVE_EDIT) {
+                            app.daiyu.android.storage.SendHistoryBudget.awaitHeadroom { preparationCancelled(token) }
+                        }
                         val revision = messageActionStore.prepareRegeneration(target,
                             if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
                             if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),

@@ -11,6 +11,24 @@ internal class SendHistoryBudget(private val cancelled: () -> Boolean,
     private val retained = RetainedHistory(budget.editRetainedBytes)
     private val rowLimit = minOf(budget.actionRowBytes, budget.mutationBytes)
 
+    companion object {
+        // Before taking the SQL writer only. Give an already running collection or
+        // another reader time to drain. No forced GC, second request or relaxed cap.
+        fun awaitHeadroom(cancelled: () -> Boolean) {
+            val rt = Runtime.getRuntime()
+            val ceiling = minOf(350L * 1024 * 1024, rt.maxMemory() - rt.maxMemory() / 8)
+            val goal = ceiling - minOf(32L * 1024 * 1024, rt.maxMemory() / 8)
+            if (rt.totalMemory() - rt.freeMemory() < goal ||
+                android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return
+            val start = System.nanoTime()
+            while (rt.totalMemory() - rt.freeMemory() >= goal) {
+                if (Thread.currentThread().isInterrupted || cancelled()) throw CancellationException()
+                if (System.nanoTime() - start >= 400_000_000L) return
+                java.util.concurrent.locks.LockSupport.parkNanos(20_000_000L)
+            }
+        }
+    }
+
     fun checkSpace(extra: Long = 0) {
         if (Thread.currentThread().isInterrupted || cancelled()) throw CancellationException()
         val rt = Runtime.getRuntime()

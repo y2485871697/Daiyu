@@ -101,8 +101,12 @@ internal class ContextHistoryRows(
             adjacent = message.historySegments
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
             if (frozen == null) {
-                val compact = SharedReceiptProtocol.compact(message)
-                sendBudget?.retain(compact) ?: edit?.retain(compact) ?: evidence?.retain(compact, receipt) ?: compact
+                if (sendBudget != null) sendBudget.retain(message)
+                else if (edit != null) edit.retain(message)
+                else {
+                    val compact = SharedReceiptProtocol.compact(message)
+                    evidence?.retain(compact, receipt) ?: compact
+                }
             } else message
         }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
             .also { rows -> if (rows.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(

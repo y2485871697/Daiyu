@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.storage.ColdHistoryList
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
@@ -192,8 +193,8 @@ class ContextPreparationCoordinator(
 }
 
 // captureOriginals runs before the physical snapshot. ArrayList(view) here would
-// pin the escaped protocol (and any inflated body) for the whole run. Only these
-// two final, read-only views own their data; never borrow other caller lists.
+// pin the escaped protocol (and any inflated body) for the whole run. Only final,
+// read-only history views own their data; never borrow other caller lists.
 private fun frozenBlocks(blocks: List<MessageBlock>): List<MessageBlock> =
     if (blocks is SharedReceiptProtocol.ToolList) blocks else immutable(blocks)
 
@@ -209,4 +210,5 @@ internal fun freezeContextMessages(messages: List<Message>): List<Message> = imm
         }))
 })
 
-private fun <T> immutable(values: List<T>): List<T> = Collections.unmodifiableList(ArrayList(values))
+private fun <T> immutable(values: List<T>): List<T> =
+    if (values is ColdHistoryList<*>) values else Collections.unmodifiableList(ArrayList(values))

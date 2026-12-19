@@ -1,0 +1,138 @@
+package app.daiyu.android.storage
+
+import app.daiyu.android.domain.*
+import java.lang.ref.WeakReference
+import java.util.concurrent.CancellationException
+
+/** Immutable, transaction-independent leaves. No closures over the source row, SQL
+ * connection or builder. A frozen send must not expand these lists into ArrayLists. */
+internal class ColdHistoryList<T> private constructor(private val entries: List<() -> T>) :
+    AbstractList<T>(), java.util.RandomAccess {
+    override val size get() = entries.size
+    override fun get(index: Int): T = entries[index]()
+
+    companion object {
+        private fun <T> fixed(value: T): () -> T = { value }
+        private fun <T> replace(values: List<T>, transform: (T) -> (() -> T)?): List<T> {
+            var result: ArrayList<() -> T>? = null
+            values.forEachIndexed { index, value ->
+                val getter = transform(value)
+                if (getter != null && result == null) {
+                    val prefix = ArrayList<() -> T>(values.size)
+                    for (i in 0 until index) prefix.add(fixed(values[i]))
+                    result = prefix
+                }
+                result?.add(getter ?: fixed(value))
+            }
+            return result?.let { ColdHistoryList(it) } ?: values
+        }
+
+        // These factories are separate to ensure lambdas capture only metadata and leaves.
+        private fun text(id: String, body: ColdText): () -> MessageBlock = { MessageBlock.Text(id, body()) }
+        private fun tool(base: MessageBlock.Tool, args: ColdText?, output: ColdText?): () -> MessageBlock = {
+            val call = if (args == null) base.invocation else base.invocation.copy(arguments = args())
+            MessageBlock.Tool(call, output?.invoke() ?: base.result)
+        }
+        private fun reason(base: ReportedReasoning, body: ColdText): () -> ReportedReasoning = { base.copy(text = body()) }
+
+        fun pack(row: Message, encoder: PackedSqlBytes.Encoder, charge: (String, Long) -> Unit): Message {
+            // Only within this already validated row. Equal independent spellings share
+            // one compressed representation. The lookup itself never escapes.
+            val folded = HashMap<String, ColdText?>()
+            fun leaf(value: String): ColdText? {
+                if (value.length < ColdText.MIN) return null
+                if (!folded.containsKey(value)) {
+                    val saved = ColdText.make(value, encoder)
+                    folded[value] = saved
+                    if (saved != null) charge(value, saved.bytes)
+                }
+                return folded[value]
+            }
+            fun blocks(values: List<MessageBlock>) = replace(values) { block ->
+                when (block) {
+                    is MessageBlock.Text -> leaf(block.text)?.let { text(block.itemId, it) }
+                    is MessageBlock.Tool -> {
+                        val args = leaf(block.invocation.arguments)
+                        val output = block.result?.let { leaf(it) }
+                        if (args == null && output == null) null else {
+                            val call = if (args == null) block.invocation else block.invocation.copy(arguments = "")
+                            tool(MessageBlock.Tool(call, if (output == null) block.result else null), args, output)
+                        }
+                    }
+                    else -> null
+                }
+            }
+            fun protocol(values: List<String>) = replace(values) { leaf(it) }
+            fun reasons(values: List<ReportedReasoning>) = replace(values) { item ->
+                leaf(item.text)?.let { reason(item.copy(text = ""), it) }
+            }
+            val body = blocks(row.blocks)
+            val wire = protocol(row.protocolItems)
+            val reported = reasons(row.reportedReasoning)
+            val segments = row.historySegments.map { segment ->
+                val b = blocks(segment.blocks)
+                val p = protocol(segment.protocolItems)
+                val r = reasons(segment.reportedReasoning)
+                if (b === segment.blocks && p === segment.protocolItems && r === segment.reportedReasoning) segment
+                else segment.copy(blocks = b, protocolItems = p, reportedReasoning = r)
+            }
+            return if (folded.values.none { it != null }) row else row.copy(blocks = body,
+                protocolItems = wire, reportedReasoning = reported, historySegments = segments)
+        }
+    }
+}
+
+/** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
+ * parse protocol JSON or treat a compressed size as a SQL revision witness. */
+private class ColdText private constructor(private val units: Int, private val pages: List<PackedSqlBytes>,
+    val bytes: Long, original: String) : () -> String {
+    private var recent = WeakReference(original)
+    @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }
+
+    private fun restore(): String {
+        val chars = CharArray(units)
+        val buffer = ByteArray(pages.maxOf { it.size })
+        var at = 0
+        for (page in pages) {
+            page.restorePrefix(buffer)
+            for (i in 0 until page.size step 2) {
+                chars[at++] = ((buffer[i].toInt() and 255) or (buffer[i + 1].toInt() shl 8)).toChar()
+            }
+        }
+        check(at == units)
+        return String(chars)
+    }
+
+    companion object {
+        const val MIN = 16 * 1024
+        private const val CHUNK = 128 * 1024
+        fun make(value: String, encoder: PackedSqlBytes.Encoder): ColdText? {
+            val pages = ArrayList<PackedSqlBytes>()
+            var total = 160L
+            var pos = 0
+            while (pos < value.length) {
+                if (Thread.currentThread().isInterrupted) throw CancellationException()
+                val left = value.length - pos
+                val count = if (left < CHUNK + MIN) left else CHUNK
+                val bytes = ByteArray(count * 2)
+                for (i in 0 until count) {
+                    val code = value[pos + i].code
+                    bytes[2 * i] = code.toByte()
+                    bytes[2 * i + 1] = (code ushr 8).toByte()
+                }
+                val packed = encoder.pack(bytes, bytes.size * 7 / 8) ?: return null
+                total += packed.charge + 64L
+                if (total >= value.length * 2L) return null
+                // Verify one chunk at a time; never require another whole string to verify it.
+                packed.restore(bytes)
+                for (i in 0 until count) {
+                    val code = ((bytes[2 * i].toInt() and 255) or (bytes[2 * i + 1].toInt() shl 8)).toChar()
+                    check(code == value[pos + i]) { "历史文本压缩回读不一致" }
+                }
+                pages.add(packed)
+                pos += count
+            }
+            return ColdText(value.length, pages, total, value)
+        }
+    }
+}

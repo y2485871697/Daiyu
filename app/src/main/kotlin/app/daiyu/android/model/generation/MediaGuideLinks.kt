@@ -7,7 +7,7 @@ import java.net.URI
 internal object MediaGuideLinks {
     private val link = Regex("""(?i)\[([^\]\n]{1,200})\]\(([^)\s]{1,1024})\)|<a\b[^>]{0,512}href=["']([^"']{1,1024})["'][^>]*>([^<]{1,200})""")
     private val docs = Regex("(?i)API (documentation|reference)|developer docs|接口文档|开发文档|开发者文档")
-    private val unrelated = Regex("(?i)\\b(query|list|delete|cancel|status|billing|tutorial|pricing|callback|webhook|proxy)\\b|查询任务|教程|中转|定价")
+    private val unrelated = Regex("(?i)\\b(query|list|delete|cancel|status|streaming|billing|tutorial|pricing|callback|webhook|proxy)\\b|查询任务|教程|中转|定价")
     private val create = Regex("(?i)create|generate|submit|创建|生成|提交")
     private val operation = Regex("(?i)(?:image|text)[-_ ]?to[-_ ]?(?:video|image)|[图文]生(?:图|视频)")
     val section = Regex("""(?im)^#{1,6}\s+(?:request (?:body|parameters)|body parameters|请求体|请求参数)\s*$""")
@@ -39,6 +39,10 @@ internal object MediaGuideLinks {
             }
         }
         val best = ranked.values.maxOrNull() ?: 0
+        // A broad guide may also match a generation verb. Prefer an API reference
+        // index over that guide, but never over an exact model or explicit mode link.
+        if (best < 16 && ranked.containsValue(7) && ranked.none { (url,rank) -> rank >= 8 && operation.containsMatchIn(url) })
+            return ranked.filterValues { it == 7 }.keys.toList()
         if (best >= 24 || best == 12) return ranked.filterValues { it == best }.keys.toList()
         if (best >= 8) return ranked.filterValues { it >= 8 }.keys.sortedByDescending { ranked[it] }
         if (best >= 5) return ranked.filterValues { it == best }.keys.toList()

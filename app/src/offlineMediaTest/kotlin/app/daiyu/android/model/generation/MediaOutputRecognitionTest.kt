@@ -50,7 +50,7 @@ class MediaOutputRecognitionTest {
         val http = GenerationHttp { calls++; reply("nothing",true) }
         runBlocking {
             for (output in CatalogOutput.values()) MediaOutputRecognition.resolve("one",base.copy(catalogOutput=output),http)
-            for (model in listOf("sk-canary-canary",base.apiKey,"a/secret-value","alpha-chat","https://site.org/unknown"))
+            for (model in listOf("sk-canary-canary",base.apiKey,"a/secret-value","alpha-chat","alpha-vl","alpha-vision","unsafe?token=x/unknown","https://site.org/unknown"))
                 assertNull(MediaOutputRecognition.resolve("one",base.copy(model=model),http))
             val job = launch(start=CoroutineStart.UNDISPATCHED) { MediaOutputRecognition.resolve("one",base,http) }
             assertTrue(MediaOutputRecognition.pending("one",base))
@@ -76,9 +76,9 @@ class MediaOutputRecognitionTest {
                 when (++gets) {
                     1 -> reply("<rss><item><title>$family-3 | $brand</title><link>https://$brand.org/news</link></item></rss>",true)
                     2 -> reply("<rss><item><title>$brand Developers</title><link>$site/</link></item></rss>",true)
-                    3 -> reply("[API guides and reference](/${token()}/llms.txt)")
+                    3 -> reply("[Image generation guide](/overview.md)\n[API guides and reference](/${token()}/llms.txt)")
                     4 -> reply("[API endpoint reference](/${token()}/llms.txt)")
-                    5 -> reply("[Images — $op]($endpoint)")
+                    5 -> reply("[Image $op streaming events](/events.md)\n[Images — $op]($endpoint)")
                     else -> {
                         assertEquals(endpoint,r.url)
                         reply("## $op image\n### Body Parameters\n- `model: string or \"$id\"`\n- `$key: optional string`\n  Recommended dimensions: `960x720`, `720x960`.\n### Returns\n- `other: string`\n  Recommended dimensions: `320x320`.")

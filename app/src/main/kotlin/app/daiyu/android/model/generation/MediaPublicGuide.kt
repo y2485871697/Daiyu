@@ -34,6 +34,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         }
 
         // A title from the search engine (or a link in an index) is never an output declaration.
+        private val fromText = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)(?:video|image)|文生(?:图|视频)")
         private val imageEdit = Regex("(?i)image(?:[-_ ]?to[-_ ]?|2)image|图生图|images?\\W{1,8}edit|edit images?")
         private val textImage = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)image|文生图|(?:create|generate) images?(?! edit)|images?\\W{1,8}generat(?:e|ion)s?")
         private val textVideo = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)video|文生视频|(?:create|generate) videos?|videos?\\W{1,8}generat(?:e|ion)s?")
@@ -135,11 +136,15 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 .replace(Regex("(?i)</t[hd]>"),"|").replace(tags," ").replace("&nbsp;"," ").replace("&quot;","\"")
                 .replace(Regex("""https?://[^\s"']+""")," ").replace("```","").replace("~~~","").replace("×","x")
                 .replace(Regex("[ \\t]+")," ").trim()
+            // A generic heading such as Video generation is not proof of text input
+            // when the page only documents an image-conditioned operation.
+            if ((marker == textVideo && imageVideo.containsMatchIn(plain) ||
+                    marker == textImage && imageEdit.containsMatchIn(plain)) &&
+                !fromText.findAll(plain).any { marker.containsMatchIn(it.value) }) return null
             val heading = MediaGuideLinks.section.find(plain)
             if (heading != null) {
                 val head = plain.take(heading.range.first)
-                if (marker == textImage && imageEdit.containsMatchIn(head)) return null
-                if (marker == textVideo && imageVideo.containsMatchIn(head)) return null
+                if (!marker.containsMatchIn(head)) return null
             }
             val first = exact(id).find(plain) ?: return null
             val start = (first.range.first - 6000).coerceIn(0, (plain.length - 16384).coerceAtLeast(0))

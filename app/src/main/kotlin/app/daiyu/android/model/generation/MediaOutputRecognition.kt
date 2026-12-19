@@ -13,7 +13,7 @@ internal object MediaOutputRecognition {
     private val cache = linkedMapOf<String,Decision>()
     private val active = mutableMapOf<String,Int>()
     private val privateToken = Regex("(?i)(?:^|[-_.])(?:key|token|secret|password|bearer|private|internal|localhost)(?:$|[-_.])|[0-9a-f]{24,}|[a-z0-9]{32,}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
-    private val nonGenerator = Regex("(?i)(?:^|[-_.])(?:chat|instruct|vision|vl|analysis|caption|understanding|embedding|rerank|speech|tts|asr|ocr)(?:$|[-_.])")
+    private val nonGenerator = Regex("(?i)(?:^|[-_.])(?:chat|assistant|instruct|vision|vl|reader|qa|analysis|caption|understanding|embedding|rerank|speech|tts|asr|ocr)(?:$|[-_.])")
     private fun key(slot: String, s: ModelSettings, model: String): String {
         val data = listOf(slot,s.protocol.wireName,s.endpoint,s.responsesPath,s.model,model,s.requestOptions.customBody).joinToString("\u0000")
         return MessageDigest.getInstance("SHA-256").digest(data.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -30,9 +30,9 @@ internal object MediaOutputRecognition {
         if (s.catalogOutput != null && model == s.model || s.requestOptions.voiceTextOnly) return null
         val host = runCatching { URI(s.endpoint).host }.getOrNull() ?: return null
         val id = model.substringAfterLast('/')
-        if (nonGenerator.containsMatchIn(id) || privateToken.containsMatchIn(id) ||
-            !id.any { it.isLetter() } || MediaCapabilityLookup.sensitive(model,s) || model.contains("://") ||
-            model.contains('@') || id.contains(host,true) || id.matches(Regex("(?i).+\\.[a-z]{2,}"))) return null
+        if (!model.matches(Regex("[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*")) ||
+            nonGenerator.containsMatchIn(id) || privateToken.containsMatchIn(id) ||
+            !id.any { it.isLetter() } || MediaCapabilityLookup.sensitive(model,s) || model.contains(host,true) || id.matches(Regex("(?i).+\\.[a-z]{2,}"))) return null
         val key = key(slot,s,model)
         synchronized(this) {
             val last = cache[key]

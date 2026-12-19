@@ -51,7 +51,9 @@ class ForegroundPresentationContract(unittest.TestCase):
         self.assertIn('inlineMessageEditor = retainedMessageEdit?.copy(visit = Any())', source)
         current = source.split('private fun messageEditTargetCurrent', 1)[1].split('private fun invalidateMessageActionEditor', 1)[0]
         self.assertIn('snapshot.matchesRendered', current)
-        self.assertIn('editor.target == (snapshot.renderedTargets[editor.key] ?: snapshot.targets[editor.key])', current)
+        self.assertIn('messageEditTargetForDisplay(editor) &&', current)
+        display = source.split('private fun messageEditTargetForDisplay', 1)[1].split('private fun messageEditTargetCurrent', 1)[0]
+        self.assertIn('editor.target == (snapshot.renderedTargets[editor.key] ?: snapshot.targets[editor.key])', display)
         self.assertIn('editingMessageBlocked = messageEditBlocked', source)
         self.assertIn('编辑已保留，请复制后重新编辑', source)
         models = (SRC / 'ui/screens/chat/conversation/ChatScreenModels.kt').read_text()

@@ -208,18 +208,40 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('val retainedImageSelection = retainedImages?.toList()', controller)
         self.assertIn('if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null', controller)
 
+    def test_edit_display_reuses_verified_rows_without_rehashing_on_main(self):
+        main = (SRC / 'MainActivity.kt').read_text()
+        display = main.split('private fun messageEditTargetForDisplay(', 1)[1].split('private fun messageEditTargetCurrent(', 1)[0]
+        for guard in ('messageActionSnapshot ?: return false', 'messageActionKey ?: return false',
+                      'key.conversation == selected?.id', 'key.conversation == snapshot.conversationId',
+                      'key.editor == editorGeneration', 'key.data == controller.dataRevision',
+                      'editor.target == (snapshot.renderedTargets[editor.key] ?: snapshot.targets[editor.key])',
+                      'key.rows.size == shown.size', 'key.rows.indices.all { key.rows[it] == shown[it].second }'):
+            self.assertIn(guard, display)
+        for forbidden in ('matchesRendered', 'ContextRevision', 'messageActionRenderedRevision.matches'):
+            self.assertNotIn(forbidden, display)
+        self.assertIn('val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetForDisplay(it) }', main)
+        media = main.split('fun editImageRemovalAllowed()', 1)[1].split('if (editor.uncertain)', 1)[0]
+        self.assertIn('val removalEnabled = editImageRemovalAllowed() && messageEditTargetForDisplay(editor)', media)
+        self.assertEqual(2, media.count('enabled = removalEnabled'))
+        self.assertNotIn('enabled = editImageRemovalCurrent()', media)
+        self.assertEqual(1, media.count('messageEditTargetCurrent(editor)'))
+        self.assertIn('snapshot.matchesRendered(shown.map { it.second })', main)
+
     def test_removal_is_fenced_and_only_changes_edit_selection_and_capacity(self):
         main = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('val retainedImages get() = images.map { it.image.reference }', main)
         self.assertIn('numberOffset = editor.images.size', main)
         self.assertIn('editor.additions.setRetainedImageCount(retained.size)', main)
         self.assertIn('inlineMessageEditor = editor.copy(images = retained)', main)
-        removal = main.split('fun editImageRemovalCurrent()', 1)[1].split('ComposerEditAttachments(', 1)[0]
+        removal = main.split('fun editImageRemovalAllowed()', 1)[1].split('ComposerEditAttachments(', 1)[0]
         for expected in ('inlineMessageEditor === editor', '!editor.uncertain',
                          'editorGeneration == removalGeneration', 'draftRevision == removalRevision',
                          'controller.dataRevision == removalDataRevision', 'messageActionVisit === removalVisit',
                          'messageEditTargetCurrent(editor)', '!controller.dataBusy'):
             self.assertIn(expected, removal)
+        self.assertIn('editImageRemovalAllowed() && messageEditTargetCurrent(editor)', removal)
+        self.assertIn('if (editImageRemovalCurrent() && item in editor.images)', main)
+        self.assertIn('if (editImageRemovalCurrent() && video in editor.videos)', main)
         self.assertIn('if (editImageRemovalCurrent()) additionActions.onRemove(key)', main)
         host = (SRC / 'MessageEditImageDraft.kt').read_text()
         self.assertIn('retainedImageCount + attachments.state.value.items.size >= 8', host)

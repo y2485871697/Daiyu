@@ -1841,10 +1841,19 @@ class MainActivity : ComponentActivity() {
         messageActionSnapshot = null; messageActionKey = null
         messageActionLoading = null; messageActionAttempted = null
     }
+    // Presentation only. The worker verified these detached rows before publishing the
+    // snapshot/key pair. A fresh edit action must still check the live content below.
+    private fun messageEditTargetForDisplay(editor: InlineMessageEditor): Boolean {
+        val snapshot = messageActionSnapshot ?: return false
+        val key = messageActionKey ?: return false
+        return key.conversation == selected?.id && key.conversation == snapshot.conversationId &&
+            key.editor == editorGeneration && key.data == controller.dataRevision &&
+            editor.target == (snapshot.renderedTargets[editor.key] ?: snapshot.targets[editor.key]) &&
+            key.rows.size == shown.size && key.rows.indices.all { key.rows[it] == shown[it].second }
+    }
     private fun messageEditTargetCurrent(editor: InlineMessageEditor): Boolean =
-        messageActionSnapshot?.let { snapshot ->
-            snapshot.matchesRendered(shown.map { it.second }) &&
-                editor.target == (snapshot.renderedTargets[editor.key] ?: snapshot.targets[editor.key])
+        messageEditTargetForDisplay(editor) && messageActionSnapshot?.let { snapshot ->
+            snapshot.matchesRendered(shown.map { it.second })
         } == true
     private fun retainUncertainMessageEdit() {
         val editor = inlineMessageEditor ?: return
@@ -3149,7 +3158,7 @@ class MainActivity : ComponentActivity() {
                                                 val removalRevision = draftRevision
                                                 val removalDataRevision = controller.dataRevision
                                                 val removalVisit = messageActionVisit
-                                                fun editImageRemovalCurrent(): Boolean =
+                                                fun editImageRemovalAllowed(): Boolean =
                                                     inlineMessageEditor === editor && !editor.uncertain &&
                                                         activityUsable() && voiceForeground && selectionReady &&
                                                         retainedPage == "chat" && !sidebarVisible &&
@@ -3158,19 +3167,21 @@ class MainActivity : ComponentActivity() {
                                                         draftRevision == removalRevision &&
                                                         controller.dataRevision == removalDataRevision &&
                                                         messageActionVisit === removalVisit &&
-                                                        messageEditTargetCurrent(editor) &&
                                                         pendingTextSend == null && controller.textSendState() == null &&
                                                         !controller.dataBusy && controller.active == null &&
                                                         terminalEditor == null &&
                                                         !videoSending && !imageHost.sending && !shizukuWritesBlocked &&
                                                         chatState.composer.enabled
+                                                fun editImageRemovalCurrent(): Boolean =
+                                                    editImageRemovalAllowed() && messageEditTargetCurrent(editor)
+                                                val removalEnabled = editImageRemovalAllowed() && messageEditTargetForDisplay(editor)
                                                 val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(
                                                     editor.target.conversationId.value, editor.target.messageId.value)
                                                 app.daiyu.android.ui.screens.chat.conversation.ComposerEditAttachments(
                                                     editor.images, editor.videos.map {
                                                         app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(videoOwner, it)
                                                     }, imageHost.historyLoader,
-                                                    enabled = editImageRemovalCurrent(),
+                                                    enabled = removalEnabled,
                                                     onRemoveImage = { item ->
                                                         if (editImageRemovalCurrent() && item in editor.images) {
                                                             val retained = editor.images.filterNot { it == item }
@@ -3189,7 +3200,7 @@ class MainActivity : ComponentActivity() {
                                                 val additionActions = editor.additions.actions
                                                 ImageAttachments(additions, additionActions.copy(onRemove = { key ->
                                                     if (editImageRemovalCurrent()) additionActions.onRemove(key)
-                                                }), editor.additions.loader, enabled = editImageRemovalCurrent(), compact = true,
+                                                }), editor.additions.loader, enabled = removalEnabled, compact = true,
                                                     numberOffset = editor.images.size)
                                                 if (editor.uncertain) top.yukonga.miuix.kmp.basic.Text(
                                                     "保存结果未知，请先核对消息记录",
@@ -9664,7 +9675,7 @@ class MainActivity : ComponentActivity() {
                         RuntimeDiagnostics.Code.REPLY_CONTROL_PROJECTION, count = flags.toLong())
                 }
             }
-            val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetCurrent(it) } == true
+            val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetForDisplay(it) } == true
             val checkingMessageEdit = selectionReady && messageEditBlocked && messageActionLoading != null
             if (voiceForeground && retainedPage == "chat") {
                 // Page-level recovery/editor errors have no request owner. Never mirror a

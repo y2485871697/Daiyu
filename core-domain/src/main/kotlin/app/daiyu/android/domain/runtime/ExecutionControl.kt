@@ -183,7 +183,7 @@ class RunnerOptions(
     val onWorkflowClosureRequested: () -> Unit = {},
     // A completed child has no future conversation that can reuse a terminal summary.
     val compactBeforeCompletion: Boolean = true,
-    /** Check the outgoing history once before opening a smaller main-model window. */
+    /** Compatibility only. Switching to a smaller window no longer triggers local pricing. */
     val preflightSmallerWindow: Boolean = false,
     val logicalArchiveTail: Boolean = false,
     /** Display-only stream, usage and tool markers, after commit. Interruptions invalidate timing. */

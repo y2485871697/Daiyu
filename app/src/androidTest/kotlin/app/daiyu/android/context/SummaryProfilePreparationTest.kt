@@ -117,8 +117,6 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
                 val frozen = coordinator.freeze(owner, emptyList(), cancellation, usage.usagePort,
                     nextSummaryUsage = usage.nextUsagePort)
                 assertTrue(frozen.policy.enabled)
-                assertFalse(frozen.policy.fitsSendBudget(
-                    estimateSendContextTokens(frozen.policy, original)))
                 assertEquals(0, connections)
                 val afterCompression = coordinator.freeze(owner, emptyList(), cancellation, usage.usagePort,
                     nextSummaryUsage = usage.nextUsagePort)

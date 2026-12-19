@@ -1,7 +1,6 @@
 package app.daiyu.android.context
 
 import android.content.Context
-import app.daiyu.android.domain.context.DaiyuContextEstimate
 import app.daiyu.android.model.SummaryProviderFactory
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ProviderRepository
@@ -11,6 +10,9 @@ internal object CatalogSummaryExecutionPolicy {
     const val OUTPUT_CAP_TOKENS = 16_384
     const val DEADLINE_MILLIS = 120_000L
     private const val EXTRA_FRAMING_RESERVE = 512L
+
+    fun summaryOutputLimit(window: Long): Int =
+        minOf(OUTPUT_CAP_TOKENS.toLong(), maxOf(8192L, window / 8), maxOf(1024L, window / 4)).toInt()
 
     fun chatConfiguration(snapshot: app.daiyu.android.model.ProviderSnapshot, window: Long,
         protocol: app.daiyu.android.model.ProviderProtocol? = null): SummaryProviderConfiguration {
@@ -47,7 +49,7 @@ internal object CatalogSummaryExecutionPolicy {
         SummaryProviderFactory.validate(snapshot)
         val overhead = ProviderSummaryModelPort.nativeInstructionReserveTokens + EXTRA_FRAMING_RESERVE
         // The wire output cap bounds generated output; no additional reasoning capacity is inferred.
-        val output = DaiyuContextEstimate.summaryOutputLimit(window)
+        val output = summaryOutputLimit(window)
         val input = window - output.toLong() - overhead
         require(input > 0) { "摘要模型窗口不足以容纳应用执行预算" }
         return SummaryProviderConfiguration(binding, snapshot, snapshot.model, window, input,

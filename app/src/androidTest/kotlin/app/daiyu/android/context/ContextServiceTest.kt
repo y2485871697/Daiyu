@@ -94,8 +94,6 @@ class ContextServiceTest : InstrumentationTestCase() {
             val liveContext = object : app.daiyu.android.domain.runtime.RunContextRuntime {
                 override val windowTokens = 1000L
                 override val pressureThresholdTokens = 800L
-                override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) =
-                    if (executed && !compacted) 900L else 100L
                 override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
                     request: app.daiyu.android.domain.runtime.RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
                     admit: () -> Unit, cancelled: () -> Boolean): List<Message> {
@@ -221,7 +219,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         val after = reopened.prepareSend(owner, policy)
         assertEquals(archive, after.archiveId)
         assertEquals(1, after.messages.size)
-        assertTrue(after.estimatedTokens < before.estimatedTokens)
+        assertTrue(DaiyuCompaction.payloadBytes(after.messages) < DaiyuCompaction.payloadBytes(before.messages))
         assertEquals(original, reopened.displayHistory(owner))
         assertEquals(original, reopened.archivePage(archive).messages)
         val receipts = reopened.timeline(owner).filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
@@ -329,7 +327,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         val owner = seed(); var calls = 0
         val summarizer = ContextSummarizer { calls++; "已确认事实摘要" }
         service.prepareSend(owner, CompressionPolicy(enabled = true), summarizer); assertEquals(0, calls)
-        service.prepareSend(owner, CompressionPolicy(true, 10000, 10, 1000, 2), summarizer); assertEquals(1, calls)
+        service.prepareSend(owner, CompressionPolicy(true, 10000, 10, 1000, 2), summarizer); assertEquals(0, calls)
         val other = seed(1)
         val row = UsageRecord("receipt", "task", owner.value, 100, 20, 30, 4)
         service.recordUsage(row); service.recordUsage(row)
@@ -344,19 +342,14 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertTrue(service.usage(owner.value).incomplete)
     }
 
-    fun testKnownOversizeContextIsRejectedEvenWithoutAutomaticCompression() {
+    fun testKnownWindowNeverRejectsInputBasedOnLocalSize() {
         val owner = seed(); val original = service.displayHistory(owner)
         val before = service.prepareSend(owner)
         for (enabled in listOf(false, true)) {
-            val error = compressionFailure {
-                service.prepareSend(owner, CompressionPolicy(enabled, 1024, reserveTokens = 0))
-            }
-            assertTrue(error is ContextCapacityExceededException)
-            assertEquals(estimateTokens(original), (error as ContextCapacityExceededException).estimatedTokens)
-            assertEquals(1024L, error.budgetTokens)
+            assertEquals(before, service.prepareSend(owner, CompressionPolicy(enabled, 1024, reserveTokens = 0)))
+            assertEquals(0L, before.estimatedTokens)
             assertCompressionState(owner, original, before, emptyList())
         }
-        // Unknown provider capacity is not fabricated, and the estimate is never a usage receipt.
         assertEquals(before, service.prepareSend(owner, CompressionPolicy(enabled = true)))
         assertEquals(0L, service.usage(owner.value).requests)
     }
@@ -365,10 +358,6 @@ class ContextServiceTest : InstrumentationTestCase() {
         val owner = seed(3, repetitions = 4500)
         val original = service.displayHistory(owner)
         val policy = CompressionPolicy(true, 131072, reserveTokens = 0, tokenTail = true)
-        val local = estimateSendContextTokens(policy, original)
-        assertNotNull(policy.compactSpec)
-        assertTrue(policy.shouldCompress(local))
-        assertTrue(policy.fitsSendBudget(local))
         var summaries = 0
         val prepared = service.prepareSend(owner, policy, ContextSummarizer { summaries++; "facts" })
         assertEquals(0, summaries)
@@ -376,14 +365,13 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertTrue(compressionRows(owner).isEmpty())
     }
 
-    fun testOverflowWithoutConfirmedCloudInputDoesNotCompactOrRetry() {
+    fun testConfirmedOverflowWithoutUsageOnlyRetriesOnceWhenAutomatic() {
         for (automatic in listOf(false, true)) for (atOpen in listOf(false, true)) {
             val owner = seed(6)
             val original = service.displayHistory(owner)
             val policy = CompressionPolicy(true, 131072, reserveTokens = 0, tokenTail = true)
             val pending = Message(MessageId("oversize-${owner.value}"), owner, RunId("oversize"), "user",
                 listOf(MessageBlock.Text("input", "x".repeat(600000))), RunStatus.COMPLETED)
-            assertFalse(policy.fitsSendBudget(TokenTailCompression.historyTokens(original + pending)))
             val before = service.prepareSend(owner, policy.copy(enabled = false), pendingMessages = listOf(pending))
             assertEquals(original, before.messages)
             assertNull(before.archiveId)
@@ -397,7 +385,8 @@ class ContextServiceTest : InstrumentationTestCase() {
             var opens = 0; var summaries = 0
             val model = ModelPort { history ->
                 opens++
-                assertEquals(1, opens)
+                assertTrue(opens <= 2)
+                if (opens == 2) assertTrue(SummaryCheckpoint.isReplayMessage(history.first()))
                 assertEquals(user.id, history.last().id)
                 assertEquals(user.blocks, history.last().blocks)
                 if (atOpen) throw ModelRequestException(ModelFailure.CONTEXT_LIMIT)
@@ -429,84 +418,41 @@ class ContextServiceTest : InstrumentationTestCase() {
                     app.daiyu.android.domain.runtime.RunnerOptions(runtimeStore = runtime, contextRuntime = liveContext)) {}
                     .run(assistant, original + user)
                 assertEquals(result.error, RunStatus.FAILED, result.status)
-                assertEquals(1, opens)
-                assertEquals(0, summaries)
+                assertEquals(if (automatic) 2 else 1, opens)
+                assertEquals(if (automatic) 1 else 0, summaries)
             } finally { runtime.close() }
             assertEquals(original, service.displayHistory(owner).take(original.size))
             db.close(); db = ConversationDatabase(context); service = ContextService(context, db)
             assertEquals(original, service.displayHistory(owner).take(original.size))
             val reopened = service.prepareSend(owner)
-            assertNull(reopened.archiveId)
-            assertTrue(compressionRows(owner).isEmpty())
+            assertEquals(automatic, reopened.archiveId != null)
+            assertEquals(if (automatic) 1 else 0, compressionRows(owner).size)
         }
     }
 
-    fun testPendingInputCountsTowardsBudgetButIsNotReturnedOrPersisted() {
+    fun testPendingInputDoesNotTriggerPreflightAndIsNotReturnedOrPersisted() {
         val owner = seed(1); val original = service.displayHistory(owner)
         val pending = Message(MessageId("pending"), owner, RunId("pending-run"), "user",
             listOf(MessageBlock.Text("input", "new input")), RunStatus.COMPLETED)
-        val budget = estimateTokens(original + pending)
-        val policy = CompressionPolicy(contextTokens = budget + 17, reserveTokens = 17)
+        val policy = CompressionPolicy(true, 1024, reserveTokens = 17)
         val prepared = service.prepareSend(owner, policy, pendingMessages = listOf(pending))
         assertEquals(original, prepared.messages)
-        assertEquals(estimateTokens(original), prepared.estimatedTokens)
+        assertEquals(0L, prepared.estimatedTokens)
         assertEquals(original, service.displayHistory(owner))
-        val larger = pending.copy(blocks = listOf(MessageBlock.Text("input", "new input!")))
-        assertTrue(compressionFailure {
-            service.prepareSend(owner, policy, pendingMessages = listOf(larger))
-        } is ContextCapacityExceededException)
+        val larger = pending.copy(blocks = listOf(MessageBlock.Text("input", "大".repeat(10000))))
+        assertEquals(prepared, service.prepareSend(owner, policy, ContextSummarizer { error("no local trigger") },
+            pendingMessages = listOf(larger)))
         assertEquals(original, service.displayHistory(owner))
         assertTrue(compressionRows(owner).isEmpty())
     }
 
-    fun testPendingInputTriggersCompressionAndMatchesSubsequentPreparation() {
-        val owner = seed(3); val original = service.displayHistory(owner)
-        val pending = Message(MessageId("pending"), owner, RunId("pending-run"), "user",
-            listOf(MessageBlock.Text("input", "x".repeat(2000))), RunStatus.COMPLETED)
-        val policy = CompressionPolicy(true, 10000, 80, 1000, 1)
-        assertFalse(policy.shouldCompress(estimateTokens(original)))
-        assertTrue(policy.shouldCompress(estimateTokens(original + pending)))
-        var calls = 0
-        val prepared = service.prepareSend(owner, policy, ContextSummarizer { calls++; "已确认事实" },
-            pendingMessages = listOf(pending))
-        assertEquals(1, calls)
-        assertNotNull(prepared.archiveId)
-        assertEquals(original.takeLast(2), prepared.messages.takeLast(2))
-        assertEquals(estimateTokens(prepared.messages), prepared.estimatedTokens)
-        assertTrue(policy.fitsSendBudget(estimateTokens(prepared.messages + pending)))
-        assertEquals(prepared, service.prepareSend(owner, policy, pendingMessages = listOf(pending)))
-        assertEquals(original, service.displayHistory(owner))
-        assertEquals(original.take(4), service.archivePage(prepared.archiveId!!).messages)
-    }
-
-    fun testStillOversizeSummaryDoesNotReplaceActiveArchive() {
+    fun testPreparationNeverReplacesAnActiveArchiveWithoutReportedPressure() {
         val owner = seed(); val original = service.displayHistory(owner)
         service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer { "旧有效摘要" })!!
         val prepared = service.prepareSend(owner); val rows = compressionRows(owner)
-        var calls = 0
-        val summary = "更短的新摘要"
-        // Raw summary + tail fits exactly; the real untrusted-summary wrapper must also count.
-        val budget = estimateTokens(original.takeLast(2)) + summary.toByteArray(Charsets.UTF_8).size + 16L
-        val error = compressionFailure {
-            service.prepareSend(owner, CompressionPolicy(true, budget, 80, 0, 1), ContextSummarizer {
-                calls++; summary
-            })
-        }
-        assertEquals(1, calls)
-        assertTrue(error is ContextCapacityExceededException)
-        assertTrue((error as ContextCapacityExceededException).estimatedTokens > budget)
+        val policy = CompressionPolicy(true, 1024, 80, 0, 1)
+        assertEquals(prepared, service.prepareSend(owner, policy, ContextSummarizer { error("no local trigger") }))
         assertCompressionState(owner, original, prepared, rows)
-    }
-
-    fun testNoSafeCompressionCutCannotReturnOversizePreparation() {
-        val owner = seed(1); val original = service.displayHistory(owner)
-        val before = service.prepareSend(owner)
-        assertTrue(compressionFailure {
-            service.prepareSend(owner, CompressionPolicy(true, 1024, 80, 0, 1), ContextSummarizer {
-                throw AssertionError("protected tail cannot be summarized")
-            })
-        } is ContextCapacityExceededException)
-        assertCompressionState(owner, original, before, emptyList())
     }
 
     fun testCancellationBeforeAndDuringSummaryKeepsPriorArchiveAfterReopen() {
@@ -518,12 +464,12 @@ class ContextServiceTest : InstrumentationTestCase() {
         val policy = CompressionPolicy(true, 10000, 10, 1000, 2)
         val summarizer = ContextSummarizer { calls++; cancelled = true; "取消后不得发布的摘要" }
         assertTrue(compressionFailure {
-            service.prepareSend(owner, policy, summarizer, cancelled = { cancelled })
+            service.compress(owner, policy, summarizer, cancelled = { cancelled })
         } is java.util.concurrent.CancellationException)
         assertEquals(0, calls)
         cancelled = false
         assertTrue(compressionFailure {
-            service.prepareSend(owner, policy, summarizer, cancelled = { cancelled })
+            service.compress(owner, policy, summarizer, cancelled = { cancelled })
         } is java.util.concurrent.CancellationException)
         assertEquals(1, calls)
         assertCompressionState(owner, original, prepared, rows)
@@ -551,7 +497,7 @@ class ContextServiceTest : InstrumentationTestCase() {
             } is java.util.concurrent.CancellationException)
             assertTrue(Thread.currentThread().isInterrupted)
         } finally { Thread.interrupted() }
-        assertCompressionState(owner, original, PreparedContext(original, estimateTokens(original), null), emptyList())
+        assertCompressionState(owner, original, PreparedContext(original, 0L, null), emptyList())
     }
 
     fun testPendingInputCannotIntroduceAnotherConversationIntoPreparation() {
@@ -677,7 +623,7 @@ class ContextServiceTest : InstrumentationTestCase() {
             assertEquals("历史已改变；摘要未应用", error.message)
             val after = original.toMutableList().apply { this[index] = changed }
             val expectedMessages = if (changePrefix) after else prepared.messages.dropLast(1) + changed
-            val expected = PreparedContext(expectedMessages, estimateTokens(expectedMessages),
+            val expected = PreparedContext(expectedMessages, 0L,
                 if (changePrefix) null else prepared.archiveId)
             assertCompressionState(owner, after, expected, rows)
             val archive = checkNotNull(prepared.archiveId)

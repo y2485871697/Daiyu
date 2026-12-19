@@ -81,14 +81,14 @@ class TokenTailBudgetTest {
         }
     }
 
-    @Test fun terminalEstimatorUsesTheSameLosslessWireProjectionWithoutChangingReceipt() {
+    @Test fun terminalPayloadUsesActualBytesWithoutChangingReceipt() {
         val text = "源码\n".repeat(2000)
         val raw = JSONObject().put("stdout", text).put("stdout_base64",
             Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))).toString()
         val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "terminal_exec", "{}"), raw)
         val original = message("terminal", "").copy(blocks = listOf(tool))
         val projected = original.copy(blocks = listOf(tool.copy(result = TerminalToolResultProjection.output("terminal_exec", raw))))
-        assertEquals(TokenTailCompression.messageTokens(projected), TokenTailCompression.messageTokens(original))
+        assertTrue(DaiyuCompaction.payloadBytes(listOf(projected)) < DaiyuCompaction.payloadBytes(listOf(original)))
         assertEquals(raw, (original.blocks.single() as MessageBlock.Tool).result)
     }
 

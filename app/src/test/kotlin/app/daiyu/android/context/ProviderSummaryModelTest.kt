@@ -78,11 +78,18 @@ class ProviderSummaryModelTest {
         }
     }
 
-    @Test fun replayRejectsOverBudgetOrUnsupportedSystemBeforeConnecting() {
+    @Test fun configuredInputReservationIsNotALocalTokenGate() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS).copy(contextWindowTokens = 897, inputBudgetTokens = 1)
+        val wire = Connection(chatSummary())
+        assertEquals(checkpointText(), summarize(config, wire))
+        assertEquals(1, wire.posts)
+    }
+
+    @Test fun replayRejectsOverByteLimitOrUnsupportedSystemBeforeConnecting() {
         for (protocol in protocols + ProviderProtocol.CHAT_COMPLETIONS) {
             val config = configuration(protocol)
             val invalid = listOf(
-                listOf(request().single().copy(blocks = listOf(MessageBlock.Text("large", "x".repeat(100000))))),
+                listOf(request().single().copy(blocks = listOf(MessageBlock.Text("large", "中".repeat(150000))))),
                 request() + request().single().copy(id = MessageId("late-system"), role = "system"),
                 listOf(request().single().copy(id = MessageId("system"), role = "system", protocolItems = listOf("{}"))) + request()
             )
@@ -402,17 +409,19 @@ class ProviderSummaryModelTest {
     @Test fun strictReplaySendsTheTargetAndKeepsReductionSeparateFromTransportSuccess() = tracing {
         val wire = Connection(chatSummary())
         val model = resolver(configuration(ProviderProtocol.CHAT_COMPLETIONS), wire).resolve(binding)!!
-        val source = input().copy(checkpointTargetTokens = 187L)
+        val source = input().copy(checkpointTargetBytes = 187L)
         assertEquals(checkpointText(), HarnessContextSummarizer(model, ContextPreparationCancellation()).summarize(source))
         assertEquals(1, wire.posts)
-        assertTrue(wire.json().getJSONArray("messages").toString().contains("187 tokens"))
+        assertTrue(wire.json().getJSONArray("messages").toString().contains("187 UTF-8 字节"))
         assertEquals(256, wire.json().getInt("max_tokens"))
-        val other = input().copy(checkpointTargetTokens = 500L)
+        val other = input().copy(checkpointTargetBytes = 500L)
         other.recordReduction(1000, 480, reduced = true)
         source.recordReduction(374, 392, reduced = false)
         RuntimeDiagnostics.awaitWrites()
         val rows = RuntimeDiagnostics.exportSummaries()
         assertEquals(4, rows.length())
+        assertTrue(rows.getJSONObject(0).getLong("input_bytes") > 0L)
+        assertFalse(rows.getJSONObject(0).has("input_estimate"))
         val end = rows.getJSONObject(1)
         assertEquals("REPLAY", end.getString("phase"))
         assertEquals("OK", end.getString("result"))
@@ -421,9 +430,9 @@ class ProviderSummaryModelTest {
         assertEquals(end.getLong("batch"), result.getLong("batch"))
         assertNotEquals(rows.getJSONObject(2).getLong("batch"), result.getLong("batch"))
         assertEquals("SUMMARY_NOT_REDUCED", result.getString("result"))
-        assertEquals(187L, result.getLong("checkpoint_target_tokens"))
-        assertEquals(374L, result.getLong("prefix_estimate"))
-        assertEquals(392L, result.getLong("candidate_estimate"))
+        assertEquals(187L, result.getLong("checkpoint_target_bytes"))
+        assertEquals(374L, result.getLong("prefix_bytes"))
+        assertEquals(392L, result.getLong("candidate_bytes"))
         assertFalse(rows.toString().contains("历史事实"))
         RuntimeDiagnostics.clear()
         source.recordReduction(374, 0, reduced = false, empty = true)
@@ -662,12 +671,12 @@ class ProviderSummaryModelTest {
         }
     }
 
-    @Test fun budgetRejectionHappensBeforeAnyRealSessionIsOpened() {
+    @Test fun byteLimitRejectionHappensBeforeAnyRealSessionIsOpened() {
         val config = configuration(ProviderProtocol.RESPONSES).copy(contextWindowTokens = 897, inputBudgetTokens = 1)
         var connections = 0
         val deadline = ManualDeadline()
         val bound = ProviderSummaryModelResolver({ config }, { connections++; Connection("") }, deadline).resolve(binding)!!
-        assertThrows(IllegalArgumentException::class.java) { ModelContextSummarizer(bound, ContextPreparationCancellation()).summarize(input()) }
+        assertThrows(IllegalArgumentException::class.java) { ModelContextSummarizer(bound.copy(inputLimitBytes = 1), ContextPreparationCancellation()).summarize(input()) }
         assertEquals(0, connections)
         assertNull(deadline.delay)
     }

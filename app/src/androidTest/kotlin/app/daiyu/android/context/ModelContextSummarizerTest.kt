@@ -17,8 +17,8 @@ class ModelContextSummarizerTest : InstrumentationTestCase() {
 
     private fun adapter(token: ContextPreparationCancellation = ContextPreparationCancellation(), budget: Long = 20000,
         open: (List<Message>) -> ModelSession): ModelContextSummarizer = ModelContextSummarizer(
-        BoundSummaryModel(binding, SummaryModelTransport { history, _ -> open(history) }, 30000, budget,
-            { SummaryRequestDeadline(60000) }), token)
+        BoundSummaryModel(binding, SummaryModelTransport { history, _ -> open(history) }, 30000, 20000,
+            { SummaryRequestDeadline(60000) }, inputLimitBytes = budget), token)
 
     fun testEvidenceIsTextOnlyAndFinalTextReplacesDeltas() {
         var closed = false
@@ -68,7 +68,7 @@ class ModelContextSummarizerTest : InstrumentationTestCase() {
                 is MessageBlock.Image, is MessageBlock.Video -> error("unexpected fixture image")
             }
         }
-        val rawBudget = TokenTailCompression.textTokens(rawText) + 16
+        val rawBudget = DaiyuCompaction.bytes(rawText)
         var opened = false
         try {
             adapter(budget = rawBudget) { opened = true; error("must not open") }.summarize(input)

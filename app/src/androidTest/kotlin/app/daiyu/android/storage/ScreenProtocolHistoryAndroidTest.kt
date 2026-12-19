@@ -5,7 +5,6 @@ import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.CompressionPolicy
 import app.daiyu.android.context.ProductionRunContext
-import app.daiyu.android.context.TokenTailCompression
 import app.daiyu.android.model.ResponsesModel
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.testContext
@@ -201,8 +200,6 @@ class ScreenProtocolHistoryAndroidTest : InstrumentationTestCase() {
                 val capacity = ProductionRunContext(CompressionPolicy(true, 272000, reserveTokens = 4096),
                     assistant, null, automatic = false)
                 val call = ToolInvocation(ToolCallId("screen"), "screen", args)
-                assertTrue(TokenTailCompression.textTokens(output) > capacity.sendBudgetTokens)
-                assertTrue(capacity.localTokens(listOf(user, assistant.copy(blocks = listOf(MessageBlock.Tool(call, output)))), emptyList()) < capacity.sendBudgetTokens)
                 val posts = java.util.concurrent.atomic.AtomicInteger()
                 val tools = java.util.concurrent.atomic.AtomicInteger()
                 val sent = mutableListOf<ByteArrayOutputStream>()

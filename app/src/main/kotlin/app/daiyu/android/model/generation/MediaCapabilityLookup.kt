@@ -297,7 +297,6 @@ internal object MediaCapabilityLookup {
     private class Receipt(val trace: LookupSearchTrace?) {
         var items: List<String> = emptyList()
         val completed = mutableSetOf<String>()
-        private var started = false
         private var events = 0
         private var streamed = 0L
         private var text = 0L
@@ -309,11 +308,6 @@ internal object MediaCapabilityLookup {
         fun accept(event: ModelEvent) {
             limit(++events <= 32_768)
             when (event) {
-                // All three adapters emit this before connect, including for automatic continuations.
-                is ModelEvent.InputEstimate -> {
-                    if (started) throw MediaLookupFailure("查询需要多轮请求，已停止续查", Code.LOOKUP_CONTINUATION)
-                    started = true
-                }
                 is ModelEvent.ToolReady -> throw MediaLookupFailure("查询不允许调用本地工具")
                 is ModelEvent.NativeSearch -> when (event.phase) {
                     NativeSearchPhase.RUNNING -> { trace?.let { it.running++ } }
@@ -336,7 +330,7 @@ internal object MediaCapabilityLookup {
                     limit(event.items.sumOf { it.length.toLong() } <= MAX_WIRE)
                     items = event.items
                 }
-                is ModelEvent.Usage -> Unit
+                is ModelEvent.InputEstimate, is ModelEvent.Usage -> Unit
             }
             limit(streamed <= MAX_WIRE)
         }

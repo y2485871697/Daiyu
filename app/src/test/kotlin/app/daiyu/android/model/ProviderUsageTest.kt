@@ -183,7 +183,6 @@ class ProviderUsageTest {
                 override val automatic = automatic
                 override val windowTokens = 272_000L
                 override fun headerIdentity(tools: List<ToolDefinition>): String? = if (identified) "messages-test" else null
-                override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 100L
                 override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
                     request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
                     admit: () -> Unit, cancelled: () -> Boolean): List<Message>? {
@@ -196,7 +195,6 @@ class ProviderUsageTest {
             val model = ModelPort { object : ModelSession {
                 override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                     if (nexts++ == 0) {
-                        sink(ModelEvent.InputEstimate(100))
                         MessagesStream.read(frames.reader().buffered(), { false }, sink)
                     } else sink(ModelEvent.TextFinal("done", "answer"))
                 }

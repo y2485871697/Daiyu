@@ -93,10 +93,9 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
             context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
         DatabaseTransactions { db.writableDatabase }.run { sql ->
             val reader = ContextHistoryRows(sql, id)
-            val index = reader.positions(measure = true)
+            val index = reader.positions()
             assertEquals(logical, reader.messages(index, 0, index.size).toList())
             assertEquals(logical.subList(cut, cut + 2), reader.messages(index, cut, cut + 2).toList())
-            assertEquals(estimateTokens(logical.take(cut)), index.take(cut).sumOf { it.tokens })
             service.publishRunCompression(sql, checkpoint, null)
             val modified = checkpoint.history.toMutableList()
             modified[1] = modified[1].copy(blocks = text("same id, different content"))
@@ -110,7 +109,8 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
             }
         }
         val event = service.timeline(id).single() as app.daiyu.android.timeline.ChatTimelineEntry.Compression
-        assertEquals(estimateTokens(logical.take(cut)), event.beforeTokens)
+        assertNull(event.beforeTokens)
+        assertNull(event.afterTokens)
     }
 
     fun testStreamedHistoryRejectsConflictingSupplementAndCannotReuseChangedManualRow() {
@@ -126,17 +126,16 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
             assertNotSame(frozen[0], current[0])
             sql.execSQL("UPDATE messages SET blocks=? WHERE id=?",
                 arrayOf(ArchiveCodec.blocks(text("conflicting supplement")).toString(), original[2].id.value))
-            reject { ContextHistoryRows(sql, id).positions(measure = true) }
+            reject { ContextHistoryRows(sql, id).positions() }
         }
         assertEquals(0, archiveCount())
     }
 
-    fun testLongProtocolTimelineUsesScalarIndexAndPreservesExactWeightsAndBarriers() {
+    fun testLongProtocolTimelineUsesScalarIndexAndPreservesBarriers() {
         val id = db.create("default").id
         val size = 192 * 1024
         val count = 64
         // Keep the load generator itself bounded. The protocol values differ per row.
-        var expected = 0L
         for (i in 0 until count) {
             val block = MessageBlock.Tool(ToolInvocation(ToolCallId("call-$i"), "read", "{}"),
                 if (i >= count - 2) null else "receipt-$i")
@@ -144,13 +143,11 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
                 listOf(block), if (i == count - 2) RunStatus.INTERRUPTED else RunStatus.COMPLETED,
                 protocolItems = listOf("protocol-$i-" + "x".repeat(size) + "中文"))
             insert(row)
-            expected += estimateTokens(listOf(row))
         }
         DatabaseTransactions { db.writableDatabase }.run { sql ->
             val reader = ContextHistoryRows(sql, id)
-            val index = reader.positions(measure = true)
+            val index = reader.positions()
             assertEquals(count, index.size)
-            assertEquals(expected, index.sumOf { it.tokens })
             assertEquals(listOf(count - 1), index.indices.filter { index[it].blocksCut })
             val last = reader.messages(index, count - 1, count).single()
             assertTrue(last.protocolItems.single().endsWith("中文"))
@@ -161,7 +158,7 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
     fun testCompressionUsesExpandedAuthorityButArchivesOriginalPhysicalRowsAfterReopen() {
         val original = seed(); val id = original.first().conversationId
         assertEquals(original, service.displayHistory(id))
-        assertEquals(estimateTokens(MessageHistory.expand(original)), service.prepareSend(id).estimatedTokens)
+        assertEquals(0L, service.prepareSend(id).estimatedTokens)
         val archive = service.compress(id, CompressionPolicy(keepTurns = 2), ContextSummarizer { input ->
             assertEquals(MessageHistory.expand(original.take(3)), input.originals)
             assertEquals(ContextRevision.digest(original.take(3)), input.revision)
@@ -175,7 +172,7 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
         val prepared = service.prepareSend(id)
         assertEquals(archive, prepared.archiveId)
         assertEquals(original.drop(3), prepared.messages.drop(1))
-        assertEquals(estimateTokens(prepared.messages), prepared.estimatedTokens)
+        assertEquals(0L, prepared.estimatedTokens)
     }
 
     fun testInjectedBoundaryAndPersistedOldArchiveCannotSplitOwnerSupplementOrRun() {

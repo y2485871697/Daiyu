@@ -138,15 +138,12 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         throw AssertionError("unreachable")
     }
 
-    private fun triggeringPolicy(original: List<Message>) = CompressionPolicy(
-        enabled = true, contextTokens = estimateTokens(original) + 1024,
-        triggerPercent = 10, reserveTokens = 0, keepTurns = 1)
-
     private fun assertRaw(owner: ConversationId, original: List<Message>) {
         val prepared = service.prepareSend(owner)
         assertNull(prepared.archiveId)
         assertEquals(original, prepared.messages)
-        assertEquals(estimateTokens(original) + prepared.videoTokens.values.sum(), prepared.estimatedTokens)
+        assertEquals(0L, prepared.estimatedTokens)
+        assertTrue(prepared.videoTokens.isEmpty())
         assertEquals(original, service.displayHistory(owner))
     }
 
@@ -157,7 +154,8 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         assertEquals(archive, prepared.archiveId)
         assertEquals(original.drop(count), prepared.messages.drop(1))
         assertEquals(1 + original.size - count, prepared.messages.size)
-        assertEquals(estimateTokens(prepared.messages) + prepared.videoTokens.values.sum(), prepared.estimatedTokens)
+        assertEquals(0L, prepared.estimatedTokens)
+        assertTrue(prepared.videoTokens.isEmpty())
         assertEquals(original, service.displayHistory(owner))
     }
 

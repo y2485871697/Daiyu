@@ -59,7 +59,7 @@ internal object QuotedMessageMedia {
                 user.blocks.forEachIndexed { blockIndex, block ->
                     if (block !is MessageBlock.Image) return@forEachIndexed
                     val part = images.block(i, blockIndex)
-                    val token = RequestInputEstimate.payload(part)?.substringAfter("base64,") ?: return@forEachIndexed
+                    val token = imagePayload(part)?.substringAfter("base64,") ?: return@forEachIndexed
                     val source = imageSources[token] ?: return@forEachIndexed
                     val location = parts[part.toString()]?.singleOrNull() ?: return@forEachIndexed
                     if (matchesImage(part, imageType, block, source)) {
@@ -161,16 +161,23 @@ internal object QuotedMessageMedia {
         }
     }
 
+    private fun imagePayload(value: JSONObject): String? = when (value.optString("type")) {
+        "input_image" -> value.opt("image_url") as? String
+        "image_url" -> value.optJSONObject("image_url")?.opt("url") as? String
+        "image" -> value.optJSONObject("source")?.takeIf { it.optString("type") == "base64" }?.opt("data") as? String
+        else -> null
+    }
+
     private fun matchesImage(part: JSONObject, type: String, block: MessageBlock.Image, source: StreamingMedia): Boolean {
         if (part.optString("type") != type || source.bytes != block.reference.bytes.toLong() ||
             source.sha256 != block.reference.sha256) return false
         val mime = block.reference.mime
-        val payload = RequestInputEstimate.payload(part)
+        val payload = imagePayload(part)
         return if (type == "image") part.optJSONObject("source")?.optString("media_type") == mime && payload == source.token
             else payload == "data:$mime;base64,${source.token}"
     }
 
-    /** Host-side selection, BEFORE freezing or estimating a model history. Return only exact,
+    /** Host-side selection, BEFORE freezing a model history. Return only exact,
      * complete user originals so the host can freeze their image parts without replaying prose,
      * nested reference instructions, or protocol objects. Never splice into persisted history.
      * This does not grant asset access: the host must pass the resulting history through its usual

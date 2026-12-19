@@ -62,9 +62,9 @@ internal class ProductionRunContext(
             if (attempted) RuntimeDiagnostics.Code.BEGIN else RuntimeDiagnostics.Code.THROTTLED,
             size = threshold, count = input)
     }
-    private val videoTokens = DaiyuCompaction.videoTokens(videoInputs)
+    private val videoOwners = videoInputs.mapTo(hashSetOf()) { it.owner.messageId }
     private fun summaryProjection(history: List<Message>): List<Message> = MessageHistory.expand(history).map { row ->
-        if (row.role == Message.USER_ROLE && videoTokens[row.id.value] != null)
+        if (row.role == Message.USER_ROLE && row.id.value in videoOwners)
             row.copy(blocks = row.blocks + MessageBlock.Text("summary-video-media",
                 "[embedded video; original retained, content not interpreted]")) else row
     }
@@ -75,8 +75,6 @@ internal class ProductionRunContext(
         return java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }
-    override fun fixedSurfaceTokens(history: List<Message>): Long =
-        DaiyuCompaction.request(MessageHistory.expand(history), emptyList(), systemPrompt, videoTokens = videoTokens)
     @Volatile private var cancellation: ContextPreparationCancellation? = null
     override fun waitingForCompaction(boundary: Message) {
         if (activityState.lastActivity != null) return
@@ -103,10 +101,6 @@ internal class ProductionRunContext(
         activityState.lastActivity = null
     }
     override fun cancel() { cancellation?.cancel() }
-    override fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long {
-        definitions = tools.toList()
-        return DaiyuCompaction.request(MessageHistory.expand(history), tools, systemPrompt, videoTokens = videoTokens)
-    }
 
     override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
         request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
@@ -165,9 +159,14 @@ internal class ProductionRunContext(
                 anchor = activityState.boundary ?: app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
             activityState.lastActivity = activity
             progress(activity)
-            val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false, videoTokens = videoTokens)
+            // Older histories may carry video references separately from the blocks.
+            val sidecars = prefix.asSequence().filter { row -> row.role == Message.USER_ROLE &&
+                row.id.value in videoOwners && row.blocks.none { it is MessageBlock.Video } }.map { it.id.value }.toSet()
+            val prefixBytes = DaiyuCompaction.payloadBytes(prefix) + videoInputs.sumOf { video ->
+                if (video.owner.messageId in sidecars) video.references.sumOf { it.bytes } else 0L
+            }
             val input = CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
-                checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))
+                checkpointTargetBytes = compactionCheckpointTarget(prefixBytes))
             fun checkCurrent() {
                 if (cancelled()) cancellation.cancel()
                 cancellation.check()
@@ -188,11 +187,7 @@ internal class ProductionRunContext(
             val summary = Message(MessageId(id), parent.conversationId, RunId(id), Message.USER_ROLE,
                 listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(replay, resume = cut == logical.size))), RunStatus.COMPLETED)
             val result = logical.take(systemCount) + summary + logical.drop(cut)
-            val candidateTokens = DaiyuCompaction.history(listOf(summary), includeScreen = false, videoTokens = videoTokens)
-            val reduced = DaiyuCompaction.reduced(logical.drop(systemCount), result.drop(systemCount),
-                logical.size - cut, windowTokens, replayProtocol, videoTokens)
-            input.recordReduction(prefixTokens, candidateTokens, reduced)
-            require(reduced) { "压缩后上下文没有变短" }
+            input.requireReduction(prefixBytes, summary)
             return result
         } finally { this.cancellation = null }
     }

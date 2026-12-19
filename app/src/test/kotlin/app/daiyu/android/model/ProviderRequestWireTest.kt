@@ -41,8 +41,6 @@ class ProviderRequestWireTest {
             assertTrue(text.contains("继续")); assertFalse(text.contains("工具")); assertFalse(text.contains(MessageQuote.PREFIX))
         }
         assertFalse(reader.available)
-        assertTrue(app.daiyu.android.context.DaiyuCompaction.history(rows) <
-            app.daiyu.android.context.DaiyuCompaction.history(rows.take(2)) + 220)
         assertTrue((question.blocks.single() as MessageBlock.Text).text.contains(body))
     }
 

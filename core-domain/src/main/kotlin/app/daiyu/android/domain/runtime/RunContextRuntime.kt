@@ -2,7 +2,7 @@ package app.daiyu.android.domain.runtime
 
 import app.daiyu.android.domain.*
 
-/** Local input is frozen before the same admitted request connects; it is not billed usage. */
+/** Legacy checkpoint fields, decoded only for older persisted runs. */
 data class RequestInputCheckpoint(val request: RequestCheckpoint, val localTokens: Long,
     val billedTokens: Long? = null, val historyTokens: Long = localTokens) {
     init { require(localTokens >= 0 && historyTokens >= 0 && (billedTokens == null || billedTokens >= 0)) }
@@ -66,7 +66,7 @@ interface RunContextRuntime {
         app.daiyu.android.domain.context.CodexContextPolicy.autoCompactLimit(windowTokens)
     fun headerIdentity(tools: List<ToolDefinition>): String? = null
     fun fixedSurfaceTokens(history: List<Message>): Long = localTokens(history, emptyList())
-    fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long
+    fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long = 0L
     fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
         request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
         admit: () -> Unit, cancelled: () -> Boolean): List<Message>?

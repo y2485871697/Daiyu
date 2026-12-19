@@ -206,8 +206,6 @@ class NativeCompletionModel internal constructor(
             var configuringRequest = true
             try {
                 checkCancelled()
-                deliver(ModelEvent.InputEstimate(RequestInputEstimate.from(request, imagePlan, screenInput.imageSizes, settings.protocol, direct?.sizes.orEmpty())))
-                checkCancelled()
                 val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint); owned = conn; connectionTrace = conn to trace; connection = conn
                 checkCancelled()
                 conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false

@@ -112,8 +112,6 @@ class ProductionContextPreparationTest : InstrumentationTestCase() {
         assertTrue(frozen.policy.tokenTail)
         assertFalse(frozen.policy.enabled)
         assertEquals(1948L, frozen.policy.sendBudgetTokens)
-        assertTrue(estimateSendContextTokens(frozen.policy, listOf(pending)) >
-            checkNotNull(frozen.policy.sendBudgetTokens))
         val prepared = coordinator.prepare(frozen)
         assertEquals(listOf(pending), prepared.messages)
         assertTrue(prepared.history.messages.isEmpty())

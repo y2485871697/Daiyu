@@ -587,6 +587,12 @@ COMPRESSION_HISTORY_CLASSES = tuple("app.daiyu.android." + name for name in (
     "timeline.ChatTimelineDatabaseTest", "context.ContextManagementWorkerTest",
     "context.TokenTailCompressionTest", "CrossConversationCompressionTest", "ControllerReplyStartRejectionTest",
 ))
+CONTEXT_RECEIPT_CLASSES = tuple("app.daiyu.android." + name for name in (
+    "context.ContextHistoryServiceTest", "context.ContextManagementWorkerTest", "context.ContextPreparationCoordinatorTest",
+    "context.ContextServiceTest", "context.ContextVideoBoundaryTest", "context.ModelContextSummarizerTest",
+    "context.ProductionContextPreparationTest", "context.SummaryProfilePreparationTest", "context.TokenTailCompressionTest",
+    "storage.ScreenProtocolHistoryAndroidTest",
+))
 COMPRESSION_HISTORY_MODULES = (
     "test_chat_timeline_contract", "test_compression_send_gate_contract", "test_summary_compression_chain_contract",
     "test_cleanup_send_notice_contract", "test_large_history_storage_contract", "test_model_picker_balance_contract",
@@ -1177,7 +1183,7 @@ def command_for(python, env):
     if env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") == MODEL_DISPLAY_PLATFORM_CLASS:
         return [python, "-B", "-m", "unittest", *MODEL_DISPLAY_MODULES, "-v"], "model-display-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
-            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(COMPRESSION_HISTORY_CLASSES)):
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) in (sorted(COMPRESSION_HISTORY_CLASSES), sorted(CONTEXT_RECEIPT_CLASSES))):
         return [python, "-B", "-m", "unittest", *COMPRESSION_HISTORY_MODULES, "-v"], "compression-history-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(SETTINGS_PAGES_CLASSES)):

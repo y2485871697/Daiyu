@@ -227,7 +227,7 @@ class ControllerVideoFilesTest {
         assertArrayEquals(bytes, File(original.hostPath).readBytes())
         assets.openOriginal(original.owner, original.reference).use { assertArrayEquals(bytes, it.readBytes()) }
     }
-    @Test fun videoBudgetIncludesTheExactFileManifestAndStillRejectsAnOversizedInput() {
+    @Test fun fileManifestIsProjectedWithoutLocalContextAdmission() {
         val value = prepared(request()).second
         val files = exporter().export(value.inputs) { false }
         val physical = listOf(value.user)
@@ -235,13 +235,7 @@ class ControllerVideoFilesTest {
         val projected = plan.modelHistory()
         assertEquals(physical, plan.history)
         assertEquals(videoFileModelHistory(physical, files), projected)
-        val policy = app.daiyu.android.domain.context.CompressionPolicy(
-            contextTokens = 272000, reserveTokens = 4096, tokenTail = true)
-        val estimate = app.daiyu.android.context.estimateSendContextTokens(policy, projected)
-        assertTrue(estimate > app.daiyu.android.context.estimateSendContextTokens(policy, physical))
-        val atLimit = policy.copy(contextTokens = estimate + 4096)
-        assertTrue(atLimit.fitsSendBudget(estimate))
-        assertFalse(atLimit.copy(contextTokens = estimate + 4095).fitsSendBudget(estimate))
+        assertTrue(physical != projected)
         val nativeTextView = ControllerVideoModelPlan(physical, null, plan.images, value.inputs)
         assertEquals(physical, nativeTextView.modelHistory())
     }

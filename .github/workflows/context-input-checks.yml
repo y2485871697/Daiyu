@@ -48,17 +48,22 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: 准备既有离线语音依赖（不打包）
         run: ./gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
-      - name: 四协议输入去重与尾部预算定向回归（不打包）
+      - name: 四协议请求与服务端用量定向回归（不打包）
         shell: bash
         run: |
           set -o pipefail
           mkdir -p context-input-checks
           rm -rf app/build/test-results/testDebugUnitTest
+          python3 -B -m unittest discover -s tests -p 'test_mcp_live_tools_contract.py' -v
           python3 scripts/verify_boundaries.py 2>&1 | tee context-input-checks/boundaries.log
           ./gradlew --no-daemon --parallel --build-cache --console=plain \
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=context-input-checks/task-graph.json \
             :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin :app:testDebugUnitTest \
+            --tests 'app.daiyu.android.ControllerVideoFilesTest' \
+            --tests 'app.daiyu.android.model.ProviderFailureBoundaryTest' \
+            --tests 'app.daiyu.android.model.ResponsesWebSearchTest' \
+            --tests 'app.daiyu.android.model.generation.CloudLookupProbeTest' \
             --tests 'app.daiyu.android.model.TerminalToolResultProjectionTest' \
             --tests 'app.daiyu.android.model.TerminalProjectionWireTest' \
             --tests 'app.daiyu.android.context.TokenTailBudgetTest' \
@@ -86,7 +91,7 @@ jobs:
           python3 - <<'PYREPORT'
           import json, os, xml.etree.ElementTree as ET
           from pathlib import Path
-          expected = set(['app.daiyu.android.model.TerminalToolResultProjectionTest', 'app.daiyu.android.model.TerminalProjectionWireTest', 'app.daiyu.android.context.TokenTailBudgetTest', 'app.daiyu.android.context.TokenTailEstimateTest', 'app.daiyu.android.model.ProviderUsageTest', 'app.daiyu.android.model.RequestInputEstimateTest', 'app.daiyu.android.model.MessagesHistoryContractTest', 'app.daiyu.android.model.ResponsesProtocolCompatibilityTest', 'app.daiyu.android.model.MessagesProtocolCompatibilityTest', 'app.daiyu.android.model.ResponsesBoundaryRegressionTest', 'app.daiyu.android.model.ProviderRequestWireTest', 'app.daiyu.android.model.QuotedMessageMediaTest', 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest', 'app.daiyu.android.ui.screens.chat.conversation.ComposerReferencesTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.model.AllProtocolRequestRetryTest', 'app.daiyu.android.model.PreparedRequestBodyTest', 'app.daiyu.android.model.videos.VideoPostApprovalTest', 'app.daiyu.android.model.ResponsesBackgroundResumeTest', 'app.daiyu.android.model.MessagesWebSearchTest', 'app.daiyu.android.model.ScreenToolImageInputTest'])
+          expected = set(['app.daiyu.android.ControllerVideoFilesTest', 'app.daiyu.android.model.ProviderFailureBoundaryTest', 'app.daiyu.android.model.ResponsesWebSearchTest', 'app.daiyu.android.model.generation.CloudLookupProbeTest', 'app.daiyu.android.model.TerminalToolResultProjectionTest', 'app.daiyu.android.model.TerminalProjectionWireTest', 'app.daiyu.android.context.TokenTailBudgetTest', 'app.daiyu.android.context.TokenTailEstimateTest', 'app.daiyu.android.model.ProviderUsageTest', 'app.daiyu.android.model.RequestInputEstimateTest', 'app.daiyu.android.model.MessagesHistoryContractTest', 'app.daiyu.android.model.ResponsesProtocolCompatibilityTest', 'app.daiyu.android.model.MessagesProtocolCompatibilityTest', 'app.daiyu.android.model.ResponsesBoundaryRegressionTest', 'app.daiyu.android.model.ProviderRequestWireTest', 'app.daiyu.android.model.QuotedMessageMediaTest', 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest', 'app.daiyu.android.ui.screens.chat.conversation.ComposerReferencesTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.model.AllProtocolRequestRetryTest', 'app.daiyu.android.model.PreparedRequestBodyTest', 'app.daiyu.android.model.videos.VideoPostApprovalTest', 'app.daiyu.android.model.ResponsesBackgroundResumeTest', 'app.daiyu.android.model.MessagesWebSearchTest', 'app.daiyu.android.model.ScreenToolImageInputTest'])
           files = list(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
           actual = set()
           tests = 0

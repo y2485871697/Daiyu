@@ -27,7 +27,7 @@ internal object SummaryCheckpoint {
 
     // A soft target, not a transport cap: a truncated checkpoint cannot be published.
     private fun lengthHint(target: Long?): String = if (target == null) "" else
-        "\n含八节标题在内，全文尽量控制在 $target tokens 以内。每项事实只写一次，优先保留约束、已验证结果和未决事项。"
+        "\n含八节标题在内，全文尽量控制在 $target UTF-8 字节以内。每项事实只写一次，优先保留约束、已验证结果和未决事项。"
 
     fun instructionFor(target: Long?): String = instruction + lengthHint(target)
 

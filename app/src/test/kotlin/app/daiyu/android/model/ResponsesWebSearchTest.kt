@@ -208,7 +208,6 @@ class ResponsesWebSearchTest {
             val session = object : ModelSession {
                 override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                     requests.incrementAndGet()
-                    sink(ModelEvent.InputEstimate(1))
                     started.countDown()
                     check(stop.await(10, TimeUnit.SECONDS))
                 }

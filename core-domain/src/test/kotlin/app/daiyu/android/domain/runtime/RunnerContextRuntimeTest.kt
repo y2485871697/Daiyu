@@ -144,7 +144,7 @@ class RunnerContextRuntimeTest {
         } finally { runner.stop(); worker.join(5000) }
     }
 
-    @Test fun realUsageCompactsWithinToolRunWithSameRequestCalibrationAndNoOutputReplay() {
+    @Test fun realUsageCompactsWithinToolRunWithNoLocalCalibrationAndNoOutputReplay() {
         val store = Store(); var opens = 0; var tools = 0; var summaries = 0
         val waitingBoundaries = mutableListOf<Message>()
         var waitingCleared = 0
@@ -174,11 +174,9 @@ class RunnerContextRuntimeTest {
                 if (history.firstOrNull() == retained) return null
                 summaries++
                 assertTrue(history.any { row -> row.blocks.any { it is MessageBlock.Tool && it.result == "done" } })
-                val anchor = store.snapshots.last().context!!.calibration!!
-                assertEquals(900L, anchor.billedTokens)
-                assertEquals(100L, anchor.localTokens)
-                assertEquals(20L, anchor.historyTokens)
-                assertEquals(900L + localTokens - anchor.localTokens, billedTokens)
+                assertNull(store.snapshots.last().context!!.calibration)
+                assertEquals(900L, billedTokens)
+                assertEquals(0L, localTokens)
                 admit()
                 assertEquals(request, store.snapshots.last().context!!.summaries.single())
                 observe(ModelEvent.Usage(40, 5))
@@ -323,7 +321,7 @@ class RunnerContextRuntimeTest {
         }
     }
 
-    @Test fun invalidCloudSnapshotDoesNotOverwriteSameRequestCalibration() {
+    @Test fun invalidCloudSnapshotDoesNotOverwriteAcceptedProviderInput() {
         for (receipt in listOf(0L, 1301L, 1200L)) {
             val store = Store()
             val runtime = object : RunContextRuntime {
@@ -344,11 +342,11 @@ class RunnerContextRuntimeTest {
                 BatteryTool { "unused" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
             // Only 1200 is accepted above the threshold; the fixture has no compressible range.
             assertEquals(if (receipt == 1200L) RunStatus.FAILED else RunStatus.COMPLETED, result.status)
-            assertEquals(if (receipt == 1200L) 1200L else 700L, store.snapshots.last().context!!.calibration!!.billedTokens)
+            assertEquals(if (receipt == 1200L) 1200L else 700L, store.snapshots.last().context!!.meter!!.cloudInputTokens)
         }
     }
 
-    @Test fun reconnectRemapsContextAnchorsAndRetainsThemOnCompactionFailure() {
+    @Test fun reconnectRetainsCloudPressureWithoutRecreatingLocalAnchors() {
         val store = Store(); var opens = 0; var nexts = 0; var resumes = 0; var summaries = 0
         lateinit var original: RequestCheckpoint
         val checkedStore = object : AtomicRuntimeStore {
@@ -363,8 +361,8 @@ class RunnerContextRuntimeTest {
         }
         fun assertAnchors(checkpoint: RunCheckpoint, request: RequestCheckpoint) {
             val state = checkNotNull(checkpoint.context)
-            assertEquals(RequestInputCheckpoint(request, 100L, historyTokens = 70L), state.input)
-            assertEquals(RequestInputCheckpoint(request, 100L, 900L, 70L), state.calibration)
+            assertNull(state.input); assertNull(state.calibration)
+            assertEquals(900L, state.meter!!.cloudInputTokens)
             assertNull(state.pressure)
             assertEquals(listOf(request), checkpoint.usageRequests)
         }
@@ -412,7 +410,8 @@ class RunnerContextRuntimeTest {
         val last = store.snapshots.last(); val request = checkNotNull(last.request)
         assertEquals(ExecutionPhase.TERMINAL, last.phase); assertFalse(last.requestUnconfirmed)
         assertEquals(RequestOperation.RESUME, request.operation)
-        assertEquals(RequestInputCheckpoint(request, 100L, 100L, 70L), last.context!!.calibration)
+        assertNull(last.context!!.calibration)
+        assertEquals(100L, last.context!!.meter!!.cloudInputTokens)
         assertNull(last.context!!.pressure)
         assertEquals(1, summaries) // Accepted pressure survives resume and is handled once at completion.
         assertTrue(last.context!!.meter!!.cloudCompactionAttempted)
@@ -570,9 +569,9 @@ class RunnerContextRuntimeTest {
         assertTrue(store.snapshots.all { it.context?.capacity == null })
     }
 
-    @Test fun pauseDuringCloudTriggeredCompactionEstimateRemainsExplicitlyResumable() {
-        val estimating = java.util.concurrent.CountDownLatch(1)
-        val estimateReleased = java.util.concurrent.CountDownLatch(1)
+    @Test fun pauseDuringCloudTriggeredCompactionStartRemainsExplicitlyResumable() {
+        val starting = java.util.concurrent.CountDownLatch(1)
+        val startReleased = java.util.concurrent.CountDownLatch(1)
         val userPaused = java.util.concurrent.CountDownLatch(1)
         val compressed = java.util.concurrent.atomic.AtomicBoolean()
         val opens = java.util.concurrent.atomic.AtomicInteger()
@@ -580,10 +579,9 @@ class RunnerContextRuntimeTest {
             override val windowTokens = 1000L
             override val pressureThresholdTokens = 800L
             override val initialMeter = ContextMeterCheckpoint(cloudInputTokens = 800L)
-            override fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long {
-                estimating.countDown()
-                check(estimateReleased.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                return 1100L
+            override fun beginCompaction(boundary: Message) {
+                starting.countDown()
+                check(startReleased.await(5, java.util.concurrent.TimeUnit.SECONDS))
             }
             override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
                 request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
@@ -611,16 +609,16 @@ class RunnerContextRuntimeTest {
         val worker = Thread(result)
         worker.start()
         try {
-            assertTrue(estimating.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(starting.await(5, java.util.concurrent.TimeUnit.SECONDS))
             assertTrue(runner.pause())
-            estimateReleased.countDown()
+            startReleased.countDown()
             assertTrue("user pause must commit before the provider request", userPaused.await(2, java.util.concurrent.TimeUnit.SECONDS))
             assertFalse(runner.state().contextLimited)
             assertTrue(runner.resume())
             assertEquals(RunStatus.COMPLETED, result.get(5, java.util.concurrent.TimeUnit.SECONDS).status)
             assertEquals(1, opens.get())
             assertFalse(compressed.get())
-        } finally { estimateReleased.countDown(); runner.stop(); worker.join(5000) }
+        } finally { startReleased.countDown(); runner.stop(); worker.join(5000) }
     }
 
     @Test fun persistedMeterSeedsTheNextRunWithoutBecomingBilledUsage() {
@@ -674,7 +672,7 @@ class RunnerContextRuntimeTest {
         }
     }
 
-    @Test fun cloudRejectionWithoutANumericReceiptNeverAuthorizesAutomaticCompaction() {
+    @Test fun explicitOverflowAtOpenOrNextRetriesOnlyOnceAndHonorsAutomaticSwitch() {
         for (automatic in listOf(false, true)) for (atOpen in listOf(false, true)) {
             val store = Store(); var opens = 0; var nexts = 0; var summaries = 0
             val runtime = object : RunContextRuntime {
@@ -702,10 +700,71 @@ class RunnerContextRuntimeTest {
                 BatteryTool { error("no tools") }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial,
                     listOf(user("u1", "source"), user("u2", "tail")))
             assertEquals(RunStatus.FAILED, result.status)
-            assertEquals(0, summaries)
-            assertEquals(1, opens)
+            assertEquals(if (automatic) 1 else 0, summaries)
+            assertEquals(if (automatic) 2 else 1, opens)
             assertEquals(if (atOpen) 0 else opens, nexts)
-            assertEquals(0, store.snapshots.last().context!!.meter!!.overflowRetries)
+            assertEquals(summaries, store.snapshots.last().context!!.meter!!.overflowRetries)
+            if (automatic) assertTrue(result.error.orEmpty().contains("已停止重试"))
+        }
+    }
+
+    @Test fun successfulToolRoundRearmsOverflowWithoutReplayingAnyTool() {
+        val store = Store(); var sends = 0; var summaries = 0; var tools = 0
+        val runtime = object : RunContextRuntime {
+            override val windowTokens = 20_000L
+            override fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long = error("local estimate")
+            override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
+                request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
+                admit: () -> Unit, cancelled: () -> Boolean): List<Message> {
+                if (summaries == 1) assertTrue(history.any { row -> row.blocks.any { it is MessageBlock.Tool && it.result == "done" } })
+                admit(); summaries++
+                return listOf(user("summary-$summaries", "short"))
+            }
+        }
+        val model = ModelPort { object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                when (++sends) {
+                    1, 3 -> throw ModelRequestException(ModelFailure.CONTEXT_LIMIT)
+                    2 -> sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("once"), "read", "{}")))
+                    4 -> { assertTrue(outputs.isEmpty()); sink(ModelEvent.TextFinal("answer", "ok")) }
+                    else -> error("unbounded retry")
+                }
+            }
+            override fun cancel() {}
+        } }
+        val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
+            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
+            .run(initial, listOf(user("old", "history"), user("current", "question")))
+        assertEquals(result.error, RunStatus.COMPLETED, result.status)
+        assertEquals(4, sends); assertEquals(2, summaries); assertEquals(1, tools)
+        assertEquals(0, store.snapshots.last().context!!.meter!!.overflowRetries)
+    }
+
+    @Test fun freshProactiveSummaryOrPartialOutputDoesNotGetRetriedOnOverflow() {
+        for (proactive in listOf(true, false)) {
+            var sends = 0; var summaries = 0
+            val runtime = object : RunContextRuntime {
+                override val windowTokens = 20_000L
+                override val initialMeter = if (proactive) ContextMeterCheckpoint(cloudInputTokens = 19_500L) else null
+                override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
+                    request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
+                    admit: () -> Unit, cancelled: () -> Boolean): List<Message> {
+                    admit(); summaries++; return listOf(user("summary", "short"), history.last())
+                }
+            }
+            val model = ModelPort { object : ModelSession {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    sends++
+                    if (!proactive) sink(ModelEvent.TextFinal("answer", "partial"))
+                    throw ModelRequestException(ModelFailure.CONTEXT_LIMIT)
+                }
+                override fun cancel() {}
+            } }
+            val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
+                BatteryTool { error("no tools") }, RunnerOptions(runtimeStore = Store(), contextRuntime = runtime)) {}
+                .run(initial, listOf(user("old", "history"), user("current", "question")))
+            assertEquals(RunStatus.FAILED, result.status); assertEquals(1, sends)
+            assertEquals(if (proactive) 1 else 0, summaries)
         }
     }
 

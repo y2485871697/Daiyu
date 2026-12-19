@@ -5405,7 +5405,7 @@ class ChatController internal constructor(private val application:Application,
                 app.daiyu.android.storage.CloudContextUsageStore.start(database.readableDatabase,
                     conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
-                RunnerOptions(replyAdmission = replyAdmission, preflightSmallerWindow = contextStart?.windowShrank == true,
+                RunnerOptions(replyAdmission = replyAdmission,
                     logicalArchiveTail = preparedContext.history.logicalTail,
                     onStreamOutput = outputRate::accept,
                     onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },

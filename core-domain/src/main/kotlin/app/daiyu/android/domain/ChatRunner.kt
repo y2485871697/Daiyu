@@ -408,6 +408,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         var acceptedContextSegments = 0
         var reopenAfterCompaction = false
         var pressureChecked = false
+        // OPEN and the first NEXT are one logical send. Header refresh, transport
+        // reconnect and a new session do not replenish the overflow allowance.
+        var compactedSinceSuccess = false
         fun reserveAutomaticWait(): Boolean {
             if (synchronized(terminalLock) { !compactionAvailableLocked() }) return false
             // Read settings outside the control lock; manual admission can win during the read.
@@ -529,14 +532,14 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val results = mutableMapOf<ToolCallId, String>()
         val unknownOperations = mutableSetOf<Pair<String, String>>()
         fun compactAtBoundary(cloudPressure: CloudPressure? = null,
-            boundaryRuntime: RunContextRuntime? = null, smallerWindowEstimate: Long? = null): Boolean {
+            boundaryRuntime: RunContextRuntime? = null, overflow: Boolean = false): Boolean {
             val base = boundaryRuntime ?: contextRuntime?.compressionSnapshot() ?: return false
             if (!base.canCompact) return false
             // Only already committed users need sealing first. The pending FIFO is not
             // part of history and remains withdrawable until the summary is durable.
             val selected = synchronized(terminalLock) {
                 if (stopped.get() || terminalReserved || pauseRequested || breakStream || supplements.isNotEmpty()) return false
-                if (pendingCompact == null && cloudPressure == null && smallerWindowEstimate == null) return false
+                if (pendingCompact == null && cloudPressure == null && !overflow) return false
                 if (compactionSlot === Claimed) return false
                 (compactionSlot to pauseEpoch).also { compactionSlot = Claimed; compacting = true }
             }
@@ -574,11 +577,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 selectedRuntime.beginCompaction(compactionBoundary)
                 val before = meterHistory()
-                val historyLocal = smallerWindowEstimate?.takeIf { manual == null }
-                    ?: selectedRuntime.localTokens(before, (tool as? CatalogTool)?.definitions.orEmpty())
-                val anchor = contextState?.calibration
-                val local = anchor?.let { (it.localTokens + historyLocal - it.historyTokens).coerceAtLeast(0) } ?: historyLocal
-                val billed = anchor?.billedTokens?.let { (it + local - anchor.localTokens).coerceAtLeast(1) }
+                val billed = meter?.cloudInputTokens
                 if (cancelled()) return false
                 val summaryRequests = object : RunSummaryRequests {
                     override fun create() = RequestCheckpoint(UUID.randomUUID().toString(), UUID.randomUUID().toString(), owner, RequestOperation.NEXT)
@@ -597,17 +596,14 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         persistSummary(snapshot(usageSnapshot = next)); usage = next
                     }
                 }
-                val candidate = selectedRuntime.compactRequests(before, billed, local, summaryRequests, cancelled)
+                // Legacy localTokens argument is unused. Only the provider can price the request.
+                val candidate = if (overflow && manual == null)
+                    selectedRuntime.compactOverflowRequests(before, billed, 0L, summaryRequests, cancelled)
+                else selectedRuntime.compactRequests(before, billed, 0L, summaryRequests, cancelled)
                 persistenceFailure?.let { throw it }
                 if (cancelled()) return false
                 checkNotNull(candidate) { "暂无可压缩的内容" }
                 require(candidate.all { it.conversationId == initial.conversationId })
-                if (smallerWindowEstimate != null) {
-                    check(base.localTokens(candidate, requestDefinitions) <= base.windowTokens) {
-                        "压缩后仍超过新模型的上下文窗口"
-                    }
-                    if (cancelled()) return false
-                }
                 val sealed = segmentHistory.sealSession(current, emptyList())
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
                 current = sealed
@@ -616,8 +612,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 outputs = emptyList()
                 transportCheckpoint = null
                 contextState = checkNotNull(contextState).let { state -> state.copy(input = null, calibration = null, pressure = null,
-                    meter = (state.meter ?: ContextMeterCheckpoint()).copy(inputFixedSurfaceTokens = null,
-                        cloudInputTokens = null, cloudCompactionAttempted = true, pressureTokens = null),
+                    meter = ContextMeterCheckpoint(anchorHeader = state.meter?.anchorHeader,
+                        overflowRetries = if (overflow) 1 else state.meter?.overflowRetries ?: 0,
+                        cloudCompactionAttempted = true),
                     compactions = state.compactions + 1) }
                 val expected = snapshot()
                 val store = options.runtimeStore
@@ -628,6 +625,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 reopenAfterCompaction = true
                 applied = true
+                compactedSinceSuccess = true
                 runtime?.compactionApplied()
                 return true
             } catch (failure: Exception) {
@@ -673,7 +671,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 pressureChecked = false
                 finishAutomaticWaiting()
                 contextState = contextState?.copy(input = null, calibration = null, pressure = null,
-                    meter = ContextMeterCheckpoint())
+                    meter = ContextMeterCheckpoint(overflowRetries = contextState?.meter?.overflowRetries ?: 0))
             }
             preparedContextHeader = header
             contextHeaderPrepared = true
@@ -805,6 +803,18 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             if (controls && boundary()) { reopenAfterCompaction = true; pressureChecked = false }
             checkContextCapacity()
         }
+        fun recoverOverflow(failure: Exception): Boolean {
+            if (failure !is ModelRequestException || failure.failure != ModelFailure.CONTEXT_LIMIT ||
+                failure.hasUnconfirmedTerminalTools || failure.transportInterrupted || compactedSinceSuccess) return false
+            val runtime = contextRuntime?.compressionSnapshot() ?: return false
+            if (!runtime.automatic || !runtime.canCompact || contextState?.meter?.overflowRetries != 0) return false
+            val history = meterHistory()
+            // A lone pending prompt (including an initial child task) must never be summarized.
+            if (history.count { it.role != "system" } <= 1 && history.lastOrNull()?.role != Message.ASSISTANT_ROLE) return false
+            requestUnconfirmed = false
+            setPhase(ExecutionPhase.BOUNDARY)
+            return compactAtBoundary(boundaryRuntime = runtime, overflow = true)
+        }
         fun open(): ModelSession {
             while (true) {
                 boundary()
@@ -814,17 +824,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 compactAtBoundary()
                 prepareContextRequest()
-                // This is a local admission check, not cloud pressure. Never seed the meter
-                // with a different model's usage or a rejected receipt. Retry after a pause.
-                if (options.preflightSmallerWindow && round == 0 && contextState?.compactions == 0) {
-                    val runtime = checkNotNull(contextRuntime).compressionSnapshot()
-                    val threshold = runtime.pressureThresholdTokens
-                    if (runtime.automatic && runtime.canCompact && threshold != null) {
-                        val estimate = runtime.localTokens(meterHistory(), requestDefinitions)
-                        if (estimate >= threshold && !compactAtBoundary(boundaryRuntime = runtime,
-                                smallerWindowEstimate = estimate)) continue
-                    }
-                }
                 awaitContextCapacity()
                 val token = synchronized(terminalLock) {
                     if (stopped.get() || terminalReserved || terminal) throw InterruptedException()
@@ -858,6 +857,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         if (pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()) {
                             boundary(); pressureChecked = false; continue
                         }
+                        if (recoverOverflow(failure)) continue
                         throw failure
                     }
                     val accept = synchronized(terminalLock) {
@@ -951,6 +951,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 var reasoningScope = ""
                 var effectiveOutput = false
                 var requestDeliveredOutput = false
+                var requestSideEffects = false
                 fun recovered() {
                     if (!stagingTransportBatch && effectiveOutput) {
                         val recoveredBudget = reconnectBudget
@@ -1024,13 +1025,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     sinkFailure?.let { throw it }
                     repetitiveSurface?.let { throw RepetitiveOutputException(it) }
                     when (event) {
-                        is ModelEvent.InputEstimate -> {
-                            contextState = contextState?.let { state ->
-                                val surface = checkNotNull(contextRuntime).localTokens(meterHistory(), requestDefinitions)
-                                state.copy(input = RequestInputCheckpoint(checkNotNull(request), event.tokens, historyTokens = surface))
-                            }
-                            checkpoint()
-                        }
+                        is ModelEvent.InputEstimate -> Unit // Legacy transports only; never persist a local price.
                         is ModelEvent.Usage -> {
                             val accepted = RequestUsageCheckpoint(checkNotNull(request), event)
                             val at = usage.indexOfFirst { it.request.owner == accepted.request.owner &&
@@ -1038,11 +1033,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             val nextUsage = usage.toMutableList().apply {
                                 if (at < 0) add(accepted) else this[at] = accepted
                             }.toList()
-                            val local = contextState?.input
                             val window = contextRuntime?.windowTokens
                             if (window != null) {
                                 val acceptedInput = app.daiyu.android.domain.context.CodexContextPolicy.acceptedInput(event, window)
-                                val calibrationInput = acceptedInput?.takeIf { it > 0 }
                                 val state = checkNotNull(contextState)
                                 val meter = state.meter ?: ContextMeterCheckpoint()
                                 val header = preparedContextHeader
@@ -1052,8 +1045,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 }
                                 val latched = listOfNotNull(meter.pressureTokens, pressure).maxOrNull()
                                 contextState = state.copy(
-                                    calibration = if (calibrationInput != null && local?.request == request)
-                                        local?.copy(billedTokens = calibrationInput) else state.calibration,
                                     pressure = null,
                                     meter = meter.copy(pressureTokens = latched,
                                         cloudInputTokens = acceptedInput ?: meter.cloudInputTokens))
@@ -1085,11 +1076,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             try { if (!stagingTransportBatch) options.onReasoning(event) } catch (_: Exception) { /* Observer failure cannot invalidate accepted reasoning. */ }
                         }
                         is ModelEvent.NativeSearch -> {
+                            requestSideEffects = true
                             try { if (!stagingTransportBatch) options.onNativeSearch(event.copy(
                                 itemId = checkNotNull(request).requestId + ":" + event.itemId)) } catch (_: Exception) {}
                         }
                         is ModelEvent.OutputDelta -> Unit // display-only model-output accounting
                         is ModelEvent.ProtocolOutput -> {
+                            if (event.items.isNotEmpty()) requestSideEffects = true
                             segmentHistory.replaceSessionProtocol(current, event.items)
                             apply(current.copy(protocolItems = event.items))
                         }
@@ -1378,7 +1371,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 ?: if (failure is ModelDeliveryRejectedException && (active is CheckpointedResumableModelSession || active is RequestRetryModelSession))
                                     ModelFailure.NETWORK else null
                             val reported = failure as? ModelRequestException
-                            if (reported?.hasUnconfirmedTerminalTools == true) throw failure
+                            // Explicit context rejection has its own bounded recovery, never generic reconnect.
+                            if (reported?.hasUnconfirmedTerminalTools == true || classified == ModelFailure.CONTEXT_LIMIT) throw failure
                             // A paused attempt's cancellation is not a new provider error, even after fast resume.
                             val providerDiagnostic = reported?.diagnostic?.let { detail ->
                                 if (detail.transport == null) detail
@@ -1451,18 +1445,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             else checkNotNull(request).copy(attemptId = UUID.randomUUID().toString(), operation = RequestOperation.RESUME)
                             usageRequests = if (replayRequest) usageRequests + checkNotNull(request)
                                 else usageRequests.map { if (it.requestId == request?.requestId) checkNotNull(request) else it }
-                            contextState = contextState?.let { state ->
-                                if (replayRequest) return@let state.copy(input = null)
-                                val resumed = checkNotNull(request)
-                                fun anchor(value: RequestInputCheckpoint?): RequestInputCheckpoint? = value?.let {
-                                    if (it.request.owner == resumed.owner && it.request.requestId == resumed.requestId)
-                                        it.copy(request = resumed) else it
-                                }
-                                state.copy(input = anchor(state.input), calibration = anchor(state.calibration),
-                                    pressure = state.pressure?.let {
-                                        if (it.owner == resumed.owner && it.requestId == resumed.requestId) resumed else it
-                                    })
-                            }
                             // Persist the resumed request boundary before invoking transport again.
                             checkpoint()
                         }
@@ -1504,11 +1486,18 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 if (requestFailure != null && (pauseRequested || breakStream)) {
                     cancelSession(active); boundary(); pressureChecked = false; active = open(); continue
                 }
-                transportFailure?.let { throw it }
+                if (requestFailure != null) {
+                    if (!requestDeliveredOutput && pending.isEmpty() && !requestSideEffects && recoverOverflow(requestFailure)) {
+                        cancelSession(active)
+                        active = open()
+                        continue
+                    }
+                    throw requestFailure
+                }
+                compactedSinceSuccess = false
                 requestUnconfirmed = false
                 contextRuntime?.let { runtime ->
                     val state = checkNotNull(contextState)
-                    val estimate = state.input?.takeIf { it.request == request }?.localTokens
                     val receipt = usage.lastOrNull { it.source == UsageRequestSource.MAIN && it.request == request }?.snapshot
                     val reportedTotal = receipt?.inputTokens?.let { prompt ->
                         receipt.outputTokens?.takeIf { it >= 0 && prompt in 0..Long.MAX_VALUE - it }?.let { prompt + it }
@@ -1518,8 +1507,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     val header = runtime.headerIdentity(requestDefinitions)
                     val threshold = runtime.pressureThresholdTokens
                     val rearm = cloudInput != null && threshold != null && cloudInput < threshold
-                    contextState = state.copy(meter = meter.copy(anchorHeader = header, anchorEstimate = estimate,
-                        anchorSurface = estimate, anchorUsageTotal = reportedTotal, overflowRetries = 0,
+                    contextState = state.copy(meter = meter.copy(anchorHeader = header, anchorEstimate = null,
+                        anchorSurface = null, anchorUsageTotal = reportedTotal, overflowRetries = 0,
                         cloudInputTokens = cloudInput,
                         cloudCompactionAttempted = meter.anchorHeader == header && meter.cloudCompactionAttempted && !rearm))
                 }
@@ -1762,6 +1751,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val status = terminalInfo.second
             val baseError = if (failure is PersistenceException) "保存失败，已显示内容可能未落盘" else
                 if (failure is CompactionFailure) "上下文压缩失败，本轮已停止" else
+                if (failure is ModelRequestException && failure.failure == ModelFailure.CONTEXT_LIMIT && compactedSinceSuccess)
+                    "压缩后请求仍超过模型上下文限制，已停止重试。请减少工具或附件，或改用更大上下文窗口。\n" + failure.detailedMessage else
                 if (failure is UnknownToolOutcomeException) "工具结果未知，任务已停止。请先查看执行记录" +
                     failure.codes.mapNotNull(::toolFailureDiagnostic).distinct().take(4).joinToString("、").let { if (it.isEmpty()) "" else "（原因：$it）" } else
                 if (failure is TransportReconnectDeadlineException) failure.detailedMessage else

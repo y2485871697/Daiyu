@@ -3,7 +3,6 @@ package app.daiyu.android.context
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.domain.*
-import app.daiyu.android.domain.context.estimateTokens
 import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.HistoryStringReader
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -117,9 +116,9 @@ internal class ContextHistoryRows(
 
     /** No blocks, protocol payloads, reasoning or error strings in this index. */
     internal data class Position(val source: Int, val ordinal: Int, val id: MessageId, val runId: RunId,
-        val role: String, val createdAt: Long?, val tokens: Long, val blocksCut: Boolean)
+        val role: String, val createdAt: Long?, val blocksCut: Boolean)
 
-    fun positions(measure: Boolean): List<Position> {
+    fun positions(): List<Position> {
         check(db.inTransaction())
         val byId = keys.associateBy { it.id }
         check(byId.size == keys.size)
@@ -138,7 +137,7 @@ internal class ContextHistoryRows(
             MessageHistory.expand(listOf(row)).forEachIndexed { ordinal, message ->
                 val time = message.createdAt ?: byId[message.id]?.takeIf { it.run == row.runId }?.time
                 result.add(Position(source, ordinal, message.id, message.runId, message.role, time,
-                    if (measure) estimateTokens(listOf(message)) else 0L, TokenTailCompression.blocksCut(message)))
+                    TokenTailCompression.blocksCut(message)))
             }
         }
         // A standalone can precede its owner. Suppress it only after seeing all claims.

@@ -23,7 +23,7 @@ internal object ScreenToolImageInput {
     private data class Image(val location: Located, val bytes: ByteArray,
         val width: Int, val height: Int, val label: String)
 
-    data class Projection(val request: JSONObject, val imageSizes: Map<String, Pair<Int, Int>>,
+    data class Projection(val request: JSONObject,
         val screenDecision: Code? = null, private val screenTrace: RuntimeDiagnostics.ScreenTrace? = null) {
         fun bodySent() = RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_BODY_SENT, screenTrace)
         fun response(status: Int) = RuntimeDiagnostics.screenTrace(
@@ -47,9 +47,9 @@ internal object ScreenToolImageInput {
             ProviderProtocol.RESPONSES -> "input"
             ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS -> "messages"
             ProviderProtocol.GEMINI -> "contents"
-            else -> return Projection(request, emptyMap())
+            else -> return Projection(request)
         }
-        val rows = request.optJSONArray(key) ?: return Projection(request, emptyMap())
+        val rows = request.optJSONArray(key) ?: return Projection(request)
         val sources = collect(sourceRows, protocol).map { it.receipt }.toSet()
         val metadata = mutableListOf<Metadata>()
         val fileMetadata = mutableListOf<Metadata>()
@@ -77,9 +77,9 @@ internal object ScreenToolImageInput {
             if (!pendingCallIds.isNullOrEmpty() && sources.any { it.id in pendingCallIds && it.call.name == "screen" &&
                     (it.output.contains("\"image_asset\"") || it.output.contains("\"data_base64\"")) }) {
                 RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_UNMATCHED, RuntimeDiagnostics.nextScreenTrace())
-                return Projection(request, emptyMap(), Code.SCREEN_IMAGE_UNMATCHED)
+                return Projection(request, Code.SCREEN_IMAGE_UNMATCHED)
             }
-            return Projection(request, emptyMap())
+            return Projection(request)
         }
         val candidate = latest?.takeIf { location ->
             (pendingCallIds == null || location.receipt.id in pendingCallIds) &&
@@ -201,13 +201,10 @@ internal object ScreenToolImageInput {
                 projected.put(key, inserted)
             }
         }
-        val sizes = images.zip(imageBlocks).associate { (image, block) ->
-            requireNotNull(RequestInputEstimate.payload(block)) to (image.width to image.height)
-        }
         val attachedTrace = if (selected == null) null else trace
         if (selected != null) RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_PROJECTED, attachedTrace,
             size = selected.second.bytes.size.toLong())
-        return Projection(projected, sizes, decision, attachedTrace)
+        return Projection(projected, decision, attachedTrace)
     }
 
     // A large result already exists in the independently decoded tool block. Only

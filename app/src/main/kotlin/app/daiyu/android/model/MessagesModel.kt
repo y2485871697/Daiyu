@@ -107,6 +107,7 @@ class MessagesModel internal constructor(
 
         private fun nextRequest(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
             checkCancelled()
+            if (serverContinuation) settings.requestOptions.requireAutomaticContinuationAllowed()
             check(usable && (!started || pending.isNotEmpty() || serverContinuation)) { "Messages session cannot be replayed" }
             require(outputs.map { it.callId.value }.toSet() == pending && outputs.size == pending.size) {
                 "Tool outputs must match all pending tool calls exactly once"
@@ -177,8 +178,6 @@ class MessagesModel internal constructor(
             var cacheFailure: Throwable? = null
             var configuringRequest = true
             try {
-                checkCancelled()
-                deliver(ModelEvent.InputEstimate(RequestInputEstimate.from(request, imagePlan, screenInput.imageSizes, settings.protocol)))
                 checkCancelled()
                 val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint)
                 ownedConnection = conn; connectionTrace = conn to trace; connection = conn

@@ -96,6 +96,19 @@ class MessagesWebSearchTest {
         assertEquals("opaque-result", retained.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("encrypted_content"))
         assertEquals("web_search_20250305", second.body().getJSONArray("tools").getJSONObject(0).getString("type"))
     }
+    @Test fun isolatedLookupCannotContinueAfterPauseTurn() {
+        val server = JSONObject().put("type", "server_tool_use").put("id", "search").put("name", "web_search").put("input", JSONObject())
+        val settings = ModelSettings("https://api.anthropic.com/v1", "claude-fixture", "synthetic", false,
+            protocol = ProviderProtocol.MESSAGES, requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true, lookupSources = true))
+        var opened = 0
+        val session = MessagesModel(settings) { opened++; Connection(stream(listOf(server), "pause_turn")) }
+            .open(emptyList(), emptyList<ToolDefinition>())
+        val failure = assertThrows(app.daiyu.android.model.generation.MediaLookupFailure::class.java) {
+            session.next(emptyList()) {}
+        }
+        assertEquals(app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.LOOKUP_CONTINUATION, failure.code)
+        assertEquals(1, opened)
+    }
     @Test fun retryThenNativePauseCapturesTheNextFailedHttpBoundaryIndependently() {
         val server = JSONObject().put("type", "server_tool_use").put("id", "retained-search").put("name", "web_search").put("input", JSONObject())
         val first = Connection("", true)

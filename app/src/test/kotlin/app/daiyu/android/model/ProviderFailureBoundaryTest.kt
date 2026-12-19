@@ -122,10 +122,9 @@ class ProviderFailureBoundaryTest {
             val conn = Connection(body(protocol), closeFailure = true)
             val session = port(protocol) { calls++; conn }.open(emptyList())
             assertSame(protocol.name, original, failure { session.next(emptyList()) { event ->
-                if (event !is ModelEvent.InputEstimate) {
-                    if (cancelInSink) session.cancel()
-                    throw original
-                }
+                assertFalse(event is ModelEvent.InputEstimate)
+                if (cancelInSink) session.cancel()
+                throw original
             } })
             assertTrue(original.suppressed.isEmpty())
             assertTrue(conn.closed)
@@ -167,7 +166,7 @@ class ProviderFailureBoundaryTest {
                 }
             }
             val observed = failure {
-                if (acknowledged) (session as CheckpointedResumableModelSession).nextAcknowledged(emptyList()) { batch ->
+                if (acknowledged) (session as CheckpointedResumableModelSession).nextAcknowledged(emptyList(), { fail("unexpected local event") }) { batch ->
                     batch.events.forEach(::consume)
                     ModelDeliveryAck.ACCEPTED
                 } else session.next(emptyList(), ::consume)
@@ -215,17 +214,17 @@ class ProviderFailureBoundaryTest {
         }
     }
 
-    @Test fun inputEstimateFailureKeepsIdentityAndNeverConnectsOrReposts() {
+    @Test fun everyProtocolDeliversOnlyProviderEventsAfterReadingTheResponse() {
         for (protocol in protocols) {
-            var calls = 0
-            val original = IllegalStateException("local persistence failed")
-            val session = port(protocol) { calls++; Connection(body(protocol)) }.open(emptyList())
-            assertSame(original, failure { session.next(emptyList()) { event ->
-                if (event is ModelEvent.InputEstimate) throw original
-            } })
-            assertEquals(0, calls)
-            assertTrue(failure { session.next(emptyList()) {} } is IllegalStateException)
-            assertEquals(0, calls)
+            val conn = Connection(body(protocol))
+            val session = port(protocol) { conn }.open(emptyList())
+            val events = mutableListOf<ModelEvent>()
+            session.next(emptyList()) { event ->
+                assertTrue(protocol.name, conn.reads > 0)
+                events.add(event)
+            }
+            assertTrue(events.none { it is ModelEvent.InputEstimate })
+            assertEquals(1, events.count { it is ModelEvent.ProtocolOutput })
         }
     }
 

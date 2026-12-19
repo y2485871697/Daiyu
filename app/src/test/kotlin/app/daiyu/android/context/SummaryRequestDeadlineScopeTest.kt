@@ -54,7 +54,7 @@ class SummaryRequestDeadlineScopeTest {
                         if (cancelled.compareAndSet(false, true)) cancellations.incrementAndGet()
                     }
                 }
-            }, 4000, 2500, { starts.incrementAndGet(); SummaryRequestDeadline(120_000) { now } }, requireCheckpointFormat = true)
+            }, 4000, 2500, { starts.incrementAndGet(); SummaryRequestDeadline(120_000) { now } }, requireCheckpointFormat = true, inputLimitBytes = 9600)
         }
     }
 

@@ -25,7 +25,6 @@ class DirectMediaPlan private constructor(
     private val files: Map<String, Pair<SelectedMedia, StreamingMedia>>,
 ) {
     internal val media = videos.values + files.values.map { it.second }
-    internal val sizes = media.associate { it.token to it.bytes }
     internal fun matches(row: Message) = row.id == owner && row.conversationId.value == conversation &&
         row.role == Message.USER_ROLE && row.protocolItems.isEmpty()
 

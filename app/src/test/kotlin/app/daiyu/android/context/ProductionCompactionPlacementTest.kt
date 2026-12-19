@@ -103,7 +103,7 @@ class ProductionCompactionPlacementTest {
         assertTrue(events.last().succeeded)
     }
 
-    @Test fun videoEstimateSurvivesConfigurationSnapshotWithoutChangingCloudThreshold() {
+    @Test fun videoDoesNotCreateLocalUsageOrChangeCloudThreshold() {
         val owner = app.daiyu.android.media.video.MessageVideoOwner("c", "video-user")
         val reference = app.daiyu.android.media.video.MessageVideoReference(owner,
             "12345678-1234-1234-1234-123456789abc", "video/mp4", 987654, "ab".repeat(32), 1000, 32, 24)
@@ -113,9 +113,8 @@ class ProductionCompactionPlacementTest {
         val user = parent.copy(id = MessageId(owner.messageId), role = Message.USER_ROLE, status = RunStatus.COMPLETED)
         val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true),
             parent, null, automatic = true, videoInputs = inputs,
-            runtimeSnapshot = { RuntimeCompressionConfiguration(true) { error("estimate never resolves summary model") } })
-        val textOnly = DaiyuCompaction.request(listOf(user), emptyList(), "")
-        assertEquals(textOnly + 1200, runtime.localTokens(listOf(user), emptyList()))
+            runtimeSnapshot = { RuntimeCompressionConfiguration(true) { error("snapshot must not resolve summary model") } })
+        assertEquals(0L, runtime.localTokens(listOf(user), emptyList()))
         val snapshot = runtime.compressionSnapshot()
         assertEquals(runtime.localTokens(listOf(user), emptyList()), snapshot.localTokens(listOf(user), emptyList()))
         assertEquals(runtime.pressureThresholdTokens, snapshot.pressureThresholdTokens)
@@ -123,7 +122,7 @@ class ProductionCompactionPlacementTest {
         assertTrue(snapshot.automatic)
     }
 
-    @Test fun videoSummaryUsesOpaqueProjectionAndLeavesOnlyTheRetainedOwnersInTheEstimate() {
+    @Test fun videoSummaryUsesOpaqueProjectionWithoutFabricatingUsage() {
         val owner = app.daiyu.android.media.video.MessageVideoOwner("c", "u0")
         val input = app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(
             app.daiyu.android.media.video.MessageVideoReference(owner, "12345678-1234-1234-1234-123456789abc",
@@ -154,7 +153,7 @@ class ProductionCompactionPlacementTest {
         assertEquals(1, summaries)
         assertEquals(original, history)
         assertFalse(result.any { it.id.value == owner.messageId })
-        assertEquals(DaiyuCompaction.request(result, emptyList(), ""), runtime.localTokens(result, emptyList()))
+        assertEquals(0L, runtime.localTokens(result, emptyList()))
         runtime.compactionApplied()
         runtime.finishedCompaction()
     }

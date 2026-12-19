@@ -67,7 +67,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
         }
     }
 
-    class Attempt(private val part: Part, private val number: Int, private val tokens: Long,
+    class Attempt(private val part: Part, private val number: Int, private val inputBytes: Long,
         private val shared: Boolean, private val start: Long = System.nanoTime(),
         private val level: app.daiyu.android.model.SummaryReasoningLevel? = null) {
         private var admitted = -1L
@@ -97,7 +97,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
             val end = elapsed()
             part.trace.record("ATTEMPT", part.phase, part.count, part.layer, end, failure, expired) {
                 put("part", part.index).put("repair", part.repair).put("attempt", number)
-                put("input_estimate", tokens).put("shared_idle", shared).put("watchdog_fired", watchdog)
+                put("input_bytes", inputBytes).put("shared_idle", shared).put("watchdog_fired", watchdog)
                 put("admitted_ms", admitted).put("opened_ms", opened).put("first_event_ms", firstEvent)
                 put("first_text_ms", firstText).put("first_reasoning_ms", firstReasoning)
                 put("last_progress_ms", last).put("idle_ms", if (last < 0) end else end - last)
@@ -128,8 +128,8 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
             try {
                 RuntimeDiagnostics.retainSummary(epoch, JSONObject().put("time_ms", System.currentTimeMillis())
                     .put("batch", id).put("event", "SUMMARY_REDUCTION").put("result", code.name)
-                    .put("prefix_estimate", before).put("candidate_estimate", candidate)
-                    .put("checkpoint_target_tokens", target ?: JSONObject.NULL))
+                    .put("prefix_bytes", before).put("candidate_bytes", candidate)
+                    .put("checkpoint_target_bytes", target ?: JSONObject.NULL))
             } catch (_: Exception) { /* Diagnostics never affect publication. */ }
         }
     }

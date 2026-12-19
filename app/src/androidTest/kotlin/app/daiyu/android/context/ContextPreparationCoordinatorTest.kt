@@ -101,9 +101,7 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         assertEquals(2048L, frozen.policy.contextTokens)
         assertEquals(100000L, saved.contextWindowTokens)
         val before = service.displayHistory(owner)
-        var rejected = false
-        try { coordinator.prepare(frozen) } catch (_: ContextCapacityExceededException) { rejected = true }
-        assertTrue(rejected)
+        assertEquals(before + input, coordinator.prepare(frozen).messages)
         assertEquals(before, service.displayHistory(owner))
         val automatic = coordinator.freeze(owner, listOf(pending(owner)))
         assertEquals(saved, automatic.settings)
@@ -120,17 +118,17 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         val prepared = coordinator.prepare(frozen)
         assertEquals(binding, resolved)
         assertEquals(settings(), frozen.settings)
-        assertEquals(1, requests)
-        assertNotNull(prepared.archiveId)
-        assertEquals(original.takeLast(4), prepared.history.messages.takeLast(4))
+        assertEquals(0, requests)
+        assertNull(prepared.archiveId)
+        assertEquals(original, prepared.history.messages)
         assertEquals(1, prepared.messages.count { it.id == MessageId("pending") })
         assertFalse(prepared.history.messages.any { it.id == MessageId("pending") })
         assertEquals("frozen input", (prepared.messages.last().blocks.single() as MessageBlock.Text).text)
         assertEquals(original, service.displayHistory(owner))
         assertEquals(ContextRevision.digest(original), prepared.expectedHistoryRevision)
-        assertEquals(estimateTokens(prepared.history.messages), prepared.history.estimatedTokens)
+        assertEquals(0L, prepared.history.estimatedTokens)
         try { coordinator.prepare(frozen); fail("must not reuse") } catch (_: IllegalStateException) { }
-        assertEquals(1, requests)
+        assertEquals(0, requests)
     }
 
     fun testDisabledOrUnknownWindowNeverResolvesSummaryModel() {
@@ -143,23 +141,21 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         }
     }
 
-    fun testUnavailableCustomBindingNeverFallsBackAndStillEnforcesBudget() {
+    fun testUnavailableCustomBindingNeverFallsBackOrBlocksSend() {
         val owner = seed(); val original = service.displayHistory(owner)
         var resolved = 0
         val coordinator = ContextPreparationCoordinator(service, { settings() }, policies,
             SummaryModelResolver { resolved++; null }, chatModel = { _, _, _, _ -> error("custom cannot fall back") })
-        try { coordinator.prepare(coordinator.freeze(owner, listOf(pending(owner)))); fail() }
-        catch (_: ContextCapacityExceededException) { }
+        assertNull(coordinator.prepare(coordinator.freeze(owner, listOf(pending(owner)))).archiveId)
         assertEquals(1, resolved)
         assertEquals(original, service.displayHistory(owner))
         assertNull(service.prepareSend(owner).archiveId)
     }
 
-    fun testKnownBudgetIsEnforcedEvenWhenAutomaticCompressionIsDisabled() {
+    fun testDisabledCompressionDoesNotPreflightInput() {
         val owner = seed()
         val coordinator = coordinator({ settings().copy(automatic = false) }, SummaryModelResolver { error("must not resolve") })
-        try { coordinator.prepare(coordinator.freeze(owner, listOf(pending(owner)))); fail() }
-        catch (_: ContextCapacityExceededException) { }
+        assertNull(coordinator.prepare(coordinator.freeze(owner, listOf(pending(owner)))).archiveId)
         assertNull(service.prepareSend(owner).archiveId)
     }
 
@@ -180,12 +176,15 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         val before = service.prepareSend(owner)
         for (mode in listOf("failure", "cancel", "budget")) {
             val token = ContextPreparationCancellation()
-            val model = if (mode == "budget") bound().copy(inputBudgetTokens = 1) else bound {
+            val model = if (mode == "budget") bound().copy(inputLimitBytes = 1) else bound {
                 if (mode == "cancel") token.cancel() else error("summary failed")
             }
             val coordinator = coordinator({ settings() }, SummaryModelResolver { model })
             val frozen = coordinator.freeze(owner, listOf(pending(owner)), token)
-            val failure = try { coordinator.prepare(frozen); null } catch (failure: Exception) { failure }
+            val failure = try {
+                service.compress(owner, frozen.policy, checkNotNull(frozen.summarizer), cancelled = { token.isCancelled })
+                null
+            } catch (failure: Exception) { failure }
             assertNotNull(failure)
             if (mode == "cancel") assertTrue(failure is CancellationException)
             assertEquals(before, service.prepareSend(owner))
@@ -195,17 +194,15 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         }
     }
 
-    fun testPendingCountsTowardBudgetWithoutBeingSavedOrDuplicated() {
+    fun testPendingIsNotSavedOrDuplicated() {
         val owner = seed(1); val input = pending(owner); val history = service.displayHistory(owner)
-        val exact = estimateTokens(history + input)
-        val config = CompressionSettings(false, exact + 100, 100, 80, 2)
+        val config = CompressionSettings(false, 1024, 100, 80, 2)
         val coordinator = coordinator({ config })
         val result = coordinator.prepare(coordinator.freeze(owner, listOf(input)))
         assertEquals(history + input, result.messages)
         assertEquals(history, service.displayHistory(owner))
         val bigger = input.copy(blocks = listOf(MessageBlock.Text("input", "new input!")))
-        try { coordinator.prepare(coordinator.freeze(owner, listOf(bigger))); fail() }
-        catch (_: ContextCapacityExceededException) { }
+        assertEquals(history + bigger, coordinator.prepare(coordinator.freeze(owner, listOf(bigger))).messages)
     }
 
     fun testPreparationRejectsCrossOwnerDuplicateAndForeignCoordinatorSnapshots() {
@@ -220,7 +217,7 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         assertEquals(3, coordinator.prepare(frozen).messages.size)
     }
 
-    fun testNewOwnerBudgetsPendingWithoutTryingToSummarizeMissingHistory() {
+    fun testNewOwnerKeepsPendingWithoutTryingToSummarizeMissingHistory() {
         val owner = ConversationId("not-created-yet")
         val model = bound().copy(transport = SummaryModelTransport { _, _ -> error("no evidence to summarize") })
         val coordinator = coordinator({ settings() }, SummaryModelResolver { model })
@@ -229,8 +226,7 @@ class ContextPreparationCoordinatorTest : InstrumentationTestCase() {
         assertEquals(listOf(input), result.messages)
         assertNull(result.archiveId)
         val huge = input.copy(blocks = listOf(MessageBlock.Text("input", "x".repeat(10000))))
-        try { coordinator.prepare(coordinator.freeze(owner, listOf(huge))); fail("budget required") }
-        catch (_: ContextCapacityExceededException) { }
+        assertEquals(listOf(huge), coordinator.prepare(coordinator.freeze(owner, listOf(huge))).messages)
         assertTrue(db.conversations().isEmpty())
     }
 

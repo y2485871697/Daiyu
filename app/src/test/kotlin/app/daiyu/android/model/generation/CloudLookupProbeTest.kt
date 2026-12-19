@@ -75,7 +75,7 @@ internal object CloudLookupProbe {
                     lookup.readResult(session, snapshot, HOST, TARGET, true, settings, false, progress = { event ->
                         tick(event)
                         when (event) {
-                            is ModelEvent.InputEstimate -> check(++estimates == 1)
+                            is ModelEvent.InputEstimate -> estimates++
                             is ModelEvent.TextFinal -> finalText = when (event.text.trim()) {
                                 "" -> "BLANK"
                                 "{}" -> "EMPTY_OBJECT"
@@ -112,7 +112,7 @@ internal object CloudLookupProbe {
             val wire = Wire("""data: {"type":"response.completed","response":{"status":"completed","output":[$rows]}}""" + "\n\n")
             val report = probe(FAKE, wire)
             check(report.getString("result") == expected) { "Offline fixture $expected: $report" }
-            check(report.getInt("connection_gates") == 2 && report.getInt("input_events") == 1)
+            check(report.getInt("connection_gates") == 2 && report.getInt("input_events") == 0)
             val body = JSONObject(wire.sent.toString("UTF-8"))
             check(body.getString("model") == AGENT && body.getBoolean("stream") && !body.getBoolean("store"))
             check(body.getInt("max_output_tokens") == 8192 && !body.toString().contains(FAKE))

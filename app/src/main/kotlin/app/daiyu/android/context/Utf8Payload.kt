@@ -22,16 +22,18 @@ internal object Utf8Payload {
         }
     }
 
-    fun byteCount(text: String, limit: Long): Long {
-        require(limit >= 0)
+    fun byteCount(text: String, limit: Long): Long = byteCount(text, limit, 0, text.length)
+
+    fun byteCount(text: String, limit: Long, from: Int, end: Int): Long {
+        require(limit >= 0 && from in 0..end && end <= text.length)
         var count = 0L
-        var index = 0
+        var index = from
         // Screen receipts and long tool text often contain large ASCII spans.
         // Examine every code unit, but charge a run at once. Any non-ASCII
         // lane returns to the original scalar path, including surrogate pairs.
-        val lastGroup = text.length - 8
-        var nextProbe = if (text.length >= 4096) 0 else Int.MAX_VALUE
-        while (index < text.length) {
+        val lastGroup = end - 8
+        var nextProbe = if (end - from >= 4096) from else Int.MAX_VALUE
+        while (index < end) {
             if (index >= nextProbe && index <= lastGroup) {
                 val start = index
                 while (index <= lastGroup) {
@@ -40,7 +42,7 @@ internal object Utf8Payload {
                         text[index + 6].code or text[index + 7].code
                     if (bits >= 128) {
                         // Avoid rechecking overlapping windows in mixed scripts.
-                        nextProbe = index + minOf(text.length - index, 32)
+                        nextProbe = index + minOf(end - index, 32)
                         break
                     }
                     index += 8
@@ -56,7 +58,7 @@ internal object Utf8Payload {
             count += when {
                 char < '\u0080' -> 1
                 char < '\u0800' -> 2
-                char.isHighSurrogate() && index < text.length && text[index].isLowSurrogate() -> { index++; 4 }
+                char.isHighSurrogate() && index < end && text[index].isLowSurrogate() -> { index++; 4 }
                 char.isSurrogate() -> 1 // UTF-8 encoder replaces an unpaired surrogate with '?'.
                 else -> 3
             }

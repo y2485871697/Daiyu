@@ -11,17 +11,6 @@ class TokenTailCompressionTest : InstrumentationTestCase() {
         listOf(MessageBlock.Text("text", "a".repeat(400)))) = Message(MessageId("m-$index"),
         ConversationId("owner"), RunId("run-$index"), role, blocks, RunStatus.COMPLETED)
 
-    fun testCanonicalHarnessPricesAndRetentionBudgetDoNotRescale() {
-        assertEquals(0L, TokenTailCompression.textTokens(""))
-        assertEquals(1L, TokenTailCompression.textTokens("中"))
-        assertEquals(1L, TokenTailCompression.textTokens("abcd"))
-        assertEquals(108L, TokenTailCompression.messageTokens(message(0)))
-        assertEquals(100L, TokenTailCompression.localBudget(100, null, 200))
-        assertEquals(100L, TokenTailCompression.localBudget(100, 200, 100))
-        assertEquals(100L, TokenTailCompression.localBudget(100, 1, 1000))
-        assertEquals(100L, TokenTailCompression.localBudget(100, 100000, 1))
-    }
-
     fun testCompleteHistoryIsNotPinnedByWindowSize() {
         val history = (0..9).map { message(it) }
         assertEquals(10, DaiyuCompaction.cut(history, 1000))

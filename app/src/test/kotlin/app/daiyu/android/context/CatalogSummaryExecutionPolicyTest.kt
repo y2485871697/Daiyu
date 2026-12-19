@@ -82,7 +82,7 @@ class CatalogSummaryExecutionPolicyTest {
                 assertEquals(32768L, config.contextWindowTokens)
                 assertEquals(config.contextWindowTokens - config.maxOutputTokens - config.reasoningReserveTokens - config.providerOverheadTokens,
                     config.inputBudgetTokens)
-                assertEquals(app.daiyu.android.domain.context.DaiyuContextEstimate.summaryOutputLimit(config.contextWindowTokens), config.maxOutputTokens)
+                assertEquals(8192, config.maxOutputTokens)
                 assertEquals(reasoning, config.provider.reasoningOverride)
                 assertEquals(false, config.provider.visionOverride)
                 assertFalse(config.provider.asModelSettings().batteryEnabled)

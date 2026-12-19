@@ -26,6 +26,12 @@ data class ProviderRequestOptions(
     // Per isolated lookup only. Not serialized, copied into policy, or used for routing.
     internal val lookupTrace = if (lookupSources) LookupSearchTrace(captureLookupEvidence) else null
 
+    // An isolated lookup allows only one POST, even on pause_turn or an output cap.
+    internal fun requireAutomaticContinuationAllowed() {
+        if (lookupSources) throw app.daiyu.android.model.generation.MediaLookupFailure(
+            "查询需要多轮请求，已停止续查", app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.LOOKUP_CONTINUATION)
+    }
+
     // Keep the legacy storage key while the UI uses the model-level search-tools master.
     val searchToolsEnabled: Boolean get() = openAiWebSearchEnabled
     internal val nativeSearchRequested: Boolean get() = searchToolsEnabled && preferNativeSearch

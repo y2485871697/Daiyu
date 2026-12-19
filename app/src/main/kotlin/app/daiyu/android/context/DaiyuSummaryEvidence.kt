@@ -1,7 +1,6 @@
 package app.daiyu.android.context
 
 import app.daiyu.android.domain.*
-import app.daiyu.android.domain.context.DaiyuContextEstimate
 import app.daiyu.android.model.*
 import org.json.JSONObject
 
@@ -47,7 +46,7 @@ internal object DaiyuSummaryEvidence {
         val messages = evidence.map { row ->
             cancellation.check()
             if (row.role !in setOf("system", Message.USER_ROLE, "assistant") ||
-                row.blocks.any { it is MessageBlock.Image }) replayable = false
+                row.blocks.any { it is MessageBlock.Image || it is MessageBlock.Video }) replayable = false
             val calls = row.blocks.filterIsInstance<MessageBlock.Tool>()
             val keys = calls.map { it.invocation.id.value }
             require(keys.all { it.isNotBlank() } && keys.toSet().size == keys.size && calls.all { it.result != null }) {
@@ -62,9 +61,9 @@ internal object DaiyuSummaryEvidence {
                     PRUNE_MARKER in original || original.codePointCount(0, original.length) <= TOOL_PRUNE_LIMIT) return@blockMap block
                 val head = original.substring(0, original.offsetByCodePoints(0, TOOL_PRUNE_HEAD))
                 val tail = original.substring(original.offsetByCodePoints(original.length, -TOOL_PRUNE_TAIL))
-                if (DaiyuContextEstimate.text(head + tail) + 128 >= DaiyuContextEstimate.text(original)) return@blockMap block
                 val checkpoint = archive(row, cancellation)
                 val result = "$head\n${PRUNE_MARKER}context-checkpoint:$checkpoint；read_compacted_history]\n$tail"
+                if (DaiyuCompaction.bytes(result) >= DaiyuCompaction.bytes(original)) return@blockMap block
                 changes[block.invocation.id.value] = result
                 block.copy(result = result)
             }

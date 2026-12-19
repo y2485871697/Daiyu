@@ -14,16 +14,16 @@ class HarnessContextSummarizerTest {
     @Test fun checkpointTargetScalesWithPrefixAndOmitsFixedSectionsForShortInputs() {
         assertEquals(255L, compactionCheckpointTarget(511))
         val short = HarnessCompactionPrompt.forCheckpointTarget(compactionCheckpointTarget(511))
-        assertTrue(short.contains("under about 255 tokens"))
+        assertTrue(short.contains("under about 255 UTF-8 bytes"))
         assertTrue(short.contains("no headings"))
         assertFalse(short.contains("## Primary Request"))
         assertEquals(256L, compactionCheckpointTarget(512))
         assertEquals(1500L, compactionCheckpointTarget(3000))
-        assertEquals(4000L, compactionCheckpointTarget(100000))
+        assertEquals(16_384L, compactionCheckpointTarget(100000))
         assertEquals(HarnessCompactionPrompt.instruction, HarnessCompactionPrompt.forCheckpointTarget(null))
-        val directive = HarnessCompactionPrompt.forCheckpointTarget(compactionCheckpointTarget(3000))
+        val directive = HarnessCompactionPrompt.forCheckpointTarget(compactionCheckpointTarget(6000))
         assertTrue(directive.startsWith(HarnessCompactionPrompt.instruction))
-        assertTrue(directive.contains("under about 1500 tokens"))
+        assertTrue(directive.contains("under about 3000 UTF-8 bytes"))
     }
 
     @Test fun strictReplayRepairKeepsTheTargetAndAllEightRequiredHeadings() {
@@ -39,11 +39,11 @@ class HarnessContextSummarizerTest {
             }
         }, 20000, 15000, { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true)
         assertEquals(reply, HarnessContextSummarizer(model(), ContextPreparationCancellation(), nextModel = ::model)
-            .summarize(input.copy(checkpointTargetTokens = 255L)))
+            .summarize(input.copy(checkpointTargetBytes = 255L)))
         assertEquals(2, prompts.size)
         assertTrue(prompts.last().contains("只修复"))
         for (prompt in prompts) {
-            assertTrue(prompt.contains("255 tokens"))
+            assertTrue(prompt.contains("255 UTF-8 字节"))
             assertTrue(SummaryCheckpoint.sections.all { prompt.contains("## $it") })
         }
         assertEquals(SummaryCheckpoint.instruction, SummaryCheckpoint.instructionFor(null))

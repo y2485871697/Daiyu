@@ -11,10 +11,10 @@ import java.util.concurrent.CancellationException
 internal interface DaiyuSummaryOutputPolicy {
     val protocol: ProviderProtocol? get() = null
     val initialOutputLimit: Int
-    fun retryLimit(current: Int, inputTokens: Long): Int?
+    fun retryLimit(current: Int): Int?
     fun openSummary(history: List<Message>, tools: List<ToolDefinition>, systemPrompt: String?,
         deadline: SummaryRequestDeadline, reasoning: SummaryReasoningLevel,
-        cancellation: ContextPreparationCancellation, outputLimit: Int, inputTokens: Long): ModelSession
+        cancellation: ContextPreparationCancellation, outputLimit: Int, inputBytes: Long): ModelSession
 }
 
 /** Every transport attempt has its own admitted usage identity. A multi-shard operation
@@ -35,12 +35,13 @@ internal class DaiyuSummaryRequest(
     fun startRequest(): SummaryRequestDeadline =
         if (requests++ == 0 || batch?.sharesDeadline == true) initialDeadline else bound.startDeadline()
 
-    fun complete(history: List<Message>, inputTokens: Long, tools: List<ToolDefinition> = emptyList(),
+    fun complete(history: List<Message>, inputBytes: Long, tools: List<ToolDefinition> = emptyList(),
         systemPrompt: String? = null, initialReasoning: Int = 0): String =
-        complete(startRequest(), history, inputTokens, tools, systemPrompt, initialReasoning)
+        complete(startRequest(), history, inputBytes, tools, systemPrompt, initialReasoning)
 
-    fun complete(deadline: SummaryRequestDeadline, history: List<Message>, inputTokens: Long,
+    fun complete(deadline: SummaryRequestDeadline, history: List<Message>, inputBytes: Long,
         tools: List<ToolDefinition> = emptyList(), systemPrompt: String? = null, initialReasoning: Int = 0): String {
+        if (inputBytes !in 0..bound.inputLimitBytes) throw SummaryCapacityFailure("摘要输入超过字节上限")
         var reasoning = initialReasoning
         var increased = false
         var reconnects = 0
@@ -50,7 +51,7 @@ internal class DaiyuSummaryRequest(
         while (true) {
             checkLive()
             val level = bound.reasoningLevels[reasoning]
-            val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputTokens, batch?.sharesDeadline == true, level = level) }
+            val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputBytes, batch?.sharesDeadline == true, level = level) }
             var requeue = false
             fun attempt(): String {
                 probe?.admitted()
@@ -60,7 +61,7 @@ internal class DaiyuSummaryRequest(
                 try {
                     val opened = RuntimeDiagnostics.measure(Stage.SUMMARY_OPEN, revision = attempts.toLong(), size = reasoning.toLong()) {
                         model.outputPolicy?.openSummary(history, tools, systemPrompt, deadline, level,
-                            cancellation, outputLimit, inputTokens) ?: if (systemPrompt == null)
+                            cancellation, outputLimit, inputBytes) ?: if (systemPrompt == null)
                             model.transport.openWithoutTools(history, deadline, level, cancellation)
                         else model.transport.openReplay(history, tools, systemPrompt, deadline, level, cancellation)
                     }
@@ -127,7 +128,7 @@ internal class DaiyuSummaryRequest(
                         reasoning < bound.reasoningLevels.lastIndex -> reasoning++
                     bound.fallback != null -> throw failure
                     failure.failure == ModelFailure.INCOMPLETE && failure.diagnostic?.confirmedOutputLimit == true && !increased -> {
-                        outputLimit = policy?.retryLimit(outputLimit, inputTokens) ?: throw failure
+                        outputLimit = policy?.retryLimit(outputLimit) ?: throw failure
                         increased = true
                     }
                     else -> throw failure

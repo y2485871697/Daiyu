@@ -1,8 +1,6 @@
 package app.daiyu.android.context
 
 import app.daiyu.android.domain.*
-import app.daiyu.android.domain.context.DaiyuContextEstimate
-import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.SummaryReasoningLevel
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,12 +22,11 @@ class DaiyuSummaryRequestTest {
                 val attempt = ++admissions
                 val transport = object : SummaryModelTransport, DaiyuSummaryOutputPolicy {
                     override val initialOutputLimit = 8_000
-                    override fun retryLimit(current: Int, inputTokens: Long) =
-                        DaiyuContextEstimate.summaryRetryLimit(current, 32_000, inputTokens)
+                    override fun retryLimit(current: Int) = current * 2
                     override fun openWithoutTools(history: List<Message>, deadline: SummaryRequestDeadline): ModelSession = error("expected budgeted open")
                     override fun openSummary(history: List<Message>, tools: List<ToolDefinition>, systemPrompt: String?,
                         deadline: SummaryRequestDeadline, reasoning: SummaryReasoningLevel,
-                        cancellation: ContextPreparationCancellation, outputLimit: Int, inputTokens: Long): ModelSession {
+                        cancellation: ContextPreparationCancellation, outputLimit: Int, inputBytes: Long): ModelSession {
                         assertSame(source, history)
                         assertTrue(tools.isEmpty())
                         limits += outputLimit; deadlines += deadline; order += "open-$attempt"
@@ -49,8 +46,8 @@ class DaiyuSummaryRequestTest {
             }
             val model = admit()
             val request = DaiyuSummaryRequest(model, ContextPreparationCancellation(), model.startDeadline(), ::admit)
-            if (stopAgain) assertSame(truncated, assertThrows(ModelRequestException::class.java) { request.complete(source, 2_000) })
-            else assertEquals("final", request.complete(source, 2_000))
+            if (stopAgain) assertSame(truncated, assertThrows(ModelRequestException::class.java) { request.complete(source, DaiyuCompaction.payloadBytes(source)) })
+            else assertEquals("final", request.complete(source, DaiyuCompaction.payloadBytes(source)))
             assertEquals(listOf(8_000, 16_000), limits)
             assertEquals(listOf("open-1", "close-1", "open-2", "close-2"), order)
             assertSame(deadlines[0], deadlines[1])
@@ -58,13 +55,10 @@ class DaiyuSummaryRequestTest {
         }
     }
 
-    @Test fun retryBudgetUsesRealWindowAndRejectsTinyGrowth() {
-        assertEquals(8_000, DaiyuContextEstimate.summaryOutputLimit(32_000))
-        assertEquals(8_192, DaiyuContextEstimate.summaryOutputLimit(32_768))
-        assertEquals(32_768, DaiyuContextEstimate.summaryRetryLimit(16_384, 200_000, 130_000))
-        assertEquals(12_400, DaiyuContextEstimate.summaryRetryLimit(8_000, 32_000, 18_000))
-        assertNull(DaiyuContextEstimate.summaryRetryLimit(8_000, 32_000, 18_500))
-        assertNull(DaiyuContextEstimate.summaryRetryLimit(8_000, 32_000, 1_000, providerRoom = 12_000))
+    @Test fun wireCapsRemainBoundedWithoutInputPricing() {
+        assertEquals(8_000, CatalogSummaryExecutionPolicy.summaryOutputLimit(32_000))
+        assertEquals(8_192, CatalogSummaryExecutionPolicy.summaryOutputLimit(32_768))
+        assertEquals(16_384, CatalogSummaryExecutionPolicy.summaryOutputLimit(1_000_000))
     }
 
     @Test fun idleCompactionLeavesOrphanUserHistoryAndCanArchiveFinishedExchange() {
@@ -78,7 +72,7 @@ class DaiyuSummaryRequestTest {
         assertEquals(2, DaiyuCompaction.cut(listOf(row, reply, orphan, running), 32_000, idle = true))
     }
 
-    @Test fun opaqueReplayDoesNotPinNewestBatchAndOnlyResponsesCountsReduction() {
+    @Test fun opaqueReplayDoesNotPinNewestBatchOrExcuseAnExpandingSummary() {
         fun assistant(name: String) = row.copy(id = MessageId(name), role = "assistant", blocks = emptyList(),
             protocolItems = listOf("""{"type":"reasoning","encrypted_content":"not-a-token-price"}"""))
         val old = assistant("old")
@@ -86,9 +80,10 @@ class DaiyuSummaryRequestTest {
         val history = listOf(row, old, newest)
         assertEquals(history.size, DaiyuCompaction.cut(history, 32_000))
         val largerSummary = row.copy(blocks = listOf(MessageBlock.Text("body", "summary ".repeat(60))))
-        assertTrue(DaiyuCompaction.reduced(history, listOf(largerSummary, newest), 1, 32_000, ProviderProtocol.RESPONSES))
-        assertFalse(DaiyuCompaction.reduced(history, listOf(largerSummary, newest), 1, 32_000, ProviderProtocol.MESSAGES))
-        assertFalse(DaiyuCompaction.reduced(history, listOf(largerSummary, old), 1, 32_000, ProviderProtocol.RESPONSES))
+        val prefix = history.dropLast(1)
+        assertThrows(IllegalArgumentException::class.java) {
+            CompressionInput(prefix, "revision").requireReduction(DaiyuCompaction.payloadBytes(prefix), largerSummary)
+        }
     }
 
     @Test fun abandonedToolDoesNotPinRepeatedCompactionToTheExistingCheckpoint() {
@@ -116,7 +111,7 @@ class DaiyuSummaryRequestTest {
             assertNull((abandoned.blocks.single() as MessageBlock.Tool).result)
             assertEquals(unresolved.protocolItems, abandoned.protocolItems)
             val replacement = previous.copy(blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame("merged"))))
-            assertTrue(DaiyuCompaction.history(listOf(replacement) + history.drop(cut)) < DaiyuCompaction.history(history) / 10)
+            assertTrue(DaiyuCompaction.payloadBytes(listOf(replacement) + history.drop(cut)) < DaiyuCompaction.payloadBytes(history) / 10)
         }
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
             val blocked = listOf(previous, unresolved.copy(status = status), oversized, newest)

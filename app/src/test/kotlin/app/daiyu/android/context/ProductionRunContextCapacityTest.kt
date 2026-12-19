@@ -25,7 +25,10 @@ class ProductionRunContextCapacityTest {
         val result = checkNotNull(runtime.compact(history, 1000000, 1000000, request, {}, {}, { false }))
         assertEquals(2, result.size)
         assertEquals(history.last(), result.last())
-        assertTrue(runtime.localTokens(result, emptyList()) < runtime.localTokens(history, emptyList()))
+        assertTrue(DaiyuCompaction.payloadBytes(result) < DaiyuCompaction.payloadBytes(history))
+        assertEquals(0L, runtime.localTokens(history, emptyList()))
+        assertEquals(0L, runtime.fixedSurfaceTokens(history))
+        assertNull(runtime.compact(result, null, Long.MAX_VALUE, request, {}, {}, { false }))
         val done = parent.copy(status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Tool(
             ToolInvocation(ToolCallId("done"), "terminal_exec", "{}"), "log".repeat(1600))))
         val sealed = checkNotNull(runtime.compact(result + done, null, 0, request, {}, {}, { false }))
@@ -51,7 +54,7 @@ class ProductionRunContextCapacityTest {
         val port = ModelPort { object : ModelSession {
             override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                 if (++turns == 1) {
-                    sink(ModelEvent.InputEstimate(12508)); sink(ModelEvent.Usage(12508, 22))
+                    sink(ModelEvent.Usage(12508, 22))
                     sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("read"), "read", "{}")))
                 } else {
                     assertEquals(output, outputs.single().output)

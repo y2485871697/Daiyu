@@ -86,8 +86,8 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         assertEquals("user", history.last().role)
         val directive = (history.last().blocks.single() as MessageBlock.Text).text
         val prefix = history.dropLast(1).dropWhile { it.role == "system" }
-        val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false)
-        assertEquals(HarnessCompactionPrompt.forCheckpointTarget(compactionCheckpointTarget(prefixTokens)), directive)
+        val prefixBytes = DaiyuCompaction.payloadBytes(prefix)
+        assertEquals(HarnessCompactionPrompt.forCheckpointTarget(compactionCheckpointTarget(prefixBytes)), directive)
         assertTrue(history.dropLast(1).none { it.id.value.startsWith("summary-directive-") })
         object : ModelSession {
             override fun cancel() { cancellations++ }
@@ -181,7 +181,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         assertEquals(originals, snapshot.originals)
         assertEquals(originals, snapshot.effective.messages)
         assertEquals(ContextRevision.digest(originals), snapshot.historyRevision)
-        assertEquals(estimateTokens(originals), snapshot.effective.estimatedTokens)
+        assertEquals(0L, snapshot.effective.estimatedTokens)
         assertEquals(before, database.exportBackup())
         assertEquals(0, resolutions); assertEquals(0, requests)
     }
@@ -247,8 +247,6 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         val lease = seed(); val id = lease.owner.conversationId
         val expected = worker.snapshot(lease)
         assertFalse(configuration.automatic)
-        assertFalse(ProductionCompressionPolicyResolver.resolve(configuration.copy(automatic = true))
-            .shouldCompress(estimateTokens(expected.originals)))
         val receipt = worker.compress(lease, expected)
         assertNotNull(receipt.archiveId)
         assertEquals(expected.historyRevision, receipt.expectedHistoryRevision)
@@ -266,7 +264,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
     fun testManualCompressionSizesThePromptAndNeverPublishesAnOversizedCheckpoint() {
         val lease = seed(1); val id = lease.owner.conversationId
         val before = service.prepareSend(id)
-        val originalTokens = DaiyuCompaction.history(before.messages)
+        val originalBytes = DaiyuCompaction.payloadBytes(before.messages)
         modelReply = { directive ->
             if (directive.contains("no headings or empty sections")) "保留事实0及已确认结果"
             else "未按短前缀预算生成的摘要".repeat(500)
@@ -275,7 +273,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         val compressed = service.prepareSend(id)
         assertNotNull(receipt.archiveId)
         assertEquals(receipt.archiveId, compressed.archiveId)
-        assertTrue(DaiyuCompaction.history(compressed.messages) < originalTokens)
+        assertTrue(DaiyuCompaction.payloadBytes(compressed.messages) < originalBytes)
         assertEquals(1, requests)
         assertEquals(before.messages, service.displayHistory(id))
         assertNull(worker.compress(lease, worker.snapshot(lease)).archiveId)
@@ -370,7 +368,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         assertEquals(before, service.prepareSend(id)); assertEquals(original, service.displayHistory(id))
         val newLease = Lease(lease.owner)
         onRequest = {}
-        resolve = { bound().copy(inputBudgetTokens = 1) }
+        resolve = { bound().copy(inputLimitBytes = 1) }
         val calls = requests
         failure { worker.compress(newLease, worker.snapshot(newLease)) }
         assertEquals(calls, requests)

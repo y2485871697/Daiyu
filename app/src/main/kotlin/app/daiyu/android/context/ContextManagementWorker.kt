@@ -155,12 +155,11 @@ internal class ContextManagementWorker(
         target: SummaryProfileDescriptor?): ContextManagementSnapshot {
         checkLease(lease)
         val id = lease.owner.conversationId
-        val (read, prepared) = service.managementHistory(id, revisionOnly = true)
+        val (read, prepared) = service.managementHistory(id)
         lease.cancellation.check()
         val originals = freezeContextMessages(read)
         val messages = if (prepared.messages === read) originals else freezeContextMessages(prepared.messages)
-        val effective = prepared.copy(messages = messages,
-            estimatedTokens = app.daiyu.android.domain.context.estimateTokens(messages) + prepared.videoTokens.values.sum())
+        val effective = prepared.copy(messages = messages)
         return ContextManagementSnapshot(id, ContextRevision.digest(originals), originals, effective, configuration, target)
     }
 
@@ -287,7 +286,7 @@ internal class ContextManagementWorker(
         lease.cancellation.check()
         val id = lease.owner.conversationId
         require(id == expected.conversationId && service.isUsageOwner(id.value)) { "会话已变化或已删除" }
-        val (originals, effective) = service.managementHistory(id, revisionOnly = true, frozen = expected.originals)
+        val (originals, effective) = service.managementHistory(id, frozen = expected.originals)
         require(ContextRevision.digest(originals) == expected.historyRevision) { "完整历史已变化；请刷新" }
         require(effective.archiveId == expected.effective.archiveId) { "活动档案已变化；请刷新" }
     }

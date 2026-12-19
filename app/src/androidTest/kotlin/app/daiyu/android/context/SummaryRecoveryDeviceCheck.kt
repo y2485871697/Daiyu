@@ -46,8 +46,8 @@ object SummaryRecoveryDeviceCheck {
                 override fun cancel() = Unit
             }
         }
-        return BoundSummaryModel(binding, transport, 32_000, budget, { SummaryRequestDeadline(10_000) },
-            requireCheckpointFormat = true).also { it.rebind = { next -> simulated(next, budget, action) } }
+        return BoundSummaryModel(binding, transport, 32_000, 20_000, { SummaryRequestDeadline(10_000) },
+            requireCheckpointFormat = true, inputLimitBytes = budget).also { it.rebind = { next -> simulated(next, budget, action) } }
     }
 
     private fun shards(failAt: Int, error: Int? = null, twice: Boolean = false) {
@@ -57,7 +57,7 @@ object SummaryRecoveryDeviceCheck {
         val calls = ConcurrentHashMap<String, Int>()
         val together = CyclicBarrier(3)
         val first = resolveSummaryQueue(listOf("a", "b"), port(), cancellation::check) { route, usage ->
-            simulated(checkNotNull(usage), if (route == "a") 3_800 else 20_000) { body, sink ->
+            simulated(checkNotNull(usage), if (route == "a") 15_000 else 32_000) { body, sink ->
                 val i = if ("合并按时间排序" in body) 0 else (1..3).single { "row-$it" in body }
                 val n = calls.merge("$route$i", 1) { a, b -> a + b }!!
                 if (route == "a" && i > 0 && n == 1) together.await(4, TimeUnit.SECONDS)
@@ -141,7 +141,7 @@ object SummaryRecoveryDeviceCheck {
         val started = CountDownLatch(1)
         val count = AtomicInteger()
         val result = AtomicReference<Throwable>()
-        fun model() = simulated(BoundSummaryUsagePort("owner", { count.incrementAndGet() }) {}, 20_000) { _, _ ->
+        fun model() = simulated(BoundSummaryUsagePort("owner", { count.incrementAndGet() }) {}, 32_000) { _, _ ->
             started.countDown(); throw failure(503, 5_000)
         }
         val worker = Thread {
@@ -167,7 +167,7 @@ object SummaryRecoveryDeviceCheck {
         check(!ModelRequestException(ModelFailure.RATE_LIMIT, failure(429).diagnostic!!
             .copy(providerCode = ProviderErrorCode.INSUFFICIENT_QUOTA)).reconnectableSummary())
         val n = AtomicInteger()
-        fun model() = simulated(BoundSummaryUsagePort("owner", { n.incrementAndGet() }) {}, 20_000) { _, _ -> throw failure(503) }
+        fun model() = simulated(BoundSummaryUsagePort("owner", { n.incrementAndGet() }) {}, 32_000) { _, _ -> throw failure(503) }
         val caught = runCatching { ModelContextSummarizer(model(), ContextPreparationCancellation(), ::model).summarize(input()) }.exceptionOrNull()
         check(caught is ModelRequestException && caught.diagnostic?.httpStatus == 503 && n.get() == 3)
         val state = SummaryRecovery()

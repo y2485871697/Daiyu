@@ -95,14 +95,8 @@ class ResponsesModel internal constructor(
         // Session-local only. A rejected opaque item stays in saved history and the protocol transcript.
         private var excludedReasoning = emptySet<String>()
         private var requestRedactions: List<String> = emptyList()
-        private var localSink: ((ModelEvent) -> Unit)? = null
         private var hostedImage = false
         private var consumerFailure = false
-        override fun nextAcknowledged(outputs: List<ToolOutput>, localSink: (ModelEvent) -> Unit,
-            sink: (ModelEventBatch) -> ModelDeliveryAck) {
-            this.localSink = localSink
-            try { nextAcknowledged(outputs, sink) } finally { this.localSink = null }
-        }
         private var acknowledgedSink: ((ModelEventBatch) -> ModelDeliveryAck)? = null
         @Synchronized
         override fun updateToolDefinitions(definitions: List<ToolDefinition>) {
@@ -323,7 +317,10 @@ class ResponsesModel internal constructor(
             outputLimit = null; limitRows = null
             try {
                 advance(outputs, sink)
-                while (limitRows != null) advance(emptyList()) { event -> sink(checkNotNull(outputLimit).map(event)) }
+                while (limitRows != null) {
+                    settings.requestOptions.requireAutomaticContinuationAllowed()
+                    advance(emptyList()) { event -> sink(checkNotNull(outputLimit).map(event)) }
+                }
                 retry.completed()
             } catch (failure: Exception) {
                 if (sessionContext?.mediaSend != null || hostedImage || consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
@@ -442,10 +439,6 @@ class ResponsesModel internal constructor(
             var post: VideoPostRequest? = null
             var completedPost = false
             try {
-                checkCancelled()
-                try { (localSink ?: deliver)(ModelEvent.InputEstimate(RequestInputEstimate.from(projectedRequest, imagePlan, screenInput.imageSizes, settings.protocol,
-                    videoBytes = videoPlan?.media.orEmpty().associate { it.token to it.bytes }))) }
-                catch (failure: Exception) { deliveryFailure = failure; throw failure }
                 checkCancelled()
                 // The payload and all budgets/allowlists are final before asking the UI. Never
                 // acquire a connection merely to prepare an approval dialog. No default approval.

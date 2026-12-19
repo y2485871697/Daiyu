@@ -6,7 +6,6 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.context.ProductionRunContext
-import app.daiyu.android.context.TokenTailCompression
 import app.daiyu.android.domain.context.CompressionPolicy
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -310,15 +309,6 @@ class ScreenToolImageInputTest {
         assertEquals("image", content.getJSONObject(2).getString("type"))
         assertEquals(1, imageCount(projected)); assertEquals(original, source.toString())
     }
-    @Test fun onlyTheVerifiedProjectionCanAuthorizeScreenImageEstimation() {
-        protocols.forEach { protocol ->
-            val source = rows(protocol, listOf(history(receipt())))
-            val projection = ScreenToolImageInput.prepare(body(protocol, source), source, settings(protocol), true, emptyList()) { false }
-            assertEquals(listOf(4 to 3), projection.imageSizes.values.toList())
-            assertTrue(RequestInputEstimate.from(projection.request, null, projection.imageSizes) > 0)
-            assertTrue(runCatching { RequestInputEstimate.from(projection.request, null) }.exceptionOrNull() is IllegalArgumentException)
-        }
-    }
     @Test fun cancellationAndModelReplacementFailBeforeEncodingAnImage() {
         val protocol = ProviderProtocol.RESPONSES
         val source = rows(protocol, listOf(history(receipt())))
@@ -511,58 +501,16 @@ class ScreenToolImageInputTest {
         assertEquals(1, reuse.retainedEntries)
     }
 
-    @Test fun capacityAndWireEstimatesPricePixelsNotTheScreenshotEncoding() {
-        val small = receipt(); val large = receipt(largePng())
-        assertTrue(JSONObject(large).getString("data_base64").length >= 1_800_000)
-        assertTrue(TokenTailCompression.textTokens(large) > 267904)
-        assertEquals(TokenTailCompression.messageTokens(history(small)), TokenTailCompression.messageTokens(history(large)))
+    @Test fun largeScreenshotIsProjectedOnceWithoutDuplicatingBase64InText() {
+        val output = receipt(largePng())
+        assertTrue(JSONObject(output).getString("data_base64").length >= 1_800_000)
         protocols.forEach { protocol ->
-            fun estimate(output: String): Long {
-                val source = rows(protocol, listOf(history(output)))
-                val projected = ScreenToolImageInput.prepare(body(protocol, source), source, settings(protocol), true, emptyList()) { false }
-                assertEquals(1, imageCount(projected.request))
-                assertFalse(projected.request.toString().contains("data_base64"))
-                return RequestInputEstimate.from(projected.request, null, projected.imageSizes)
-            }
-            assertEquals(estimate(small), estimate(large))
+            val source = rows(protocol, listOf(history(output)))
+            val projected = ScreenToolImageInput.project(body(protocol, source), source, settings(protocol), true, emptyList()) { false }
+            assertEquals(1, imageCount(projected))
+            assertFalse(projected.toString().contains("data_base64"))
+            assertTrue(source.toString().contains("data_base64"))
         }
-        assertTrue(TokenTailCompression.imageTokens(1216, 2640) > TokenTailCompression.imageTokens(4, 3))
-    }
-
-    @Test fun localCapacityMatchesLatestScreenSelectionWithoutChangingOriginalReceipts() {
-        val output = receipt(largePng())
-        val older = history(output, id = "old"); val newest = history(output, id = "new")
-        fun metadata(message: Message, attached: Boolean): Message {
-            val block = message.blocks.single() as MessageBlock.Tool
-            val image = NativeScreenImage.parse("screen", args, block.result!!)!!
-            val value = JSONObject(image.metadata).apply {
-                if (attached) put("image_attached", true) else put("image_omitted", "superseded_screen")
-            }.toString()
-            return message.copy(blocks = listOf(block.copy(result = value)))
-        }
-        assertEquals(TokenTailCompression.historyTokens(listOf(metadata(older, false), metadata(newest, true))) +
-            TokenTailCompression.imageTokens(4, 3) + TokenTailCompression.textTokens(
-                NativeScreenImage.parse("screen", args, output)!!.inputLabel("new")),
-            TokenTailCompression.historyTokens(listOf(older, newest)))
-        val nodeOnly = history("{\"observation_id\":\"new-node\",\"nodes\":[]}", id = "node")
-        assertEquals(TokenTailCompression.historyTokens(listOf(metadata(older, false), nodeOnly)),
-            TokenTailCompression.historyTokens(listOf(older, nodeOnly)))
-        assertEquals(output, (older.blocks.single() as MessageBlock.Tool).result)
-        assertEquals(output, (newest.blocks.single() as MessageBlock.Tool).result)
-    }
-
-    @Test fun wrongToolsMalformedScreensAndRealMetadataStillConsumeTextCapacity() {
-        val output = receipt(largePng())
-        val invalid = listOf(
-            history(output, name = "business"),
-            history(output, arguments = "{\"operation\":\"tap\"}"),
-            history(JSONObject(output).put("visual_actions_available", false).toString()),
-            history(JSONObject(output).put("width", 5).toString()),
-            history(JSONObject(output).put("data_base64", "x".repeat(1_800_000)).toString()),
-            history(JSONObject(output).put("extra", "x".repeat(1_200_000)).toString())
-        )
-        invalid.forEach { assertTrue(TokenTailCompression.messageTokens(it) > 267904) }
-        assertTrue(TokenTailCompression.messageTokens(history("x".repeat(1_200_000), name = "read")) > 267904)
     }
 
     @Test fun nativeChatLargePngUsesOnlyTheBoundedNativeReceiptAllowance() {
@@ -684,7 +632,6 @@ class ScreenToolImageInputTest {
             val output = receipt(largePng())
             val capacity = ProductionRunContext(CompressionPolicy(true, 272000, reserveTokens = 4096),
                 assistant, null, automatic = false)
-            assertTrue(capacity.localTokens(listOf(user, assistant.copy(blocks = history(output).blocks)), emptyList()) < capacity.sendBudgetTokens)
             var posts = 0; var actions = 0
             val port = ResponsesModel(settings(ProviderProtocol.RESPONSES), {
                 Connection(when (posts++) {
@@ -820,16 +767,6 @@ class ScreenToolImageInputTest {
         assertThrows(org.json.JSONException::class.java) {
             app.daiyu.android.media.ScreenHistoryProjection.messages(listOf(source.copy(protocolItems = items)))
         }
-    }
-
-    @Test fun aNewRunBudgetDoesNotIncludeAnyConsumedScreenPixels() {
-        val first = history(receipt(), id = "first")
-        val second = history(receipt(), id = "second")
-        val both = listOf(first, second)
-        assertEquals(TokenTailCompression.historyTokens(listOf(first), includeLatestScreen = false) +
-            TokenTailCompression.historyTokens(listOf(second), includeLatestScreen = false),
-            TokenTailCompression.historyTokens(both, includeLatestScreen = false))
-        assertTrue(TokenTailCompression.historyTokens(both, includeLatestScreen = false) < TokenTailCompression.historyTokens(both))
     }
 
     @Test fun pendingFileImageReachesAllThreeRealProviderRequestsAsActualPixels() {

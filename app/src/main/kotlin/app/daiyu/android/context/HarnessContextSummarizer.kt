@@ -2,7 +2,6 @@ package app.daiyu.android.context
 
 import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.domain.*
-import app.daiyu.android.domain.context.DaiyuContextEstimate
 import java.util.UUID
 
 /** Replay a fitting prefix once; larger histories use bounded, text-only evidence chunks. */
@@ -28,28 +27,30 @@ internal class HarnessContextSummarizer(
         val evidencePrompt = sourceEvidence?.prompt().orEmpty()
         fun finish(summary: String) = sourceEvidence?.finish(summary) ?: summary
         val directive = if (bound.requireCheckpointFormat) listOf(
-            SummaryCheckpoint.instructionFor(input.checkpointTargetTokens), evidencePrompt)
-            .filter(String::isNotEmpty).joinToString("\n") else HarnessCompactionPrompt.forCheckpointTarget(input.checkpointTargetTokens)
+            SummaryCheckpoint.instructionFor(input.checkpointTargetBytes), evidencePrompt)
+            .filter(String::isNotEmpty).joinToString("\n") else HarnessCompactionPrompt.forCheckpointTarget(input.checkpointTargetBytes)
         val id = UUID.randomUUID().toString()
         val instruction = Message(MessageId("summary-directive-$id"), originals.first().conversationId,
             RunId("summary-request-$id"), Message.USER_ROLE,
             listOf(MessageBlock.Text("compaction-directive", directive)),
             RunStatus.COMPLETED)
         val replay = evidence.messages + instruction
-        val budget = minOf(bound.inputBudgetTokens, DaiyuContextEstimate.summaryInputLimit(
-            bound.contextWindowTokens, DaiyuContextEstimate.summaryOutputLimit(bound.contextWindowTokens)))
-        val inputTokens = DaiyuCompaction.request(replay, tools, systemPrompt, includeScreen = false)
+        val budget = bound.inputLimitBytes
+        val inputBytes = DaiyuCompaction.replayBytes(replay, tools, systemPrompt)
         app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
             app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SUMMARY_PREPARE,
             app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.SUMMARY_REPLAY_BUDGET,
-            count = inputTokens, size = budget)
-        if (bound.recovery?.hasProgress == true || inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
-            planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence, trace)
+            count = inputBytes, size = budget)
+        if (bound.recovery?.hasProgress == true || inputBytes > budget || !evidence.replayable ||
+            !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) {
+            return ModelContextSummarizer(bound, cancellation, nextModel)
+                .summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence, trace)
+        }
         trace?.stage(SummaryTrace.Phase.REPLAY, 1) { deadline.idleExpired }
         fun complete(requests: DaiyuSummaryRequest): String {
             requests.part = trace?.let { SummaryTrace.Part(it, SummaryTrace.Phase.REPLAY) }
             val candidateDeadline = requests.startRequest()
-            val candidate = requests.complete(candidateDeadline, replay, inputTokens, tools, systemPrompt)
+            val candidate = requests.complete(candidateDeadline, replay, inputBytes, tools, systemPrompt)
             if (!bound.requireCheckpointFormat) return candidate
             val diagnostics = CheckpointDiagnostics(requests)
             SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return finish(it) }
@@ -58,11 +59,11 @@ internal class HarnessContextSummarizer(
             val repairDeadline = requests.startRequest()
             trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
-                SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetTokens, diagnostics))))
-            val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)
-            require(repairTokens <= budget) { "摘要格式修复输入超限" }
+                SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetBytes, diagnostics))))
+            val repairBytes = DaiyuCompaction.payloadBytes(listOf(repair))
+            require(repairBytes <= budget) { "摘要格式修复输入超限" }
             repairDeadline.check()
-            val repaired = requests.complete(repairDeadline, listOf(repair), repairTokens)
+            val repaired = requests.complete(repairDeadline, listOf(repair), repairBytes)
             return finish(requireNotNull(SummaryCheckpoint.validate(repaired) { diagnostics.rejected(it) }, diagnostics::message))
         }
         val next = nextModel ?: return complete(DaiyuSummaryRequest(bound, cancellation, deadline, null))

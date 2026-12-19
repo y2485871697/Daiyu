@@ -20,7 +20,7 @@ class ModelContextSummarizerContractTest {
             return BoundSummaryModel(SummaryModelBinding("provider", "summary"), SummaryModelTransport { history, deadline ->
                 deadline.check()
                 val text = (history.single().blocks.single() as MessageBlock.Text).text
-                assertTrue(TokenTailCompression.textTokens(text) + 16 <= 2500)
+                assertTrue(text.toByteArray(Charsets.UTF_8).size <= 9600)
                 val index = synchronized(prompts) { prompts.add(text); prompts.size }
                 object : ModelSession {
                     override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
@@ -29,7 +29,7 @@ class ModelContextSummarizerContractTest {
                     }
                     override fun cancel() {}
                 }
-            }, 4000, 2500, { SummaryRequestDeadline(120000) }, requireCheckpointFormat = true)
+            }, 4000, 2500, { SummaryRequestDeadline(120000) }, requireCheckpointFormat = true, inputLimitBytes = 9600)
         }
     }
     @Test fun cancellationDuringOpenCancelsReturnedSessionWithoutStartingNext() {
@@ -64,10 +64,10 @@ class ModelContextSummarizerContractTest {
     @Test fun strictEvidenceRepairAndMultiPartMergeRespectTheCheckpointTarget() {
         for (body in listOf("facts", "facts ".repeat(3800))) {
             val f = Fixture { if (it == 1) "invalid" else checkpoint() }
-            val source = input(body).copy(checkpointTargetTokens = 375L)
+            val source = input(body).copy(checkpointTargetBytes = 375L)
             assertEquals(checkpoint(), ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model)
                 .summarize(source))
-            assertTrue(f.prompts.all { it.contains("375 tokens") })
+            assertTrue(f.prompts.all { it.contains("375 UTF-8 字节") })
             assertEquals(1, f.prompts.count { it.contains("只修复") })
             if (body.length > 100) assertTrue(f.prompts.last().contains("中间摘要顺序"))
         }

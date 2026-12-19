@@ -123,15 +123,6 @@ class ResponsesBoundaryRegressionTest {
         try {session.next(emptyList()) {};fail("failed sink reposted")} catch(_:IllegalStateException) {}
         assertEquals(1,connections)
     }
-    @Test fun inputEstimateSinkFailureSealsSessionBeforeConnecting() {
-        var connections=0
-        val failure=IllegalStateException("synthetic estimate sink failure")
-        val session=ResponsesModel(config) {connections++;Connection()}.open(emptyList())
-        try {session.next(emptyList()) {throw failure};fail("input estimate sink failure swallowed")}
-        catch(caught:Exception) {assertSame(failure,caught)}
-        try {session.next(emptyList()) {};fail("failed estimate sink reposted")} catch(_:IllegalStateException) {}
-        assertEquals(0,connections)
-    }
     @Test fun usageDeliveryFailureSealsSessionWithoutReposting() {
         var connections=0
         val failure=org.json.JSONException("usage sink")
@@ -171,6 +162,17 @@ class ResponsesBoundaryRegressionTest {
         .put("response", JSONObject().put("status", "incomplete").put("incomplete_details", JSONObject().put("reason", reason))))
     private val completed = sse(JSONObject().put("type", "response.completed")
         .put("response", JSONObject().put("status", "completed").put("output", org.json.JSONArray())))
+    @Test fun isolatedLookupCannotContinueAfterOutputCap() {
+        val lookup = config.copy(requestOptions = ProviderRequestOptions(lookupSources = true))
+        var opened = 0
+        val session = ResponsesModel(lookup) { opened++; Connection(stream = textDelta("m", "partial") + capped()) }
+            .open(emptyList())
+        val failure = assertThrows(app.daiyu.android.model.generation.MediaLookupFailure::class.java) {
+            session.next(emptyList()) {}
+        }
+        assertEquals(app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.LOOKUP_CONTINUATION, failure.code)
+        assertEquals(1, opened)
+    }
     @Test fun outputCapContinuesTheSameReply() {
         val connections = listOf(Connection(stream = textDelta("m1", "前半") + capped()),
             Connection(stream = textDelta("m2", "后半") + completed))

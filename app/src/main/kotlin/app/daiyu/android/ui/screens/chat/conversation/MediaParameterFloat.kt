@@ -10,6 +10,7 @@ import app.daiyu.android.ChatGptSpeedSelection
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.generation.*
 import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjector
 import kotlinx.coroutines.*
 import org.json.JSONObject
 

@@ -158,6 +158,25 @@ class TaskScrollSmokeScopeTests(unittest.TestCase):
                 selected.extend(selection['selected_classes'])
             self.assertCountEqual(CLASSES, selected)
 
+    def test_dual_api_scroll_ten_shards_account_for_every_class(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helper = self.fixture(root)
+            selected, empty = [], 0
+            for shard in range(10):
+                result = helper.select(root, shard, classes=','.join(CLASSES), count=10)
+                self.assertEqual(0, result.returncode, result.stderr)
+                plan = json.loads((root / 'smoke/selection.json').read_text())
+                self.assertEqual(shard, plan['shard_index'])
+                self.assertEqual(10, plan['shard_count'])
+                selected.extend(plan['selected_classes'])
+                if not plan['selected_classes']:
+                    self.assertEqual('filtered-empty-shard', plan['status'])
+                    self.assertEqual(0, plan['expected_tests'])
+                    empty += 1
+            self.assertCountEqual(CLASSES, selected)
+            self.assertEqual(2, empty)
+
     def test_unapproved_task_scroll_scopes_keep_full_inventory_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

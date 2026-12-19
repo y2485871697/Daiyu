@@ -380,13 +380,13 @@ class ResponsesModel internal constructor(
             // Codex have their own exact protocol contracts, not the image-output policy.
             val wireModel = request.optString("model")
             val directImage = videoPlan == null && settings.oauth == null && !summaryRequest &&
-                app.daiyu.android.model.generation.ImageGenerationModels.dedicated(
-                    wireModel, request.optJSONObject("daiyu_image_config") != null)
+                settings.generationOutput == app.daiyu.android.model.catalog.CatalogOutput.IMAGE &&
+                !settings.requestOptions.voiceTextOnly
             if (settings.requestOptions.lookupSources && settings.requestOptions.nativeSearchRequested) {
                 request.optJSONArray("include")?.put("web_search_call.action.sources")
             }
             if (directImage) request.remove("include")
-            hostedImage = sessionContext?.mediaSend == null && directImage && !settings.requestOptions.voiceTextOnly && !settings.requestOptions.codex &&
+            hostedImage = sessionContext?.mediaSend == null && directImage && !settings.requestOptions.codex &&
                 ResponsesImageOutput.applies(wireModel)
             val imageOutput = if (hostedImage) {
                 ResponsesImageOutput.configure(request)

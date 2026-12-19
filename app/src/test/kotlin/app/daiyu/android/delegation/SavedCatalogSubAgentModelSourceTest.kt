@@ -3,6 +3,7 @@ package app.daiyu.android.delegation
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.GptSpeedMode
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.model.catalog.SavedCatalogModel
 import app.daiyu.android.model.catalog.SavedModelCatalogSnapshot
@@ -33,6 +34,17 @@ class SavedCatalogSubAgentModelSourceTest {
         assertTrue(model.reasoningEfforts.isEmpty()); assertFalse(model.reasoningMandatory)
         assertFalse(model.reasoningCanDisable); assertFalse(model.mediaReasoningSupported); assertFalse(model.grokImage)
         assertEquals(value, projectSubAgentProvider(snapshot().copy(models = listOf(row)), ProviderProtocol.RESPONSES))
+    }
+
+    @Test fun lookupPickerUsesOnlySavedOutputEvenWithContradictoryHints() {
+        val row = snapshot().models.single().copy(id = "unseen-8-preview")
+        for (output in listOf(CatalogOutput.OTHER, CatalogOutput.IMAGE, CatalogOutput.VIDEO)) {
+            val record = row.copy(settings = row.settings.copy(output = CatalogOutput.VIDEO, generationOutput = output,
+                requestOptions = ProviderRequestOptions(customBody = """{"daiyu_image_config":{}}""")))
+            val model = projectSubAgentProvider(snapshot().copy(models = listOf(record)), ProviderProtocol.RESPONSES).models.single()
+            assertEquals(output == CatalogOutput.IMAGE, model.supportsImageGeneration)
+            assertEquals(output == CatalogOutput.VIDEO, model.supportsVideoGeneration)
+        }
     }
 
     @Test fun gptSpeedFollowsTheRequestProtocolAndActualApiModel() {

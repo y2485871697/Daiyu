@@ -17,6 +17,7 @@ import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.model.ResponsesModel
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.storage.ModelSettings
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -36,13 +37,15 @@ class DirectMediaReplyTest {
             "doubao-seedream-4-5", "imagen-3.0", "grok-imagine-image-2.0", "gemini-2.5-flash-image", "custom-render")
         val chat = listOf("gpt-5", "gpt-4o", "qwen-vl", "vision-image-chat", "image-understanding", "imagination",
             "image-host/chat-v1", "grok-imagine-video-1.5", "image-embedding", "fluxion", "unknown-model")
-        for (actual in images + chat) {
+        // Exercise the original explicit image paths and replay the same IDs as ordinary chat.
+        for ((actual, enabled) in images.map { it to true } + (images + chat).map { it to false }) {
             val base = when (actual) { "relay/$image" -> "alias"; "gpt-5" -> image; else -> actual }
             val extra = JSONObject().put("metadata", JSONObject().put("fixture", "kept"))
             if (base != actual) extra.put("model", actual)
             if (actual == "custom-render") extra.put("daiyu_image_config", JSONObject()).put("daiyu_media_reasoning", JSONObject())
             val options = ProviderRequestOptions(extra.toString())
-            val settings = ModelSettings("https://example.invalid/v1/responses", base, "fixture", false, requestOptions = options)
+            val settings = ModelSettings("https://example.invalid/v1/responses", base, "fixture", false, requestOptions = options,
+                generationOutput = if (enabled) CatalogOutput.IMAGE else CatalogOutput.OTHER)
             val sent = ByteArrayOutputStream()
             var connections = 0
             val connection = object : HttpsURLConnection(URL(settings.endpoint)) {
@@ -67,10 +70,10 @@ class DirectMediaReplyTest {
             assertTrue(body.getBoolean("stream")); assertFalse(body.getBoolean("store"))
             assertEquals("kept", body.getJSONObject("metadata").getString("fixture"))
             assertFalse(body.has("daiyu_image_config") || body.has("daiyu_media_reasoning"))
-            if (actual in chat) assertEquals("reasoning.encrypted_content", body.getJSONArray("include").getString(0))
+            if (!enabled) assertEquals("reasoning.encrypted_content", body.getJSONArray("include").getString(0))
             else assertFalse(body.has("include"))
             val tools = body.getJSONArray("tools")
-            if (actual in listOf(image, "relay/$image", "gpt-image-1")) {
+            if (enabled && actual in listOf(image, "relay/$image", "gpt-image-1")) {
                 assertEquals(1, tools.length())
                 assertEquals("image_generation", tools.getJSONObject(0).getString("type"))
                 assertEquals(1, tools.getJSONObject(0).length())
@@ -100,7 +103,7 @@ class DirectMediaReplyTest {
             val context = SessionGatewayContext(ConversationId(owner.conversationId), publishReplyImage = { bytes ->
                 published++; store.store(owner, bytes) { true }
             })
-            val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false)
+            val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false, generationOutput = CatalogOutput.IMAGE)
             val conn = object : HttpsURLConnection(URL(settings.endpoint)) {
                 override fun connect() = Unit
                 override fun disconnect() = Unit
@@ -150,7 +153,7 @@ class DirectMediaReplyTest {
 
     @Test fun uncertainImagePostCannotBeReplayed() {
         var connections = 0
-        val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false)
+        val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-2.6-flare", "fixture", false, generationOutput = CatalogOutput.IMAGE)
         val session = ResponsesModel(settings) { connections++; throw java.io.IOException("fixture") }
             .open(emptyList()) as RequestRetryModelSession
         assertTrue(runCatching { session.next(emptyList()) {} }.isFailure)

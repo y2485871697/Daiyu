@@ -73,22 +73,19 @@ internal fun projectSubAgentProvider(
     require(snapshot.models.map { it.settings.localIdentity }.distinct().size == snapshot.models.size)
     return SubAgentProvider(snapshot.providerIdentity, "主模型服务商", snapshot.models.map { record ->
         val enabled = try { record.settings.requestOptions.validate(protocol, nativeSearchEnabled = false); true } catch (_: Exception) { false }
-        val body = runCatching {
-            if (record.settings.requestOptions.customBody.isBlank()) org.json.JSONObject() else
-                org.json.JSONObject(record.settings.requestOptions.customBody)
-        }.getOrElse { org.json.JSONObject() }
-        val apiId = body.opt("model") as? String ?: record.id
-        val output = record.settings.output.takeIf { apiId == record.id }
-        val image = body.has("daiyu_image_config") || output == CatalogOutput.IMAGE ||
-            output == null && app.daiyu.android.model.generation.ImageGenerationModels.matches(apiId.substringAfterLast('/'))
-        val video = body.optJSONObject("daiyu_media_reasoning")?.has("video_generation") == true ||
-            !body.has("daiyu_image_config") && (output == CatalogOutput.VIDEO ||
-                output == null && app.daiyu.android.model.generation.VideoGenerationModels.matches(apiId))
-        val media = app.daiyu.android.model.generation.MediaReasoningSettings.resolve(body,
-            if (video) "video_generation" else "image_generation")
+        // The lookup picker and child profiles must agree with the saved model switches.
+        val image = record.settings.generationOutput == CatalogOutput.IMAGE
+        val video = record.settings.generationOutput == CatalogOutput.VIDEO
+        val media = if (image || video) {
+            val body = runCatching { org.json.JSONObject(record.settings.requestOptions.customBody) }
+                .getOrElse { org.json.JSONObject() }
+            app.daiyu.android.model.generation.MediaReasoningSettings.resolve(body,
+                if (video) "video_generation" else "image_generation")
+        } else app.daiyu.android.model.generation.MediaReasoningSettings.Capability(
+            app.daiyu.android.model.generation.MediaReasoningSettings.Status.UNSUPPORTED)
         SubAgentModel(id = record.settings.localIdentity, modelId = record.id,
             displayName = record.displayName, isEnabled = enabled,
-            supportsImageGeneration = image && !video,
+            supportsImageGeneration = image,
             supportsVideoGeneration = video,
             mediaReasoningSupported = media.status == app.daiyu.android.model.generation.MediaReasoningSettings.Status.SUPPORTED,
             mediaReasoningLabel = media.label,

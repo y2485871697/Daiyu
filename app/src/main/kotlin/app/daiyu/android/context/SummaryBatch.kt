@@ -3,17 +3,15 @@ package app.daiyu.android.context
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
-import app.daiyu.android.domain.ModelFailure
 import app.daiyu.android.domain.ModelRequestException
-import app.daiyu.android.domain.ProviderErrorCode
 import java.util.ArrayDeque
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One progress window for all shards and merge layers. A 429 frees its lane and waits at the
- * back of the queue. Only a confirmed HTTP rejection may start a fresh usage attempt. */
+/** One progress window for all shards and merge layers. Reconnects release their lane before
+ * cooling down; simultaneous failures reduce concurrency once per generation. */
 internal class SummaryBatch(
     val deadline: SummaryRequestDeadline,
     private val parent: ContextPreparationCancellation,
@@ -26,6 +24,7 @@ internal class SummaryBatch(
     private val link = parent.register(cancellation::cancel)
     private val gate = Object()
     private val queue = ArrayDeque<Any>()
+    private var stopped: ModelRequestException? = null
     private var active = 0
     private var capacity = width
     private var lastLimited = 0
@@ -45,6 +44,7 @@ internal class SummaryBatch(
         try {
             while (true) {
                 cancellation.check()
+                stopped?.let { throw it }
                 val remaining = requestDeadline.remainingMillis()
                 val cooling = cooledAt - System.nanoTime()
                 if (queue.peekFirst() === ticket && active < capacity && cooling <= 0) break
@@ -59,7 +59,8 @@ internal class SummaryBatch(
         }
     }
 
-    fun <T> request(requestDeadline: SummaryRequestDeadline, block: () -> T): T {
+    fun <T> request(requestDeadline: SummaryRequestDeadline, requeue: () -> Boolean = { false },
+        block: () -> T): T {
         check(!sharesDeadline || requestDeadline === deadline)
         val admittedAt = acquire(requestDeadline)
         var retry: ModelRequestException? = null
@@ -67,13 +68,16 @@ internal class SummaryBatch(
         try {
             return block().also { success = true }
         } catch (failure: ModelRequestException) {
-            if (failure.confirmedSummaryThrottle()) retry = failure
+            if (failure.reconnectableSummary()) retry = failure
             throw failure
         } finally {
             synchronized(gate) {
                 active--
                 val limited = retry
-                if (limited != null) {
+                if (limited != null && !requeue()) {
+                    // No new POSTs on this route; already admitted peers can still finish.
+                    stopped = stopped ?: limited
+                } else if (limited != null && stopped == null) {
                     if (admittedAt == generation) {
                         generation++
                         capacity = maxOf(1, minOf(capacity / 2, active))
@@ -93,24 +97,33 @@ internal class SummaryBatch(
         }
     }
 
-    fun <T, R : Any> map(items: List<T>, work: (T) -> R): List<R> {
+    fun <T, R : Any> map(items: List<T>, awaitPeers: Boolean = false, work: (T) -> R): List<R> {
         if (items.size == 1) return listOf(work(items.single()))
         val executor = Executors.newFixedThreadPool(items.size) { runnable -> Thread(runnable, "summary-shard") }
         val completion = ExecutorCompletionService<Pair<Int, R>>(executor)
         try {
             items.forEachIndexed { index, item -> completion.submit { index to work(item) } }
             val results = MutableList<R?>(items.size) { null }
+            var deferred: ModelRequestException? = null
             var done = 0
             while (done < items.size) {
                 cancellation.check()
                 val remaining = deadline.remainingMillis()
                 val result = completion.poll(minOf(remaining, 100L), TimeUnit.MILLISECONDS) ?: continue
-                val (index, value) = try { result.get() }
-                    catch (failure: java.util.concurrent.ExecutionException) { throw checkNotNull(failure.cause) }
-                results[index] = value
+                try {
+                    val (index, value) = result.get()
+                    results[index] = value
+                } catch (failure: java.util.concurrent.ExecutionException) {
+                    val cause = checkNotNull(failure.cause)
+                    if (!awaitPeers || cause !is ModelRequestException || !cause.reconnectableSummary()) throw cause
+                    cause.checkSummaryFailure()
+                    deferred = deferred ?: cause
+                }
                 done++
             }
+            cancellation.check()
             deadline.check()
+            deferred?.let { throw it }
             return results.map { checkNotNull(it) }
         } catch (failure: Throwable) {
             cancellation.cancel()
@@ -129,10 +142,4 @@ internal class SummaryBatch(
     }
 
     override fun close() { link.close(); trace.end() }
-}
-
-internal fun ModelRequestException.confirmedSummaryThrottle(): Boolean {
-    val d = diagnostic ?: return false
-    return failure == ModelFailure.RATE_LIMIT && d.httpStatus == 429 &&
-        d.transport?.let { it.phase == app.daiyu.android.domain.ModelTransportPhase.WAITING_HEADERS && it.sseFrames == 0L } == true && d.providerCode != ProviderErrorCode.INSUFFICIENT_QUOTA
 }

@@ -73,7 +73,7 @@ internal fun <T> resolveSummaryQueue(items: List<T>, usage: BoundSummaryUsagePor
 /** Marks only failures inside the provider request/response boundary, not archive or commit errors. */
 internal class SummaryResponseFailure(cause: Exception) : RuntimeException(cause)
 
-/** Retry the complete summary, not an individual shard with another model's protocol or budget.
+/** Change models only after draining all workers. Reuse validated text, never an old request.
  * The caller owns history validation, reduction, publication and accounting finalization exactly once. */
 internal class OrderedSummary(
     private var model: BoundSummaryModel,
@@ -86,9 +86,10 @@ internal class OrderedSummary(
     override val displayIdentity get() = model.displayIdentity
 
     override fun summarize(input: CompressionInput): String {
+        val recovery = if (model.fallback != null && nextUsage != null) SummaryRecovery() else null
         while (true) {
             checkCurrent()
-            val current = model
+            val current = recovery?.bind(model) ?: model
             val next = nextUsage?.let { usage -> current.rebind?.let { rebind ->
                 { current.fallback?.accounting { rebind(usage()) } ?: rebind(usage()) }
             } }

@@ -18,7 +18,7 @@ internal interface DaiyuSummaryOutputPolicy {
 }
 
 /** Every transport attempt has its own admitted usage identity. A multi-shard operation
- * supplies a shared idle deadline and only requeues confirmed HTTP throttling. */
+ * supplies a shared idle deadline and a bounded transport retry queue. */
 internal class DaiyuSummaryRequest(
     private val bound: BoundSummaryModel,
     private val cancellation: ContextPreparationCancellation,
@@ -45,12 +45,14 @@ internal class DaiyuSummaryRequest(
         val lastReasoning = if (bound.outputPolicy == null && systemPrompt != null)
             minOf(1, bound.reasoningLevels.lastIndex) else bound.reasoningLevels.lastIndex
         var increased = false
+        var reconnects = 0
         val policy = bound.outputPolicy
         var outputLimit = policy?.initialOutputLimit ?: 0
         fun checkLive() { cancellation.check(); deadline.check() }
         while (true) {
             checkLive()
             val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputTokens, batch?.sharesDeadline == true) }
+            var requeue = false
             fun attempt(): String {
                 probe?.admitted()
                 val model = if (attempts++ == 0) bound else bound.replacement(nextModel)
@@ -83,10 +85,22 @@ internal class DaiyuSummaryRequest(
                     checkLive()
                     return text.values.joinToString("\n").trim().also { require(it.isNotBlank()) { "摘要为空；原文保留" } }
                 } catch (failure: Exception) {
-                    val fallback = bound.fallback ?: throw failure
-                    fallback.check()
+                    bound.fallback?.check()
                     failure.checkSummaryFailure()
-                    if (failure is ModelRequestException) throw failure
+                    if (failure is ModelRequestException) {
+                        // Only a live, opened summary session can reconnect. The next loop
+                        // discards partial text, closes the old session and claims a fresh port.
+                        if (session != null && nextModel != null && batch != null && failure.reconnectableSummary()) {
+                            val limit = when {
+                                bound.fallback == null -> 2
+                                failure.failure == ModelFailure.NETWORK -> 1
+                                else -> 0 // pre-stream HTTP rejection: prefer the next configured route
+                            }
+                            requeue = reconnects < limit && (failure.diagnostic?.retryAfterMillis ?: 0L) < deadline.remainingMillis()
+                        }
+                        throw failure
+                    }
+                    if (bound.fallback == null) throw failure
                     throw SummaryResponseFailure(failure)
                 } finally {
                     registration?.close()
@@ -95,7 +109,7 @@ internal class DaiyuSummaryRequest(
             }
             var outcome: Throwable? = null
             try {
-                return if (batch == null) attempt() else batch.request(deadline, ::attempt)
+                return if (batch == null) attempt() else batch.request(deadline, { requeue }, ::attempt)
             } catch (interrupted: InterruptedException) {
                 outcome = interrupted
                 Thread.currentThread().interrupt()
@@ -103,9 +117,13 @@ internal class DaiyuSummaryRequest(
             } catch (failure: ModelRequestException) {
                 outcome = failure
                 checkLive()
+                bound.fallback?.check()
+                if (requeue) {
+                    reconnects++
+                    continue
+                }
                 if (nextModel == null || bound.fallback != null) throw failure
                 when {
-                    batch != null && failure.confirmedSummaryThrottle() -> Unit
                     failure.failure == ModelFailure.INCOMPLETE && failure.diagnostic?.confirmedOutputLimit == true && !increased -> {
                         outputLimit = policy?.retryLimit(outputLimit, inputTokens) ?: throw failure
                         increased = true

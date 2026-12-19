@@ -344,7 +344,11 @@ private class TerminalSession(
                 if (firstReasoning && (event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal)) {
                     firstReasoning = false; trace.mark(Code.FIRST_REASONING)
                 }
-                if (event is ModelEvent.Usage) usagePort?.observe(event)
+                if (event is ModelEvent.Usage) try { usagePort?.observe(event) }
+                catch (rejected: ModelRequestException) {
+                    // A host callback is never a retryable transport failure, even on the last route.
+                    throw ModelDeliveryRejectedException().also { it.initCause(rejected) }
+                }
                 outputBudget?.observe(event)
                 when (event) {
                     is ModelEvent.ToolReady -> error("摘要模型返回了工具调用")
@@ -365,6 +369,7 @@ private class TerminalSession(
             synchronized(lock) { checkLive(); active = false }
         } catch (caught: Exception) {
             failure = caught
+            usagePort?.failedAttempt()
             probe?.transportFailure(caught)
             // Preserve cancellation; otherwise expiry wins over a disconnect-induced I/O error.
             try { checkLive() } catch (classified: Exception) { failure = classified; throw classified }

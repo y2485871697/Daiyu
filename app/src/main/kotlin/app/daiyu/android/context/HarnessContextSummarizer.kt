@@ -43,7 +43,7 @@ internal class HarnessContextSummarizer(
             app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SUMMARY_PREPARE,
             app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.SUMMARY_REPLAY_BUDGET,
             count = inputTokens, size = budget)
-        if (inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
+        if (bound.recovery?.hasProgress == true || inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
             planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence, trace)
         trace?.stage(SummaryTrace.Phase.REPLAY, 1) { deadline.idleExpired }
         fun complete(requests: DaiyuSummaryRequest): String {

@@ -14,6 +14,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
         val count: Int = 1, val layer: Int = 0, val repair: Boolean = false)
     private val start = System.nanoTime()
     private var phase = Phase.PREPARE
+    private var reusedParts = 0
     private var layer = 0
     private var count = 0
     private var expired: () -> Boolean = { false }
@@ -25,6 +26,8 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
         this.layer = layer
         this.expired = expired
     }
+
+    fun reused(count: Int) { reusedParts += count }
 
     private fun record(event: String, phase: Phase, count: Int, layer: Int, elapsed: Long,
         failure: Throwable?, idleExpired: Boolean, fields: JSONObject.() -> Unit = {}) {
@@ -113,7 +116,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
     }
 
     private fun finish(failure: Throwable?) = record("SUMMARY_END", phase, count, layer,
-        (System.nanoTime() - start) / 1_000_000, failure, expired())
+        (System.nanoTime() - start) / 1_000_000, failure, expired()) { put("reused_parts", reusedParts) }
 
     // Reduction happens after the model returns. Keep its correlation local to the input,
     // not the thread or last completed request (multiple conversations may finish together).

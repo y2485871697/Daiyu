@@ -60,7 +60,7 @@ internal class ManualSummaryUsageOperation(
                 if (exists) SQLiteAdditionalUsageStore.observe(db, conversation, null, null, request,
                     UsageRequestSource.MANUAL_SUMMARY, process, latest, true, operationId,
                     if (lease.cancellation.isCancelled || Thread.currentThread().isInterrupted) "CANCELLED"
-                    else if (success) "SUCCEEDED" else "FAILED")
+                    else if (success && !port.failed) "SUCCEEDED" else "FAILED")
             }
         }
     }

@@ -37,6 +37,7 @@ class BoundSummaryUsagePort private constructor(
     private val parentIdentity: ParentSummaryUsage?,
     private val beforeClaim: () -> Unit,
     private val record: (ModelEvent.Usage) -> Unit,
+    private val onFailed: () -> Unit = {},
 ) {
     /** Only automatic send preparation has a parent. Manual callers use conversationId. */
     val parent: ParentSummaryUsage get() = checkNotNull(parentIdentity) { "manual_summary_has_no_parent" }
@@ -48,10 +49,15 @@ class BoundSummaryUsagePort private constructor(
         })
 
     internal constructor(conversationId: String, beforeClaim: () -> Unit,
-        record: (ModelEvent.Usage) -> Unit) : this(conversationId, null, beforeClaim, record)
+        record: (ModelEvent.Usage) -> Unit) : this(conversationId, null, beforeClaim, record, {})
 
     internal fun guarded(fence: SummaryFallback) = BoundSummaryUsagePort(conversationId, parentIdentity,
-        beforeClaim = { fence.accounting { claim() } }, record = { event -> fence.accounting { observe(event) } })
+        beforeClaim = { fence.accounting { claim() } }, record = { event -> fence.accounting { observe(event) } },
+        onFailed = ::failedAttempt)
+
+    @Volatile internal var failed = false
+        private set
+    internal fun failedAttempt() { failed = true; onFailed() }
 
     private var claimed = false
 

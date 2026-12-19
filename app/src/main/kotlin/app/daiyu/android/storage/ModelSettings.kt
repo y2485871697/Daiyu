@@ -36,6 +36,7 @@ data class ModelSettings(val endpoint: String, val model: String, val apiKey: St
     val defaultVisionSupported: Boolean? = null,
     val catalogOutput: CatalogOutput? = null,
     val catalogMediaInputs: CatalogMediaInputs? = null,
+    val generationOutput: CatalogOutput = CatalogOutput.OTHER,
 ) {
     val hasModelOverrides: Boolean get() = contextWindowOverride != null || reasoningOverride != null || visionOverride != null
     fun enabledTools(): Set<ReadOnlyTool> = buildSet {
@@ -178,6 +179,7 @@ class ModelSettingsStore internal constructor(
             contextWindowOverride = selected?.settings?.contextWindowOverride,
             reasoningOverride = selected?.settings?.reasoningOverride, visionOverride = selected?.settings?.visionOverride,
             defaultVisionSupported = true, catalogOutput = selected?.settings?.output,
+            generationOutput = selected?.settings?.generationOutput ?: CatalogOutput.OTHER,
             catalogMediaInputs = selected?.settings?.mediaInputsFor(current.model, current.requestOptions),
         ).withStModelProtocol(selected?.settings?.upstreamProtocol)
         else checkNotNull(selected) { "摘要模型不在本地目录中" }.let { it.settings.applyTo(current, it.id) }

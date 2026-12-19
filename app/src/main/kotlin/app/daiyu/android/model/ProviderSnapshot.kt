@@ -2,6 +2,7 @@ package app.daiyu.android.model
 
 import app.daiyu.android.domain.ReadOnlyTool
 import app.daiyu.android.model.catalog.CatalogMediaInputs
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.storage.ModelSettings
 import java.util.Collections
 
@@ -38,7 +39,8 @@ class ProviderSnapshot private constructor(
     val reasoningOverride: Boolean?,
     val visionOverride: Boolean?,
     val defaultVisionSupported: Boolean?,
-    val catalogOutput: app.daiyu.android.model.catalog.CatalogOutput?,
+    val catalogOutput: CatalogOutput?,
+    val generationOutput: CatalogOutput,
     val catalogMediaInputs: CatalogMediaInputs?,
     tools: Set<ReadOnlyTool>
 ) {
@@ -61,7 +63,7 @@ class ProviderSnapshot private constructor(
         reasoningOverride = reasoningOverride,
         visionOverride = visionOverride,
         defaultVisionSupported = defaultVisionSupported, catalogOutput = catalogOutput,
-        catalogMediaInputs = catalogMediaInputs,
+        generationOutput = generationOutput, catalogMediaInputs = catalogMediaInputs,
     )
 
     internal fun withoutNativeSearch(): ProviderSnapshot = if (!requestOptions.nativeSearchRequested) this else
@@ -78,6 +80,7 @@ class ProviderSnapshot private constructor(
         apiKey == other.apiKey && oauth == other.oauth && responsesPath == other.responsesPath &&
         batteryEnabled == other.batteryEnabled && deviceStatusEnabled == other.deviceStatusEnabled &&
         contextWindowOverride == other.contextWindowOverride && reasoningOverride == other.reasoningOverride &&
+        generationOutput == other.generationOutput &&
         catalogOutput == other.catalogOutput && catalogMediaInputs == other.catalogMediaInputs &&
         visionOverride == other.visionOverride && defaultVisionSupported == other.defaultVisionSupported && tools == other.tools && requestOptions == other.requestOptions && customHeaders == other.customHeaders && imageInputSupported == other.imageInputSupported
 
@@ -98,6 +101,7 @@ class ProviderSnapshot private constructor(
         result = 31 * result + (reasoningOverride?.hashCode() ?: 0)
         result = 31 * result + (visionOverride?.hashCode() ?: 0)
         result = 31 * result + (defaultVisionSupported?.hashCode() ?: 0)
+        result = 31 * result + generationOutput.hashCode()
         result = 31 * result + (catalogOutput?.hashCode() ?: 0)
         result = 31 * result + (catalogMediaInputs?.hashCode() ?: 0)
         return result
@@ -127,7 +131,7 @@ class ProviderSnapshot private constructor(
                 reasoningOverride = settings.reasoningOverride,
                 visionOverride = settings.visionOverride,
                 defaultVisionSupported = settings.defaultVisionSupported, catalogOutput = settings.catalogOutput,
-                catalogMediaInputs = settings.catalogMediaInputs,
+                generationOutput = settings.generationOutput, catalogMediaInputs = settings.catalogMediaInputs,
                 tools = settings.enabledTools()
             )
         }

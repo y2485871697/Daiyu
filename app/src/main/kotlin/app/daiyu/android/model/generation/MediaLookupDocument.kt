@@ -20,6 +20,9 @@ internal class MediaLookupDocument private constructor(
     fun direct() = MediaParameterTable.read(target, guide) ?: MediaFieldTable.read(target, guide)
         ?: MediaTypedFields.read(target, guide)
     companion object {
+        fun rendered(t: MediaTarget, url: String, text: String, sensitive: (String) -> Boolean) =
+            MediaLookupDocument(t, MediaPublicGuide.rendered(t, url, text, sensitive))
+
         suspend fun load(target: MediaTarget, http: GenerationHttp, trace: LookupSearchTrace?,
             progress: () -> Unit = {}, sensitive: (String) -> Boolean = { false }): MediaLookupDocument {
             trace?.sourceForm = LookupSearchTrace.SourceForm.DOCUMENT
@@ -69,57 +72,7 @@ internal class MediaLookupDocument private constructor(
     /** Only the terminal protocol message counts. Neither streamed prose nor search metadata can supply data. */
     fun extract(protocol: ProviderProtocol, items: List<String>, trace: LookupSearchTrace?, stage: (Code) -> Unit): MediaLookupEvidence {
         stage(Code.LOOKUP_RECEIPT)
-        val rows = items.map { MessagesRequest.jsonObject(it, 24, rejectDuplicateKeys = true) }
-        val text = StringBuilder()
-        fun append(value: Any?) {
-            require(value is String && value.length <= 24 * 1024 - text.length)
-            trace?.captureAnswer(value)
-            text.append(value)
-        }
-        when (protocol) {
-            ProviderProtocol.RESPONSES -> {
-                val message = rows.filterNot { it.opt("type") == "reasoning" }.single()
-                require(message.opt("type") == "message" && message.opt("role") == "assistant")
-                require(!message.has("status") || message.opt("status") == "completed")
-                val parts = message.getJSONArray("content")
-                repeat(parts.length()) { i ->
-                    val part = parts.getJSONObject(i)
-                    require(part.opt("type") == "output_text")
-                    append(part.opt("text"))
-                }
-            }
-            ProviderProtocol.MESSAGES -> {
-                val row = rows.single()
-                require(row.opt("role") == "assistant")
-                val parts = row.getJSONArray("content")
-                repeat(parts.length()) { i ->
-                    val part = parts.getJSONObject(i)
-                    when (part.opt("type")) {
-                        "text" -> append(part.opt("text"))
-                        "thinking", "redacted_thinking" -> Unit
-                        else -> error("unexpected document block")
-                    }
-                }
-            }
-            ProviderProtocol.GEMINI -> {
-                val row = rows.single()
-                require(row.opt("role") == "model" && !row.has("groundingMetadata"))
-                val parts = row.getJSONArray("parts")
-                repeat(parts.length()) { i ->
-                    val part = parts.getJSONObject(i)
-                    require(!part.has("functionCall"))
-                    if (part.opt("thought") != true) append(part.opt("text"))
-                }
-            }
-            ProviderProtocol.CHAT_COMPLETIONS -> {
-                val row = rows.single()
-                require(row.opt("role") == "assistant" && !row.has("tool_calls") && !row.has("function_call"))
-                append(row.opt("content"))
-            }
-            else -> error("unsupported document protocol")
-        }
-        stage(Code.LOOKUP_JSON)
-        val root = MessagesRequest.jsonObject(text.toString(), 7, rejectDuplicateKeys = true)
+        val root = documentReply(protocol, items, trace, stage)
         if (root.length() == 0) {
             trace?.check = LookupSearchTrace.Check.EMPTY_ANSWER
             throw MediaLookupFailure("已读取原厂配置，但查询模型未提取出${mediaInputMode(target.video, target.hasImage)}参数", Code.LOOKUP_OPTIONS)
@@ -137,4 +90,60 @@ internal class MediaLookupDocument private constructor(
         trace?.check = null
         return MediaLookupEvidence(target, caps, byCitation = false, document = true, publisher = shape)
     }
+}
+
+/** Both the index selection and extraction must be a completed, tool-free JSON reply. */
+internal fun documentReply(protocol: ProviderProtocol, items: List<String>, trace: LookupSearchTrace?,
+    stage: (Code) -> Unit): JSONObject {
+    val rows = items.map { MessagesRequest.jsonObject(it, 24, rejectDuplicateKeys = true) }
+    val text = StringBuilder()
+    fun append(value: Any?) {
+        require(value is String && value.length <= 24 * 1024 - text.length)
+        trace?.captureAnswer(value)
+        text.append(value)
+    }
+    when (protocol) {
+        ProviderProtocol.RESPONSES -> {
+            val message = rows.filterNot { it.opt("type") == "reasoning" }.single()
+            require(message.opt("type") == "message" && message.opt("role") == "assistant")
+            require(!message.has("status") || message.opt("status") == "completed")
+            val parts = message.getJSONArray("content")
+            repeat(parts.length()) { i ->
+                val part = parts.getJSONObject(i)
+                require(part.opt("type") == "output_text")
+                append(part.opt("text"))
+            }
+        }
+        ProviderProtocol.MESSAGES -> {
+            val row = rows.single()
+            require(row.opt("role") == "assistant")
+            val parts = row.getJSONArray("content")
+            repeat(parts.length()) { i ->
+                val part = parts.getJSONObject(i)
+                when (part.opt("type")) {
+                    "text" -> append(part.opt("text"))
+                    "thinking", "redacted_thinking" -> Unit
+                    else -> error("unexpected document block")
+                }
+            }
+        }
+        ProviderProtocol.GEMINI -> {
+            val row = rows.single()
+            require(row.opt("role") == "model" && !row.has("groundingMetadata"))
+            val parts = row.getJSONArray("parts")
+            repeat(parts.length()) { i ->
+                val part = parts.getJSONObject(i)
+                require(!part.has("functionCall"))
+                if (part.opt("thought") != true) append(part.opt("text"))
+            }
+        }
+        ProviderProtocol.CHAT_COMPLETIONS -> {
+            val row = rows.single()
+            require(row.opt("role") == "assistant" && !row.has("tool_calls") && !row.has("function_call"))
+            append(row.opt("content"))
+        }
+        else -> error("unsupported document protocol")
+    }
+    stage(Code.LOOKUP_JSON)
+    return MessagesRequest.jsonObject(text.toString(), 7, rejectDuplicateKeys = true)
 }

@@ -15,6 +15,7 @@ internal class MediaLookupEvidence(
     private val target: MediaTarget, private val rows: MediaCapabilities, val byCitation: Boolean, val document: Boolean = false,
     val publisher: PublisherShape? = null,
 ) {
+    val selectable get() = publisher != null && !rows.viewOnly
     val source get() = rows.source
     val domain = requireNotNull(URI(source).host)
     val mode = mediaInputMode(target.video, target.hasImage)

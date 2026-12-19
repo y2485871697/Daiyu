@@ -16,23 +16,15 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
     val video: Boolean, val hasImage: Boolean, val cacheKey: String) {
     companion object {
         fun from(slot: String, settings: ModelSettings, hasImage: Boolean): MediaTarget? {
+            // The chat parameter bar is opt-in. Do not even parse custom JSON for ordinary chat.
+            val video = when (settings.generationOutput) {
+                CatalogOutput.VIDEO -> true
+                CatalogOutput.IMAGE -> false
+                CatalogOutput.OTHER -> return null
+            }
             val options = settings.requestOptions
-            val model = runCatching { ReasoningRequestPolicy.requestModel(settings.model, options) }.getOrNull() ?: return null
-            val configured = options.customBody.takeIf { it.contains("daiyu_") }?.let {
-                runCatching { JSONObject(it) }.getOrNull()
-            }
-            // Imported output hints belong only to the exact API id, not a custom body override.
-            val output = settings.catalogOutput.takeIf { settings.model == model }
-            val video = when {
-                configured?.optJSONObject("daiyu_media_reasoning")?.has("video_generation") == true -> true
-                configured?.has("daiyu_image_config") == true && ImageGenerationModels.dedicated(model, true) -> false
-                output == CatalogOutput.VIDEO -> true
-                output == CatalogOutput.IMAGE -> false
-                output == CatalogOutput.OTHER -> return null
-                VideoGenerationModels.matches(model) -> true
-                ImageGenerationModels.dedicated(model) -> false
-                else -> MediaOutputRecognition.known(slot, settings, model) ?: return null
-            }
+            val model = runCatching { ReasoningRequestPolicy.requestModel(settings.model, options) }.getOrNull()
+                ?.takeIf { it == settings.model } ?: return null
             val host = runCatching { URI(settings.endpoint).host }.getOrNull().orEmpty()
             val protocol = settings.protocol.wireName
             val key = listOf("v1", slot, settings.endpoint, settings.responsesPath, model, protocol,

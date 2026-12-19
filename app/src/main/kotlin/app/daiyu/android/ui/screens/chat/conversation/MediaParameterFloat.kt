@@ -14,7 +14,16 @@ import app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjector
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** Request selection is visit-local. Only the supported combinations and previous choice survive. */
+/** Never cache a send permit. A fresh visit revalidates the last choice with its current connection. */
+private object RecentMediaDocuments {
+    data class Entry(val caps: MediaCapabilities, val shape: PublisherShape, val saved: Long = System.nanoTime())
+    private val entries = android.util.LruCache<String, Entry>(12)
+    fun get(key: String) = entries.get(key)?.takeIf { System.nanoTime() - it.saved in 0L..900_000_000_000L }
+    fun store(key: String, data: MediaCapabilities, shape: PublisherShape) {
+        entries.put(key, Entry(data, shape))
+    }
+}
+
 @Stable
 internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
     private val scope: CoroutineScope, context: Context,
@@ -24,6 +33,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         private set
     var blocked by mutableStateOf<String?>(null)
         private set
+    private val browser = MediaDocumentBrowser(context)
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
     private val key = "document-v3:${target.cacheKey}"
@@ -79,6 +89,11 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                     val row = JSONObject(it)
                     MediaOption.read(row, target.video, target.hasImage && row.opt("ratio") == MediaOption.FOLLOW_IMAGE)
                 } }.getOrNull()
+            }
+            RecentMediaDocuments.get(key)?.let {
+                publisher = it.shape
+                caps = it.caps
+                restore(it.caps, prior)
             }
             refreshPicker()
         } catch (cancel: CancellationException) { throw cancel }
@@ -147,7 +162,8 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                     val settings = controller.readSavedChildProviderModel(lookup.providerId, lookup.id)
                     check(settings.model == lookup.apiModelId)
                     MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
-                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey)
+                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey,
+                        browse = browser::load)
                 }
                 ensureActive()
                 acceptDocument(evidence)
@@ -165,6 +181,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         require(scope.isActive && (evidence.byCitation != evidence.document) && evidence.publisher != null)
         val data = requireNotNull(evidence.resolve(target, true))
         publisher = evidence.publisher
+        RecentMediaDocuments.store(key, data, evidence.publisher)
         // Retain a selection only if the new table still describes that exact combination.
         val last = (if (caps == null) prior else choice)?.takeIf { it in data }
         prefs.edit().putString("last:$key", last?.encode()?.toString()).apply()
@@ -216,16 +233,7 @@ internal fun rememberMediaParameters(controller: ChatController, model: ChatGptS
     val selected = model ?: return null
     val settings = selected.editing.settings
     val slot = selected.editor.slotId
-    // Only the active selection may start discovery. Changing attachments just rebinds the target.
-    var revision by remember(slot, settings) { mutableIntStateOf(0) }
-    val target = remember(slot, settings, hasImage, revision) { MediaTarget.from(slot, settings, hasImage) }
-    if (target == null) {
-        LaunchedEffect(slot, settings, active, owner, visit) {
-            if (!active || selected.editing.credentialUnavailable || selected.editing.requestOptionsUnavailable) return@LaunchedEffect
-            if (MediaOutputRecognition.resolve(slot, settings) != null) revision++
-        }
-        return null
-    }
+    val target = remember(slot, settings, hasImage) { MediaTarget.from(slot, settings, hasImage) } ?: return null
     return key(target, settings, owner, visit) {
         val app = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()

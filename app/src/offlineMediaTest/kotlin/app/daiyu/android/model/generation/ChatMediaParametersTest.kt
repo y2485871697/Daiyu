@@ -1,5 +1,6 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.domain.*
 import app.daiyu.android.diagnostics.VideoChatTrace
 import app.daiyu.android.diagnostics.VideoWireCheck
@@ -30,7 +31,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatMediaParametersTest {
-    private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-1", "fixture", false)
+    private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-image-1", "fixture", false, generationOutput = CatalogOutput.IMAGE)
     private val video = """{"source":"https://example.invalid/docs/video","options":[{"ratio":"16:9","resolution":"4K","duration":8},{"ratio":"9:16","resolution":"720p","duration":4}]}"""
 
     @Test fun pickerHoldsAllMotionUntilDismissalIncludingBothSidesOfASwitch() {
@@ -61,9 +62,9 @@ class ChatMediaParametersTest {
     @Test fun targetUsesFinalModelAndSeparatesRouteVersionAndMode() {
         val image = checkNotNull(MediaTarget.from("one",settings,false))
         assertFalse(image.video)
-        assertNull(MediaTarget.from("one",settings.copy(model = "qwen-vl"),false))
-        assertNull(MediaTarget.from("one",settings.copy(model = "image-understanding"),false))
-        assertTrue(checkNotNull(MediaTarget.from("one",settings.copy(model = "new-t2v"),true)).video)
+        assertNull(MediaTarget.from("one",settings.copy(generationOutput = CatalogOutput.OTHER, model = "qwen-vl"),false))
+        assertNull(MediaTarget.from("one",settings.copy(generationOutput = CatalogOutput.OTHER, model = "image-understanding"),false))
+        assertTrue(checkNotNull(MediaTarget.from("one",settings.copy(generationOutput = CatalogOutput.VIDEO, model = "new-t2v"),true)).video)
         assertNull(MediaTarget.from("one",settings.copy(requestOptions = ProviderRequestOptions("""{"model":"gpt-4o"}""")),false))
         assertEquals(5, listOf(image, MediaTarget.from("two",settings,false), MediaTarget.from("one",settings,true),
             MediaTarget.from("one",settings.copy(model = "gpt-image-2"),false),
@@ -125,7 +126,7 @@ class ChatMediaParametersTest {
 
     @Test fun lookupEffortOnlyChangesTheIsolatedSearchRequest() {
         val original = """{"reasoning":{"effort":"low"},"temperature":0.5}"""
-        val saved = settings.copy(model = "gpt-5", requestOptions = ProviderRequestOptions(
+        val saved = settings.copy(generationOutput = CatalogOutput.OTHER, model = "gpt-5", requestOptions = ProviderRequestOptions(
             customBody = original, openAiWebSearchEnabled = true))
         val options = MediaCapabilityLookup.textSnapshot(saved, ReasoningEffort.HIGH).requestOptions
         val body = JSONObject(options.customBody)
@@ -142,7 +143,7 @@ class ChatMediaParametersTest {
 
     @Test fun missingCatalogWithoutSearchUsesPublicLookupNotRelay() {
         val result = runCatching { runBlocking {
-            MediaCapabilityLookup.query(settings.copy(model = "text"),"sora-2","api.openai.com",true,false,"responses",
+            MediaCapabilityLookup.query(settings.copy(generationOutput = CatalogOutput.OTHER, model = "text"),"sora-2","api.openai.com",true,false,"responses",
                 http = GenerationHttp { request ->
                     assertTrue(request.url.startsWith("https://www.bing.com/search?"))
                     GenerationHttpResponse(200, "<rss/>".toByteArray(), "text/xml")
@@ -169,7 +170,7 @@ class ChatMediaParametersTest {
     }
 
     @Test fun portraitOneSecondUsesOnePostAndReportsOnlySelectedValuesAndComparisons() {
-        val config = settings.copy(model = "grok-imagine-video-1.5")
+        val config = settings.copy(generationOutput = CatalogOutput.VIDEO, model = "grok-imagine-video-1.5")
         val target = checkNotNull(MediaTarget.from("slot", config, false))
         val option = MediaOption("3:4", "480p", 1)
         val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
@@ -267,7 +268,7 @@ class ChatMediaParametersTest {
         }
     }
 
-    private val videoSettings = settings.copy(model = "grok-imagine-video-1.5")
+    private val videoSettings = settings.copy(generationOutput = CatalogOutput.VIDEO, model = "grok-imagine-video-1.5")
     private fun videoFields() = PublisherShape(mapOf("duration" to PublisherField("duration", "integer"),
         "resolution" to PublisherField("resolution", "string"), "ratio" to PublisherField("aspect_ratio", "string")))
     private val portrait = MediaOption("3:4", "480p", 1)

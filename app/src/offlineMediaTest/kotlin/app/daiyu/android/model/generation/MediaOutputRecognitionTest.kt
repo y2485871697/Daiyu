@@ -13,51 +13,19 @@ class MediaOutputRecognitionTest {
     private val base = ModelSettings("https://relay.example.org/v1", "unit-${token()}", "private-fixture", false)
     private fun reply(text: String, xml: Boolean = false) = GenerationHttpResponse(200,text.toByteArray(),if (xml) "text/xml" else "text/markdown")
 
-    @Test fun noHintCanDiscoverEitherOutputAndRebindOnlyTheSameSlot() {
-        for (video in listOf(false,true)) {
-            val name = "orbit${token()}"
-            val id = "$name-8.5"
-            val s = base.copy(model="unpublished/$id")
-            val mode = if (video) "Text to Video" else "Image to Image"
-            val site = "https://$name.org"
-            var gets = 0
-            val http = GenerationHttp { r ->
-                assertEquals("GET",r.method); assertNull(r.body); assertEquals(setOf("Accept"),r.headers.keys)
-                assertFalse(r.url.contains("unpublished") || r.url.contains(base.apiKey) || r.url.contains("relay.example"))
-                when (++gets) {
-                    1 -> reply("<rss><item><link>$site/</link></item></rss>",true)
-                    2 -> reply("[$id $mode Create](/entry.md)")
-                    else -> reply("# $mode\n- Path: /create/$id\n### Request Body\n|Field path|Type|\n| name | string |")
-                }
+    @Test fun outputIsOptInEvenWithGenerationNameCatalogOrCustomBody() {
+        for (model in listOf("generic-chat", "any-t2v", "gpt-image-1", "unpublished/${token()}")) {
+            for (hint in listOf(null, CatalogOutput.IMAGE, CatalogOutput.VIDEO, CatalogOutput.OTHER)) {
+                val s = base.copy(model=model, catalogOutput=hint)
+                assertNull(MediaTarget.from("one", s, false))
+                assertNull(MediaTarget.from("one", s.copy(requestOptions = app.daiyu.android.model.ProviderRequestOptions(
+                    """{"daiyu_media_reasoning":{"video_generation":{}}}""")), true))
+                val image = requireNotNull(MediaTarget.from("one", s.copy(generationOutput=CatalogOutput.IMAGE), false))
+                val video = requireNotNull(MediaTarget.from("one", s.copy(generationOutput=CatalogOutput.VIDEO), false))
+                assertFalse(image.video); assertTrue(video.video); assertNotEquals(image.cacheKey, video.cacheKey)
+                assertNull(MediaTarget.from("one", s, false))
             }
-            assertNull(MediaTarget.from("one",s,false))
-            val initial = runBlocking { MediaOutputRecognition.resolve("one",s,http) }
-            requireNotNull(initial); assertEquals(video,initial.video)
-            assertEquals(initial,MediaTarget.from("one",s,false))
-            val attached = requireNotNull(MediaTarget.from("one",s,true))
-            assertTrue(attached.hasImage); assertEquals(video,attached.video)
-            assertNotEquals(initial.cacheKey,attached.cacheKey)
-            assertNull(MediaTarget.from("two",s,false))
-            assertNull(MediaTarget.from("one",s.copy(endpoint="https://other.example.org/v1"),false))
-            assertNull(MediaTarget.from("one",s.copy(catalogOutput=CatalogOutput.OTHER),false))
-            assertEquals(initial,runBlocking { MediaOutputRecognition.resolve("one",s,http) })
-            assertEquals(3,gets)
         }
-    }
-
-    @Test fun explicitOutputsAndSecretLikeIdsNeverSearchAndCancellationDoesNotPublish() {
-        var calls = 0
-        val http = GenerationHttp { calls++; reply("nothing",true) }
-        runBlocking {
-            for (output in CatalogOutput.values()) MediaOutputRecognition.resolve("one",base.copy(catalogOutput=output),http)
-            for (model in listOf("sk-canary-canary",base.apiKey,"a/secret-value","alpha-chat","alpha-vl","alpha-vision","unsafe?token=x/unknown","https://site.org/unknown"))
-                assertNull(MediaOutputRecognition.resolve("one",base.copy(model=model),http))
-            val job = launch(start=CoroutineStart.UNDISPATCHED) { MediaOutputRecognition.resolve("one",base,http) }
-            assertTrue(MediaOutputRecognition.pending("one",base))
-            job.cancelAndJoin()
-            assertFalse(MediaOutputRecognition.pending("one",base))
-        }
-        assertNull(MediaTarget.from("one",base,false)); assertEquals(0,calls)
     }
 
     @Test fun brandedHitFindsPublishedNestedIndexesAndOnlyDeclaredStandardSizes() {
@@ -66,7 +34,7 @@ class MediaOutputRecognitionTest {
         val family = "series${token()}"
         val id = "$family-image-3"
         val key = "canvas${token()}"
-        val s = base.copy(model=id)
+        val s = base.copy(model=id, generationOutput=CatalogOutput.IMAGE)
         for (attached in listOf(false,true)) {
             val t = requireNotNull(MediaTarget.from("one",s,attached))
             val op = if (attached) "Edit" else "Generate"
@@ -97,7 +65,7 @@ class MediaOutputRecognitionTest {
         for (video in listOf(true,false)) {
             val id = "orbit${token()}"
             val brand = "press${token()}.org"
-            val settings = base.copy(model="privateSpace/$id")
+            val settings = base.copy(model="privateSpace/$id", generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
             val landing = "https://www.$brand/release"
             val api = "https://docs.$brand/${token()}/$id-ref"
             val pub = "${id.uppercase()} 发布"
@@ -124,8 +92,8 @@ class MediaOutputRecognitionTest {
                     else -> error("Unexpected network destination")
                 }
             }
-            val target = requireNotNull(runBlocking { MediaOutputRecognition.resolve("public",settings,http) })
-            assertEquals(video,target.video); assertEquals(5,reads)
+            val target = requireNotNull(MediaTarget.from("public",settings,false))
+            assertEquals(video,target.video); assertEquals(0,reads)
             val guide = runBlocking { MediaPublicGuide.find(target,http,{},{false}) }
             assertEquals(api,guide.source); assertFalse("Bearer" in guide.excerpt || "response-only" in guide.excerpt)
             fun rejected() {

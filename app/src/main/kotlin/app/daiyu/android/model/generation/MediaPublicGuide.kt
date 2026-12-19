@@ -20,6 +20,29 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private fun exact(word: String) = Regex("(?<![a-zA-Z0-9_.-])${Regex.escape(word)}(?![a-zA-Z0-9_.-])")
         private fun fail(why: String): Nothing = throw MediaLookupFailure("$why，未调用查询模型", Code.LOOKUP_DOCUMENT)
 
+        /** A search snippet cannot supply evidence. Narrow the rendered page to request text,
+         * retaining nested JSON examples, never headers, links or response payloads. */
+        fun rendered(t: MediaTarget, url: String, text: String, sensitive: (String) -> Boolean): MediaPublicGuide {
+            fun reject(): Nothing = throw MediaLookupFailure("网页正文无法核实该型号的${mediaInputMode(t.video, t.hasImage)}请求参数", Code.LOOKUP_DOCUMENT)
+            if (text.length !in 100..24000 || !MediaDiscovery.allowed(url, t) || sensitive(url)) reject()
+            val marker = if (t.video) (if (t.hasImage) imageVideo else textVideo)
+                else if (t.hasImage) imageEdit else textImage
+            val stop = Regex("""(?im)^\s*(?:response (?:body|parameters|example)|响应(?:体|参数|示例)|返回参数)\s*[:：]?\s*$""")
+            val section = text.take(stop.find(text)?.range?.first ?: text.length)
+            val name = t.model.substringAfterLast('/')
+            if (name.isBlank() || !marker.containsMatchIn(section)) reject()
+            // Accept typographical separators but never a shorter version number or another suffix.
+            val components = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
+            val printed = components.joinToString("""[ ._-]{0,3}""")
+            if (components.isEmpty() || !Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""").containsMatchIn(section)) reject()
+            val omitted = Regex("""(?i)authorization|\bbearer\s+|api[_-]?key|set-cookie|access[_-]?token|password""")
+            val clean = section.lineSequence().filterNot { omitted.containsMatchIn(it) || sensitive(it) }
+                .joinToString("\n").replace(Regex("""https?://[^\s"']+"""), "").replace("×", "x").trim()
+            if (clean.length < 100 || sensitive(clean) || clean.contains(t.host,true) ||
+                unrelated.containsMatchIn(clean.take(256)) || !marker.containsMatchIn(clean)) reject()
+            return MediaPublicGuide(url, clean)
+        }
+
         suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean): MediaPublicGuide {
             val input = if (t.hasImage) "image" else "text"
             val output = if (t.video) "video" else "image"
@@ -185,9 +208,31 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
 
     fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget) {
         fun present(word: String) = exact(word).containsMatchIn(excerpt)
-        val examples = Regex("""(?s)\{[^\n]{2,4096}\}""").findAll(excerpt).take(20).mapNotNull {
-            runCatching { MessagesRequest.jsonObject(it.value, 12, true) }.getOrNull()
-        }.toList()
+        val examples = mutableListOf<JSONObject>()
+        // Bounded scan of complete JSON objects, including indented multi-line cURL bodies.
+        var start = 0
+        var depth = 0
+        var quoted = false
+        var escape = false
+        for ((i, c) in excerpt.withIndex()) {
+            if (depth == 0) {
+                if (c != '{') continue
+                start = i
+            }
+            when {
+                escape -> escape = false
+                quoted && c == '\\' -> escape = true
+                c == '"' -> quoted = !quoted
+                quoted -> Unit
+                c == '{' -> depth++
+                c == '}' && --depth == 0 -> {
+                    if (i - start <= 8192) runCatching {
+                        MessagesRequest.jsonObject(excerpt.substring(start,i+1), 12, true)
+                    }.getOrNull()?.let { examples.add(it) }
+                    if (examples.size == 20) break
+                }
+            }
+        }
         for ((role, field) in shape.fields) {
             val parts = field.path.split('.')
             val example = examples.any { obj ->

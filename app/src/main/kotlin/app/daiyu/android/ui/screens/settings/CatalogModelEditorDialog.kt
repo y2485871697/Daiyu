@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.catalog.CatalogModelEdit
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
@@ -164,6 +165,19 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                                     leading = { Spacer(Modifier.width(18.dp)) }) {
                                     if (nativeSupported || !it) value = value.copy(preferNativeSearch = it)
                                 }
+                            }
+                        }
+                        Spacer(Modifier.height(13.dp))
+                        Column(Modifier.fillMaxWidth().testTag("catalog-model-generation")
+                            .clip(RoundedCornerShape(15.dp)).background(fieldFill)) {
+                            SettingsSwitchRow("图片生成", value.generationOutput == CatalogOutput.IMAGE, interactive,
+                                leading = { DaiyuIcon(DaiyuIcons.Image, null, size = 18.dp, tint = colors.primary) }) {
+                                value = value.copy(generationOutput = if (it) CatalogOutput.IMAGE else CatalogOutput.OTHER)
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = modelDividerColor())
+                            SettingsSwitchRow("视频生成", value.generationOutput == CatalogOutput.VIDEO, interactive,
+                                leading = { DaiyuIcon(DaiyuIcons.Video, null, size = 18.dp, tint = colors.primary) }) {
+                                value = value.copy(generationOutput = if (it) CatalogOutput.VIDEO else CatalogOutput.OTHER)
                             }
                         }
                         if (showUpstreamFormat) {

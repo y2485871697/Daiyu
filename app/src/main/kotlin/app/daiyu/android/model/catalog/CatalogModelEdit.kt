@@ -12,6 +12,7 @@ internal data class CatalogModelEdit(
     val searchTools: Boolean = true,
     val preferNativeSearch: Boolean = true,
     val upstreamProtocol: ProviderProtocol? = null,
+    val generationOutput: CatalogOutput = CatalogOutput.OTHER,
 ) {
     fun validate() {
         require(upstreamProtocol != ProviderProtocol.UNKNOWN)
@@ -24,7 +25,7 @@ internal data class CatalogModelEdit(
         validate()
         require(id == record.id)
         return record.copy(displayName = displayName, settings = record.settings.copy(
-            upstreamProtocol = upstreamProtocol,
+            upstreamProtocol = upstreamProtocol, generationOutput = generationOutput,
             contextWindowOverride = contextWindow.toIntOrNull(), reasoningOverride = reasoning, visionOverride = vision,
             requestOptions = record.settings.requestOptions.copy(openAiWebSearchEnabled = searchTools, preferNativeSearch = preferNativeSearch)))
     }
@@ -35,6 +36,6 @@ internal data class CatalogModelEdit(
     companion object {
         fun from(record: SavedCatalogModel<CatalogModelParameters>) = CatalogModelEdit(record.id, record.displayName,
             record.settings.contextWindowOverride?.toString().orEmpty(), record.settings.reasoningSupported, record.settings.visionSupported, record.settings.requestOptions.searchToolsEnabled, record.settings.requestOptions.preferNativeSearch,
-            record.settings.upstreamProtocol)
+            record.settings.upstreamProtocol, record.settings.generationOutput)
     }
 }

@@ -45,21 +45,24 @@ object MediaOutputDeviceCheck {
             val s = saved.applyTo(base, record.id)
             val frozen = ProviderSnapshot.capture(s).asModelSettings()
             check(frozen.catalogOutput == record.output)
-            for (ref in listOf(false, true)) {
-                val t = target(frozen, ref)
-                when (record.output) {
-                    CatalogOutput.VIDEO -> check(t?.video == true)
-                    CatalogOutput.IMAGE -> check(t?.video == false)
-                    else -> check(t == null)
+            check(target(frozen) == null && target(frozen, true) == null)
+            for (output in listOf(CatalogOutput.IMAGE, CatalogOutput.VIDEO)) {
+                val params = saved.copy(generationOutput = output)
+                val restored = CatalogModelParametersCodec.decode(CatalogModelParametersCodec.encode(params))
+                val chosen = ProviderSnapshot.capture(restored.applyTo(base, record.id)).asModelSettings()
+                check(restored == params && chosen.generationOutput == output)
+                for (ref in listOf(false, true)) {
+                    val t = requireNotNull(target(chosen, ref))
+                    check(t.video == (output == CatalogOutput.VIDEO) && t.hasImage == ref)
                 }
-                if (t != null) check(runCatching { MediaCapabilityLookup.textSnapshot(frozen, ReasoningEffort.DEFAULT, true) }
+                check(runCatching { MediaCapabilityLookup.textSnapshot(chosen, ReasoningEffort.DEFAULT, true) }
                     .exceptionOrNull() is MediaLookupFailure)
             }
         }
         fun custom(body: String) = target(base.copy(catalogOutput = CatalogOutput.VIDEO,
             requestOptions = ProviderRequestOptions(customBody = body)))
         check(custom("""{"model":"another"}""") == null)
-        check(custom("""{"daiyu_image_config":{}}""")?.video == false)
+        check(custom("""{"daiyu_image_config":{}}""") == null)
         check(target(base.copy(model = "happywan-chat")) == null)
         check(target(base.copy(model = "runway/viewer")) == null)
     }

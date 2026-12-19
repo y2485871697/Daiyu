@@ -23,6 +23,8 @@ internal data class CatalogModelParameters(
     val upstreamProtocol: ProviderProtocol? = null,
     val output: CatalogOutput? = null,
     val mediaInputs: CatalogMediaInputs? = null,
+    // Explicit local choice only; imported output hints never enable generation.
+    val generationOutput: CatalogOutput = CatalogOutput.OTHER,
 ) {
     init { require(upstreamProtocol != ProviderProtocol.UNKNOWN) }
 
@@ -45,6 +47,7 @@ internal data class CatalogModelParameters(
         reasoningOverride = reasoningOverride,
         visionOverride = visionOverride,
         defaultVisionSupported = true, catalogOutput = output,
+        generationOutput = generationOutput,
         catalogMediaInputs = mediaInputsFor(model, requestOptions),
     )
 
@@ -93,6 +96,7 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         .put("context_window_override", record.contextWindowOverride ?: JSONObject.NULL)
         .put("reasoning_override", record.reasoningOverride ?: JSONObject.NULL)
         .put("vision_override", record.visionOverride ?: JSONObject.NULL)
+        .apply { if (record.generationOutput != CatalogOutput.OTHER) put("generation_output", record.generationOutput.name) }
         .apply { record.output?.let { put("catalog_output", it.name) } }
         .apply { record.mediaInputs?.let {
             put("catalog_media_inputs", JSONObject().put("audio", it.audio ?: JSONObject.NULL)
@@ -104,7 +108,7 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
         val value = JSONObject(encoded)
         val required = setOf("local_identity", "battery", "device_status", "request_options")
         val optional = setOf("context_window_override", "reasoning_override", "vision_override", "source",
-            "upstream_protocol", "catalog_output", "catalog_media_inputs")
+            "upstream_protocol", "catalog_output", "catalog_media_inputs", "generation_output")
         val keys = value.keys().asSequence().toSet()
         require(keys.containsAll(required) && keys.all { it in required || it in optional })
         fun optionalBoolean(key: String): Boolean? = if (!value.has(key) || value.isNull(key)) null
@@ -128,6 +132,8 @@ internal object CatalogModelParametersCodec : CatalogRecordCodec<CatalogModelPar
             context, optionalBoolean("reasoning_override"), optionalBoolean("vision_override"),
             if (value.has("source")) CatalogModelSource.valueOf(value.getString("source")) else CatalogModelSource.LOCAL,
             mediaInputs = mediaInputs,
+            generationOutput = if (value.isNull("generation_output")) CatalogOutput.OTHER
+                else CatalogOutput.valueOf(value.getString("generation_output")),
             output = if (value.isNull("catalog_output")) null else CatalogOutput.valueOf(value.getString("catalog_output")),
             upstreamProtocol = if (value.isNull("upstream_protocol")) null else requireNotNull(
                 ProviderProtocol.entries.singleOrNull { it.wireName == value.get("upstream_protocol") }

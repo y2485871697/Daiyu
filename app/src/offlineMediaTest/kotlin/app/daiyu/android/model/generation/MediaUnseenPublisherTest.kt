@@ -24,7 +24,7 @@ class MediaUnseenPublisherTest {
             val query = ModelSettings("https://reader.example.org/v1", "reader", "private-fixture", false,
                 requestOptions = ProviderRequestOptions())
             val settings = query.copy(endpoint="https://relay.example.org/v1",model=model,
-                catalogOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
+                generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
             val t = requireNotNull(MediaTarget.from("slot",settings,image))
             val mode = mediaInputMode(video,image)
             val dir = "$root/llms.txt"

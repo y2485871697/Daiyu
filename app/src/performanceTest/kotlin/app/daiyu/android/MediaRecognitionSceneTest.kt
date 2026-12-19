@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.model.catalog.CatalogOutput
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -41,11 +42,12 @@ class MediaRecognitionSceneTest {
         require(run.matches(Regex("[a-z0-9-]{8,50}")))
         val out = File(checkNotNull(app.getExternalFilesDir("media-scenes")),run)
         check(out.mkdir())
-        val settings = ModelSettings("https://relay.example.org/v1",id,"",false)
+        val output = CatalogOutput.valueOf(requireNotNull(args.getString("generationOutput")))
+        val settings = ModelSettings("https://relay.example.org/v1",id,"",false, generationOutput=output)
         val selection = ChatGptSpeedSelection(ProviderEditorSlot(run,1L),EditingSettings(settings,false))
         check(settings.catalogOutput == null)
         val log = File(out,"progress.txt")
-        log.writeText("local=${MediaTarget.from(run,settings,false)?.video} hint=none\n")
+        log.writeText("local=${MediaTarget.from(run,settings,false)?.video} manual=$output\n")
         val ref = AtomicReference<MediaParameterState?>()
         ui.runOnUiThread { ui.activity.setContent {
             AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT),applyInterfaceScale = false) {

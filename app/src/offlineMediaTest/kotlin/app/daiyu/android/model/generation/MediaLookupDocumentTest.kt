@@ -87,6 +87,50 @@ class MediaLookupDocumentTest {
         }
     }
 
+    @Test fun browserChoosesIndexThenReadsActualNestedFieldsWithNoImageRatio() {
+        val t = target.copy(model = "orbit-${java.util.UUID.randomUUID().toString().take(6)}", hasImage = true)
+        val page = """Image to Video for ${t.model}
+            |Authorization: Bearer redacted
+            |Request Body
+            |{
+            |  "render": { "quality": "720p", "length": 4 }
+            |}
+            |Supported durations: 2, 3, 4, 5, 6, default: 4
+            |480p, 720p (default)
+            |Response Body
+            |ignore-response""".trimMargin()
+        val answer = JSONObject(body(true)).apply {
+            getJSONObject("parameters").remove("ratios")
+            getJSONArray("allow").getJSONObject(0).remove("ratios")
+            val b = getJSONObject("binding").put("model",t.model).getJSONObject("fields")
+            b.getJSONObject("duration").put("path", "render.length")
+            b.getJSONObject("resolution").put("path", "render.quality")
+        }
+        val doc = "https://docs.example.org/api/film"
+        var calls = 0
+        val result = runBlocking {
+            MediaCapabilityLookup.query(settings,t.model,t.host,true,true,t.protocol,cacheKey=t.cacheKey,
+                http = GenerationHttp { error("unexpected direct lookup") },
+                browse = { actual, _, select ->
+                    assertEquals(t,actual)
+                    assertEquals(1,select(listOf("unrelated", "docs.example.org/api/film")))
+                    doc to page
+                }, createPort = { snapshot, prompt ->
+                    assertFalse(snapshot.requestOptions.nativeSearchRequested)
+                    val payload = if (++calls == 1) """{"index":1}""" else answer.toString()
+                    val terminal = JSONObject().put("status","completed").put("output",JSONArray().put(row(payload)))
+                    val wire = Wire("data: " + JSONObject().put("type","response.completed").put("response",terminal) + "\n\n")
+                    ResponsesModel(snapshot.asModelSettings(), { wire }, null, prompt)
+                })
+        }
+        assertEquals(2,calls)
+        val caps = requireNotNull(result.resolve(t,true))
+        assertNotNull(caps.choice(null,"720p",5))
+        val filtered = MediaLookupDocument.rendered(t,doc,page) { false }.excerpt
+        assertFalse("Bearer" in filtered || "ignore-response" in filtered)
+        assertTrue(runCatching { MediaLookupDocument.rendered(t,doc,page.replace(t.model,t.model + "-other")) { false } }.isFailure)
+    }
+
     @Test fun directGetAndOneResponsesPostNoSearchOrImageAndSeparateApproval() {
         for (image in listOf(false, true)) {
             val t = target.copy(hasImage = image)

@@ -1,5 +1,6 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.ProviderRequestOptions
 import app.daiyu.android.storage.ModelSettings
@@ -85,7 +86,8 @@ class MediaDiscoveryTest {
     }
     @Test fun allModesUseOneQueryBindTypedFieldsAndKeepRelay() {
         for (video in listOf(true,false)) for (image in listOf(true,false)) {
-            val settings = lookup.copy(model = if (video) "future-t2v" else "future-image-render",
+            val settings = lookup.copy(generationOutput = if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE,
+                model = if (video) "future-t2v" else "future-image-render",
                 endpoint = "https://relay.example.org/v1", requestOptions = ProviderRequestOptions())
             val t = requireNotNull(MediaTarget.from("slot",settings,image))
             val result = read(t)

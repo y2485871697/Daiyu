@@ -1,5 +1,6 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.GenerationPublicNetworkHttp
 import app.daiyu.android.storage.ModelSettings
 import java.io.File
@@ -37,9 +38,9 @@ object MediaPublicReadCheck {
                 }
                 check(settings.catalogOutput == null)
                 log.println("local=${MediaTarget.from("fixture",settings,false)?.video} outputHint=none")
-                val recognized = runBlocking { MediaOutputRecognition.resolve("fixture",settings,http) }
-                val t = requireNotNull(MediaTarget.from("fixture",settings,args[3]=="image"))
-                check(t.video == recognized?.video && t.video == (args[2]=="video"))
+                val chosen = settings.copy(generationOutput=if (args[2]=="video") CatalogOutput.VIDEO else CatalogOutput.IMAGE)
+                val t = requireNotNull(MediaTarget.from("fixture",chosen,args[3]=="image"))
+                check(count == 0 && t.video == (args[2]=="video"))
                 log.println("TARGET_OK video=${t.video} image=${t.hasImage} gets=$count")
                 if (identifyOnly) {
                     val guide = runBlocking { MediaPublicGuide.find(t,http,{}) { MediaCapabilityLookup.sensitive(it,settings) } }

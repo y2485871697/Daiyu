@@ -33,7 +33,14 @@ class SummaryGatewayEffortTest {
         fun effort() = JSONObject(sent.toString("UTF-8")).getString("reasoning_effort")
     }
 
-    @Test fun chineseMessageOnlyAscendsOneLevelAtATimeOnBothSummaryPaths() {
+    private fun rejected(value: String) = Wire(JSONObject().put("error", JSONObject()
+        .put("code", "effort_unsupported").put("message", notice(value))).toString())
+
+    @Test fun gatewayCodeAscendsOneLevelAtATimeOnBothSummaryPaths() = exerciseRoutes(coded = true)
+    @Test fun chineseMessageOnlyAscendsOneLevelAtATimeOnBothSummaryPaths() = exerciseRoutes(coded = false)
+    @Test fun gatewayExhaustionStopsManualAndRestartsAutomaticAtOff() = exerciseRoutes(coded = true, exhaust = true)
+
+    private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false) {
         val checkpoint = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
         val stream = """data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(checkpoint)}},"finish_reason":null}]}
 
@@ -49,8 +56,13 @@ data: [DONE]
         val input = CompressionInput(listOf(Message(MessageId("m"), ConversationId("owner"), RunId("r"),
             Message.USER_ROLE, listOf(MessageBlock.Text("id", "frozen evidence")), RunStatus.COMPLETED)), "revision")
         for (replay in listOf(false, true)) {
-            val wires = listOf(Wire(JSONObject().put("error", JSONObject().put("message", notice("none"))).toString()),
-                Wire(JSONObject().put("error", notice("minimal")).toString()), Wire(stream, 200))
+            val levels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+            val wires = when {
+                exhaust -> levels.map(::rejected) + if (replay) listOf(Wire(stream, 200)) else emptyList()
+                coded -> listOf(rejected("none"), rejected("minimal"), Wire(stream, 200))
+                else -> listOf(Wire(JSONObject().put("error", JSONObject().put("message", notice("none"))).toString()),
+                    Wire(JSONObject().put("error", notice("minimal")).toString()), Wire(stream, 200))
+            }
             var claims = 0
             var index = 0
             fun port() = BoundSummaryUsagePort("owner", { claims++ }) {}
@@ -64,14 +76,24 @@ data: [DONE]
             val first = if (replay) resolveSummaryQueue(listOf("first", "backup"), port(), cancellation::check) { route, usage ->
                 model(route, checkNotNull(usage))
             } else model("manual", port())
-            val result = OrderedSummary(first, cancellation::check, ::port) { bound, next ->
+            val summary = OrderedSummary(first, cancellation::check, ::port) { bound, next ->
                 if (replay) HarnessContextSummarizer(bound, cancellation, nextModel = next)
                 else ModelContextSummarizer(bound, cancellation, nextModel = next)
-            }.summarize(input)
-            assertEquals(checkpoint, result)
-            assertEquals(listOf(if (replay) "first" else "manual"), routes)
-            assertEquals(listOf("none", "minimal", "low"), wires.map { it.effort() })
-            assertEquals(3, claims)
+            }
+            if (exhaust && !replay) {
+                val failure = assertThrows(ModelRequestException::class.java) { summary.summarize(input) }
+                assertEquals(RequestReasoningEffort.MAX, failure.diagnostic!!.unsupportedReasoningEffort)
+                assertTrue(compressionFailureMessage(failure).contains("effort_unsupported"))
+            } else assertEquals(checkpoint, summary.summarize(input))
+            val expected = when {
+                !exhaust -> levels.take(3)
+                replay -> levels + "none"
+                else -> levels
+            }
+            assertEquals(if (replay && exhaust) listOf("first", "backup") else listOf(if (replay) "first" else "manual"), routes)
+            assertEquals(expected, wires.map { it.effort() })
+            assertEquals(expected.size, claims)
+            println("gateway coded=$coded replay=$replay exhaust=$exhaust routes=$routes efforts=${wires.map { it.effort() }}")
         }
     }
 
@@ -91,9 +113,26 @@ data: [DONE]
         }
     }
 
+    @Test fun explicitCodeAloneIsIndependentOfMessageAndRedaction() {
+        val request = JSONObject().put("reasoning", JSONObject().put("effort", "none"))
+        for (key in listOf("code", "type")) {
+            val error = JSONObject().put(key, "effort_unsupported")
+            val failure = ProviderHttpFailure.from(Wire(error.toString(), 422), 422, { false }, request = request)
+            assertTrue(failure.diagnostic!!.reasoningLevelRejected)
+            assertEquals(RequestReasoningEffort.OFF, failure.diagnostic!!.unsupportedReasoningEffort)
+            val stream = ProviderHttpFailure.event(error).diagnostic!!
+            assertTrue(stream.reasoningLevelRejected)
+            assertNull(stream.unsupportedReasoningEffort)
+        }
+    }
+
     @Test fun unrelatedOrConflictingFailuresNeverTriggerEffortRetry() {
         val notice = notice("none")
         for (error in listOf(JSONObject().put("message", "模型支持的推理强度为 low、high、max"),
+            JSONObject().put("code", "effort_unsupported").put("param", "temperature"),
+            JSONObject().put("code", "effort_unsupported").put("type", "rate_limit_error"),
+            JSONObject().put("code", "effort_unsupported").put("status", "PERMISSION_DENIED"),
+            JSONObject().put("type", "effort_unsupported").put("code", "unsupported_parameter"),
             JSONObject().put("message", notice).put("param", "temperature"),
             JSONObject().put("message", notice).put("status", "PERMISSION_DENIED"),
             JSONObject().put("message", notice).put("code", "unsupported_parameter"),
@@ -104,7 +143,7 @@ data: [DONE]
             assertFalse(failure.diagnostic!!.reasoningLevelRejected)
             assertEquals(failure.detailedMessage, compressionFailureMessage(failure))
         }
-        val body = JSONObject().put("message", notice).toString()
+        val body = JSONObject().put("code", "effort_unsupported").put("message", notice).toString()
         for (status in listOf(401, 403, 404, 429, 503)) {
             val failure = ProviderHttpFailure.from(Wire(body, status), status, { false })
             assertFalse(failure.diagnostic!!.reasoningLevelRejected)

@@ -1,0 +1,103 @@
+name: 代鱼压缩推理档位定向回放
+run-name: 压缩档位回放 ${{ inputs.source_run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 同一提交的普通增量 Release 构建编号
+        required: true
+        type: string
+      expected_sha:
+        description: 构建源码完整 SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  summary-effort:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      SOURCE_SHA: ${{ inputs.expected_sha }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      SOURCE_VARIANT: compile
+      SMOKE_TEST_CLASSES: app.daiyu.android.context.SummaryGatewayEffortTest,app.daiyu.android.context.HarnessContextSummarizerTest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.expected_sha }}
+      - name: 核对目标与定向契约
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git merge-base --is-ancestor HEAD "$GITHUB_SHA"
+          python3 scripts/verify_boundaries.py
+          PYTHONPATH=tests python3 -B -m unittest -v test_summary_reasoning_contract test_summary_compression_chain_contract
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 代鱼增量Release包
+          path: delivery
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: 核对同一构建的签名包与测试包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          GITHUB_SHA="$EXPECTED_SHA" python3 scripts/verify_smoke_source.py
+          (cd delivery && sha256sum -c SHA256SUMS)
+      - name: 准备云端 Android 运行环境
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libpulse0
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: 准备离线请求回放
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools"
+          test -x "$tools/16111833/bin/avdmanager"
+          rm -rf "$tools/latest"
+          ln -s "$tools/16111833" "$tools/latest"
+          adb start-server
+          cat > smoke/effort.sh <<'SCRIPT'
+          set -euo pipefail
+          adb install delivery/*.apk
+          adb install delivery/tests/platform-test.apk
+          adb logcat -c
+          adb shell am instrument -w -r -e class "$SMOKE_TEST_CLASSES" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee smoke/results.txt
+          adb logcat -d -s System.out:I | grep 'gateway coded=' | tee smoke/levels.txt || true
+          grep -q '^INSTRUMENTATION_CODE: -1' smoke/results.txt
+          grep -F 'OK (12 tests)' smoke/results.txt
+          SCRIPT
+      - name: 仅运行两组压缩请求测试（无真实模型）
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.2'
+          arch: x86_64
+          target: google_apis_ps16k
+          disk-size: 8192M
+          ram-size: 6144M
+          cores: 4
+          emulator-options: -memory 6144 -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none -no-snapshot
+          emulator-boot-timeout: 240
+          pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh 37.2
+          disable-animations: true
+          script: bash smoke/effort.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: summary-effort-results
+          path: |
+            smoke/source.json
+            smoke/results.txt
+            smoke/levels.txt

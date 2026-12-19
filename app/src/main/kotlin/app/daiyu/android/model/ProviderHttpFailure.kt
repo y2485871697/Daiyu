@@ -246,17 +246,35 @@ internal object ProviderHttpFailure {
         """(?:支持的|可用的)推理强度\s*(?:为|是|[:：])\s*[\[\]a-z0-9_、，, /'"`-]{1,160}?[，,。]\s*(?:收到|传入)\s*['"`]?\s*(reasoning_effort|reasoning\.effort|output_config\.effort)['"`]?\s*[:：=]"""
     )
 
-    private fun declaredEffortRejection(error: JSONObject?, status: Int?, raw: String?, message: String): String? {
+    // Some gateways omit param and use a dedicated error code instead of unsupported_value.
+    // The code is sufficient for retry; only the outgoing request can identify the rejected level.
+    private const val EFFORT_UNSUPPORTED = "effort_unsupported"
+    private val effortPaths = setOf("reasoning_effort", "reasoning.effort", "output_config.effort",
+        "generationConfig.thinkingConfig.thinkingLevel")
+
+    private fun gatewayEffortField(error: JSONObject?, status: Int?, raw: String?, message: String,
+        request: JSONObject?): String? {
         if (status != null && status != 400 && status != 422) return null
-        val field = declaredEfforts.find(message)?.groupValues?.get(1) ?: return null
         if (error == null || (!error.isNull("param") && raw == null)) return null
-        if (scalar(error, "code") !in setOf(null, "", "400", "422", "invalid_request_error", "invalid_value",
-                "invalid_parameter_value", "unsupported_value", "invalid_argument", "bad_request")) return null
-        if (scalar(error, "type") !in setOf(null, "", "error", "invalid_request_error", "invalid_argument", "bad_request")) return null
+        val code = scalar(error, "code")?.lowercase()
+        val type = scalar(error, "type")?.lowercase()
+        val explicit = code == EFFORT_UNSUPPORTED || type == EFFORT_UNSUPPORTED
+        val field = declaredEfforts.find(message)?.groupValues?.get(1)
+        if (!explicit && field == null) return null
+        if (code !in setOf(null, "", "400", "422", "invalid_request_error", "invalid_value",
+                "invalid_parameter_value", "unsupported_value", "invalid_argument", "bad_request", EFFORT_UNSUPPORTED)) return null
+        if (type !in setOf(null, "", "error", "invalid_request_error", "invalid_argument", "bad_request", EFFORT_UNSUPPORTED)) return null
         if (listOf("status", "http_status", "status_code").any { key ->
                 scalar(error, key)?.lowercase() !in setOf(null, "", "400", "422", "invalid_argument", "bad_request")
             }) return null
-        return field.takeIf { raw.isNullOrBlank() || raw == field }
+        if (!explicit) return field?.takeIf { raw.isNullOrBlank() || raw == field }
+        if (!raw.isNullOrBlank() && raw !in effortPaths && raw != "reasoning" && raw != "effort") return null
+        if (raw in effortPaths) return raw
+        if (request != null) {
+            effortPaths.singleOrNull { ReasoningRequestPolicy.wireEffort(request, it) != null }?.let { return it }
+        }
+        // No unique wire value (e.g. an SSE error). Classify without inventing a level.
+        return field ?: "effort"
     }
 
     private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null,
@@ -301,9 +319,9 @@ internal object ProviderHttpFailure {
         val effortField = raw in setOf("reasoning", "reasoning.effort", "reasoning_effort", "thinking",
             "thinking.type", "output_config.effort", "enable_thinking", "thinking_mode")
         val message = (error?.opt("message") as? String).orEmpty().take(MAX_ERROR_BYTES).lowercase()
-        val declaredField = declaredEffortRejection(error, status, raw, message.ifEmpty {
+        val gatewayField = gatewayEffortField(error, status, raw, message.ifEmpty {
             (scalar(error, "msg") ?: scalar(error, "error_description") ?: fallbackMessage).orEmpty().take(MAX_ERROR_BYTES).lowercase()
-        })
+        }, request)
         val invalidThinkingValue = error?.isNull("code") == true && error.opt("type") == "invalid_request_error" ||
             error?.opt("code") in setOf("invalid_request_error", "invalid_value", "invalid_parameter_value")
         val namesEffort = effortField || raw == null && rejectedEffortField.containsMatchIn(message)
@@ -312,8 +330,8 @@ internal object ProviderHttpFailure {
             listOf("not supported", "unsupported", "supported values", "must be", "cannot be disabled", "only supports").any(message::contains) &&
             (listOf("none", "disabled", "unsupported value", "invalid value", "supported values", "only supports", "must be enabled").any(message::contains) ||
                 namesEffort && rejectedLevel.containsMatchIn(message))
-        val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected || declaredField != null
-        val effortParam = declaredField ?: raw?.takeIf { rejection == RequestRejection.UNSUPPORTED_VALUE }
+        val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected || gatewayField != null
+        val effortParam = gatewayField ?: raw?.takeIf { rejection == RequestRejection.UNSUPPORTED_VALUE }
         val effort = if (status in setOf(400, 422) && request != null && effortParam != null)
             ReasoningRequestPolicy.wireEffort(request, effortParam) else null
         return ModelRequestDiagnostic(status,

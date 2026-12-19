@@ -11,6 +11,14 @@ internal object NativeCompletionStream {
     private fun protocol(valid: Boolean) { if (!valid) throw ModelRequestException(ModelFailure.PROTOCOL) }
     private fun JSONObject.string(key: String): String = get(key) as? String ?: throw ModelRequestException(ModelFailure.PROTOCOL)
     private fun JSONObject.index(key: String): Int = get(key) as? Int ?: throw ModelRequestException(ModelFailure.PROTOCOL)
+    // Some gateways serialize unused stream fields as empty strings instead of null.
+    // Only the exact empty legacy call is a placeholder; never discard an actual call.
+    private fun JSONObject.hasNoLegacyCall(): Boolean {
+        if (isNull("function_call")) return true
+        val call = optJSONObject("function_call") ?: return false
+        return call.length() == 2 && call.opt("name") == "" && call.opt("arguments") == ""
+    }
+
     private class Call {
         val id = StringBuilder(); val name = StringBuilder(); val arguments = StringBuilder()
     }
@@ -125,14 +133,15 @@ internal object NativeCompletionStream {
                 else -> JSONObject()
             }
             if (delta.has("role")) protocol(delta.string("role") == "assistant")
+            val finish = if (choice.isNull("finish_reason")) null else choice.string("finish_reason").takeUnless { it.isEmpty() }
             if (nativeSearchFamily == NativeSearchPolicy.Family.BAIDU && choice.optString("delta_tag") == "search_status") {
-                protocol(choice.isNull("finish_reason") && delta.isNull("tool_calls"))
+                protocol(finish == null && delta.isNull("tool_calls"))
                 if (!serverSearchSeen) sink(ModelEvent.NativeSearch("$eventId:web-search", NativeSearchPhase.RUNNING))
                 serverSearchSeen = true
                 return@frame true
             }
-            if (delta.has("refusal") && !delta.isNull("refusal")) throw ModelRequestException(ModelFailure.INCOMPLETE)
-            protocol(delta.isNull("function_call") && delta.isNull("audio"))
+            if (!delta.isNull("refusal") && delta.opt("refusal") != "") throw ModelRequestException(ModelFailure.INCOMPLETE)
+            protocol(delta.hasNoLegacyCall() && delta.isNull("audio"))
             val nativeReasoning = when {
                 !delta.isNull("reasoning_content") -> delta.string("reasoning_content")
                 !delta.isNull("reasoning") -> delta.string("reasoning")
@@ -220,8 +229,8 @@ internal object NativeCompletionStream {
                     }
                 }
             } }
-            if (!choice.isNull("finish_reason")) {
-                reason = choice.string("finish_reason")
+            if (finish != null) {
+                reason = finish
                 if (summaryRequest && reason == "length" && calls.isEmpty() && !serverSearchSeen)
                     throw ModelRequestException(ModelFailure.INCOMPLETE, ModelRequestDiagnostic(confirmedOutputLimit = true))
                 if (reason !in setOf("stop", "tool_calls")) throw ModelRequestException(ModelFailure.INCOMPLETE)

@@ -12,7 +12,7 @@ import java.util.concurrent.CancellationException
 internal class HistoryStringReader(private val source: Reader, private val scratch: Scratch = Scratch()) : Reader() {
     // Private to one synchronous history traversal. Not a proof or result cache.
     // Reset before reuse; neither a token ordinal nor a source escapes this reader.
-    internal class Scratch(val hint: String? = null) {
+    internal class Scratch(val hint: String? = null, val sendBudget: SendHistoryBudget? = null) {
         val input = CharArray(8192)
         var spare: StringBuilder? = null
         var completedLongStrings = 0
@@ -38,6 +38,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 body?.let { if (it.length == text.length && it.contentEquals(text)) return it }
                 item?.let { if (it.length == text.length && it.contentEquals(text)) return it }
             }
+            sendBudget?.checkSpace(2L * text.length)
             return text.toString()
         }
     }
@@ -155,7 +156,12 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 at++
             }
             if (at > start) {
-                if (text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) text.ensureCapacity(1536 * 1024)
+                if (text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
+                    scratch.sendBudget?.checkSpace(2L * 1536 * 1024)
+                    text.ensureCapacity(1536 * 1024)
+                }
+                if (at - start > text.capacity() - text.length)
+                    scratch.sendBudget?.checkSpace(2L * maxOf(2 * text.capacity() + 2, text.length + at - start))
                 text.append(input, start, at - start)
             }
             if (at == stop) continue
@@ -163,6 +169,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             if (at + 1 == end) extend()
             if (at + 1 == end) break
             val decoded = simple(input[at + 1]) ?: break
+            if (text.length == text.capacity()) scratch.sendBudget?.checkSpace(4L * text.length + 4)
             text.append(decoded)
             at += 2
         }
@@ -203,6 +210,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             return it
         }
         val text = checkNotNull(prefix)
+        if (suffix.isNotEmpty()) scratch.sendBudget?.checkSpace(4L * (text.length.toLong() + suffix.length))
         val result = when {
             suffix.isEmpty() -> scratch.copyOrShare(text)
             suffix.length <= text.capacity() - text.length -> text.append(suffix).toString()

@@ -4,6 +4,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.estimateTokens
+import app.daiyu.android.storage.ChatHistoryPayload
+import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.HistoryStringReader
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.SQLiteText
@@ -17,30 +19,44 @@ internal class ContextHistoryRows(
     private val signal: CancellationSignal? = null,
     private val evidence: HistoryReceiptEvidence? = null,
     private val send: app.daiyu.android.diagnostics.CheckpointPressure.SendWindow? = null,
+    private val sendBudget: SendHistoryBudget? = null,
 ) {
-    private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?)
-    private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at FROM messages WHERE conversation_id=? ORDER BY seq",
+    init {
+        if (sendBudget != null) {
+            check(db.inTransaction() && evidence == null)
+            sendBudget.checkSpace()
+        }
+    }
+    private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?, val bytes: Long)
+    private val sizeColumn = if (sendBudget == null) "0" else ChatHistoryPayload.RAW_BYTES_SQL
+    private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at,$sizeColumn FROM messages WHERE conversation_id=? ORDER BY seq",
         arrayOf(owner.value), signal).use { c ->
         buildList { while (c.moveToNext()) {
             signal?.throwIfCanceled()
+            sendBudget?.checkSpace()
             add(Key(MessageId(c.getString(0)), RunId(c.getString(1)), c.getString(2), RunStatus.valueOf(c.getString(3)),
-                if (c.isNull(4)) null else c.getLong(4)))
+                if (c.isNull(4)) null else c.getLong(4), c.getLong(5)))
         } }
     }
-    private val scratch = HistoryStringReader.Scratch()
+    private val scratch = HistoryStringReader.Scratch(sendBudget = sendBudget)
     private val proof = ContextMessageColumns.Proof()
 
     private fun read(key: Key, adjacent: List<MessageHistorySegment> = emptyList(),
         receipt: ScreenHistoryReceiptReuse = ScreenHistoryReceiptReuse(maxEntries = 1)): Message {
         signal?.throwIfCanceled()
+        sendBudget?.before(key.bytes)
+        send?.sample()
         val id = key.id.value
         val proposed = if (key.role == Message.ASSISTANT_ROLE && adjacent.size == 1)
             ContextMessageColumns(db, id, signal, adjacent, proof).adjacentHistory(receipt) else null
         val segments = proposed ?: requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", id,
             cancellationSignal = signal) { MessageHistoryCodec.read(it, receipt, scratch) })
+        send?.sample()
+        sendBudget?.checkSpace()
         val columns = ContextMessageColumns(db, id, signal, segments, proof)
         val protocol = columns.protocol()
         send?.sample()
+        sendBudget?.checkSpace()
         val message = Message(key.id, owner, key.run, key.role, columns.blocks(), key.status,
             SQLiteText.read(db, "messages", "error", "id", id, cancellationSignal = signal),
             protocol, segments, createdAt = key.time)
@@ -52,6 +68,7 @@ internal class ContextHistoryRows(
     }
 
     fun all(frozen: List<Message>? = null, edit: app.daiyu.android.storage.EditHistoryBudget? = null): List<Message> {
+        check(sendBudget == null || (edit == null && frozen == null))
         check(edit == null || (frozen == null && evidence == null && db.inTransaction()))
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.HISTORY)
         var adjacent = emptyList<MessageHistorySegment>()
@@ -85,7 +102,7 @@ internal class ContextHistoryRows(
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
             if (frozen == null) {
                 val compact = SharedReceiptProtocol.compact(message)
-                edit?.retain(compact) ?: evidence?.retain(compact, receipt) ?: compact
+                sendBudget?.retain(compact) ?: edit?.retain(compact) ?: evidence?.retain(compact, receipt) ?: compact
             } else message
         }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
             .also { rows -> if (rows.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(

@@ -9,6 +9,7 @@ import android.test.InstrumentationTestCase
 import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import app.daiyu.android.context.ContextService
+import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
@@ -157,7 +158,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         args.getString("privateChatDigest")?.let { hash ->
             check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
             check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
-            runPrivate(PrivateChatReplay(hash), checkNotNull(plan))
+            runPrivate(PrivateChatReplay(hash), plan)
             return
         }
         val archiveLoad = args.getString("dbArchiveLoad")
@@ -424,7 +425,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         }
     }
     // Supplement only: no seed(), no archive substitution, no synthetic acceptance artifact.
-    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan) {
+    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan?) {
         val target = instrumentation.targetContext
         val app = target.applicationContext as ChatApplication
         val original = main { app.controller }
@@ -448,6 +449,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             check(f.context.getSharedPreferences("release-reminders", 0).edit().putBoolean("auto_check_releases", false).commit())
             phase = "selection"
             val chats = input.owners(f.database)
+            phase = "pressure_guard"
+            input.verifyPressureGuard(f.database, chats.first().id)
+            log("pressure_guard=1")
             ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"
             main { app.controller = ctl }
@@ -474,19 +478,32 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             var paint: WorkflowPaintProbe? = null
             var motion: ComplexMotionReplay? = null
             var visitStats: PrivateVisitStats? = null
+            var sendPeak = 0L
             live.start()
             try {
                 log("cap=${Runtime.getRuntime().maxMemory()}")
                 collector.scenario("private_admission")
+                val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+                check(chats.size == 20 && pressure.sendWindow == null)
                 chats.forEachIndexed { lane, c ->
                     phase = "send_$lane"
                     log("admitting=$lane")
                     live.beginVisit()
+                    val window = CheckpointPressure.SendWindow()
+                    pressure.sendWindow = window
                     try {
                         sessions.add(start(f, c, model, lane, privateProbe = true))
                         owners.add(checkNotNull(ctl.activeFor(c.id)))
                     } finally {
+                        pressure.sendWindow = null
                         val interval = live.endVisit(lane, lane)
+                        val phases = window.phasePeaks()
+                        sendPeak = maxOf(sendPeak, window.peak.get(), interval.getLong("max_bytes"))
+                        log("send_rows=${window.rows.get()}")
+                        log("send_decode_peak=${window.peak.get()}")
+                        log("send_window_peak=${maxOf(window.peak.get(), interval.getLong("max_bytes"))}")
+                        for (step in CheckpointPressure.SendWindow.Step.entries)
+                            log("send_${step.name.lowercase()}=${phases.getLong(step.name)}")
                         log("admit_low=${interval.getLong("min_bytes")}")
                         log("admit_high=${interval.getLong("max_bytes")}")
                         log("admit_heap=${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }}")
@@ -506,7 +523,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val stats = PrivateVisitStats().also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
                 val startNs = System.nanoTime()
                 val peaks = org.json.JSONArray()
-                for ((i, lane) in plan.order.withIndex()) {
+                val order = plan?.order ?: chats.indices.toList()
+                log("planned_visits=${order.size}")
+                for ((i, lane) in order.withIndex()) {
                     phase = "visit_$i"
                     live.beginVisit()
                     val firstSegment = driver.intervals.length()
@@ -555,7 +574,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 log("elapsed=$ms flows=${delta.joinToString(",")} frames=${collector.frameCount} lost=${collector.droppedReports}")
                 check(ms >= 120000 && delta.all { it > 0 })
                 check(collector.frameCount > 0 && collector.overflow == 0L && collector.droppedReports == 0L)
-                plan.verify(probe.rows, driver.popupRows, peaks)
+                if (plan == null) MixedVisitPlan.verifyFull(probe.rows, driver.popupRows, peaks)
+                else plan.verify(probe.rows, driver.popupRows, peaks)
             } finally {
                 visitStats?.close()
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
@@ -598,9 +618,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             log("frames_drained=1")
             phase = "budget"
             check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
+            check(sendPeak <= 350L * 1024 * 1024)
             phase = "draw"
             checkNotNull(motion).verify(); checkNotNull(paint).verify(plan)
-            log("private_pass=1")
+            if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")
         } catch (failure: Exception) {
             log("failed=$phase type=${failure.javaClass.simpleName}")
             // No exception messages, paths, arguments, IDs, owners or stack text.

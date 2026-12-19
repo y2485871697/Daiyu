@@ -11,6 +11,7 @@ import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Step as SendS
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.SQLiteRuntimeStore
@@ -168,23 +169,32 @@ class ContextService internal constructor(private val store: ConversationDatabas
             send?.enter(SendStep.READ)
             send?.reads?.incrementAndGet()
             send?.sample()
-            val originals = if (send == null) readHistory(db, id, null) else ContextHistoryRows(db, id, send = send).all()
+            val budget = SendHistoryBudget(cancelled)
+            val originals = ContextHistoryRows(db, id, send = send, sendBudget = budget).all()
+            budget.checkSpace()
             send?.enter(SendStep.FREEZE)
             captureOriginals(originals)
+            budget.checkSpace()
             send?.enter(SendStep.REVISION)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
                 ContextRevision.digest(originals)
             } else null
+            budget.checkSpace()
             send?.enter(SendStep.EFFECTIVE)
-            effective(db, id, originals, activeOnly = true) to revision
+            effective(db, id, originals, activeOnly = true).also { budget.checkSpace() } to revision
         } }
         checkCancellation(cancelled)
         // Production pressure is evaluated by Runner against the complete routed envelope.
         val changed = !policy.tokenTail && before.messages.isNotEmpty() && summarizer != null &&
             policy.shouldCompress(estimateTokens(before.messages + pending) + before.videoTokens.values.sum()) &&
-            compress(id, policy, summarizer, pending, cancelled) != null
+            RuntimeDiagnostics.measure(Stage.SUMMARY_TOTAL, size = pending.size.toLong()) {
+                compressInternal(id, policy, summarizer, pending, cancelled, {}, true, null, null, null, forSend = true)
+            } != null
         val prepared = if (changed) RuntimeDiagnostics.measure(Stage.CONTEXT_READ) {
-            transactions.run { effective(it, id) }
+            transactions.run { db ->
+                val rows = ContextHistoryRows(db, id, sendBudget = SendHistoryBudget(cancelled)).all()
+                effective(db, id, rows, activeOnly = true)
+            }
         } else before
         requireCapacity(policy, prepared.messages + pending, prepared.videoTokens)
         checkCancellation(cancelled)
@@ -307,13 +317,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     private fun compressInternal(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
         pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
-        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?): String? {
+        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?, frozen: List<Message>?,
+        forSend: Boolean = false): String? {
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (snapshot, currentSurface, historyRevision) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
             ensureIdle(db, id)
-            val messages = ContextHistoryRows(db, id).all(frozen)
+            val budget = if (forSend) SendHistoryBudget(cancelled) else null
+            val messages = ContextHistoryRows(db, id, sendBudget = budget).all(frozen)
             Triple(messages, if (policy.tokenTail) effective(db, id, messages, activeOnly = true, estimate = false).messages else messages,
                 CompressionHistoryRevision.read(db, id))
         } }

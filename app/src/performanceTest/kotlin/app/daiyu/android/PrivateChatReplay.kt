@@ -165,6 +165,31 @@ internal class PrivateChatReplay(private val digest: String) {
         check(source.delete()); report("import_ok", 1)
     }
 
+    // The real imported owner, with a deliberately exhausted *local* admission budget.
+    // Never fill the process heap or change the live gate to exercise rejection.
+    fun verifyPressureGuard(store: ConversationDatabase, owner: ConversationId) {
+        val db = store.writableDatabase
+        val cap = 512L * 1024 * 1024
+        val empty = app.daiyu.android.storage.HistoryMemoryBudget(cap, cap - 2_601_312L)
+        val window = app.daiyu.android.diagnostics.CheckpointPressure.SendWindow()
+        fun state() = db.rawQuery("SELECT draft,(SELECT count(*) FROM messages WHERE conversation_id=?) " +
+            "FROM conversations WHERE id=?", arrayOf(owner.value, owner.value)).use {
+            check(it.moveToFirst() && it.getLong(1) > 0L)
+            it.getString(0) to it.getLong(1)
+        }
+        val before = state()
+        db.beginTransaction()
+        try {
+            val budget = app.daiyu.android.storage.SendHistoryBudget({ false }, empty)
+            val failure = runCatching {
+                app.daiyu.android.context.ContextHistoryRows(db, owner, send = window, sendBudget = budget).all()
+            }.exceptionOrNull()
+            check(failure is app.daiyu.android.storage.SendHistoryPressureException)
+            check(window.rows.get() == 0 && state() == before)
+        } finally { db.endTransaction() }
+        check(state() == before)
+    }
+
     fun owners(store: ConversationDatabase): List<Conversation> {
         val ids = store.readableDatabase.rawQuery("SELECT conversation_id FROM messages GROUP BY conversation_id ORDER BY sum(length(CAST(blocks AS BLOB))+length(CAST(protocol AS BLOB))+length(CAST(history_segments AS BLOB))) DESC, conversation_id LIMIT 20", null).use { cursor ->
             buildList { while (cursor.moveToNext()) add(ConversationId(cursor.getString(0))) }

@@ -9,8 +9,7 @@ import java.util.IdentityHashMap
  * Decode and validate them all, but charge only actually shared strings once per row. */
 internal class EditHistoryBudget(private val db: SQLiteDatabase, private val owner: ConversationId,
     private val cancelled: () -> Boolean, private val budget: HistoryMemoryBudget = HistoryMemoryBudget.current()) {
-    private var remaining = budget.editRetainedBytes
-    private val encoder by lazy(LazyThreadSafetyMode.NONE) { PackedSqlBytes.Encoder() }
+    private val retained = RetainedHistory(budget.editRetainedBytes)
 
     fun before(key: MessageId) {
         check(db.inTransaction())
@@ -18,12 +17,23 @@ internal class EditHistoryBudget(private val db: SQLiteDatabase, private val own
         val bytes = db.rawQuery("SELECT ${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? AND id=?",
             arrayOf(owner.value, key.value)).use { check(it.moveToFirst()); it.getLong(0) }
         val limit = minOf(budget.actionRowBytes, budget.mutationBytes, HistoryMemoryBudget.current().mutationBytes)
-        require(bytes in 1..limit && remaining >= ChatHistoryPayload.ROW_OVERHEAD) {
+        require(bytes in 1..limit && retained.remaining >= ChatHistoryPayload.ROW_OVERHEAD) {
             "当前可用内存不足以安全核对历史消息；原消息未变更"
         }
     }
 
-    fun retain(row: Message): Message {
+    fun retain(row: Message): Message = retained.add(row).also {
+        require(retained.remaining >= 0) { "编辑所需历史超出安全内存预算；原消息未变更" }
+    }
+}
+
+/** Shared accounting only: send and edit each own an independent traversal. */
+internal class RetainedHistory(limit: Long) {
+    var remaining = limit
+        private set
+    private val encoder by lazy(LazyThreadSafetyMode.NONE) { PackedSqlBytes.Encoder() }
+
+    fun add(row: Message): Message {
         val compact = (row.protocolItems as? SharedReceiptProtocol)?.packed(row, encoder) ?: row
         val strings = IdentityHashMap<String, Boolean>()
         fun text(value: String?): Long = if (value == null || strings.put(value, true) != null) 0L
@@ -46,7 +56,6 @@ internal class EditHistoryBudget(private val db: SQLiteDatabase, private val own
             payload(compact.blocks, compact.protocolItems, compact.reportedReasoning) + compact.historySegments.sumOf {
                 256L + text(it.messageId.value) + payload(it.blocks, it.protocolItems, it.reportedReasoning)
             }
-        require(remaining >= 0) { "编辑所需历史超出安全内存预算；原消息未变更" }
         return compact
     }
 }

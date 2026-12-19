@@ -21,7 +21,12 @@ internal object MixedVisitPlan {
     fun evidence() = JSONObject().put("profile", ID).put("diagnostic_only", true)
         .put("order", JSONArray(order)).put("extra_rows", JSONArray(order.map { extraRows(it) }))
 
-    fun verify(paint: JSONArray, dialogs: JSONArray, heap: JSONArray) {
+    fun verify(paint: JSONArray, dialogs: JSONArray, heap: JSONArray) = verifyOrder(order, paint, dialogs, heap)
+
+    fun verifyFull(paint: JSONArray, dialogs: JSONArray, heap: JSONArray) =
+        verifyOrder((0 until 20).toList(), paint, dialogs, heap)
+
+    private fun verifyOrder(order: List<Int>, paint: JSONArray, dialogs: JSONArray, heap: JSONArray) {
         check(paint.length() == order.size && dialogs.length() == 2 * order.size && heap.length() == order.size)
         order.forEachIndexed { index, lane ->
             for (row in listOf(paint.getJSONObject(index), dialogs.getJSONObject(2 * index),

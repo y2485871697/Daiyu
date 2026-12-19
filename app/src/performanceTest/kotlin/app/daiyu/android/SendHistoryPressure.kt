@@ -181,6 +181,7 @@ internal object SendHistoryPressure {
         private val thread = Thread({
             while (active.get()) {
                 window.sample()
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.observe()
                 if (visiting) recordVisit()
                 Thread.sleep(20)
             }

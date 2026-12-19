@@ -106,6 +106,7 @@ internal fun ChatPageHost(
     onPresentationProgress: ChatPresentationObserver? = null,
     onSidebarSwitchListDraw: SidebarSwitchListDrawObserver? = null,
     completeSidebarWindow: Boolean = false,
+    coveredEditor: Long? = null,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -132,8 +133,15 @@ internal fun ChatPageHost(
         wanted.content === content && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) &&
         ChatPageHostProbe.observer?.waitForFrame?.invoke(owner) != true
     val front = if (direct) wanted else retained
+    // Only an already committed, completely unplaced chat can keep its first
+    // inactive binding. Never keep a visible, switching, or input-owning page.
+    // Use the live lambda in the very composition which uncovers the root.
+    val bound = if (coveredEditor != null && owner != null && !routeVisible && !active &&
+        !parentInputOwned && front === wanted && wanted.ready && wanted.placed) {
+        remember(wanted, coveredEditor) { content }
+    } else content
     SideEffect {
-        wanted.content = content
+        wanted.content = bound
         // Persist only after successful apply. An abandoned composition cannot evict the old visit.
         if (direct) committed = wanted
         if (front === wanted && active && parentAuthorized) ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
@@ -152,7 +160,7 @@ internal fun ChatPageHost(
             val authorized = visit === front && requested && active && parentAuthorized
             val exposeSemantics = authorized || front == null && requested && routeVisible && exposeInitialChrome
             val inputOwned = visit === front && requested && parentInputOwned
-            val body = if (requested) content else visit.content
+            val body = if (requested) bound else visit.content
             val report = remember(visit) { { value: Boolean -> visit.ready = value } }
             val layer = rememberGraphicsLayer()
             val frame = remember { PageFrame() }

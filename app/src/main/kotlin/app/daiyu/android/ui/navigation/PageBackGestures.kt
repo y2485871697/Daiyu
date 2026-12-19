@@ -245,8 +245,13 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             }
             // Preserve the old cancel spring without making the page host observe every animation tick.
             gestureVisualActive = true
-            settleJob?.cancel()
-            val newSettleJob = scope.launch(start = CoroutineStart.LAZY) {
+            // Revoke the previous owner's cleanup before cancellation can run it
+            // inline. Subscribe to the next Compose frame inside the UP dispatch.
+            val previous = settleJob
+            settleJob = null
+            previous?.cancel()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                settleJob = currentCoroutineContext()[Job]
                 val settle = Animatable(start)
                 try {
                     settle.animateTo(0f, spring(dampingRatio = 1f, stiffness = 146f, visibilityThreshold = 0.0025f),
@@ -261,8 +266,6 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
                     }
                 }
             }
-            settleJob = newSettleJob
-            newSettleJob.start()
         }
     }
 }

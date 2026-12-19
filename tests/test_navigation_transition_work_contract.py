@@ -10,6 +10,26 @@ SETTINGS = APP / 'screens/settings'
 
 
 class NavigationTransitionWorkContract(unittest.TestCase):
+    def test_hidden_binding_never_delays_live_or_switching_pages(self):
+        page = (CHAT / 'ChatPageHost.kt').read_text()
+        binding = page.split('val bound = if (', 1)[1].split('SideEffect', 1)[0]
+        for term in ('coveredEditor != null', 'owner != null', '!routeVisible', '!active',
+                     '!parentInputOwned', 'front === wanted', 'wanted.ready && wanted.placed',
+                     'remember(wanted, coveredEditor) { content }', '} else content'):
+            self.assertIn(term, binding)
+        self.assertIn('val body = if (requested) bound else visit.content', page)
+        main = (APP.parent / 'MainActivity.kt').read_text()
+        self.assertIn('coveredEditor = if (chatBodyVisible) null else pageGeneration', main)
+        self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy())', main)
+
+    def test_up_waits_for_next_frame_without_queued_start(self):
+        host = (APP / 'navigation/PageBackGestures.kt').read_text()
+        cancel = host.split('val previous = settleJob', 1)[1].split('private class PageBackCallbackSession', 1)[0]
+        self.assertLess(cancel.index('settleJob = null'), cancel.index('previous?.cancel()'))
+        self.assertIn('scope.launch(start = CoroutineStart.UNDISPATCHED)', cancel)
+        self.assertLess(cancel.index('settleJob = currentCoroutineContext()[Job]'), cancel.index('settle.animateTo'))
+        self.assertIn('if (settleJob === kotlinx.coroutines.currentCoroutineContext()[Job])', cancel)
+
     def test_covered_root_retains_lifecycle_and_slots_but_bypasses_measurement(self):
         source = (APP / 'navigation/PageRetainedContent.kt').read_text()
         self.assertIn('import androidx.compose.ui.layout.Layout', source)

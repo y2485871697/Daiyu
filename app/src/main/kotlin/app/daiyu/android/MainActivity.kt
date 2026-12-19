@@ -1769,6 +1769,8 @@ class MainActivity : ComponentActivity() {
     private var paneRefreshClosed = false
     private var paneReadFailureReported = false
     private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false))
+    // The diagnostic route depends on identity, not every streamed token.
+    private val frameChatOwner by derivedStateOf(structuralEqualityPolicy()) { chatState.conversationKey }
     private var initialChatReadFailed = false
     private var lastChatProblemNotice: String? = null
     private var questionCardsSetting by mutableStateOf(app.daiyu.android.config.ConversationSwitch(paused = true))
@@ -2811,7 +2813,7 @@ class MainActivity : ComponentActivity() {
                     key(runtime) { runtime.state.collectAsStateWithLifecycle().value }
                 }
                 if (retainedPage == "chat") app.daiyu.android.diagnostics.ObserveFrameContext(
-                    "chat-session", if (chatState.conversationKey == null) "new" else "selected", chatState.conversationKey)
+                    "chat-session", if (frameChatOwner == null) "new" else "selected", frameChatOwner)
                 val settingsHomeKey = "settings-home"
                 val settingsPageState = rememberSaveableStateHolder()
                 val settingsScrollBehavior = top.yukonga.miuix.kmp.basic.MiuixScrollBehavior()
@@ -3051,6 +3053,7 @@ class MainActivity : ComponentActivity() {
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
+                                coveredEditor = if (chatBodyVisible) null else pageGeneration,
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
                                 completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let {
                                     it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null

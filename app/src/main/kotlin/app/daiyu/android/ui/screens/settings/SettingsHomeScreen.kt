@@ -111,9 +111,9 @@ private fun SettingsHomeSection(title: String, tag: String) {
 }
 
 @Composable
-private fun SettingsHomeCard(id: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsHomeCard(id: String, first: Boolean = true, last: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().testTag("settings-card:$id")
-        .settingsOptionCardSurface(), content = content)
+        .settingsOptionCardSurface(first, last), content = content)
 }
 
 @Composable
@@ -134,7 +134,7 @@ private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: State<SettingsDia
             leading = { SettingsIcon(entry.icon) })
         return
     }
-    if (entry.id in setOf("logging", "export_logs", "clear_logs")) {
+    if (entry.id == "logging" || entry.id == "export_logs" || entry.id == "clear_logs") {
         SettingsDiagnosticRow(entry, diagnostics.value)
         return
     }
@@ -152,7 +152,7 @@ private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: State<
         app.daiyu.android.diagnostics.NavigationWork.Stage.SETTINGS_ROWS)
     entries.forEach { entry ->
         when {
-            entry.id in setOf("relay_st", "relay_moyu") -> Unit
+            entry.id == "relay_st" || entry.id == "relay_moyu" -> Unit
             entry.id == "relay" -> {
                 SettingsRow(entry.title, summary = entry.summary, leading = { SettingsIcon(entry.icon) }, onClick = { open(entry) },
                     trailing = {
@@ -205,6 +205,13 @@ internal fun DaiyuSettingsScreen(
     var relayExpanded by rememberSaveable { mutableStateOf(false) }
     val catalogGroups = remember(engineeringUi) { SettingsCatalog.visibleGroups(engineeringUi) }
     val groups = catalogGroups
+    val darkCards = app.daiyu.android.ui.app.LocalAppearanceDark.current
+    // Preserve a single continuous gradient in dark mode. The light models
+    // group is opaque and the list has zero inter-item spacing.
+    val modelBlocks = remember(groups, darkCards) {
+        if (darkCards) null else groups.firstOrNull { it.id == "models" }?.entries
+            ?.takeIf { it.size > 4 }?.chunked(3)
+    }
     val listState = rememberLazyListState()
     val actionPage = localPage
     val open: (SettingsEntry) -> Unit = open@ { entry ->
@@ -276,7 +283,17 @@ internal fun DaiyuSettingsScreen(
         ) {
             groups.forEach { group ->
                 item(key = "settings_group_${group.id}") { SettingsHomeSection(group.title, "settings-section:${group.id}") }
-                item(key = "settings_entries_${group.id}") {
+                if (group.id == "models" && modelBlocks != null) {
+                    modelBlocks.forEachIndexed { index, block ->
+                        val first = index == 0
+                        val id = if (first) group.id else "${group.id}:${block.first().id}"
+                        item(key = "settings_entries_$id") {
+                            SettingsHomeCard(id, first, index == modelBlocks.lastIndex) {
+                                SettingsHomeRows(block, diagnosticsUi, release, relayExpanded, open)
+                            }
+                        }
+                    }
+                } else item(key = "settings_entries_${group.id}") {
                     SettingsHomeCard(group.id) {
                         SettingsHomeRows(group.entries, diagnosticsUi, release, relayExpanded, open)
                     }

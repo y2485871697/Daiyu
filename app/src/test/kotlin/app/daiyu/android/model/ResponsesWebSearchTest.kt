@@ -89,10 +89,12 @@ class ResponsesWebSearchTest {
         return message(annotation).apply { getJSONArray("content").getJSONObject(0).put("text", answer.toString()) }
     }
 
-    private fun lookupResult(vararg items: JSONObject, model: String = "fixture-video", hasImage: Boolean = false): String =
-        lookupStream(wire(*items), model, hasImage)
+    private fun lookupResult(vararg items: JSONObject, model: String = "fixture-video", hasImage: Boolean = false,
+                             reviewed: String = lookupSource): String =
+        lookupStream(wire(*items), model, hasImage, reviewed)
 
-    private fun lookupStream(body: String, model: String = "fixture-video", hasImage: Boolean = false): String = runBlocking {
+    private fun lookupStream(body: String, model: String = "fixture-video", hasImage: Boolean = false,
+                             reviewed: String = lookupSource): String = runBlocking {
         val isolated = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true))
         val connection = Connection(body)
         val session = ResponsesModel(isolated) { connection }.open(listOf(user()), emptyList<ToolDefinition>())
@@ -100,7 +102,7 @@ class ResponsesWebSearchTest {
         val evidence = MediaCapabilityLookup.readResult(session, isolated.requestSnapshot(), target.host, model,
             true, isolated, hasImage, protocol = target.protocol, cacheKey = target.cacheKey) {}
         // Simulate the explicit review only for the fixture URL. Unknown links are never auto-trusted.
-        (evidence.verifiedOnly() ?: evidence.resolve(target, evidence.source == lookupSource)
+        (evidence.resolve(target, evidence.source == reviewed)
             ?: throw MediaLookupFailure("未确认来源")).encode()
     }
 
@@ -111,7 +113,7 @@ class ResponsesWebSearchTest {
 
     @Test fun lookupEmptyTerminalRestoresOnlyCompleteSameStreamEvidence() {
         val data = doneFrame(search(), 0) + doneFrame(grokMessage(), 1) + wire()
-        assertEquals(guide, JSONObject(lookupStream(data, grok)).getString("source"))
+        assertEquals(guide, JSONObject(lookupStream(data, grok, reviewed = guide)).getString("source"))
         val unindexed = doneFrame(search()) + doneFrame(lookupMessage()) + wire()
         assertEquals(lookupSource, JSONObject(lookupStream(unindexed)).getString("source"))
         assertTrue(ResponsesStream.readBuffered(data.reader().buffered(), { false }, {}).isEmpty())
@@ -343,8 +345,8 @@ class ResponsesWebSearchTest {
         assertNull(declined.verifiedOnly()); assertNull(declined.resolve(t, false)); assertNull(declined.resolve(t, true))
         assertNull(review().resolve(t.copy(hasImage = true), true))
         assertEquals(guide, review().resolve(t, true)?.source)
-        assertTrue(runCatching { review(guide.replace("overview", "editing")) }.isFailure)
-        assertTrue(runCatching { review(duration = 16) }.isFailure)
+        assertNull(review(guide.replace("overview", "editing")).verifiedOnly())
+        assertTrue(runCatching { review(duration = 121) }.isFailure)
     }
 
     @Test fun lookupCitationMessagesAndGeminiOnlyUseSupportedTextCitations() {
@@ -577,7 +579,8 @@ class ResponsesWebSearchTest {
             val trace = requireNotNull(snapshot.requestOptions.lookupTrace).json()
             assertEquals("EMPTY_ANSWER", trace.getString("validation_site"))
             assertEquals(1, trace.getInt("source_count"))
-            assertEquals(link == generationGuide, trace.getBoolean("reference_present"))
+            assertFalse(trace.has("reference_present"))
+            assertFalse(trace.has("parameter_fields"))
             assertFalse(listOf("https", "hidden", "fixture", "untrusted", grok, "Quick start").any { it in trace.toString() })
         }
     }
@@ -586,14 +589,14 @@ class ResponsesWebSearchTest {
         val call = search().put("action", JSONObject().put("type", "open_page").put("url", generationGuide))
         val answer = grokMessage(generationGuide, "9:16", "1080p", 7)
         answer.getJSONArray("content").getJSONObject(0).put("annotations", JSONArray())
-        val data = JSONObject(lookupResult(call, answer, model = grok))
+        val data = JSONObject(lookupResult(call, answer, model = grok, reviewed = generationGuide))
         assertEquals(generationGuide, data.getString("source"))
         val rows = data.getJSONArray("options")
         assertEquals(1, rows.length())
         assertEquals("9:16", rows.getJSONObject(0).getString("ratio"))
         assertEquals("1080p", rows.getJSONObject(0).getString("resolution"))
         assertEquals(7, rows.getJSONObject(0).getInt("duration"))
-        assertTrue(runCatching { lookupResult(search(), answer, model = grok) }.isFailure)
+        assertTrue(runCatching { lookupResult(search(), answer, model = grok, reviewed = generationGuide) }.isFailure)
     }
 
     private fun withoutAction(id: String = "partial") = search().put("id", id).apply { remove("action") }
@@ -603,8 +606,8 @@ class ResponsesWebSearchTest {
             withoutAction(), JSONObject().put("type", "reasoning").put("id", "r"), grokMessage())
         val frames = rows.mapIndexed { slot, item -> doneFrame(item, slot) }.joinToString("")
         val body = frames + wire(*rows.toTypedArray())
-        assertEquals(guide, JSONObject(lookupStream(body, grok)).getString("source"))
-        assertEquals(guide, JSONObject(lookupStream(frames + wire(), grok)).getString("source"))
+        assertEquals(guide, JSONObject(lookupStream(body, grok, reviewed = guide)).getString("source"))
+        assertEquals(guide, JSONObject(lookupStream(frames + wire(), grok, reviewed = guide)).getString("source"))
         val events = mutableListOf<ModelEvent>()
         val output = ResponsesStream.readBuffered(body.reader().buffered(), { false }, events::add, lookupSources = true)
         assertEquals(40, output.size)
@@ -654,15 +657,15 @@ class ResponsesWebSearchTest {
 
     @Test fun lookupGrokRelayUsesOnlyCitedUpstreamRowsAndRetainsReferenceOnRestore() {
         val target = MediaTarget(grok, "api.example.org", "responses", true, false, "key")
-        val text = lookupResult(search(), grokMessage(), model = grok)
+        val text = lookupResult(search(), grokMessage(), model = grok, reviewed = guide)
         val caps = MediaCapabilities.parse(text, target)
         assertEquals("16:9", caps.options.single().ratio)
         assertEquals(caps, MediaCapabilities.parse(caps.encode(), target))
-        assertTrue(runCatching { lookupResult(search(), grokMessage(lookupSource), model = grok) }.isFailure)
-        reject { MediaCapabilities.parse(JSONObject(text).put("source", lookupSource).toString(), target) }
+        assertTrue(runCatching { lookupResult(search(), grokMessage(lookupSource), model = grok, reviewed = guide) }.isFailure)
+        reject { MediaCapabilities.parse(JSONObject(text).put("source", "$lookupSource?private=hidden").toString(), target) }
         val pic = target.copy(hasImage = true, model = "xai/$grok")
         val url = guide.replace("docs.grok.com", "docs.x.ai").replace("overview", "image-to-video")
-        val image = lookupResult(search(), grokMessage(url, "跟随原图"), model = pic.model, hasImage = true)
+        val image = lookupResult(search(), grokMessage(url, "跟随原图"), model = pic.model, hasImage = true, reviewed = url)
         val saved = MediaCapabilities.parse(image, pic)
         assertEquals("跟随原图", saved.options.single().ratio)
         assertEquals(saved, MediaCapabilities.parse(saved.encode(), pic))
@@ -671,22 +674,29 @@ class ResponsesWebSearchTest {
         assertFalse(MediaCapabilityLookup.instructions(true, true).contains("docs.grok.com"))
     }
 
-    @Test fun lookupGrokRejectsUnrelatedHostsModelsModesRowsAndMissingEvidence() {
-        fun denied(item: JSONObject, model: String = grok, image: Boolean = false) {
-            val result = runCatching { lookupResult(search(), item, model = model, hasImage = image) }
+    @Test fun lookupRejectsUnreviewedTargetsInvalidRowsAndMissingEvidence() {
+        fun denied(item: JSONObject, reviewed: String = guide) {
+            val result = runCatching { lookupResult(search(), item, model = grok, reviewed = reviewed) }
             assertTrue(result.toString(), result.exceptionOrNull() is MediaLookupFailure)
         }
-        denied(grokMessage(), "$grok-lite")
-        denied(grokMessage(), "other/$grok")
+        // Approval is bound to one exact target, not a vendor or a family of models.
+        val target = MediaTarget(grok, "api.example.org", "responses", true, false, "fixture-key")
+        for (other in listOf(target.copy(model = "$grok-lite"), target.copy(model = "other/$grok"), target.copy(hasImage = true))) {
+            val snapshot = settings.copy(requestOptions = options.copy(voiceTextOnly = true, lookupSources = true)).requestSnapshot()
+            val session = ResponsesModel(snapshot.asModelSettings()) { Connection(wire(search(), grokMessage())) }
+                .open(listOf(user()), emptyList<ToolDefinition>())
+            val result = runBlocking { MediaCapabilityLookup.readResult(session, snapshot, target.host, grok, true, settings,
+                protocol = target.protocol, cacheKey = target.cacheKey) {} }
+            assertNull(result.resolve(other, true))
+        }
         denied(grokMessage(guide.replace("grok.com", "grok.com.example.org")))
         denied(grokMessage(guide.replace("overview", "editing")))
         denied(grokMessage(guide.replace("overview", "image-to-video")))
-        denied(grokMessage(), image = true)
         denied(grokMessage(ratio = "跟随原图"))
-        denied(grokMessage(resolution = "4K"))
-        denied(grokMessage(duration = 16))
+        denied(grokMessage(resolution = "invalid"))
+        denied(grokMessage(duration = 121))
         denied(lookupMessage(lookupSource, guide))
-        assertTrue(runCatching { lookupResult(grokMessage(), model = grok) }.exceptionOrNull() is MediaLookupFailure)
+        assertTrue(runCatching { lookupResult(grokMessage(), model = grok, reviewed = guide) }.exceptionOrNull() is MediaLookupFailure)
     }
 
     @Test fun lookupReceiptCountsAreRecordedBeforeRefusingInvalidOutputs() {

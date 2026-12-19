@@ -321,8 +321,8 @@ class RunnerContextRuntimeTest {
         }
     }
 
-    @Test fun invalidCloudSnapshotDoesNotOverwriteAcceptedProviderInput() {
-        for (receipt in listOf(0L, 1301L, 1200L)) {
+    @Test fun reportedZeroIsKnownButInvalidCloudSnapshotDoesNotOverwriteAcceptedInput() {
+        for ((receipt, expected) in listOf(0L to 0L, 1301L to 700L, 1200L to 1200L)) {
             val store = Store()
             val runtime = object : RunContextRuntime {
                 override val windowTokens = 1000L
@@ -342,7 +342,7 @@ class RunnerContextRuntimeTest {
                 BatteryTool { "unused" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
             // Only 1200 is accepted above the threshold; the fixture has no compressible range.
             assertEquals(if (receipt == 1200L) RunStatus.FAILED else RunStatus.COMPLETED, result.status)
-            assertEquals(if (receipt == 1200L) 1200L else 700L, store.snapshots.last().context!!.meter!!.cloudInputTokens)
+            assertEquals(expected, store.snapshots.last().context!!.meter!!.cloudInputTokens)
         }
     }
 

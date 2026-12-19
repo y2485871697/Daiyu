@@ -6,6 +6,10 @@ import java.util.concurrent.CancellationException
 
 @Suppress("DEPRECATION")
 class ModelContextSummarizerTest : InstrumentationTestCase() {
+    fun testSummaryRecoveryAcrossTransportFailuresAndByteLimitedShards() {
+        SummaryRecoveryDeviceCheck.main(emptyArray())
+    }
+
     private val binding = SummaryModelBinding("summary-provider", "summary-model")
     private fun source(): CompressionInput = CompressionInput(listOf(
         Message(MessageId("user"), ConversationId("owner"), RunId("run"), "user",

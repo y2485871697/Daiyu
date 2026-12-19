@@ -63,7 +63,8 @@ class MessagesProtocolCompatibilityTest {
         val fixtures = listOf(
             "data: {invalid $canary}\n\n" to (ModelStreamStage.JSON_ENVELOPE to ModelStreamIssue.JSON_SHAPE),
             frame(canary) to (ModelStreamStage.UNKNOWN_EVENT to ModelStreamIssue.VALIDATION),
-            frame("error", JSONObject().put("error", JSONObject().put("message", canary))) to
+            // A message-only object is a provider rejection. Use a malformed envelope for JSON_SHAPE.
+            frame("error", JSONObject().put("error", canary)) to
                 (ModelStreamStage.ERROR to ModelStreamIssue.JSON_SHAPE))
         for ((wire, expected) in fixtures) {
             val trace = ProviderRequestTrace()

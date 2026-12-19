@@ -611,6 +611,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                 "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
                                 "sink_checkpoint_calls", "sink_checkpoint_held_ns", "projection_samples", "projection_running",
                                 "projection_growth", "projection_attached", "surface_calls", "surface_open", "surface_clipped",
+                                "gate_open", "gate_blocked", "prior_body_unsettled",
                                 "thought_clipped", "terminal_clipped", "thought_draws", "first_ink_ms", "first_growth_ms", "last_growth_ms",
                                 "p_notgt", "p_nt", "p_wait", "frontiers", "ready_start", "ready_end", "p_map", "p_card", "p_ok", "p_cut", "p_raw"))
                                 log("paint_$field=${row.getLong(field)}")
@@ -653,6 +654,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     val counters = JSONObject().also { pressure.appendTo(it) }
                     log("row_proof_before=${pressure.compactBefore.get()}")
                     log("row_proof_after=${pressure.compactAfter.get()}")
+                    log("prior_no_entry=${pressure.priorNoEntry.get()}")
+                    log("prior_ineligible=${pressure.priorIneligible.get()}")
+                    log("prior_byte_range=${pressure.priorByteRange.get()}")
+                    log("prior_sql_changed=${pressure.priorSqlChanged.get()}")
                     log("row_byte_hits=${pressure.compactByteHits.get()}")
                     log("row_body_tree=${pressure.bodyTree.get()}")
                     log("row_history_tree=${pressure.historyTree.get()}")

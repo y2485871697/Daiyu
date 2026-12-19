@@ -57,6 +57,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var sourceIncreases = 0
         var lastSource = 0
         var surfaceCalls = 0
+        var gateOpen = 0
+        var gateBlocked = 0
+        var priorBodyUnsettled = 0
         var thoughtClipped = 0
         var terminalClipped = 0
         var thoughtDraws = 0
@@ -255,6 +258,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = focused
     }
     // A clipped draw is diagnostic only. Never count it as ink or a terminal pair.
+    override fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean) {
+        if (foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
+        if (admitted) prep.gateOpen++ else prep.gateBlocked++
+        if (waitingBody) prep.priorBodyUnsettled++
+    }
     override fun clippedContent(id: Long, part: Int) {
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
@@ -356,6 +366,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
             .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
+            .put("gate_open", prep.gateOpen).put("gate_blocked", prep.gateBlocked)
+            .put("prior_body_unsettled", prep.priorBodyUnsettled)
             .put("thought_clipped", prep.thoughtClipped).put("terminal_clipped", prep.terminalClipped)
             .put("thought_draws", prep.thoughtDraws).put("first_ink_ms", prep.firstInkMs)
             .put("first_growth_ms", prep.firstGrowthMs).put("last_growth_ms", prep.lastGrowthMs)

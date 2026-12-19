@@ -68,6 +68,21 @@ internal object CompactPassCheck {
                     for (n in 0 until 20) {
                         check(cache.compactPrior(db, "c$n", "r$n", Point.AFTER_CHECKPOINT)?.id?.value == "r$n")
                     }
+                    // Over 128 KiB as UTF-8, still a compact row. Prove the full
+                    // value including the last byte, then invalidate just that byte.
+                    val wide = "中".repeat(48 * 1024)
+                    val wideBody = body.replace("中🌊", wide)
+                    db.execSQL("UPDATE messages SET blocks=? WHERE id='r19'", arrayOf<Any>(wideBody))
+                    val actual = checkNotNull(RuntimeRowRead.read(db, "r19", "c19", Point.BEFORE))
+                    val bytes = actual.blocks.toByteArray()
+                    check(bytes.size > 128 * 1024 && actual.blocks == wideBody)
+                    cache.read(actual.copy(blocks = "", compactBody = bytes), {
+                        Message(MessageId("r19"), ConversationId("c19"), RunId("r19"), Message.ASSISTANT_ROLE,
+                            listOf(MessageBlock.Text("t", wide)), RunStatus.RUNNING, createdAt = actual.createdAt)
+                    }, {})
+                    check(cache.compactPrior(db, "c19", "r19", Point.BEFORE)?.blocks == listOf(MessageBlock.Text("t", wide)))
+                    db.execSQL("UPDATE messages SET blocks=? WHERE id='r19'", arrayOf<Any>(wideBody.dropLast(1) + " "))
+                    check(cache.compactPrior(db, "c19", "r19", Point.AFTER_CHECKPOINT) == null)
                     db.execSQL("CREATE TABLE events(n INTEGER)")
                     db.execSQL("CREATE TRIGGER changed AFTER INSERT ON events BEGIN UPDATE messages SET " +
                         "history_segments='[ ]' WHERE id='r0'; END")

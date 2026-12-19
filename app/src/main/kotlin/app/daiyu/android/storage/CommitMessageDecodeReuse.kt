@@ -263,9 +263,17 @@ internal class CommitMessageDecodeReuse(
         point: RuntimeRowRead.Point): Message? {
         if (!packing || point == RuntimeRowRead.Point.AFTER_MESSAGE) return null
         check(!closed && db.inTransaction())
-        val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
+        val measure = if (point == RuntimeRowRead.Point.BEFORE) RuntimeDiagnostics.checkpointPressure else null
+        val entry = entries.firstOrNull { it.columns.messageId == id } ?: run {
+            measure?.priorNoEntry?.incrementAndGet()
+            return null
+        }
         val c = entry.columns
-        if (!c.smallRunning() || c.conversationId != conversation) return null
+        if (!c.smallRunning() || c.conversationId != conversation) {
+            measure?.priorIneligible?.incrementAndGet()
+            return null
+        }
+        if (c.characterCount > 128 * 1024) measure?.priorByteRange?.incrementAndGet()
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         val matches = db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
             "AND run_id=? AND role='assistant' AND status='RUNNING' AND error IS NULL " +
@@ -279,7 +287,10 @@ internal class CommitMessageDecodeReuse(
             if (c.compactHistory == null) q.bindString(7, c.history) else q.bindBlob(7, c.compactHistory)
             q.simpleQueryForLong() == 1L
         }
-        if (!matches) return null
+        if (!matches) {
+            measure?.priorSqlChanged?.incrementAndGet()
+            return null
+        }
         MessageHistoryCodec.validate(entry.message, historyReceipts)
         app.daiyu.android.domain.MessageImages.validate(entry.message)
         RuntimeDiagnostics.checkpointPressure?.let {
@@ -572,7 +583,11 @@ internal class CommitMessageDecodeReuse(
 
     private fun StoredMessageColumns.smallRunning() = role == Message.ASSISTANT_ROLE &&
         status == app.daiyu.android.domain.RunStatus.RUNNING.name && error == null &&
-        blocksWitness == null && historyWitness == null && characterCount <= 128 * 1024
+        blocksWitness == null && historyWitness == null &&
+        // Byte keys pay for every cursor byte, not a UTF-16 length. Keep them
+        // in the same rotation up to the compact SQL boundary. The combined
+        // cache grant, number of slots and per-read SQL proof are unchanged.
+        characterCount <= (if (compactBody != null || compactHistory != null) SQLiteText.CHUNK_BYTES / 4 else 128 * 1024)
 
     private fun StoredMessageColumns.smallUser() = role == "user" && historyWitness == null &&
         characterCount < 64 * 1024

@@ -7,6 +7,10 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -66,10 +70,12 @@ internal class MediaParameterMotion {
         phase = MediaPanelPhase.REST
     }
 
-    fun transform(minimized: Boolean): Modifier = Modifier.graphicsLayer {
-        val visible = visibility.value.coerceIn(0f, 1f)
-        val hidden = 1f - visible
-        alpha = visible
+    val opacity get() = visibility.value.coerceIn(0f, 1f)
+
+    fun transform(minimized: Boolean, floating: Boolean = false): Modifier = Modifier.graphicsLayer {
+        val hidden = 1f - opacity
+        // The floating surface composites its own fill, after the two shadow passes.
+        alpha = if (floating) 1f else opacity
         val shrink = phase == MediaPanelPhase.SHRINK
         transformOrigin = when {
             shrink && !minimized -> TransformOrigin((29.dp.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f), .5f)
@@ -84,6 +90,38 @@ internal class MediaParameterMotion {
         scaleX = 1f - hidden * scale
         scaleY = 1f - hidden * (if (shrink && !minimized) .32f else scale)
         translationY = if (shrink) 0f else hidden * (if (phase == MediaPanelPhase.DROP) 23.dp else 16.dp).toPx()
+    }
+}
+
+/** The transform layers above us must stay opaque. A translucent layer the size of the
+ * window would crop both shadows right up to the last frame. Only fade the clipped fill
+ * as a group. Keep blur geometry constant; all animated values are read during drawing. */
+internal fun Modifier.mediaSurface(shape: Shape, dark: Boolean, mini: Boolean,
+    motion: MediaParameterMotion, reveal: State<Float>,
+    lifted: State<Float>): Modifier {
+    val ink = if (dark) Color.Black else Color(0xff362b4a)
+    fun opacity() = (motion.opacity * reveal.value).coerceIn(0f, 1f)
+    fun depth(): Float {
+        val a = opacity()
+        // Recede before the surface vanishes, and lose depth as a panel folds into a row.
+        return a * a * (1f - .72f * motion.fold.value) * (1f + .28f * lifted.value)
+    }
+    return dropShadow(shape) {
+        color = ink
+        radius = (if (mini) 9.dp else 16.dp).toPx()
+        spread = (if (mini) (-2).dp else (-6).dp).toPx()
+        offset = Offset(0f, (if (mini) 4.dp else 7.dp).toPx())
+        alpha = (if (dark) .22f else .115f) * depth()
+    }.dropShadow(shape) {
+        color = ink
+        radius = 4.dp.toPx()
+        spread = -1.dp.toPx()
+        offset = Offset(0f, 1.5.dp.toPx())
+        alpha = (if (dark) .10f else .045f) * depth()
+    }.graphicsLayer {
+        alpha = opacity()
+        this.shape = shape
+        clip = true
     }
 }
 

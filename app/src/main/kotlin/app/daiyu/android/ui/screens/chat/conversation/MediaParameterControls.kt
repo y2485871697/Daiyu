@@ -49,9 +49,10 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
-internal fun MediaParameterControls(s: MediaParameterState, caps: MediaCapabilities, enabled: Boolean) {
+internal fun MediaParameterControls(s: MediaParameterState, caps: MediaCapabilities, interactive: Boolean) {
     val axes = caps.parameters
-    if (axes.ratios.isNotEmpty()) RatioGrid(s, caps, enabled)
+    val enabled = interactive && !s.querying && !caps.viewOnly
+    if (axes.ratios.isNotEmpty()) RatioGrid(s, caps, enabled, interactive)
     if (axes.resolutions.isNotEmpty()) ResolutionGroup(s, caps, enabled)
     if (s.target.video && axes.durations.isNotEmpty()) {
         val times = remember(caps, s.ratio, s.resolution) {
@@ -70,7 +71,7 @@ private fun AxisLabel(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: Boolean) {
+private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: Boolean, interactive: Boolean) {
     val colors = usagePalette()
     val ratios = caps.parameters.ratios
     var all by remember(caps) { mutableStateOf(false) }
@@ -93,7 +94,7 @@ private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: 
             Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
                 AxisLabel("画面比例", Modifier.weight(1f))
                 if (ratios.size > columns) Row(Modifier.heightIn(min = 32.dp).testTag("media-ratios-all")
-                    .clickable(!s.querying, role = Role.Button) { all = !all }.padding(horizontal = 5.dp),
+                    .clickable(interactive && !s.querying, role = Role.Button) { all = !all }.padding(horizontal = 5.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (all) "收起" else "全部", color = colors.toolbar, fontSize = 13.sp, lineHeight = 18.sp)
                     Icon(if (all) ChatPreviewIcons.ChevronUp else ChatPreviewIcons.Chevron, null, Modifier.size(14.dp), tint = colors.toolbar)
@@ -106,7 +107,7 @@ private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: 
                         val allowed = caps.available(ratio, s.resolution, s.duration)
                         val choose = { s.choose(ratio = ratio.takeUnless { active }) }
                         if (ratio == MediaOption.FOLLOW_IMAGE && columns == 1) {
-                            FollowImage(s.reference, active, enabled && allowed, Modifier.weight(1f), choose)
+                            FollowImage(s.reference, active, interactive, enabled && allowed, Modifier.weight(1f), choose)
                         } else RatioCard(ratio, s.reference, active, allowed || caps.viewOnly,
                             enabled && allowed, Modifier.weight(1f), choose)
                     }
@@ -139,14 +140,14 @@ private fun ReferenceImage(reference: MediaReference?, modifier: Modifier) {
 }
 
 @Composable
-private fun FollowImage(reference: MediaReference?, active: Boolean, enabled: Boolean, modifier: Modifier, choose: () -> Unit) {
+private fun FollowImage(reference: MediaReference?, active: Boolean, interactive: Boolean, enabled: Boolean, modifier: Modifier, choose: () -> Unit) {
     val colors = usagePalette()
     val shape = RoundedCornerShape(16.dp)
     val value = MediaOption.FOLLOW_IMAGE
     Row(modifier.clip(shape).background(if (active) colors.selectionContainer else colors.bubble)
         .then(if (active) Modifier.border(1.5.dp, colors.accent, shape) else Modifier)
         .padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val open = if (reference == null) Modifier else Modifier.clickable(onClickLabel = "预览参考图", role = Role.Button, onClick = reference.preview)
+        val open = if (reference == null) Modifier else Modifier.clickable(interactive, onClickLabel = "预览参考图", role = Role.Button, onClick = reference.preview)
         ReferenceImage(reference, Modifier.size(55.dp, 42.dp).then(open))
         Row(Modifier.weight(1f).heightIn(min = 42.dp).testTag("media-ratio:$value").semantics { selected = active }
             .clickable(enabled, role = Role.Button, onClick = choose).padding(start = 12.dp),

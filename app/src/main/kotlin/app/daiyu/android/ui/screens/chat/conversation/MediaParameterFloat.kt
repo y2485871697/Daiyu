@@ -45,7 +45,13 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     // Position is measured from the bottom-left of the usable message viewport.
     var displacement by mutableStateOf<Offset?>(null)
     var iconDisplacement by mutableStateOf<Offset?>(null)
-    fun fold() { lift = null; expanded = false; minimized = false }
+    // Keep ownership until the last frame; do not insert the inline row under a fading window.
+    var closing by mutableStateOf(false)
+        private set
+    fun fold() {
+        if (expanded) closing = true
+    }
+    fun finishFold() { lift = null; closing = false; expanded = false; minimized = false }
     var refreshed by mutableStateOf(false)
         private set
     private var feedback: Job? = null

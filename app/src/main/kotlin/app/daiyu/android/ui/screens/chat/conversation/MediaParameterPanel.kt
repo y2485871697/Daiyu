@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +20,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
@@ -126,7 +127,7 @@ private fun Modifier.detachGesture(s: MediaParameterState, pointers: WorkspacePu
                 }
             }
         } finally {
-            if (s.lift === lift) s.fold()
+            if (s.lift === lift) s.finishFold()
         }
     }
 }
@@ -253,13 +254,25 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, mot
     val colors = usagePalette()
     val action = resolveAppearanceActions(colors.dark)
     val focus = LocalFocusManager.current
-    val mini = s.minimized
+    // Retain the outgoing shape and its anchor until the shadow has vanished. Never draw
+    // both surfaces (or enable the old controls) during the window/icon hand-off.
+    var mini by remember(s) { mutableStateOf(s.minimized) }
+    val leaving = s.closing || mini != s.minimized
+    val interactive = enabled && !leaving
     val lift = s.lift
     val fromDrag = remember(s, mini) { lift != null }
-    val reveal = remember(s, mini) { Animatable(if (enabled) 0f else 1f) }
-    LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (fromDrag) 165 else if (mini) 175 else 310)) }
+    val reveal = remember(s, mini) { Animatable(if (!enabled) 1f else if (fromDrag) .2f else 0f) }
+    var dragging by remember(s, mini) { mutableStateOf(false) }
+    val lifted = animateFloatAsState(if (dragging || lift != null) 1f else 0f, tween(160), label = "mediaLift")
+    DisposableEffect(s) { onDispose { if (s.closing) s.finishFold() } }
+    LaunchedEffect(reveal, leaving) {
+        if (leaving) {
+            reveal.animateTo(0f, tween(if (s.closing) 178 else 110, easing = FastOutLinearInEasing))
+            if (s.closing) s.finishFold() else mini = s.minimized
+        } else reveal.animateTo(1f, tween(if (fromDrag) 165 else if (mini) 175 else 310))
+    }
     BackHandler(enabled && !mini && s.picker.idle) { s.fold() }
-    if (enabled && !mini) LaunchedEffect(s) { focus.clearFocus() }
+    if (interactive && !mini) LaunchedEffect(s) { focus.clearFocus() }
     BoxWithConstraints(Modifier.padding(horizontal = 9.dp, vertical = 4.dp).fillMaxSize()
         .then(if (lift == null) Modifier else Modifier.onPlaced {
             lift.origin = it.positionInRoot()
@@ -284,38 +297,41 @@ internal fun MediaParameterOverlay(s: MediaParameterState, enabled: Boolean, mot
         }.absoluteOffset {
             val p = position()
             IntOffset(p.x.roundToInt(), p.y.roundToInt())
-        }.then(motion.transform(mini)).graphicsLayer {
-            transformOrigin = TransformOrigin(.5f, 1f)
+        }.then(motion.transform(mini, floating = true)).graphicsLayer {
+            transformOrigin = if (mini) TransformOrigin.Center else TransformOrigin(.5f, 1f)
             val hidden = 1f - reveal.value
-            alpha = 1f - hidden * (if (fromDrag) .8f else 1f)
             scaleX = 1f - hidden * (if (mini) .05f else if (fromDrag) .09f else .16f)
             scaleY = 1f - hidden * (if (mini) .11f else if (fromDrag) .28f else .54f)
             if (!mini && !fromDrag) translationY = 24.dp.toPx() * hidden
         }
-        val drag = if (!enabled || lift != null) Modifier else Modifier.pointerInput(s, area, mini) {
-            detectDragGestures { change, delta ->
-                change.consume()
-                val next = mediaPanelPosition(position() + delta, area, measured)
-                if (mini) s.iconDisplacement = next else s.displacement = next
-            }
+        val drag = if (!interactive || lift != null) Modifier else Modifier.pointerInput(s, area, mini) {
+            try {
+                detectDragGestures(onDragStart = { dragging = true }, onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false }) { change, delta ->
+                    change.consume()
+                    val next = mediaPanelPosition(position() + delta, area, measured)
+                    if (mini) s.iconDisplacement = next else s.displacement = next
+                }
+            } finally { dragging = false }
         }
         if (mini) {
             val shape = RoundedCornerShape(17.dp)
-            Box(placement.then(drag).size(48.dp).shadow(6.dp, shape).clip(shape).background(action.primary)
-                .testTag("media-parameter-mini").clickable(enabled, role = Role.Button) { s.minimized = false },
+            Box(placement.then(drag).size(48.dp).mediaSurface(shape, colors.dark, mini, motion, reveal.asState(), lifted)
+                .background(action.primary).testTag("media-parameter-mini").clickable(interactive, role = Role.Button) { s.minimized = false },
                 contentAlignment = Alignment.Center) {
                 if (s.querying) CircularProgressIndicator(Modifier.size(20.dp), color = action.onPrimary, strokeWidth = 2.dp)
                 else Icon(s.symbol, "恢复${s.title}参数", Modifier.size(25.dp), tint = action.onPrimary)
             }
         } else {
             val shape = RoundedCornerShape(22.dp)
-            val window = placement.widthIn(max = 370.dp).heightIn(max = 390.dp).shadow(10.dp, shape).clip(shape)
+            val window = placement.widthIn(max = 370.dp).heightIn(max = 390.dp)
+                .mediaSurface(shape, colors.dark, mini, motion, reveal.asState(), lifted)
                 .background(colors.background).background(Brush.linearGradient(colors.sheet)).border(1.dp, colors.line, shape)
             if (motion.phase == MediaPanelPhase.FOLD || motion.phase == MediaPanelPhase.DROP) {
                 MediaFold(motion, window) { compact ->
                     if (compact) MediaSummary(s, false) else MediaPanel(s, false, Modifier, Modifier)
                 }
-            } else MediaPanel(s, enabled && lift == null, window, drag)
+            } else MediaPanel(s, interactive && lift == null, window, drag)
         }
     }
 }
@@ -369,7 +385,7 @@ private fun MediaPanel(s: MediaParameterState, enabled: Boolean, modifier: Modif
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val note = s.blocked ?: s.error ?: if (caps?.viewOnly == true) "仅查到单项参数，暂无可用组合" else null
                 if (note != null) Text(note, color = colors.onSecondaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
-                if (caps != null) MediaParameterControls(s, caps, enabled && !s.querying && !caps.viewOnly)
+                if (caps != null) MediaParameterControls(s, caps, enabled)
                 else if (note == null) {
                     val prompt = when {
                         s.initialLoading -> "读取中…"

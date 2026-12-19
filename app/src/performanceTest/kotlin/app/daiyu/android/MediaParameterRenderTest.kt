@@ -38,8 +38,11 @@ import org.junit.Rule
 import org.junit.Test
 
 /** Isolated Release only. Capture our own Compose subtree, never the display or the app's chat data. */
+@OptIn(ExperimentalTestApi::class)
 class MediaParameterRenderTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(effectContext = object : androidx.compose.ui.MotionDurationScale {
+        override val scaleFactor = 1f
+    })
     private fun node(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
     private val ratios = listOf("9:16", "16:9", "4:3", "3:4", "1:1", "13:8")
 
@@ -50,12 +53,15 @@ class MediaParameterRenderTest {
         (field.get(this) as MutableState<Any?>).value = value
     }
 
-    @Test fun parameterScenes() {
+    @Test fun parameterScenes() = renderScenes(motionOnly = false)
+    @Test fun shadowFrames() = renderScenes(motionOnly = true)
+
+    private fun renderScenes(motionOnly: Boolean) {
         val context = ui.activity.application as ChatApplication
         check(context.packageName == "app.daiyu.android.synthetic")
         val run = requireNotNull(InstrumentationRegistry.getArguments().getString("sceneId"))
         require(run.matches(Regex("[a-z0-9-]{8,50}")))
-        val out = File(checkNotNull(context.getExternalFilesDir("media-scenes")), run)
+        val out = File(checkNotNull(context.getExternalFilesDir("media-scenes")), if (motionOnly) "$run-shadows" else run)
         check(out.mkdir())
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val lookup = SubAgentModelOptionUi("reader", "local", "Northwind Reader Extended 2026 Pro", false, false)
@@ -128,6 +134,39 @@ class MediaParameterRenderTest {
             node(bar).assertIsDisplayed()
             node("media-query-action").assertIsDisplayed()
             node("media-query-name").assertDoesNotExist()
+            if (motionOnly) {
+                // The margins belong to the scene, not the card. Capture them too, since an
+                // alpha-clipped shadow is invisible in screenshots of just the window node.
+                val clock = ui.mainClock
+                fun frames(tag: String, prefix: String, vararg times: Int) {
+                    val button = node(tag).assertIsDisplayed()
+                    clock.autoAdvance = false
+                    try {
+                        button.performClick()
+                        val start = clock.currentTime
+                        for (ms in times) {
+                            clock.advanceTimeBy(start + ms - clock.currentTime)
+                            save("$prefix-${clock.currentTime - start}")
+                        }
+                    } finally { clock.autoAdvance = true }
+                    ui.waitForIdle()
+                }
+                save("base")
+                frames(bar, "open", 80, 144, 208, 288, 384)
+                node(panel).assertIsDisplayed()
+                frames("media-parameter-fold", "close", 48, 96, 144, 192, 256)
+                node(bar).assertIsDisplayed()
+                node(panel).assertDoesNotExist()
+                node(bar).performClick()
+                frames("media-parameter-collapse", "mini", 80, 144, 240, 368)
+                frames("media-parameter-mini", "restore", 80, 160, 288, 496)
+                node(panel).assertIsDisplayed()
+                ui.runOnIdle { dark = true }
+                frames("media-parameter-fold", "dark", 80, 144, 256)
+                node(bar).assertIsDisplayed()
+                ui.runOnIdle { check(!current.expanded && !current.closing && !current.ready && workspace == 0) }
+                return
+            }
             node("media-parameter-bar").assertHeightIsEqualTo(40.dp)
             save("01-inline")
             node(bar).performClick()

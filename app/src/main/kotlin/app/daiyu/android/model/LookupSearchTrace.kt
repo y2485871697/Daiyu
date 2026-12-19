@@ -147,6 +147,16 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
         const val MAX_RAW_EVIDENCE_BYTES = 56 * 1024
     }
 
+    // Note only known field names mentioned by a 400; not proof of rejection or a retry hint.
+    private var mentioned: List<String>? = null
+    fun noteBadRequest(detail: app.daiyu.android.domain.ModelProviderDetail?) {
+        val text = listOfNotNull(detail?.code, detail?.type, detail?.message).joinToString(" ").lowercase()
+        val tokens = text.split(Regex("[^a-z0-9_]+"))
+        mentioned = (app.daiyu.android.domain.RequestField.entries.map { it.wireName } +
+            listOf("stream", "stream_options", "reasoning_effort", "response_format", "thinking"))
+            .filter { it in tokens }
+    }
+
     fun wire(body: JSONObject) {
         val tools = body.optJSONArray("tools")
         searchTool = tools != null && (0 until tools.length()).any { i ->
@@ -161,6 +171,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
             out.put("done_items", doneCount)
+            mentioned?.let { out.put("http_400_mentions", JSONArray(it)) }
             sourceCount?.let {
                 out.put("source_count", it).put("search_links", searchLinks).put("page_links", pageLinks)
                     .put("citation_links", citationLinks).put("skipped_long_links", skippedLongLinks)

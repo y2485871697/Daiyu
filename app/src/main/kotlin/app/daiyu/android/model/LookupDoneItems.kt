@@ -83,7 +83,8 @@ internal class LookupDoneItems(private val trace: LookupSearchTrace?) {
 
     /** Never merge competing answers. Rebuild only a complete, unambiguous stream, then apply all
      * normal terminal checks, including URL evidence, completion and lookup payload limits. */
-    fun recover(reported: JSONArray, entries: Collection<Pair<Int?, String>>, noTools: Boolean): List<String>? {
+    fun recover(reported: JSONArray, entries: Collection<Pair<Int?, String>>, noTools: Boolean,
+        splits: Map<Int, String> = emptyMap()): List<String>? {
         fun skip(reason: Terminal): List<String>? { trace?.terminal = reason; return null }
         if (reported.length() != 0) return skip(Terminal.REPORTED)
         // A record without action can only be discarded, never used to reconstruct a search.
@@ -97,11 +98,16 @@ internal class LookupDoneItems(private val trace: LookupSearchTrace?) {
         }
         var messages = 0
         var searches = 0
-        val ids = mutableSetOf<String>()
-        for ((_, raw) in ordered) {
+        val ids = mutableMapOf<String, String>()
+        for ((slot, raw) in ordered) {
             val item = JSONObject(raw)
             val id = item.opt("id") as? String
-            if (id.isNullOrBlank() || !ids.add(id)) return skip(Terminal.AMBIGUOUS)
+            if (id.isNullOrBlank()) return skip(Terminal.AMBIGUOUS)
+            val type = item.optString("type")
+            val prior = ids.put(id, type)
+            // Only a previously confirmed split may repeat. Keep slots for terminal checks.
+            if (prior != null && (prior != "reasoning" || type != prior || slot == null || splits[slot] != id))
+                return skip(Terminal.AMBIGUOUS)
             when (item.opt("type")) {
                 "message" -> {
                     if (item.opt("role") != "assistant" || item.opt("status") != "completed") return skip(Terminal.NO_MESSAGE)

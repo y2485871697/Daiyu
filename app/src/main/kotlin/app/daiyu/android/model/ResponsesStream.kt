@@ -369,7 +369,7 @@ internal object ResponsesStream {
             val known = reasoningAliases[rawId]
             // Some Responses relays reuse the exact wire ID after a completed reasoning item.
             // Only a later, fresh indexed start can split it. A search/tool done is not evidence.
-            if (added && !lookupSources && !summaryRequest && imageOutput == null &&
+            if (added && !summaryRequest && imageOutput == null &&
                 outputIndex != null && known == rawId && rawId.isNotBlank() && rawId !in pendingReasoning &&
                 outputIndex !in otherStarts && outputIndex !in reasoningIds && outputIndex !in searchIds && outputIndex !in textIds &&
                 outputIndex !in callSlots.values && doneItems.values.none { it.first == outputIndex }) {
@@ -606,7 +606,7 @@ internal object ResponsesStream {
                     // Unindexed streams keep arrival order. Mixed or duplicated slots are not rebuilt.
                     val slots = doneItems.values.map { it.first }
                     val rebuilt = when {
-                        lookupDone != null -> lookupDone.recover(reported, doneItems.values, calls.isEmpty())
+                        lookupDone != null -> lookupDone.recover(reported, doneItems.values, calls.isEmpty(), reusedReasoning)
                         reported.length() != 0 || calls.isEmpty() -> null
                         slots.all { it == null } -> doneItems.values.map { it.second }
                         slots.none { it == null } && slots.distinct().size == slots.size ->

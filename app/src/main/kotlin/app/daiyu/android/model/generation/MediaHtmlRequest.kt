@@ -38,6 +38,45 @@ internal object MediaHtmlRequest {
     private val enum = Regex("""(?is)<li\b[^>]*>\s*<code>\s*([a-zA-Z0-9._-]{1,128})\s*</code>""")
     private fun text(s: String) = s.replace(tags," ").replace(Regex("\\s+")," ").trim()
 
+    // A section labelled Properties belongs only to its immediately preceding object.
+    // Never promote children of an array or of an unlabelled section to root fields.
+    private val structure = Regex(field.pattern + """|</?section\b[^>]{0,512}>""")
+    private val properties = Regex("""(?is)^\s*<p[^>]*>\s*(?:属性|properties|fields|子字段)\s*</p>""")
+    private fun paths(raw: String): String? {
+        val stack = mutableListOf<String?>("")
+        var pending: String? = null
+        val out = StringBuilder()
+        var at = 0
+        for (token in structure.findAll(raw)) {
+            out.append(raw, at, token.range.first)
+            at = token.range.last + 1
+            when {
+                token.value.startsWith("</") -> {
+                    if (stack.size == 1) return null
+                    stack.removeAt(stack.lastIndex)
+                    pending = null
+                    out.append(token.value)
+                }
+                token.value.startsWith("<section", true) -> {
+                    if (stack.size > 6) return null
+                    stack.add(pending?.takeIf { properties.containsMatchIn(raw.substring(at, minOf(at + 256, raw.length))) })
+                    pending = null
+                    out.append(token.value)
+                }
+                else -> {
+                    val key = token.groupValues[1]
+                    val type = token.groupValues[2]
+                    val path = stack.last()?.let { if (it.isEmpty()) key else "$it.$key" }
+                    pending = path?.takeIf { type.equals("object",true) }
+                    if (path == null || stack.size == 1) out.append(token.value)
+                    else out.append("$path $type ")
+                }
+            }
+        }
+        if (stack.size != 1) return null
+        return out.append(raw,at,raw.length).toString()
+    }
+
     /** Use only the first operation, no credentials, request examples or response section.
      * Model names must be literal enum members of the typed model field, not title substrings. */
     fun read(main: String, id: String, marker: Regex): String? {
@@ -64,7 +103,7 @@ internal object MediaHtmlRequest {
         if (!Regex("(?i)可选值|枚举|allowed values|one of|enum").containsMatchIn(text(options)) ||
             enum.findAll(options).none { it.groupValues[1] == id }) return null
         val typed = raw.replaceRange(declaration.range, "\n- `${declaration.groupValues[1]}: ${declaration.groupValues[2]}`\n")
-        val normalized = enum.replace(typed) { "\n- `${it.groupValues[1]}` " }
+        val normalized = enum.replace(paths(typed) ?: return null) { "\n- `${it.groupValues[1]}` " }
         return "# $topic\n$intro\n### Request Body\n$normalized"
     }
 }

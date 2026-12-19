@@ -196,6 +196,66 @@ class MediaDiscoveryTest {
         }
     }
 
+    @Test fun htmlObjectScopesCarryTypesIntervalsAndWireCase() {
+        val t = MediaTarget("fresh-27", "relay.example.org", "responses", true, false, "k")
+        val doc = """<main><h1>Orbivane API reference</h1><p>text-to-video 文生视频</p>
+            <h2>Create</h2><p>POST /render</p><h3>Request Body</h3>
+            <p><strong>model</strong> <code>string</code></p>enum<ul><li><code>fresh-27</code></li></ul>
+            <p><strong>parameters</strong> <code>object</code></p><section><p>Properties</p><div>
+            <p><strong>aspect_ratio</strong> <code>string</code></p><p>7:5</p>
+            <p><strong>mode</strong> <code>string</code></p><p>Default 1440P</p>
+            <p><strong>duration</strong> <code>integer</code> (optional)</p><p>Range [20, 25]</p>
+            </div></section><h3>Response</h3></main>""".trimIndent()
+        fun inspect(page: String) = read(t, publicDoc = page) { body ->
+            val b = body.getJSONObject("binding")
+            b.getJSONObject("fields").getJSONObject("duration").put("type", "integer")
+            b.getJSONObject("tiers").put("1440p", "1440P")
+            body.put("defaults", JSONObject().put("resolution", "1440p"))
+        }
+        assertNotNull(inspect(doc).resolve(t,true)?.choice("7:5", "1440p", 23))
+        for (bad in listOf(doc.replace("parameters", "elsewhere"), doc.replace("object", "array"),
+                doc.replace("25]", "22]"), doc.replace("Range", "Options"), doc.replace("1440P", "1440p"))) {
+            assertTrue(runCatching { inspect(bad) }.exceptionOrNull() is MediaLookupFailure)
+        }
+    }
+
+    @Test fun badRequestHintsNeverKeepArbitraryProviderText() {
+        val trace = app.daiyu.android.model.LookupSearchTrace()
+        trace.noteBadRequest(ModelProviderDetail.sanitized(message = "bad max_tokens; opaque-xyz not stream_options_2"))
+        val fields = trace.json().getJSONArray("http_400_mentions")
+        assertEquals(1, fields.length()); assertEquals("max_tokens", fields.getString(0))
+        assertFalse("opaque-xyz" in trace.json().toString())
+    }
+
+    @Test fun lookupReasoningReuseRequiresIndexedClosureAndRetainsAllSearches() {
+        fun item(type: String, id: String) = JSONObject().put("type",type).put("id",id)
+        fun event(type: String, slot: Int, obj: JSONObject) = JSONObject().put("type", "response.output_item.$type")
+            .put("output_index",slot).put("item",obj)
+        val thought = item("reasoning", "repeat").put("summary", JSONArray())
+        val message = item("message", "m").put("role","assistant").put("status","completed").put("content",
+            JSONArray().put(JSONObject().put("type","output_text").put("text","{}")))
+        val searches = (1..6).map { item("web_search_call","web-$it").put("status","completed")
+            .put("action",JSONObject().put("type","search").put("query","fixture")) }
+        fun decode(closed: Boolean, empty: Boolean): List<String> {
+            val output = listOf(thought) + searches + listOf(thought, message)
+            val events = mutableListOf<JSONObject>()
+            output.forEachIndexed { i, obj ->
+                if (obj === thought) events.add(event("added",i,obj))
+                if (i != 0 || closed) events.add(event("done",i,obj))
+            }
+            events.add(JSONObject().put("type","response.completed").put("response",JSONObject().put("status","completed")
+                .put("output", if (empty) JSONArray() else JSONArray(output))))
+            val reader = events.joinToString("") { "data: $it\n\n" }.reader().buffered()
+            return app.daiyu.android.model.ResponsesStream.readBuffered(reader,{ false },{},lookupSources=true)
+        }
+        for (empty in listOf(false,true)) {
+            val raw = decode(true,empty)
+            assertEquals(6, raw.count { JSONObject(it).getString("type") == "web_search_call" })
+            assertEquals("message", JSONObject(raw.last()).getString("type"))
+            assertTrue(runCatching { decode(false,empty) }.exceptionOrNull() is ModelRequestException)
+        }
+    }
+
     companion object {
         /** Explicit local replay of one redacted answer and its typed citations. No real port or HTTP. */
         @JvmStatic fun main(args: Array<String>) {

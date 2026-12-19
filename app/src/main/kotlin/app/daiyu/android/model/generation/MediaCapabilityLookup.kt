@@ -188,6 +188,8 @@ internal object MediaCapabilityLookup {
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
             val code = (failure as? MediaLookupFailure)?.code ?: phase
+            if (failure is ModelRequestException && failure.diagnostic?.httpStatus == 400)
+                evidence?.noteBadRequest(failure.diagnostic?.providerDetail)
             RuntimeDiagnostics.mediaLookupFailed(code, epoch, startedNs, failure, settings.protocol, evidence,
                 if (RuntimeDiagnostics.enabled) evidence?.rawFailureEvidence(
                     listOf(settings.apiKey, settings.oauth?.id.orEmpty())) else null)

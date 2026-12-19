@@ -197,17 +197,28 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 if (field.type == "integer") value is Int else value is String
             }
             require(present(field.path) || example)
-            val lines = exact(field.path).findAll(excerpt).take(32).map { excerpt.drop(it.range.last+1).take(4096).substringBefore('\n') }.toList()
+            val lines = exact(field.path).findAll(excerpt).take(32).map { hit ->
+                val rest = excerpt.drop(hit.range.last+1).take(4096)
+                val first = rest.substringBefore('\n')
+                // In typed HTML the declaration and its description are sibling paragraphs.
+                val desc = rest.substringAfter('\n', "").trimStart().substringBefore('\n')
+                if (first.trimStart().startsWith("integer ", true) &&
+                    Regex("""(?i)范围|range""").containsMatchIn(desc) && !desc.contains('`') &&
+                    !Regex("""(?i)^[a-z][\w.-]*\s+(?:string|integer|object|array)\b""").containsMatchIn(desc))
+                    "$first $desc" else first
+            }.toList()
             val types = lines.mapNotNull { Regex("""(?i)^\s*[|:` ()-]*\s*(integer|string|int\b|整数|字符串)""").find(it)?.groupValues?.get(1)?.lowercase() }
             require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
             if (role == "duration") {
                 val range = Regex("""(?i)\b(\d{1,3})\s*(?:-|–|~|至|to)\s*(\d{1,3})\b""")
+                val interval = Regex("""(?i)(?:范围|range)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
                 require(caps.parameters.durations.all { n -> lines.any { text -> exact(n.toString()).containsMatchIn(text) ||
-                    range.findAll(text).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } || example && present(n.toString()) })
+                    (range.findAll(text) + interval.findAll(text)).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } || example && present(n.toString()) })
             }
         }
         val axes = caps.parameters
-        fun documented(value: String, code: String?) = exact(value).findAll(excerpt).any { hit -> code == null ||
+        fun documented(value: String, code: String?) = if (code != null && value.equals(code, true)) present(code)
+            else exact(value).findAll(excerpt).any { hit -> code == null ||
             exact(code).containsMatchIn(excerpt.substring((hit.range.first - 80).coerceAtLeast(0), (hit.range.last + 81).coerceAtMost(excerpt.length))) }
         require(axes.ratios.all { if (it == MediaOption.FOLLOW_IMAGE)
             t.hasImage && Regex("(?i)跟随原图|matches the input image|same aspect ratio as the input").containsMatchIn(excerpt) &&
@@ -215,9 +226,18 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         require(axes.resolutions.all { documented(it,shape.tiers[it]) })
         require(MediaCapabilityRules.read(root,t.video,t.hasImage).allowed.all { it.size?.let(::present) != false })
         root.optJSONObject("defaults")?.let { defaults ->
-            for (key in defaults.keys()) require(excerpt.lineSequence().any { line ->
-                Regex("(?i)default|默认").containsMatchIn(line) && exact(defaults.get(key).toString()).containsMatchIn(line)
-            })
+            for (key in defaults.keys()) {
+                val value = defaults.get(key).toString()
+                val wire = when (key) {
+                    "resolution" -> shape.tiers[value]
+                    "ratio" -> shape.ratioCodes[value]
+                    else -> null
+                }
+                require(excerpt.lineSequence().any { line ->
+                    Regex("(?i)default|默认").containsMatchIn(line) && (exact(value).containsMatchIn(line) ||
+                        wire != null && value.equals(wire, true) && exact(wire).containsMatchIn(line))
+                })
+            }
         }
     }
 }

@@ -46,7 +46,15 @@ object MediaPublicReadCheck {
                     log.println("IDENTIFY_OK source=${guide.source} gets=$count posts=0")
                     return
                 }
-                val evidence = runBlocking {
+                // In local-only mode a previously redacted extraction can be checked
+                // against the captured public page. Never read this file on live GETs.
+                val saved = dir?.resolve("answer.json")?.takeIf { it.isFile }
+                val evidence = if (saved != null) runBlocking {
+                    require(saved.length() in 1L..24576L)
+                    val page = MediaLookupDocument.load(t, http, null)
+                    val row = JSONObject().put("role", "assistant").put("content", saved.readText())
+                    page.extract(app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS, listOf(row.toString()), null) {}
+                } else runBlocking {
                     MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,http=http,
                         createPort={ _,_ -> error("text extraction required") })
                 }

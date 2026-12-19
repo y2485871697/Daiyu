@@ -542,9 +542,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 log("planned_visits=${order.size}")
                 for ((i, lane) in order.withIndex()) {
                     phase = "visit_$i"
+                    stats.begin()
                     live.beginVisit()
                     val firstSegment = driver.intervals.length()
-                    stats.begin()
                     try { driver.cycle(chats[lane], i, lane) } finally {
                         val sample = live.endVisit(i, lane)
                         stats.finish(::log)

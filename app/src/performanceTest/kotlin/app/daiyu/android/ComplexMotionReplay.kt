@@ -150,6 +150,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     private fun segment(kind: String, settle: Long, action: () -> Unit) {
+        privateProfile?.stage = 11
         collector.scenario(kind)
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
@@ -194,6 +195,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             if (child) await("child_destination_not_ready") { readyPage == childTarget }
         }
         val end = System.nanoTime()
+        privateProfile?.stage = 12
         val textEnd = timing?.completedWork()
         val drawEnd = timing?.draws?.completedWork()
         val tableEnd = timing?.tableWorkSnapshot()

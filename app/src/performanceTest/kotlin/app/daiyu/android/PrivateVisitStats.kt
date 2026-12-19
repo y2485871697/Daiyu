@@ -17,13 +17,16 @@ import app.daiyu.android.ui.screens.chat.conversation.markdownProjectionCache
  * No thread dumps, heap dumps, text, identifiers or manual GC. */
 internal class PrivateVisitStats : AutoCloseable {
     @Volatile var stage = 1
-    private val peaks = LongArray(11)
+    private val peaks = LongArray(13)
+    private var maximum = 0L
+    private var peakSlot = 0
+    private val atPeak = IntArray(VisitProbe.Work.values().size)
     private val evidence = VisitEvidence()
     private val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
     init { check(pressure.visitProbe == null); pressure.visitProbe = evidence }
 
     private val names = arrayOf("idle", "between", "drawer", "switch", "live", "older", "newer",
-        "settings", "release", "assistant", "model")
+        "settings", "release", "assistant", "model", "nav_setup", "nav_report")
     private val fields = arrayOf("bytes-allocated", "bytes-freed", "gc-count", "gc-time", "blocking-gc-count")
     private fun counters() = LongArray(fields.size) { Debug.getRuntimeStat("art.gc.${fields[it]}")?.toLongOrNull() ?: -1L }
     private var start = LongArray(fields.size)
@@ -50,7 +53,7 @@ internal class PrivateVisitStats : AutoCloseable {
         }
     }
     fun begin() {
-        stage = 1; peaks.fill(0L)
+        stage = 1; peaks.fill(0L); maximum = 0L; peakSlot = 0; atPeak.fill(0)
         scans.set(0); rows.set(0); render.set(0); built.set(0); indexHeap.set(0)
         evidence.begin()
         start = counters()
@@ -58,10 +61,18 @@ internal class PrivateVisitStats : AutoCloseable {
     fun sample(used: Long) {
         val slot = stage
         if (used > peaks[slot]) peaks[slot] = used
+        if (used > maximum) {
+            maximum = used
+            peakSlot = slot
+            evidence.capture(atPeak)
+        }
     }
     fun finish(log: (String) -> Unit) {
         val end = counters()
         evidence.finish(log)
+        log("sample_peak_stage=$peakSlot")
+        log("sample_peak_bytes=$maximum")
+        for (item in VisitProbe.Work.values()) log("peak_active_${item.name.lowercase(java.util.Locale.ROOT)}=${atPeak[item.ordinal]}")
         for (i in fields.indices) if (start[i] >= 0 && end[i] >= start[i])
             log("art_${fields[i].replace('-', '_')}=${end[i] - start[i]}")
         for (i in 1 until names.size) log("heap_${names[i]}=${peaks[i]}")
@@ -82,6 +93,7 @@ private class VisitEvidence : VisitProbe {
     // Current counts deliberately span visits: a cancelled read can outlive its pane.
     private val live = AtomicIntegerArray(VisitProbe.Work.values().size)
     private val entered = AtomicIntegerArray(live.length())
+    fun capture(counts: IntArray) { for (i in counts.indices) counts[i] = live.get(i) }
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (delta > 0) entered.incrementAndGet(kind.ordinal)
         live.addAndGet(kind.ordinal, delta)

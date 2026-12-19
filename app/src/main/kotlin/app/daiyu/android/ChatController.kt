@@ -1841,7 +1841,12 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun messageMediaProjection(conversation: ConversationId,
         owners: Set<String>? = null, cancelled: () -> Boolean): ControllerMessageMediaSnapshot = imageRead {
-        ControllerMessageMedia(database, videoAttachments.store).capture(conversation, owners, cancelled)
+        val media = ControllerMessageMedia(database, videoAttachments.store)
+        val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+        if (probe == null) media.capture(conversation, owners, cancelled)
+        else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY) {
+            media.capture(conversation, owners, cancelled)
+        }
     }
 
     internal fun openMessageVideoOriginal(conversation: ConversationId,

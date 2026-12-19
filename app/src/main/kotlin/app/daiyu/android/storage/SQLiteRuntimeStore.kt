@@ -177,7 +177,11 @@ internal class SQLiteRuntimeStore private constructor(
                     if (block != null) checked = CheckpointJsonWriter.PrefixCheck.inspect(spelling, block.text)
                 }
             }
-        }) { CheckpointInterrupt.protect { commit(checkpoint, null, pressure, checked) } }
+        }) { CheckpointInterrupt.protect {
+            val probe = pressure?.visitProbe
+            if (probe == null) commit(checkpoint, null, pressure, checked)
+            else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(checkpoint, null, pressure, checked) }
+        } }
     }
     override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
         val pressure = RuntimeDiagnostics.checkpointPressure

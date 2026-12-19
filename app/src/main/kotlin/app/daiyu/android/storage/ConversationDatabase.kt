@@ -1511,8 +1511,33 @@ class ConversationDatabase internal constructor(context: Context, private val af
             timing?.apply { endUs = lap() }
         }
     }
+    // Same frozen, validated rows as chatMessages, not live overlays. Recheck
+    // each physical owner in the gallery transaction. Never used to open files.
+    internal fun galleryMessage(db: SQLiteDatabase, id: ConversationId, key: String): Message {
+        check(db.inTransaction())
+        val cached = if (db === openPool) chatRows.snapshot(id)[key] else null
+        if (cached != null && cached.revision > 0L && cached.message.id.value == key && cached.message.conversationId == id) {
+            val same = db.rawQuery("SELECT r.revision FROM messages m JOIN chat_row_revision r ON r.message_id=m.id " +
+                "WHERE m.id=? AND m.conversation_id=?", arrayOf(key, id.value)).use { cursor ->
+                cursor.moveToFirst() && cursor.getLong(0) == cached.revision && !cursor.moveToNext()
+            }
+            if (same) {
+                val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                if (probe != null) return probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_REUSE) { cached.message }
+                return cached.message
+            }
+        }
+        return storedMessage(db, id, key)
+    }
+
     internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
-        ChatHistoryPayload.readOne { readMessages(id, before, limit, bounded = true) }
+        ChatHistoryPayload.readOne {
+            val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+            if (probe == null) readMessages(id, before, limit, bounded = true)
+            else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.RECENT_READ) {
+                readMessages(id, before, limit, bounded = true)
+            }
+        }
 
     internal fun hasChatMessagesAfter(id: ConversationId, after: Long): Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND seq>? LIMIT 1",

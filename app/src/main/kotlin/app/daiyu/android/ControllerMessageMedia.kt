@@ -63,7 +63,7 @@ internal class ControllerMessageMedia(
             val images = mutableSetOf<app.daiyu.android.ui.screens.chat.conversation.MessageImageUi>()
             val bindings = ids.flatMap { id ->
                 check(!cancelled()) { "media_projection_cancelled" }
-                val row = database.storedMessage(db, conversation, id)
+                val row = database.galleryMessage(db, conversation, id)
                 app.daiyu.android.domain.MessageHistory.expand(listOf(row)).forEach { source ->
                     val owner = app.daiyu.android.domain.MessageImageOwner(source.conversationId.value, source.id.value)
                     source.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEach { block ->

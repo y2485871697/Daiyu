@@ -6476,7 +6476,24 @@ class MainActivity : ComponentActivity() {
         return prepareHistoryIndex(id, before, timestamps, onPreview, null)
     }
 
+    // A cancelled reader may still be unwinding a blocking decode. Wait before
+    // allocating the next archive, never on Main or inside a database transaction.
+    private val archivePreparation = java.util.concurrent.locks.ReentrantLock(true)
     private fun prepareHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
+        onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
+        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+        val waiting = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE_WAIT
+        probe?.work(waiting, 1)
+        try { archivePreparation.lockInterruptibly() }
+        catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw kotlinx.coroutines.CancellationException()
+        } finally { probe?.work(waiting, -1) }
+        return try { buildHistoryIndex(id, before, timestamps, onPreview, previous) }
+        finally { archivePreparation.unlock() }
+    }
+
+    private fun buildHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val database = controller.database
         val tracing = app.daiyu.android.diagnostics.ChatGeometryTrace.active
@@ -6538,7 +6555,7 @@ class MainActivity : ComponentActivity() {
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
-            prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
+            prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed, previous?.media) },
             onPreview = onPreview, detail = details::load)
         } finally { work?.work(archive, -1) }
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
@@ -6552,7 +6569,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prepareArchivedMedia(id: ConversationId, rows: List<IndexedChatHistory.Content>,
-        checkActive: () -> Unit, seed: ImageChatHost.QueuedThumbnails?): ImageChatHost.QueuedThumbnails {
+        checkActive: () -> Unit, seed: ImageChatHost.QueuedThumbnails?,
+        previous: ImageChatHost.QueuedThumbnails?): ImageChatHost.QueuedThumbnails {
         val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
@@ -6572,8 +6590,15 @@ class MainActivity : ComponentActivity() {
                 when (media) {
                     is MessageContentUi.Image -> {
                         val image = media.image
-                        if (image.reference in images || image.expectedOwner != image.reference.owner) continue
+                        if (image.reference in images || image.expectedOwner != image.reference.owner ||
+                            image.expectedOwner.conversationId != id.value) continue
                         val ref = image.reference
+                        val cached = previous?.images?.get(ref)?.takeUnless { it.asAndroidBitmap().isRecycled }
+                        if (cached != null) {
+                            remaining -= cached.asAndroidBitmap().allocationByteCount
+                            images[ref] = cached
+                            continue
+                        }
                         val owner = app.daiyu.android.media.MessageImageOwner(image.expectedOwner.conversationId, image.expectedOwner.messageId)
                         val bitmap = controller.messageImageThumbnail(id, owner,
                             app.daiyu.android.media.MessageImageReference(owner, ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height),
@@ -6585,7 +6610,14 @@ class MainActivity : ComponentActivity() {
                     }
                     is MessageContentUi.Video -> {
                         val video = media.video
-                        if (video.reference in videos) continue
+                        if (video.reference in videos || video.expectedOwner != video.reference.owner ||
+                            video.expectedOwner.conversationId != id.value) continue
+                        val cached = previous?.videos?.get(video.reference)?.takeUnless { it.asAndroidBitmap().isRecycled }
+                        if (cached != null) {
+                            remaining -= cached.asAndroidBitmap().allocationByteCount
+                            videos[video.reference] = cached
+                            continue
+                        }
                         val bitmap = controller.messageVideoThumbnail(id, video, edge, cancelled)
                         remaining -= bitmap.allocationByteCount
                         videos[video.reference] = bitmap.asImageBitmap()

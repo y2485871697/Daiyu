@@ -26,8 +26,8 @@ internal data class StoredMessageColumns(
     val blocksWitness: ByteArray? = null,
 ) {
     // Charge one unit per retained UTF-16 code unit or byte of a streamed SQL witness.
-    val characterCount: Long get() = listOf(messageId, conversationId, runId, role, status,
-        blocks, error, protocol, history).sumOf { it?.length?.toLong() ?: 0L } +
+    val characterCount: Long get() = messageId.length.toLong() + conversationId.length + runId.length +
+        role.length + status.length + blocks.length + (error?.length ?: 0) + protocol.length + history.length +
         (historyWitness?.size ?: 0) + (blocksWitness?.size ?: 0)
 }
 
@@ -75,7 +75,12 @@ internal class CommitMessageDecodeReuse(
     }
     private val extra get() = packedCost + (if (packer == null) 0L else 544L * 1024) +
         (recycleHistory?.size ?: 0) + (recycleBody?.size ?: 0)
-    internal fun enablePacking() { check(entries.isEmpty()); packing = true }
+    private var smallSlots = maxEntries
+    internal fun enablePacking(rotatingRows: Boolean = false) {
+        check(entries.isEmpty())
+        packing = true
+        smallSlots = if (rotatingRows && maxEntries == 8) 40 else maxEntries
+    }
     private fun removePacked(id: String): PackedRow? = packedRows.remove(id)?.also { packedCost -= it.charge }
     private fun makeSpace(need: Long) {
         while (packedRows.isNotEmpty() && characters + extra + need > budget) removePacked(packedRows.keys.first())
@@ -246,6 +251,38 @@ internal class CommitMessageDecodeReuse(
 
     internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>,
         val blocks: ByteArray?)
+
+    // Only the two prior reads of one live reply. Never reuse the first query
+    // across a trigger, infer a post-write result, or borrow a caller's message.
+    internal fun compactPrior(db: SQLiteDatabase, conversation: String, id: String,
+        point: RuntimeRowRead.Point): Message? {
+        if (!packing || point == RuntimeRowRead.Point.AFTER_MESSAGE) return null
+        check(!closed && db.inTransaction())
+        val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
+        val c = entry.columns
+        if (!c.smallRunning() || c.conversationId != conversation) return null
+        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        val matches = db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
+            "AND run_id=? AND role='assistant' AND status='RUNNING' AND error IS NULL " +
+            "AND typeof(created_at) IN ('integer','null') AND created_at IS ? " +
+            "AND CAST(blocks AS BLOB)=CAST(? AS BLOB) AND CAST(protocol AS BLOB)=CAST(? AS BLOB) " +
+            "AND CAST(history_segments AS BLOB)=CAST(? AS BLOB))").use { q ->
+            q.bindString(1, id); q.bindString(2, conversation); q.bindString(3, c.runId)
+            if (c.createdAt == null) q.bindNull(4) else q.bindLong(4, c.createdAt)
+            q.bindString(5, c.blocks); q.bindString(6, c.protocol); q.bindString(7, c.history)
+            q.simpleQueryForLong() == 1L
+        }
+        if (!matches) return null
+        MessageHistoryCodec.validate(entry.message, historyReceipts)
+        app.daiyu.android.domain.MessageImages.validate(entry.message)
+        RuntimeDiagnostics.checkpointPressure?.let {
+            it.observedRuntimeRow(point.ordinal, true)
+            if (point == RuntimeRowRead.Point.BEFORE) it.compactBefore.incrementAndGet()
+            else it.compactAfter.incrementAndGet()
+        }
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
+        return entry.message
+    }
 
     // Only restored, private, single-text pairs. One fresh statement per read
     // compares all scalars and both full columns; a trigger between reads cannot
@@ -525,6 +562,10 @@ internal class CommitMessageDecodeReuse(
         }
     }
 
+    private fun StoredMessageColumns.smallRunning() = role == Message.ASSISTANT_ROLE &&
+        status == app.daiyu.android.domain.RunStatus.RUNNING.name && error == null &&
+        blocksWitness == null && historyWitness == null && characterCount <= 128 * 1024
+
     private fun StoredMessageColumns.smallUser() = role == "user" && historyWitness == null &&
         characterCount < 64 * 1024
 
@@ -559,6 +600,19 @@ internal class CommitMessageDecodeReuse(
             characters -= entries.removeAt(0).columns.characterCount
         }
         if (entries.size < maxEntries) return true
+        // Extra slots for small live messages and their users, never for large
+        // graphs. The byte/character admission above still applies to all slots.
+        if (smallSlots > maxEntries) {
+            if (columns.smallUser() || columns.smallRunning()) {
+                if (entries.size < smallSlots) return true
+            } else {
+                val cold = entries.indexOfFirst { !it.columns.smallUser() && !it.columns.smallRunning() }
+                if (cold >= 0) {
+                    characters -= entries.removeAt(cold).columns.characterCount
+                    return true
+                }
+            }
+        }
         val first = entries.first()
         var victim = 0
         if (first.columns.historyWitness != null && decodeCount - first.generation in 0 until 32 &&

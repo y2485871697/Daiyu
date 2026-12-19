@@ -1,0 +1,72 @@
+package app.daiyu.android
+
+import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.domain.*
+import app.daiyu.android.storage.CommitMessageDecodeReuse
+import app.daiyu.android.storage.RuntimeRowRead
+import app.daiyu.android.storage.RuntimeRowRead.Point
+
+/** Isolated SQLite and source-coordinate checks. Never operate on the private fixture. */
+internal object CompactPassCheck {
+    fun verify() {
+        for (input in listOf("", "\r", "\n\n", "中\r\n🌊\r\n", "x\r😃\n\r中", "\uD800\r\uDC00", "A\rB\nC\r\nD🌊".repeat(200))) {
+            val trace = MarkdownSourceTrace(input)
+            val lines = trace.lines()
+            val joined = trace.join(lines)
+            check(joined == input.replace("\r\n", "\n").replace('\r', '\n'))
+            var raw = 0
+            for (i in joined.indices) {
+                if (input[raw] == '\r' && input.getOrNull(raw + 1) == '\n') raw++
+                val end = if (input[raw].isHighSurrogate() && input.getOrNull(raw + 1)?.isLowSurrogate() == true) raw + 1 else raw
+                check(trace.at(joined, i) == end)
+                raw++
+            }
+            check(raw == input.length && trace.at(joined, joined.length) == raw)
+            check(lines.all { line -> trace.positions(trace.slice(line, 0)).contentEquals(trace.positions(line)) })
+        }
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT,run_id TEXT,role TEXT," +
+                "status TEXT,created_at INTEGER,blocks TEXT,error TEXT,protocol TEXT,history_segments TEXT)")
+            db.beginTransaction()
+            try {
+                CommitMessageDecodeReuse().use { cache ->
+                    cache.enablePacking(rotatingRows = true)
+                    val body = "[{\"type\":\"text\",\"item\":\"t\",\"text\":\"中🌊\"}]"
+                    for (n in 0 until 20) {
+                        val id = "r$n"
+                        val time = if (n % 2 == 0) null else 7L
+                        db.execSQL("INSERT INTO messages VALUES(?,?,?,'assistant','RUNNING',?,?,NULL,'[]','[]')",
+                            arrayOf(id, "c$n", id, time, body))
+                        val row = checkNotNull(RuntimeRowRead.read(db, id, "c$n", Point.BEFORE))
+                        val m = Message(MessageId(id), ConversationId("c$n"), RunId(id), Message.ASSISTANT_ROLE,
+                            listOf(MessageBlock.Text("t", "中🌊")), RunStatus.RUNNING, createdAt = time)
+                        cache.read(row, { m }, {})
+                        val u = row.copy(messageId = "u$n", role = Message.USER_ROLE, status = RunStatus.COMPLETED.name)
+                        cache.read(u, { m.copy(id = MessageId("u$n"), role = Message.USER_ROLE, status = RunStatus.COMPLETED) }, {})
+                    }
+                    check(cache.retainedEntries == 40 && cache.retainedCharacters <= 20L * 1024 * 1024)
+                    for (n in 0 until 20) {
+                        val id = "r$n"
+                        check(cache.compactPrior(db, "c$n", id, Point.BEFORE)?.id?.value == id)
+                        check(cache.compactPrior(db, "c$n", id, Point.AFTER_CHECKPOINT)?.id?.value == id)
+                        check(cache.compactPrior(db, "c$n", id, Point.AFTER_MESSAGE) == null)
+                        check(cache.compactPrior(db, "other", id, Point.BEFORE) == null)
+                    }
+                    db.execSQL("CREATE TABLE events(n INTEGER)")
+                    db.execSQL("CREATE TRIGGER changed AFTER INSERT ON events BEGIN UPDATE messages SET " +
+                        "history_segments='[ ]' WHERE id='r0'; END")
+                    db.execSQL("INSERT INTO events VALUES(1)")
+                    check(cache.compactPrior(db, "c0", "r0", Point.AFTER_CHECKPOINT) == null)
+                    listOf("error=''", "status='STOPPED'", "role='user'", "created_at=33", "blocks='[]'",
+                        "protocol='[ ]'", "run_id='changed'", "blocks=CAST(x'F09F' AS TEXT)").forEachIndexed { i, change ->
+                        val n = i + 1
+                        db.execSQL("UPDATE messages SET $change WHERE id='r$n'")
+                        check(cache.compactPrior(db, "c$n", "r$n", Point.AFTER_CHECKPOINT) == null)
+                    }
+                    cache.clear()
+                    check(cache.retainedEntries == 0 && cache.retainedCharacters == 0L)
+                }
+            } finally { db.endTransaction() }
+        }
+    }
+}

@@ -61,6 +61,8 @@ internal class PrivateChatReplay(private val digest: String) {
         check(base.packageName == "app.daiyu.android.synthetic" && context.filesDir != base.filesDir)
         ProjectedHistoryCheck.verifyLogicalTail()
         report("logical_checked", 1L)
+        CompactPassCheck.verify()
+        report("compact_checked", 1L)
         RunningFrameCheck.verify()
         report("frame_checked", 1L)
         checkSharing()

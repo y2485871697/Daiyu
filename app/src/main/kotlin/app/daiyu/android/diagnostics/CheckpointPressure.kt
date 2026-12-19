@@ -180,6 +180,8 @@ internal class CheckpointPressure {
     fun lostScratch() { bufferCounts[16].incrementAndGet() }
     fun replacedBuffer(restore: Boolean) { bufferCounts[if (restore) 18 else 17].incrementAndGet() }
     fun bufferSnapshot() = LongArray(bufferCounts.size) { bufferCounts[it].get() }
+    val compactBefore = AtomicLong()
+    val compactAfter = AtomicLong()
     private val runtimeReads = Array(6) { AtomicLong() }
     fun observedRuntimeRow(point: Int, hit: Boolean) {
         runtimeReads[point * 2 + if (hit) 0 else 1].incrementAndGet()

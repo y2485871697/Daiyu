@@ -122,28 +122,23 @@ internal class MarkdownSourceTrace(private val source: String) {
     }
 
     fun lines(): List<String> {
-        val text = StringBuilder()
-        val positions = mutableListOf<Int>()
-        var index = 0
-        while (index < source.length) {
-            val c = source[index]
-            positions += when {
-                c == '\r' && source.getOrNull(index + 1) == '\n' -> index + 1
-                c.isHighSurrogate() && source.getOrNull(index + 1)?.isLowSurrogate() == true -> index + 1
-                else -> index
-            }
-            index++
-            if (c == '\r') { text.append('\n'); if (source.getOrNull(index) == '\n') index++ }
-            else text.append(c)
-        }
-        val normalized = remember(text.toString(), positions.toIntArray(), source.length)
+        // Create just the per-line UTF-16 maps, not a boxed document-wide
+        // map plus a second copy for every slice. CRLF belongs to the LF;
+        // both halves of a supplementary character belong to its low unit.
         val result = mutableListOf<String>()
         var start = 0
-        for (at in normalized.indices) if (normalized[at] == '\n') {
-            result += slice(normalized, start, at)
-            start = at + 1
+        while (true) {
+            var end = start
+            while (end < source.length && source[end] != '\n' && source[end] != '\r') end++
+            val boundary = if (source.getOrNull(end) == '\r' && source.getOrNull(end + 1) == '\n') end + 1 else end
+            val positions = IntArray(end - start) { offset ->
+                val at = start + offset
+                if (source[at].isHighSurrogate() && at + 1 < end && source[at + 1].isLowSurrogate()) at + 1 else at
+            }
+            result += remember(source.substring(start, end), positions, boundary)
+            if (end == source.length) break
+            start = boundary + 1
         }
-        result += slice(normalized, start, normalized.length)
         return result
     }
 
@@ -161,14 +156,18 @@ internal class MarkdownSourceTrace(private val source: String) {
 
     fun join(lines: List<String>): String {
         if (lines.isEmpty()) return remember("", intArrayOf(), 0)
-        val value = StringBuilder()
-        val origins = mutableListOf<Int>()
+        val length = lines.fold(lines.size - 1) { total, line -> Math.addExact(total, line.length) }
+        val value = StringBuilder(length)
+        val origins = IntArray(length)
+        var lastEnd = 0
         for ((index, line) in lines.withIndex()) {
-            if (index > 0) { value.append('\n'); origins += checkNotNull(texts[lines[index - 1]]).end }
+            if (index > 0) { origins[value.length] = lastEnd; value.append('\n') }
+            val mapped = checkNotNull(texts[line])
+            mapped.origins.copyInto(origins, value.length)
             value.append(line)
-            origins += checkNotNull(texts[line]).origins.toList()
+            lastEnd = mapped.end
         }
-        return remember(value.toString(), origins.toIntArray(), checkNotNull(texts[lines.last()]).end)
+        return remember(value.toString(), origins, lastEnd)
     }
 
     fun positions(text: String): IntArray = checkNotNull(texts[text]).origins

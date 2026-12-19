@@ -550,6 +550,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
                 RuntimeDiagnostics.checkpointPressure?.let { pressure ->
                     val counters = JSONObject().also { pressure.appendTo(it) }
+                    log("row_proof_before=${pressure.compactBefore.get()}")
+                    log("row_proof_after=${pressure.compactAfter.get()}")
+                    val keys = listOf("payload", "second", "columns", "update", "verify")
+                    pressure.writeIntervals().forEachIndexed { index, us -> log("write_${keys[index]}_us=$us") }
                     for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
                         "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
                         "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",

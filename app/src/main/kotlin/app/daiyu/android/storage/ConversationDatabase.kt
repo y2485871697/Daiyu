@@ -576,6 +576,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         writtenText: MessageHistorySegment? = null, runtimePoint: RuntimeRowRead.Point? = null): Message {
         if (!strictBlocks && boundHistory == null && boundBlocks == null && db.inTransaction()) {
             decodeReuse?.runningRow(db, conversation.value, messageId)?.let { return it }
+            if (runtimePoint != null) decodeReuse?.compactPrior(db, conversation.value, messageId, runtimePoint)?.let { return it }
         }
         // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (runtimePoint != null && !strictBlocks && decodeReuse != null && db.inTransaction() &&

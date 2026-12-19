@@ -34,7 +34,7 @@ internal class SQLiteRuntimeStore private constructor(
     // the paired probe even when a repeated single-row read looked faster.
     private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }.apply { enablePacking() }
     private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
-    private val messageDecodeReuse = CommitMessageDecodeReuse().apply { enablePacking() }
+    private val messageDecodeReuse = CommitMessageDecodeReuse().apply { enablePacking(rotatingRows = true) }
     // Terminal cleanup can run on the UI thread. It must not queue behind unrelated
     // checkpoint I/O. Only touch the in-memory maps under this lock, never call back
     // into the runtime, the controller, or SQLite while holding it.

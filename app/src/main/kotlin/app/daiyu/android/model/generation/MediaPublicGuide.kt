@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.model.LookupBrowserTrace
+import app.daiyu.android.model.LookupBrowserTrace.IndexStage
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
 import app.daiyu.android.model.MessagesRequest
@@ -35,7 +37,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 else if (target.hasImage) imageEdit else textImage
             val matches = model.containsMatchIn(description)
             val mode = marker.containsMatchIn(description)
-            val document = docs.containsMatchIn(description)
+            val document = docs.containsMatchIn(description.replace(" & ", " "))
             if (matches) attempt.hint(Hint.MODEL)
             if (model.containsMatchIn(heading)) attempt.hint(Hint.MODEL_IN_HEADING_OR_PATH)
             if (mode) attempt.hint(Hint.MODE)
@@ -84,6 +86,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 else -> if (t.hasImage) imageEdit else textImage
             }
             val guides = search(t.model,t.host,mode,marker,http,progress,sensitive, if (indexOnly) t else null)
+            if (indexOnly && guides.size > 1) currentCoroutineContext()[LookupBrowserTrace]?.indexStage = IndexStage.AMBIGUOUS
             return (if (indexOnly) guides else guides.distinctBy { it.excerpt }).singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
                 else "多个原厂页面同时匹配，无法确定对应接口")
         }
@@ -112,6 +115,8 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private suspend fun search(model: String, host: String, mode: String, marker: Regex,
             http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean,
             indexTarget: MediaTarget? = null): List<MediaPublicGuide> {
+            val indexTrace = if (indexTarget != null) currentCoroutineContext()[LookupBrowserTrace] else null
+            indexTrace?.indexStage = IndexStage.SEARCH
             val id = model.substringAfterLast('/')
             if (!id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}")) || sensitive(id) ||
                 id.contains(host, true) || id.matches(Regex("(?i)[0-9a-f]{24,}"))) fail("型号不适合公开检索")
@@ -125,6 +130,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             }.getOrDefault(false)
             val publishers = linkedSetOf<String>()
             if (indexTarget != null) {
+                indexTrace?.indexStage = IndexStage.ROOTS
                 // A fresh search locates roots only. Never fetch a suggested result path.
                 for ((origin, title) in MediaSearchResults.indexRoots(index)) {
                     val label = origin.split('.').dropLast(1).lastOrNull() ?: continue
@@ -176,6 +182,9 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 currentCoroutineContext().ensureActive()
                 val url = pending.removeAt(0)
                 if (!safe(url) || !visited.add(url)) continue
+                if (indexTrace != null && indexTrace.indexStage != IndexStage.REQUEST_PAGE) {
+                    indexTrace.indexStage = if (url.endsWith("/llms.txt")) IndexStage.INDEX else IndexStage.REQUEST_PAGE
+                }
                 val page = try { MediaLookupDocument.read(http,url,512*1024,"接口文档",guide = true) }
                     catch (_: MediaLookupFailure) { continue }
                 progress()

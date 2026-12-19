@@ -201,8 +201,8 @@ internal object MediaCapabilityLookup {
                         } catch (_: NoPageSelected) {
                             // Only a completed, explicit decline. No model retry or implicit extraction call.
                             ensureActive()
-                            return@withContext MediaLookupDocument.fromIndex(direct, http, documentReady) {
-                                sensitive(it, settings)
+                            return@withContext withContext(trace?.browser ?: kotlin.coroutines.EmptyCoroutineContext) {
+                                MediaLookupDocument.fromIndex(direct, http, documentReady) { sensitive(it, settings) }
                             }
                         }
                         ensureActive()

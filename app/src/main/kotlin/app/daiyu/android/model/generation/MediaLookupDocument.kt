@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.model.LookupBrowserTrace
+import app.daiyu.android.model.LookupBrowserTrace.IndexStage
 import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ProviderProtocol
@@ -29,7 +31,11 @@ internal class MediaLookupDocument private constructor(
             val result = try {
                 val guide = MediaPublicGuide.find(target, http, progress, sensitive, indexOnly = true)
                 currentCoroutineContext().ensureActive()
-                MediaLookupDocument(target, guide).direct()?.takeIf { it.selectable }
+                val trace = currentCoroutineContext()[LookupBrowserTrace]
+                trace?.indexStage = IndexStage.TABLE
+                MediaLookupDocument(target, guide).direct()?.takeIf { it.selectable }.also {
+                    if (it == null) trace?.indexStage = IndexStage.NO_OPTIONS
+                }
             } catch (_: MediaLookupFailure) {
                 // The ordinary direct reader's error says no model ran. Selection already ran here.
                 null

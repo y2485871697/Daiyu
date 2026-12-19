@@ -46,6 +46,7 @@ class MediaIndexSelectionTest {
                 "$site$mount/llms.txt" -> "[$id $mode Create](https://other.domain.org/a.md)\n" +
                     "[$id $mode Create]($site/login/create.md)\n[$id $mode Create]($doc)"
                 doc -> endpoint
+                "$site$mount/guide/entry" -> return@GenerationHttp GenerationHttpResponse(404, byteArrayOf())
                 else -> {
                     assertEquals(1, urls.size)
                     assertTrue(req.url.startsWith("https://www.bing.com/search?format=rss&"))
@@ -96,7 +97,7 @@ class MediaIndexSelectionTest {
 
     @Test fun wrongVersionAndNonRootsCannotSupplyOptions() {
         assertThrows(MediaLookupFailure::class.java) { lookup(decline, pageId = "$id-plus") }
-        assertTrue(doc in urls)
+        assertEquals(listOf("$site/llms.txt", "$site$mount/llms.txt", doc, "$site$mount/guide/entry"), urls.drop(1))
         for (bad in listOf(doc, "$site/?track=1", "$site:9443/", "https://relay.domain.org/")) {
             urls.clear()
             assertThrows(MediaLookupFailure::class.java) { lookup(decline, root = bad) }

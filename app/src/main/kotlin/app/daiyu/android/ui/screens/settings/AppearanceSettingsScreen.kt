@@ -98,7 +98,16 @@ internal fun AppearanceSettingsScreen(
         iconContent(iconExpanded) { iconExpanded = false }
         if (iconExpanded) return@PageBackStack
         pages.SaveableStateProvider("appearance-list") {
-            AppearanceList(state, onChange, onBack, modifier, scaleRange) { iconExpanded = true }
+            val openIcons: () -> Unit = { iconExpanded = true }
+            if (app.daiyu.android.BuildConfig.APPLICATION_ID.endsWith(".synthetic")) {
+                app.daiyu.android.diagnostics.ChatGeometryTrace.replayIconEntry?.let { publish ->
+                    androidx.compose.runtime.DisposableEffect(publish, openIcons) {
+                        publish(openIcons)
+                        onDispose { publish(null) }
+                    }
+                }
+            }
+            AppearanceList(state, onChange, onBack, modifier, scaleRange, openIcons)
         }
     }
 }

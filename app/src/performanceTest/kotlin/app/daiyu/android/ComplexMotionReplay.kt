@@ -55,6 +55,26 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val dispatchTimes = mutableListOf<Long>()
     private val queueDelays = mutableListOf<Long>()
     @Volatile private var settingsReady = false
+    @Volatile private var readyPage = 0
+    @Volatile private var iconEntry: (() -> Unit)? = null
+    private var childSource = 0
+    private var childTarget = 0
+    private var childVisit = 0
+    private var childLane = 0
+    private var gestureStart = 0L
+    private class OutputWindow(val from: Long) {
+        val lanes = java.util.concurrent.atomic.AtomicIntegerArray(20)
+        val early = java.util.concurrent.atomic.AtomicInteger()
+        val tail = java.util.concurrent.atomic.AtomicInteger()
+        fun delta(lane: Int) {
+            val elapsed = System.nanoTime() - from
+            if (elapsed in 0L until 400_000_000L) {
+                lanes.incrementAndGet(lane)
+                if (elapsed < 100_000_000L) early.incrementAndGet()
+            } else if (elapsed in 400_000_000L until 700_000_000L) tail.incrementAndGet()
+        }
+    }
+    @Volatile private var outputWindow: OutputWindow? = null
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var releaseNs = 0L
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
@@ -76,6 +96,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     init {
         if (timing != null) ScrollTextTiming.beginReplay(timing)
         if (rich) {
+            ChatGeometryTrace.replayNavReady = { readyPage = it }
+            ChatGeometryTrace.replayIconEntry = { iconEntry = it }
             ChatGeometryTrace.replaySettingsReady = { settingsReady = it }
             ChatGeometryTrace.replayScroll = { y, fromFinger ->
                 distance.addAndGet((y * 1000).toLong())
@@ -83,6 +105,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             }
             ChatGeometryTrace.replayRelease = { ratio, speed, commit ->
                 releaseNs = System.nanoTime()
+                if (WorkflowReplay.navigationDelta != null) outputWindow = OutputWindow(releaseNs)
                 released = Triple(ratio, speed, commit)
             }
         }
@@ -90,6 +113,10 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     override fun close() {
         if (timing != null) ScrollTextTiming.endReplay(timing)
         if (rich) {
+            WorkflowReplay.navigationDelta = null
+            ChatGeometryTrace.replayNavReady = null
+            ChatGeometryTrace.replayIconEntry = null
+            iconEntry = null
             ChatGeometryTrace.replaySettingsReady = null
             ChatGeometryTrace.replayScroll = null
             ChatGeometryTrace.replayRelease = null
@@ -142,17 +169,29 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             "workflow_live" -> 4
             "long_older" -> 5
             "long_newer" -> 6
-            "settings_enter" -> 7
-            "release" -> 8
+            "settings_enter", "child_enter" -> 7
+            "release", "child_swipe" -> 8
             else -> 1
         }
+        val child = kind == "child_enter" || kind == "child_swipe"
+        if (child) {
+            await("child_source_not_ready") { readyPage == childSource }
+            releaseNs = 0L
+            outputWindow = null
+            WorkflowReplay.navigationDelta = { lane -> outputWindow?.delta(lane) }
+        }
         val start = System.nanoTime()
+        if (kind == "child_enter") outputWindow = OutputWindow(start)
         val before = moves.get()
         action()
         val returned = System.nanoTime()
         Thread.sleep(settle)
         if (rich && kind == "settings_enter") await("settings_not_ready") { settingsReady }
         if (kind == "release" && released?.third == false) await("cancel_not_settled") { settingsReady }
+        if (child) {
+            WorkflowReplay.navigationDelta = null
+            await("child_destination_not_ready") { readyPage == childTarget }
+        }
         val end = System.nanoTime()
         val textEnd = timing?.completedWork()
         val drawEnd = timing?.draws?.completedWork()
@@ -220,6 +259,25 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
         if (privateProfile != null && kind == "release") row.put("release_ns", releaseNs)
+        if (child) {
+            check(main { page.invoke(host) } == when (childTarget) {
+                1 -> "settings"; 2, 3 -> "appearance"; 4 -> "providers"; 5 -> "compression-settings"
+                else -> error("invalid_destination")
+            })
+            if (kind == "child_swipe") {
+                val result = checkNotNull(released) { "child_not_claimed" }
+                check(gestureStart in start until releaseNs && releaseNs <= returned)
+                check(kotlin.math.abs(result.first - target) < .005f && result.third == (childSource != childTarget))
+                row.put("travel", result.first).put("commit", result.third).put("release_ns", releaseNs)
+                    .put("drag_ns", gestureStart)
+            }
+            val w = checkNotNull(outputWindow)
+            row.put("source", childSource).put("destination", childTarget).put("visit", childVisit)
+                .put("early_deltas", w.early.get()).put("tail_deltas", w.tail.get())
+                .put("lanes", (0 until 20).count { w.lanes.get(it) > 0 })
+                .put("selected_deltas", w.lanes.get(childLane))
+            outputWindow = null
+        }
         intervals.put(row)
         privateProfile?.stage = 1
     }
@@ -229,7 +287,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             check(view.isAttachedToWindow && !host.isFinishing) { "motion_window_closed" }
             host.hasWindowFocus()
         } }
-        if (rich && horizontal) await("release_before_settings_ready") { settingsReady }
+        if (rich && horizontal) await("release_before_settings_ready") {
+            if (childSource != 0) readyPage == childSource else settingsReady
+        }
         // The instrumentation thread samples input in real time even if the UI is blocked.
         // A single gesture is in flight; drain before the next. Never backdate a sample or
         // count its producer interval as the UI service time.
@@ -272,6 +332,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             return whenMs
         }
         try {
+            if (horizontal) gestureStart = System.nanoTime()
             val down = send(MotionEvent.ACTION_DOWN, 0f)
             var steps = 0
             do {
@@ -342,6 +403,31 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (main { drawer.invoke(host) == true }) segment("drawer_exit", 550) { main { dismiss.invoke(host) } }
         check(main { drawer.invoke(host) == false })
     }
+    // Add separate visits without replacing the original travel/velocity controls.
+    private fun childChain(round: Int, lane: Int) {
+        childVisit = round
+        childLane = lane
+        fun forward(source: Int, destination: Int, open: () -> Unit) {
+            childSource = source; childTarget = destination
+            segment("child_enter", 760L) { main { check(readyPage == source); readyPage = 0; open() } }
+        }
+        fun swipe(source: Int, destination: Int) {
+            childSource = source; childTarget = destination
+            target = if (source == destination) .40f else .65f
+            segment("child_swipe", 800L) { drag(true, false, 340L, target, 150L) }
+        }
+        try {
+            forward(1, 2) { enter.invoke(host, "appearance") }
+            forward(2, 3) { checkNotNull(iconEntry).invoke() }
+            swipe(3, 3); swipe(3, 2); swipe(2, 2); swipe(2, 1)
+            forward(1, 4) { method("modelSettings").invoke(host) }
+            swipe(4, 4); swipe(4, 1)
+            forward(1, 5) { method("openCompressionSettings").invoke(host) }
+            swipe(5, 5); swipe(5, 1)
+        } finally {
+            WorkflowReplay.navigationDelta = null; outputWindow = null; childSource = 0
+        }
+    }
     fun cycle(c: Conversation, round: Int, lane: Int) {
         switchPane(c, round, resend = false)
         if (expanded) {
@@ -379,6 +465,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             }
             segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
             check(main { page.invoke(host) == "settings" })
+            if (privateProfile != null && round in listOf(0, 4, 8)) childChain(round, lane)
             val offsets = listOf(round % 8, (round + 4) % 8)
             for (index in offsets) {
                 if (main { page.invoke(host) == "chat" }) segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
@@ -438,6 +525,10 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
         if (rich) {
             val rows = List(intervals.length()) { intervals.getJSONObject(it) }
+            if (privateProfile != null) {
+                val children = rows.filter { it.has("source") }
+                check(children.size == 36 && children.all { it.getInt("lanes") > 0 }) { "child_output_coverage" }
+            }
             val ends = rows.filter { it.getString("kind") == "release" }
             check(releases.all { ratio -> ends.any { kotlin.math.abs(it.getDouble("travel") - ratio) < .005 } }) { "missing_release_position" }
             check(ends.any { it.getBoolean("commit") } && ends.any { !it.getBoolean("commit") }) { "release_coverage" }

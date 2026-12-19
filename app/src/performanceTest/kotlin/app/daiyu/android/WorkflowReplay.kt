@@ -20,6 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Only the fixture supplies these receipts. There is no fallback or external execution. */
 internal object WorkflowReplay {
+    // Count only completed text/reasoning deliveries, never their content.
+    @Volatile var navigationDelta: ((Int) -> Unit)? = null
     private class Example(val name: String, val arguments: String, val receipt: String, val error: Boolean = false)
     private fun chart(): String {
         // Additional lossless chart; the six high-entropy 600x560 receipts per lane are unchanged.
@@ -129,6 +131,7 @@ internal object WorkflowReplay {
                         val index = emitted.get()
                         deliver(ModelEvent.TextDelta("body-$round", parts[index % parts.size]), sink)
                         emitted.incrementAndGet()
+                        navigationDelta?.invoke(lane)
                     }
                     bodyTicks++
                     if (waitTick()) return
@@ -139,6 +142,7 @@ internal object WorkflowReplay {
             val id = "wf-thought-$lane-$round"
             for (chunk in reason.chunked(if (expanded) 1 else 2)) {
                 deliver(ModelEvent.ReasoningDelta(id, chunk), sink); thinking.incrementAndGet()
+                navigationDelta?.invoke(lane)
                 if (cancelled.await(if (expanded) 14L else tick, TimeUnit.MILLISECONDS)) return
             }
             deliver(ModelEvent.ReasoningFinal(id, reason), sink)

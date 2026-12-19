@@ -655,6 +655,20 @@ internal fun PageBackGestureHost(
         (state.previewAllowed && !state.active && state.gestureVisualActive)
     SideEffect {
         if (retainedRootKey == "chat") {
+            app.daiyu.android.diagnostics.ChatGeometryTrace.replayNavReady?.let { report ->
+                val ready = canNavigateBack && swipeDismissEnabled && resumed && !imeVisible &&
+                    !transitionRunning && !state.active && !state.gestureVisualActive && !state.committing &&
+                    !state.dispatching && !state.toolbarPending
+                report(when {
+                    !ready -> 0
+                    visualRouteKey == "settings" -> 1
+                    visualRouteKey == "appearance" -> 2
+                    routeKey == "appearance" && (visualRouteKey as? PageBackRouteKey)?.path?.lastOrNull() == "icon-studio" -> 3
+                    visualRouteKey == "providers" -> 4
+                    visualRouteKey == "compression-settings" -> 5
+                    else -> 0
+                })
+            }
             app.daiyu.android.diagnostics.ChatGeometryTrace.replaySettingsReady?.invoke(
                 routeKey == "settings" && canNavigateBack && swipeDismissEnabled && resumed && !imeVisible &&
                     !transitionRunning && !state.active && !state.gestureVisualActive && !state.committing &&

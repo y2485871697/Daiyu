@@ -9,6 +9,8 @@ internal object ChatGeometryTrace {
     @Volatile var sink: ((JSONObject) -> Unit)? = null
     // Numeric test taps only. No additional production log rows or gesture decisions.
     @Volatile internal var replayScroll: ((Float, Boolean) -> Unit)? = null
+    @Volatile internal var replayNavReady: ((Int) -> Unit)? = null
+    @Volatile internal var replayIconEntry: (((() -> Unit)?) -> Unit)? = null
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
     internal interface WorkflowPaint {

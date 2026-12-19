@@ -516,8 +516,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                     "workflow_live" -> 4
                                     "long_older" -> 5
                                     "long_newer" -> 6
-                                    "settings_enter" -> 7
-                                    "release" -> 8
+                                    "settings_enter", "child_enter" -> 7
+                                    "release", "child_swipe" -> 8
                                     else -> 9
                                 }
                             }

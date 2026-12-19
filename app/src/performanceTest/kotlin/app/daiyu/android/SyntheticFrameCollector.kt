@@ -174,8 +174,8 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         for (i in 0 until intervals.length()) {
             val row = intervals.getJSONObject(i)
             val phase = when (row.getString("kind")) {
-                "settings_enter" -> 1
-                "release" -> if (row.getBoolean("commit")) 3 else 2
+                "settings_enter", "child_enter" -> 1
+                "release", "child_swipe" -> if (row.getBoolean("commit")) 3 else 2
                 else -> continue
             }
             val from = row.getLong(if (phase == 1) "start_ns" else "release_ns")
@@ -189,6 +189,17 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             val moving = window.filter { it.values[vsync] < from + 400_000_000L }
             val gap = moving.zipWithNext { a, b -> b.values[vsync] - a.values[vsync] }.maxOrNull() ?: 0L
             log("nav_phase=$phase")
+            if (row.has("source")) {
+                for (key in listOf("source", "destination", "visit", "early_deltas", "tail_deltas", "lanes", "selected_deltas")) {
+                    log("nav_${key}=${row.getInt(key)}")
+                }
+                if (phase != 1) {
+                    val drag = frames.slice(vsync, row.getLong("drag_ns"), from).filter { it.values[vsync] + it.values[total] < from }
+                    log("nav_drag_frames=${drag.size}")
+                    log("nav_drag_slow=${drag.count { it.values[total] > 32_000_000L }}")
+                    log("nav_drag_peak_us=${(drag.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
+                }
+            }
             log("nav_travel=${(row.optDouble("travel", 0.0) * 100 + .5).toInt()}")
             log("nav_period_us=${period / 1000}")
             log("nav_frames=${costs.size}")

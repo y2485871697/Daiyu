@@ -27,6 +27,8 @@ internal class SQLiteRuntimeStore private constructor(
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
+    private val turns = CheckpointTurns()
+    @Volatile internal var visibleReplies: ReplyAdmissionGate? = null
     // Only weak identity witnesses; never a second history graph or byte array.
     private val runningFrames = LinkedHashMap<String, RunningHistoryFrame>()
     // Leave the primary connection page cache at its configured size. With
@@ -165,23 +167,34 @@ internal class SQLiteRuntimeStore private constructor(
         val pressure = RuntimeDiagnostics.checkpointPressure
         if (checkpoint.revision == 1L) pressure?.sendWindow?.start(Startup.FIRST_WAIT)
         var checked: CheckpointJsonWriter.PrefixCheck? = null
-        withCheckpointMonitor(this, pressure, beforeLock = {
-            // Only read a published immutable spelling from the synchronized map.
-            // No access to working buffers, DB, transaction or lease state here.
-            // Re-read the candidate and message under the original store monitor.
-            val m = checkpoint.message
-            if (overlapPrefix && checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
-                val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
-                if (spelling != null) {
-                    val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text
-                    if (block != null) checked = CheckpointJsonWriter.PrefixCheck.inspect(spelling, block.text)
+        val gate = visibleReplies
+        val queue = gate != null && !Thread.holdsLock(this) && checkpoint.revision > 1L &&
+            checkpoint.phase == ExecutionPhase.STREAMING && checkpoint.message.status == RunStatus.RUNNING
+        var admitted = false
+        try {
+            withCheckpointMonitor(this, pressure, beforeLock = {
+                // Only read a published immutable spelling from the synchronized map.
+                // No access to working buffers, DB, transaction or lease state here.
+                // Re-read the candidate and message under the original store monitor.
+                val m = checkpoint.message
+                if (overlapPrefix && checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
+                    val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
+                    if (spelling != null) {
+                        val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text
+                        if (block != null) checked = CheckpointJsonWriter.PrefixCheck.inspect(spelling, block.text)
+                    }
                 }
-            }
-        }) { CheckpointInterrupt.protect {
-            val probe = pressure?.visitProbe
-            if (probe == null) commit(checkpoint, null, pressure, checked)
-            else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(checkpoint, null, pressure, checked) }
-        } }
+                // Charge queue time to the same event, before acquiring the store monitor.
+                if (queue) {
+                    turns.enter(m.conversationId.value, checkNotNull(gate).isVisible(m.conversationId))
+                    admitted = true
+                }
+            }) { CheckpointInterrupt.protect {
+                val probe = pressure?.visitProbe
+                if (probe == null) commit(checkpoint, null, pressure, checked)
+                else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(checkpoint, null, pressure, checked) }
+            } }
+        } finally { if (admitted) turns.leave() }
     }
     override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
         val pressure = RuntimeDiagnostics.checkpointPressure

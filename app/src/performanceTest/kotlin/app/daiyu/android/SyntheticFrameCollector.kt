@@ -209,7 +209,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             log("nav_slow=${costs.count { it > 32_000_000L }}")
             log("nav_gap_us=${gap / 1000}")
             log("nav_early_us=${(early.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
-            log("nav_peak_us=${(costs.lastOrNull() ?: 0L) / 1000}")
+            costs.lastOrNull()?.let { log("nav_peak_us=${it / 1000}") }
             log("nav_pninetyfive_us=${(costs.getOrNull((costs.size * 95 + 99) / 100 - 1) ?: 0L) / 1000}")
             // Report loss at the callback that carries the counter. This cannot
             // establish which specific missing frames belonged to an interval.

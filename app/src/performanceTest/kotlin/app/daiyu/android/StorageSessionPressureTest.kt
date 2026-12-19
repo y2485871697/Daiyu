@@ -466,6 +466,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             phase = "thumbnail_queue"
             checkThumbnailQueue(f.context.cacheDir)
             log("thumbnail_queue=1")
+            phase = "checkpoint_turns"
+            checkStreamingTurns()
+            log("checkpoint_turns=1")
             ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"
             main { app.controller = ctl }
@@ -488,10 +491,21 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val owners = ArrayList<Message>()
             val live = SendHistoryPressure.HeapInterval()
             val evidence = JSONObject()
-            val collector = SyntheticFrameCollector(instrumentation, activity.window)
-            var paint: WorkflowPaintProbe? = null
-            var motion: ComplexMotionReplay? = null
-            var visitStats: PrivateVisitStats? = null
+            val order = plan?.order ?: chats.indices.toList()
+            val sweeps = if (plan == null) 20 else 1
+            val visits = IntArray(chats.size)
+            var collector = SyntheticFrameCollector(instrumentation, activity.window)
+            var drawError: Exception? = null
+            var collectorOK = true
+            fun observeDraw(label: String, verify: () -> Unit): Exception? = try {
+                verify(); log("${label}_passed=1"); null
+            } catch (failure: Exception) {
+                log("${label}_passed=0")
+                val line = failure.stackTrace.firstOrNull { it.fileName == "ComplexMotionReplay.kt" ||
+                    it.fileName == "WorkflowPaintProbe.kt" }?.lineNumber ?: 0
+                log("${label}_line=${line.coerceAtLeast(0)}")
+                failure
+            }
             var sendPeak = 0L
             var visitPeak = 0L
             live.start()
@@ -531,73 +545,102 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val frameDb = f.database.readableDatabase
                 fun countFrames() = frameDb.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() }
                 log("running_frames=${countFrames()}")
-                val initial = sessions.map { checkNotNull(it.stream).completed.get() }
-                val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
-                val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
-                collector.scenario("private_cards")
-                val stats = PrivateVisitStats().also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
-                val startNs = System.nanoTime()
-                val peaks = org.json.JSONArray()
-                val order = plan?.order ?: chats.indices.toList()
-                log("planned_visits=${order.size}")
-                for ((i, lane) in order.withIndex()) {
-                    phase = "visit_$i"
-                    stats.begin()
-                    live.beginVisit()
-                    val firstSegment = driver.intervals.length()
-                    try { driver.cycle(chats[lane], i, lane) } finally {
-                        val sample = live.endVisit(i, lane)
-                        stats.finish(::log)
-                        logPublishedSizes(chats.mapNotNull { ctl.activeFor(it.id) }, main { activity.presentationCharges() }, ::log)
-                        peaks.put(sample)
-                        visitPeak = maxOf(visitPeak, sample.getLong("max_bytes"))
-                        log("interaction_peak=$visitPeak")
-                        // Correlation with existing timestamps only. 0 = not over,
-                        // 1 = between segments, including picker dialogs. No payloads.
-                        fun at(t: Long): Int {
-                            if (t == 0L) return 0
-                            for (k in firstSegment until driver.intervals.length()) {
-                                val interval = driver.intervals.getJSONObject(k)
-                                if (t in interval.getLong("start_ns")..interval.getLong("end_ns")) return when (interval.getString("kind")) {
-                                    "drawer_enter", "drawer_exit" -> 2
-                                    "switch_draw" -> 3
-                                    "workflow_live" -> 4
-                                    "long_older" -> 5
-                                    "long_newer" -> 6
-                                    "settings_enter", "child_enter" -> 7
-                                    "release", "child_swipe" -> 8
-                                    else -> 9
+                // One import, one set of owners and one continuous live-heap sampler.
+                // Release each sweep's raw frame pages only after drain and verification.
+                log("planned_visits=${order.size * sweeps}")
+                for (sweep in 0 until sweeps) {
+                    log("sweep=$sweep")
+                    var paint: WorkflowPaintProbe? = null
+                    var motion: ComplexMotionReplay? = null
+                    var visitStats: PrivateVisitStats? = null
+                    try {
+                        val initial = sessions.map { checkNotNull(it.stream).completed.get() }
+                        val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
+                        val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
+                        collector.scenario("private_cards")
+                        val stats = PrivateVisitStats().also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
+                        val startNs = System.nanoTime()
+                        val peaks = org.json.JSONArray()
+                        for ((i, lane) in order.withIndex()) {
+                            phase = "visit_$i"
+                            stats.begin()
+                            live.beginVisit()
+                            val firstSegment = driver.intervals.length()
+                            try { driver.cycle(chats[lane], i, lane) } finally {
+                                val sample = live.endVisit(i, lane)
+                                stats.finish(::log)
+                                logPublishedSizes(chats.mapNotNull { ctl.activeFor(it.id) }, main { activity.presentationCharges() }, ::log)
+                                peaks.put(sample)
+                                visitPeak = maxOf(visitPeak, sample.getLong("max_bytes"))
+                                log("interaction_peak=$visitPeak")
+                                // Correlation with existing timestamps only. 0 = not over,
+                                // 1 = between segments, including picker dialogs. No payloads.
+                                fun at(t: Long): Int {
+                                    if (t == 0L) return 0
+                                    for (k in firstSegment until driver.intervals.length()) {
+                                        val interval = driver.intervals.getJSONObject(k)
+                                        if (t in interval.getLong("start_ns")..interval.getLong("end_ns")) return when (interval.getString("kind")) {
+                                            "drawer_enter", "drawer_exit" -> 2
+                                            "switch_draw" -> 3
+                                            "workflow_live" -> 4
+                                            "long_older" -> 5
+                                            "long_newer" -> 6
+                                            "settings_enter", "child_enter" -> 7
+                                            "release", "child_swipe" -> 8
+                                            else -> 9
+                                        }
+                                    }
+                                    return 1
+                                }
+                                log("visit_low=${sample.getLong("min_bytes")}")
+                                log("first_over_stage=${at(sample.getLong("first_over_ns"))}")
+                                log("peak_stage=${at(sample.getLong("max_ns"))}")
+                                RuntimeDiagnostics.checkpointPressure?.let { p ->
+                                    log("visit_cold_total=${p.linkedCold.get()}")
+                                    log("visit_reads_total=${p.frameReads.get()}")
                                 }
                             }
-                            return 1
+                            check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
+                            val row = probe.rows.getJSONObject(i)
+                            log("paint_png=${if (row.getBoolean("png")) 1 else 0}")
+                            for (field in listOf("receipts", "running_to_result", "states", "expanded_mask", "command_chars", "output_chars",
+                                "step_draws", "terminal_draws", "dispatch_start", "dispatch_end", "produced_start", "produced_end", "new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
+                                "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
+                                "sink_checkpoint_calls", "sink_checkpoint_held_ns")) log("paint_$field=${row.getLong(field)}")
+                            visits[lane]++
+                            log("visit=${sweep * order.size + i} lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
                         }
-                        log("visit_low=${sample.getLong("min_bytes")}")
-                        log("first_over_stage=${at(sample.getLong("first_over_ns"))}")
-                        log("peak_stage=${at(sample.getLong("max_ns"))}")
-                        RuntimeDiagnostics.checkpointPressure?.let { p ->
-                            log("visit_cold_total=${p.linkedCold.get()}")
-                            log("visit_reads_total=${p.frameReads.get()}")
-                        }
+                        phase = "progress"
+                        val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                        val delta = sessions.mapIndexed { i, s -> checkNotNull(s.stream).completed.get() - initial[i] }
+                        log("elapsed=$ms flows=${delta.joinToString(",")} frames=${collector.frameCount} lost=${collector.droppedReports}")
+                        check(ms >= 120000 && delta.all { it > 0 })
+                        check(collector.frameCount > 0 && collector.overflow == 0L && collector.droppedReports == 0L)
+                        if (plan == null) MixedVisitPlan.verifyFull(probe.rows, driver.popupRows, peaks)
+                        else plan.verify(probe.rows, driver.popupRows, peaks)
+                    } finally {
+                        live.privateProfile = null
+                        visitStats?.close()
+                        paint?.let { main { it.close() } }; motion?.close(); collector.close()
+                        log("collector_overflow=${collector.overflow}")
+                        log("collector_drop=${collector.droppedReports}")
+                        log("collector_frames=${collector.frameCount}")
+                        collectorOK = collectorOK && collector.overflow == 0L && collector.droppedReports == 0L
+                        motion?.let { collector.reportNavigation(it.intervals, ::log) }
                     }
-                    check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
-                    val row = probe.rows.getJSONObject(i)
-                    log("paint_png=${if (row.getBoolean("png")) 1 else 0}")
-                    for (field in listOf("receipts", "running_to_result", "states", "expanded_mask", "command_chars", "output_chars",
-                        "step_draws", "terminal_draws", "dispatch_start", "dispatch_end", "produced_start", "produced_end", "new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",
-                        "new_rounds", "waiting_text", "waiting_reasoning", "p_draw", "sink_checkpoint_wait_ns",
-                        "sink_checkpoint_calls", "sink_checkpoint_held_ns")) log("paint_$field=${row.getLong(field)}")
-                    log("visit=$i lane=$lane cards=${row.getInt("opened")} draws=${row.getInt("draws")} ink=${row.getInt("ink_advances")} heap=${peaks.getJSONObject(i).getLong("max_bytes")}")
+                    phase = "draw_observation"
+                    val motionError = observeDraw("motion") { checkNotNull(motion).verify() }
+                    val paintError = observeDraw("paint") { checkNotNull(paint).verify(plan) }
+                    drawError = motionError ?: paintError
+                    log("completed_visits=${visits.sum()}")
+                    // A failed sweep cannot be repaired by subsequent sweeps. Drain the
+                    // streams and report the original gate; never award partial coverage.
+                    if (maxOf(sendPeak, visitPeak, live.peakSoFar()) > 350L * 1024 * 1024 ||
+                        drawError != null || !collectorOK || sweep + 1 == sweeps) break
+                    collector = SyntheticFrameCollector(instrumentation, activity.window)
                 }
-                phase = "progress"
-                val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                val delta = sessions.mapIndexed { i, s -> checkNotNull(s.stream).completed.get() - initial[i] }
-                log("elapsed=$ms flows=${delta.joinToString(",")} frames=${collector.frameCount} lost=${collector.droppedReports}")
-                check(ms >= 120000 && delta.all { it > 0 })
-                check(collector.frameCount > 0 && collector.overflow == 0L && collector.droppedReports == 0L)
-                if (plan == null) MixedVisitPlan.verifyFull(probe.rows, driver.popupRows, peaks)
-                else plan.verify(probe.rows, driver.popupRows, peaks)
             } finally {
-                visitStats?.close()
+                collector.close()
                 live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
                 RuntimeDiagnostics.checkpointPressure?.let { pressure ->
                     val counters = JSONObject().also { pressure.appendTo(it) }
@@ -628,34 +671,23 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     log("sent_events=${session.emitted.get()}")
                     log("completed_flows=${session.stream?.completed?.get() ?: 0}")
                 }
-                paint?.let { main { it.close() } }; motion?.close(); collector.close()
-                motion?.let { collector.reportNavigation(it.intervals, ::log) }
             }
             phase = "drain"
             owners.forEach { owner -> main { check(ctl.stop(owner)) } }
             until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
             check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
             log("frames_drained=1")
-            // Capture both original verifiers after drain even on a budget failure.
-            // No exception text or user content; preserve the first failing gate.
-            phase = "draw_observation"
-            fun observeDraw(label: String, verify: () -> Unit): Exception? = try {
-                verify(); log("${label}_passed=1"); null
-            } catch (failure: Exception) {
-                log("${label}_passed=0")
-                val line = failure.stackTrace.firstOrNull { it.fileName == "ComplexMotionReplay.kt" ||
-                    it.fileName == "WorkflowPaintProbe.kt" }?.lineNumber ?: 0
-                log("${label}_line=${line.coerceAtLeast(0)}")
-                failure
-            }
-            val motionError = observeDraw("motion") { checkNotNull(motion).verify() }
-            val paintError = observeDraw("paint") { checkNotNull(paint).verify(plan) }
             phase = "budget"
             check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
             check(maxOf(sendPeak, visitPeak) <= 350L * 1024 * 1024)
             phase = "draw"
-            if (motionError != null) throw motionError
-            if (paintError != null) throw paintError
+            drawError?.let { throw it }
+            phase = "coverage"
+            check(collectorOK)
+            if (plan == null) {
+                check(visits.size == 20 && visits.all { it == 20 })
+                log("verified_visits=${visits.sum()}")
+            }
             if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")
         } catch (failure: Exception) {
             log("failed=$phase type=${failure.javaClass.simpleName}")

@@ -2763,6 +2763,7 @@ class ChatController internal constructor(private val application:Application,
             assistantStore.requireReady() // Migration failure closes the send gate without replacing source data.
             database.initializeModelBindings(providers.selectedConversationModel())
             val runtime=SQLiteRuntimeStore.acquire(database, contextService)
+            runtime.visibleReplies = replyAdmission
             runtimeStore=runtime
             val questions=PrivateQuestionStore(application)
             questionStore=questions

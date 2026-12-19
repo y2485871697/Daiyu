@@ -186,6 +186,7 @@ internal object SendHistoryPressure {
                 Thread.sleep(20)
             }
         }, "offline-live-heap")
+        fun peakSoFar() = window.peak.get()
         fun start() { window.sample(); thread.start() }
         fun end(evidence: JSONObject, label: String) {
             window.sample()

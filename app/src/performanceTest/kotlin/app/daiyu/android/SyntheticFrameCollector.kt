@@ -245,6 +245,18 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         }
     }
 
+    fun editStats(from: Long, until: Long, log: (String) -> Unit) {
+        check(closed && !thread.isAlive)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        val durations = frames.slice(ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP), from, until)
+            .map { it.values[total] }.sorted()
+        check(durations.isNotEmpty() && durations.first() >= 0L)
+        log("edit_frames=${durations.size}")
+        log("edit_lost=$droppedReports")
+        log("edit_slow=${durations.count { it > 32_000_000L }}")
+        log("edit_max_us=${durations.last() / 1000L}")
+    }
+
     fun framesBetween(startNs: Long, endNs: Long): Int {
         check(closed)
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")

@@ -288,6 +288,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         intervals.put(row)
         privateProfile?.stage = 1
     }
+    fun editDrag(reverse: Boolean) = drag(false, reverse, 420L, hold = 120L)
+    fun editMoves(): Long = moves.get()
+
     private fun drag(horizontal: Boolean, reverse: Boolean, duration: Long, travel: Float = .84f, hold: Long = 0L) {
         val view = main { host.window.decorView }
         if (rich) await("motion_focus_not_restored") { main {

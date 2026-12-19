@@ -455,6 +455,17 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
             main { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or android.view.WindowManager.LayoutParams.FLAG_SECURE) }
             until("private_focus") { main { activity.hasWindowFocus() } }
+            if (InstrumentationRegistry.getArguments().getString("privateEditOnly") == "true") {
+                phase = "edit"
+                val heap = SendHistoryPressure.HeapInterval()
+                val stats = JSONObject()
+                heap.start()
+                try { PrivateEditReplay(activity, instrumentation).run(chats, ::log) }
+                finally { heap.end(stats, "edit"); log("edit_peak=${stats.getLong("edit_peak")}") }
+                check(stats.getLong("edit_peak") <= 350L * 1024 * 1024)
+                log("edit_pass=1")
+                return
+            }
             val sessions = ArrayList<ControlledPerformanceModel.Session>()
             val owners = ArrayList<Message>()
             val live = SendHistoryPressure.HeapInterval()
@@ -597,7 +608,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             repeat(4) {
                 val item = cause ?: return@repeat
                 val local = item.stackTrace.firstOrNull { frame -> frame.fileName in setOf(
-                    "PrivateChatReplay.kt", "StorageSessionPressureTest.kt", "ReleaseSyntheticPerformanceTest.kt") }
+                    "PrivateEditReplay.kt", "PrivateChatReplay.kt", "StorageSessionPressureTest.kt", "ReleaseSyntheticPerformanceTest.kt") }
                 log("fault_line=${local?.lineNumber?.coerceAtLeast(0) ?: 0}")
                 cause = item.cause
             }

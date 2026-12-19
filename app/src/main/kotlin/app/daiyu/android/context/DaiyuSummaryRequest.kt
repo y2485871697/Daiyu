@@ -42,8 +42,6 @@ internal class DaiyuSummaryRequest(
     fun complete(deadline: SummaryRequestDeadline, history: List<Message>, inputTokens: Long,
         tools: List<ToolDefinition> = emptyList(), systemPrompt: String? = null, initialReasoning: Int = 0): String {
         var reasoning = initialReasoning
-        val lastReasoning = if (bound.outputPolicy == null && systemPrompt != null)
-            minOf(1, bound.reasoningLevels.lastIndex) else bound.reasoningLevels.lastIndex
         var increased = false
         var reconnects = 0
         val policy = bound.outputPolicy
@@ -122,14 +120,16 @@ internal class DaiyuSummaryRequest(
                     reconnects++
                     continue
                 }
-                if (nextModel == null || bound.fallback != null) throw failure
+                // nextModel re-admits this same frozen model. Only OrderedSummary can switch routes.
+                if (nextModel == null) throw failure
                 when {
+                    failure.failure == ModelFailure.REQUEST && failure.diagnostic?.reasoningLevelRejected == true &&
+                        reasoning < bound.reasoningLevels.lastIndex -> reasoning++
+                    bound.fallback != null -> throw failure
                     failure.failure == ModelFailure.INCOMPLETE && failure.diagnostic?.confirmedOutputLimit == true && !increased -> {
                         outputLimit = policy?.retryLimit(outputLimit, inputTokens) ?: throw failure
                         increased = true
                     }
-                    failure.failure == ModelFailure.REQUEST && failure.diagnostic?.reasoningLevelRejected == true &&
-                        reasoning < lastReasoning -> reasoning++
                     else -> throw failure
                 }
             } catch (failure: Throwable) {

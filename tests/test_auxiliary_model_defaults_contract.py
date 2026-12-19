@@ -46,9 +46,12 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         self.assertIn('val frozenCurrent = if (useCurrent) requireNotNull(currentProvider)', worker)
         self.assertIn('else describeSelection(lease, selection)', worker)
         self.assertIn('profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null }', worker)
-        self.assertIn('else freezeCandidates(lease, saved, candidates, usage)', worker)
-        self.assertIn('requireNotNull(profiles.freeze(candidate.descriptor, checkNotNull(port), candidate.endpoint))', worker)
+        self.assertIn('else freezeCandidate(lease, saved, checkNotNull(candidate), usage)', worker)
+        self.assertIn('requireNotNull(profiles.freeze(candidate.descriptor, usage, candidate.endpoint))', worker)
         self.assertIn('require(model.binding == candidate.descriptor.binding)', worker)
+        self.assertIn('freezeCandidate(lease, saved, candidate, nextUsage())', worker)
+        self.assertNotIn('resolveSummaryQueue(', worker)
+        self.assertNotIn('describeQueue(', worker)
 
     def test_default_title_retains_the_configuration_revision_and_revocation_checks(self):
         store = (MAIN / 'title/TitleModelSettingsStore.kt').read_text()

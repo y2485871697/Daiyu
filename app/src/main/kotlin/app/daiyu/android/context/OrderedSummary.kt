@@ -79,7 +79,6 @@ internal class OrderedSummary(
     private var model: BoundSummaryModel,
     private val checkCurrent: () -> Unit,
     private val nextUsage: (() -> BoundSummaryUsagePort)?,
-    private val onFailedAttempt: () -> Unit = {},
     private val onModel: (BoundSummaryModel) -> Unit = {},
     private val create: (BoundSummaryModel, (() -> BoundSummaryModel)?) -> ContextSummarizer,
 ) : ContextSummarizer {
@@ -105,8 +104,6 @@ internal class OrderedSummary(
                 failure.checkSummaryFailure()
                 if (failure !is ModelRequestException && failure !is SummaryResponseFailure &&
                     failure !is SummaryCapacityFailure) throw failure
-                checkCurrent()
-                onFailedAttempt()
                 checkCurrent()
                 model = fallback.next(nextUsage?.invoke())
                 checkCurrent()

@@ -115,9 +115,11 @@ android {
         }
         getByName("test").kotlin.directories.add(browserRoot.dir("adapter/src/test/kotlin").asFile.absolutePath)
         // The same offline fixtures can run on a physical Android runtime without app installation.
-        val mediaFixtures = layout.projectDirectory.dir("src/offlineMediaTest/kotlin").asFile.absolutePath
-        getByName("test").kotlin.directories.add(mediaFixtures)
-        if (!daiyuPhysicalPerformance) getByName("androidTest").kotlin.directories.add(mediaFixtures)
+        for (suite in listOf("offlineMediaTest", "offlineContextTest")) {
+            val fixtures = layout.projectDirectory.dir("src/$suite/kotlin").asFile.absolutePath
+            getByName("test").kotlin.directories.add(fixtures)
+            if (!daiyuPhysicalPerformance) getByName("androidTest").kotlin.directories.add(fixtures)
+        }
         if (daiyuPhysicalPerformance) {
             getByName("androidTest") {
                 setRoot("src/performanceTest")

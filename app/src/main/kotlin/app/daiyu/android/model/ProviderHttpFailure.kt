@@ -236,6 +236,10 @@ internal object ProviderHttpFailure {
 
     private val byteLimit = Regex("""\brejects [^\r\n]{1,128} larger than ([0-9]{1,12}) bytes \(got ([0-9]{1,12}) bytes\)\.?$""", RegexOption.IGNORE_CASE)
 
+    // Some gateways omit param, or reject a specific effort without listing valid values.
+    private val rejectedEffortField = Regex("""\b(?:unsupported|invalid) value:\s*['"]?(?:reasoning[._]effort|output_config\.effort|thinking\.type)\b""")
+    private val rejectedLevel = Regex("""\b(?:minimal|low|medium|high|xhigh|max)['"]? (?:is )?(?:not supported|unsupported)\b""")
+
     private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null): ModelRequestDiagnostic {
         val rejection = when (error?.opt("code") as? String) {
             "model_not_found" -> RequestRejection.MODEL_UNAVAILABLE
@@ -279,11 +283,13 @@ internal object ProviderHttpFailure {
         val message = (error?.opt("message") as? String).orEmpty().take(MAX_ERROR_BYTES).lowercase()
         val invalidThinkingValue = error?.isNull("code") == true && error.opt("type") == "invalid_request_error" ||
             error?.opt("code") in setOf("invalid_request_error", "invalid_value", "invalid_parameter_value")
+        val namesEffort = effortField || raw == null && rejectedEffortField.containsMatchIn(message)
         val valueRejected = rejection == RequestRejection.UNSPECIFIED && invalidThinkingValue &&
-            (effortField || raw == null && listOf("reasoning.effort", "reasoning_effort", "thinking").any(message::contains)) &&
+            (namesEffort || raw == null && listOf("reasoning.effort", "reasoning_effort", "thinking").any(message::contains)) &&
             listOf("not supported", "unsupported", "supported values", "must be", "cannot be disabled", "only supports").any(message::contains) &&
-            listOf("none", "disabled", "unsupported value", "invalid value", "supported values", "only supports", "must be enabled").any(message::contains)
-        val reasoningRejected = effortField && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected
+            (listOf("none", "disabled", "unsupported value", "invalid value", "supported values", "only supports", "must be enabled").any(message::contains) ||
+                namesEffort && rejectedLevel.containsMatchIn(message))
+        val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected
         val effort = if (status in setOf(400, 422) && rejection == RequestRejection.UNSUPPORTED_VALUE && request != null && raw != null)
             ReasoningRequestPolicy.wireEffort(request, raw) else null
         return ModelRequestDiagnostic(status,

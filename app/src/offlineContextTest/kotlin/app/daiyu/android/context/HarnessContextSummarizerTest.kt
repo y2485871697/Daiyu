@@ -2,6 +2,8 @@ package app.daiyu.android.context
 
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.SummaryReasoningLevel
+import app.daiyu.android.model.ProviderHttpFailure
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -79,11 +81,11 @@ class HarnessContextSummarizerTest {
         assertTrue(order.indexOf("cancel-1") < order.indexOf("open-2")); assertEquals(2, bounds)
     }
 
-    @Test fun unknownFailuresNeverRebindAndRepeatedReasoningRejectionStopsAfterOneNegotiation() {
+    @Test fun unknownFailuresNeverRebindAndManualExhaustionReturnsLastError() {
         for (explicit in listOf(false, true)) {
-            var opens = 0; var bounds = 0
-            val failure = ModelRequestException(ModelFailure.REQUEST,
-                ModelRequestDiagnostic(httpStatus = 400, reasoningLevelRejected = explicit))
+            var bounds = 0
+            val levels = mutableListOf<SummaryReasoningLevel>()
+            val failures = mutableListOf<ModelRequestException>()
             fun model(): BoundSummaryModel {
                 bounds++
                 return BoundSummaryModel(SummaryModelBinding("p", "m"), object : SummaryModelTransport {
@@ -91,19 +93,88 @@ class HarnessContextSummarizerTest {
                     override fun openReplay(history: List<Message>, tools: List<ToolDefinition>, systemPrompt: String,
                         deadline: SummaryRequestDeadline, reasoning: SummaryReasoningLevel,
                         cancellation: ContextPreparationCancellation): ModelSession {
-                        opens++
+                        levels += reasoning
+                        val failure = ModelRequestException(ModelFailure.REQUEST,
+                            ModelRequestDiagnostic(httpStatus = 400, reasoningLevelRejected = explicit))
+                        failures += failure
                         return object : ModelSession {
                             override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) { throw failure }
                             override fun cancel() {}
                         }
                     }
                 }, 4000, 3000, { SummaryRequestDeadline(10000) },
-                    reasoningLevels = listOf(SummaryReasoningLevel.OFF, SummaryReasoningLevel.LOW, SummaryReasoningLevel.HIGH))
+                    reasoningLevels = SummaryReasoningLevel.entries)
             }
             val caught = assertThrows(ModelRequestException::class.java) {
                 HarnessContextSummarizer(model(), ContextPreparationCancellation(), nextModel = ::model).summarize(input)
             }
-            assertSame(failure, caught); assertEquals(if (explicit) 2 else 1, opens); assertEquals(opens, bounds)
+            assertSame(failures.last(), caught)
+            assertEquals(if (explicit) SummaryReasoningLevel.entries else listOf(SummaryReasoningLevel.OFF), levels)
+            assertEquals(levels.size, bounds)
+        }
+    }
+
+    @Test fun automaticNegotiatesBeforeChangingRoutesAndRestartsAtOff() {
+        for (exhaustFirst in listOf(false, true)) {
+            val attempts = mutableListOf<String>()
+            val cancellation = ContextPreparationCancellation()
+            var claims = 0
+            fun port() = BoundSummaryUsagePort("c", { claims++ }) {}
+            fun bind(route: String, usage: BoundSummaryUsagePort): BoundSummaryModel {
+                val transport = object : SummaryModelTransport {
+                    override fun openWithoutTools(history: List<Message>, deadline: SummaryRequestDeadline): ModelSession = error("no projection")
+                    override fun openReplay(history: List<Message>, tools: List<ToolDefinition>, systemPrompt: String,
+                        deadline: SummaryRequestDeadline, reasoning: SummaryReasoningLevel,
+                        cancellation: ContextPreparationCancellation): ModelSession {
+                        usage.claim()
+                        attempts += "$route:$reasoning"
+                        return object : ModelSession {
+                            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                                if ((route == "A" && exhaustFirst) || reasoning < SummaryReasoningLevel.LOW) {
+                                    val error = JSONObject().put("type", "invalid_request_error")
+                                    when (reasoning) {
+                                        SummaryReasoningLevel.OFF -> error.put("code", "unsupported_value")
+                                            .put("message", "Unsupported value: 'reasoning.effort' does not support 'none'")
+                                        SummaryReasoningLevel.MINIMAL -> error.put("param", "reasoning.effort")
+                                            .put("message", "'minimal' is not supported")
+                                        else -> error.put("code", "unsupported_value").put("param", "reasoning.effort")
+                                    }
+                                    throw ProviderHttpFailure.event(error)
+                                }
+                                sink(ModelEvent.TextFinal("summary", "kept"))
+                            }
+                            override fun cancel() {}
+                        }
+                    }
+                }
+                return BoundSummaryModel(SummaryModelBinding("p", route), transport, 4000, 3000,
+                    { SummaryRequestDeadline(10000) }, reasoningLevels = SummaryReasoningLevel.entries).also { model ->
+                    model.rebind = { fresh -> bind(route, fresh) }
+                }
+            }
+            val first = resolveSummaryQueue(listOf("A", "B", "C"), port(), cancellation::check) { route, usage ->
+                bind(route, checkNotNull(usage))
+            }
+            val text = OrderedSummary(first, cancellation::check, ::port) { model, next ->
+                HarnessContextSummarizer(model, cancellation, nextModel = next)
+            }.summarize(input)
+            assertEquals("kept", text)
+            val expected = if (exhaustFirst) SummaryReasoningLevel.entries.map { "A:$it" } +
+                listOf("B:OFF", "B:MINIMAL", "B:LOW") else listOf("A:OFF", "A:MINIMAL", "A:LOW")
+            assertEquals(expected, attempts)
+            assertEquals(expected.size, claims)
+        }
+    }
+
+    @Test fun unrelatedAndParameterRejectionsNeverNegotiate() {
+        val unrelated = JSONObject().put("code", "unsupported_value")
+            .put("message", "Unsupported value: temperature cannot be set with reasoning.effort")
+        assertFalse(ProviderHttpFailure.event(unrelated).diagnostic!!.reasoningLevelRejected)
+        for (param in listOf("temperature", "reasoning.summary", "thinking.budget_tokens", "reasoning.effort")) {
+            val error = JSONObject().put("param", param).put("type", "invalid_request_error")
+                .put("code", if (param == "reasoning.effort") "unsupported_parameter" else "unsupported_value")
+                .put("message", "'minimal' is not supported with reasoning.effort")
+            assertFalse(ProviderHttpFailure.event(error).diagnostic!!.reasoningLevelRejected)
         }
     }
 }

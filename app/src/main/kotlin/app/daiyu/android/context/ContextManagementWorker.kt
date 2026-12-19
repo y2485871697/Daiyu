@@ -30,13 +30,11 @@ internal data class ContextManagementSnapshot(
     val summaryTarget: SummaryProfileDescriptor?,
     val savedConfiguration: CompressionSettings? = configuration,
     val selectedProtocol: ProviderProtocol? = null,
-    val summaryCandidates: List<ManualSummaryCandidate> = emptyList(),
+    val summaryEndpoint: ProviderProtocol? = selectedProtocol,
 ) {
     val canCompress: Boolean get() = originals.isNotEmpty() && configuration?.let {
         it.contextWindowTokens != null && it.summaryModel != null &&
-            summaryTarget != null && (summaryTarget.binding == it.summaryModel ||
-                (summaryCandidates.firstOrNull()?.descriptor == summaryTarget &&
-                    it.priorities.any { item -> item.binding == summaryTarget.binding }))
+            summaryTarget?.binding == it.summaryModel
     } == true
 }
 
@@ -110,58 +108,43 @@ internal class ContextManagementWorker(
         checkLease(lease)
         // Broken settings must not make intact local history inaccessible. No credentials read here.
         val configuration = try { settings() } catch (_: Exception) { null }
-        val candidates = try {
-            if (configuration?.summaryModel == null) emptyList()
-            else if (configuration.priorities.isNotEmpty()) describeQueue(lease, configuration.priorities)
-            else listOfNotNull(profiles.describe(configuration.summaryModel)?.let {
-                ManualSummaryCandidate(it, configuration.summaryProtocol)
-            })
+        // Manual compression pins one target, even when handed legacy settings with priorities.
+        val target = try {
+            configuration?.summaryModel?.let(profiles::describe)
         } catch (failure: Exception) {
             failure.checkSummaryFailure()
-            emptyList()
+            null
         }
-        return readSnapshot(lease, configuration, candidates.firstOrNull()?.descriptor).copy(summaryCandidates = candidates)
+        val endpoint = configuration?.priorities?.firstOrNull { it.binding == target?.binding }?.endpoint
+            ?: configuration?.summaryProtocol
+        return readSnapshot(lease, configuration, target).copy(summaryEndpoint = endpoint)
     }
 
-    // Pin metadata (not credentials) for every available choice before the manual operation starts.
-    private fun describeQueue(lease: ContextManagementLease, priorities: List<SummaryPriority>): List<ManualSummaryCandidate> =
-        priorities.mapNotNull { item ->
-            checkLease(lease)
-            try {
-                profiles.describe(item.binding)?.let { descriptor ->
-                    require(descriptor.binding == item.binding)
-                    ManualSummaryCandidate(descriptor, item.endpoint)
-                }
-            } catch (failure: Exception) {
-                failure.checkSummaryFailure()
-                null
-            }
-        }
-
-    private fun describeSelection(lease: ContextManagementLease, selection: ContextManagementSelection): List<ManualSummaryCandidate> {
+    private fun describeSelection(lease: ContextManagementLease, selection: ContextManagementSelection): ManualSummaryCandidate {
         checkLease(lease)
-        return listOf(ManualSummaryCandidate(profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null }))
+        return ManualSummaryCandidate(profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null })
     }
 
-    private fun ContextManagementSnapshot.candidates(): List<ManualSummaryCandidate> {
+    private fun ContextManagementSnapshot.candidate(): ManualSummaryCandidate {
         val target = requireNotNull(summaryTarget)
-        if (summaryCandidates.isEmpty()) return listOf(ManualSummaryCandidate(target, selectedProtocol))
-        require(summaryCandidates.first().descriptor == target) { "摘要目标不匹配；请刷新后重新确认" }
-        return summaryCandidates
+        require(target.binding == configuration?.summaryModel) { "摘要目标不匹配；请刷新后重新确认" }
+        return ManualSummaryCandidate(target, summaryEndpoint)
     }
 
-    private fun freezeCandidates(lease: ContextManagementLease, saved: CompressionSettings,
-        candidates: List<ManualSummaryCandidate>, usage: BoundSummaryUsagePort): BoundSummaryModel =
-        resolveSummaryQueue(candidates, usage, checkCurrent = {
+    private fun freezeCandidate(lease: ContextManagementLease, saved: CompressionSettings,
+        candidate: ManualSummaryCandidate, usage: BoundSummaryUsagePort): BoundSummaryModel {
+        fun checkCurrent() {
             checkLease(lease)
             require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
-        }) { candidate, port ->
-            val model = requireNotNull(profiles.freeze(candidate.descriptor, checkNotNull(port), candidate.endpoint)) {
-                "所选摘要模型不可用，请重新选择"
-            }
-            require(model.binding == candidate.descriptor.binding) { "摘要目标不匹配；请刷新后重新确认" }
-            model
         }
+        checkCurrent()
+        val model = requireNotNull(profiles.freeze(candidate.descriptor, usage, candidate.endpoint)) {
+            "所选摘要模型不可用，请重新选择"
+        }
+        require(model.binding == candidate.descriptor.binding) { "摘要目标不匹配；请刷新后重新确认" }
+        checkCurrent()
+        return model
+    }
 
     override fun snapshotForCompression(lease: ContextManagementLease): ContextManagementSnapshot {
         checkLease(lease)
@@ -188,11 +171,11 @@ internal class ContextManagementWorker(
         val saved = requireNotNull(expected.savedConfiguration) { "压缩配置不可用；请重新保存设置后刷新" }
         require(settings() == saved) { "压缩设置已改变；请刷新后重新选择" }
         require(saved.contextWindowTokens != null) { "请先在模型目录设置上下文窗口" }
-        val candidates = describeSelection(lease, selection)
-        val target = candidates.first().descriptor
+        val candidate = describeSelection(lease, selection)
+        val target = candidate.descriptor
         val selected = expected.copy(configuration = saved.copy(summaryModel = target.binding),
             summaryTarget = target, savedConfiguration = saved, selectedProtocol = selection.protocol,
-            summaryCandidates = candidates)
+            summaryEndpoint = candidate.endpoint)
         require(selected.canCompress) { "需要完整历史、明确窗口和可用摘要模型" }
         checkLease(lease)
         require(settings() == saved) { "压缩设置已改变；请刷新后重新选择" }
@@ -225,16 +208,16 @@ internal class ContextManagementWorker(
         require(settings() == saved) { "压缩设置已改变，请重新选择" }
         val useCurrent = if (selection == null) expected.configuration?.summaryModel == null else selection.binding == null
         val frozenCurrent = if (useCurrent) requireNotNull(currentProvider) { "当前运行模型不可用" } else null
-        val candidates = if (useCurrent) emptyList() else if (selection == null) expected.candidates()
+        val candidate = if (useCurrent) null else if (selection == null) expected.candidate()
             else describeSelection(lease, selection)
         require(sendBudgetTokens > 0 && sendBudgetTokens <= windowTokens)
-        val policy = policies.resolve(saved.copy(automatic = true, summaryModel = candidates.firstOrNull()?.descriptor?.binding,
+        val policy = policies.resolve(saved.copy(automatic = true, summaryModel = candidate?.descriptor?.binding,
             contextWindowTokens = windowTokens, reserveTokens = windowTokens - sendBudgetTokens))
         return ProductionRunContext(policy, parent, resolve = { usage ->
             checkLease(lease)
             require(settings() == saved) { "压缩设置已改变，请重新选择" }
             if (frozenCurrent != null) chatModel(frozenCurrent, windowTokens, usage)
-            else freezeCandidates(lease, saved, candidates, usage)
+            else freezeCandidate(lease, saved, checkNotNull(candidate), usage)
         }, automatic = false, systemPrompt = systemPrompt, replayProtocol = currentProvider?.protocol,
             requestHeader = currentProvider?.let { HarnessRequestPolicy.header(it, systemPrompt) }.orEmpty(),
             archiveToolResult = service::archiveToolResult, videoInputs = service.videoInputs(parent.conversationId),
@@ -255,7 +238,7 @@ internal class ContextManagementWorker(
         require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
         // Explicit manual consent enables this SINGLE frozen preparation, not the saved auto switch.
         // Existing coordinator still freezes/validates the exact independent candidate and cancellation.
-        val candidates = expected.candidates()
+        val candidate = expected.candidate()
         val operations = mutableListOf<ManualSummaryUsageOperation>()
         fun nextUsage(): BoundSummaryUsagePort {
             checkLease(lease)
@@ -267,16 +250,10 @@ internal class ContextManagementWorker(
         var failure: Throwable? = null
         try {
             val policy = policies.resolve(selected.copy(automatic = true))
-            val bound = freezeCandidates(lease, saved, candidates, nextUsage())
-            val archiveTool = if (bound.fallback == null) service::archiveToolResult
-                else summaryArchiveOnce(service::archiveToolResult)
-            val summarizer = OrderedSummary(bound, { checkLease(lease) }, ::nextUsage, onFailedAttempt = {
-                // All shard workers have drained. Close failed requests before admitting another model.
-                operations.forEach { it.finish(false) }
-                operations.clear()
-            }) { model, next ->
+            val bound = freezeCandidate(lease, saved, candidate, nextUsage())
+            val summarizer = OrderedSummary(bound, { checkLease(lease) }, ::nextUsage) { model, next ->
                 if (policy.tokenTail) HarnessContextSummarizer(model, lease.cancellation, nextModel = next,
-                    archiveToolResult = archiveTool)
+                    archiveToolResult = service::archiveToolResult)
                 else ModelContextSummarizer(model, lease.cancellation, nextModel = next)
             }
             checkLease(lease)

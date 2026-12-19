@@ -746,7 +746,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val source = ContextMessageColumns(db, row.id.value, null, row.historySegments, scratch)
         if (!source.exactSendColumns(body, protocol, history)) {
             return alternateBytes != null && SendHistoryRead.matchesAlternate(this, db, row,
-                strictBlocks, alternateBytes, receipts)
+                strictBlocks, receipts)
         }
         // Canonical UTF-8 is now proven. Decode and validate the proven trees with
         // the same policies as a cold read. Never return the proposed row as data.

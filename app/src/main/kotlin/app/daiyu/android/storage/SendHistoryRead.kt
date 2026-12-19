@@ -39,10 +39,10 @@ internal object SendHistoryRead {
      * actual SQL stream. Retain one element, not a column or a second owner.
      * Identity, time, role, status and error have already matched in this transaction. */
     fun matchesAlternate(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
-        strict: Boolean, bytes: Long, receipts: ScreenHistoryReceiptReuse): Boolean {
+        strict: Boolean, receipts: ScreenHistoryReceiptReuse): Boolean {
         check(db.inTransaction())
-        // A single token can still need a builder and its final decoded copy.
-        guard(minOf(48 * MIB, bytes * 6))
+        // Alternate encodings use the same live-heap check as canonical rows.
+        guard()
         fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =
             SQLiteText.withReader(db, "messages", column, "id", row.id.value) { source ->
                 val reader = JsonReader(source).apply { strictness = Strictness.STRICT }

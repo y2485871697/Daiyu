@@ -30,7 +30,7 @@ def diagnostic_selection(root, env):
     package, _, simple = name.rpartition('.')
     packages = re.findall(r'^package\s+([\w.]+)\s*;?\s*$', text, re.M)
     declarations = re.findall(r'^\s*(?:public\s+(?:final\s+)?)?class\s+(\w+)', text, re.M)
-    pattern = (r'^\s*(?:public\s+)?fun\s+(test\w+)\s*\(\s*\)' if path.suffix == '.kt'
+    pattern = (r'^\s*(?:@Test[ \t]+)?(?:public\s+)?fun\s+(test\w+)\s*\(\s*\)' if path.suffix == '.kt'
                else r'^\s*public\s+void\s+(test\w+)\s*\(\s*\)')
     methods = re.findall(pattern, text, re.M)
     if packages != [package] or declarations != [simple] or not methods or len(set(methods)) != len(methods):

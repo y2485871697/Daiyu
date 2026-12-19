@@ -84,6 +84,14 @@ class SmokeMethodTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 diagnostic_selection(self.root, ENV)
 
+    def test_inline_kotlin_junit4_annotation_preserves_exact_selection(self):
+        self.path.write_text(SOURCE.replace(' : TestCase()', '').replace('fun test', '@Test fun test'))
+        selected = diagnostic_selection(self.root, dict(ENV, SMOKE_TEST_METHOD=''))
+        self.assertEqual(2, selected['expected_tests'])
+        self.assertEqual(TARGET, diagnostic_selection(self.root, ENV)['target'])
+        with self.assertRaises(ValueError):
+            diagnostic_selection(self.root, dict(ENV, SMOKE_TEST_METHOD='testMissing'))
+
     def test_java_junit3_source_is_supported(self):
         self.path.unlink()
         java = self.root / 'app/src/androidTest/java/app/daiyu/android/SampleTest.java'

@@ -2,7 +2,6 @@ package app.daiyu.android.model.generation
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.util.Base64
 import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -19,7 +18,6 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Page
-import app.daiyu.android.model.LookupBrowserTrace.Reject
 import app.daiyu.android.model.LookupBrowserTrace.Stage
 import java.io.IOException
 import java.net.Proxy
@@ -40,12 +38,10 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONArray
 import org.json.JSONTokener
 
 /** Call after lookupInput's settings/secret check. Neither the results nor the selected text
@@ -68,18 +64,9 @@ internal class MediaDocumentBrowser(context: Context) {
             else -> "text to image"
         }
         val query = "${t.model} $mode official API documentation request parameters"
-        var candidates = emptyList<Candidate>()
         val trace = currentCoroutineContext()[LookupBrowserTrace]
-        for (engine in ENGINES) {
-            val search = engine.newBuilder().addQueryParameter("q", query).build()
-            val attempt = trace?.start(if (engine.host.on("bing.com")) Page.BING else Page.DUCK)
-            try {
-                val result = page(search, t, searching = true, progress = progress, attempt = attempt) ?: continue
-                candidates = parseCandidates(result.second, result.first, t, attempt)
-            } finally {
-                attempt?.finish()
-            }
-            if (candidates.isNotEmpty()) break
+        val candidates = MediaSearchResults.find(t, query, trace) { search, rss, attempt ->
+            page(search, t, searching = true, progress = progress, attempt = attempt, rss = rss)?.second
         }
         if (candidates.isEmpty()) fail("公开搜索没有可用的文档候选")
         // Never keep a renderer, connection or search-result URL alive during model selection.
@@ -99,70 +86,8 @@ internal class MediaDocumentBrowser(context: Context) {
 
     private fun fail(message: String): Nothing = throw MediaLookupFailure(message, Code.LOOKUP_DOCUMENT)
 
-    private data class Candidate(val url: HttpUrl, val description: String)
-
-    private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?): List<Candidate> {
-        attempt?.stage = Stage.JSON
-        val rows = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        attempt?.stage = Stage.FILTER
-        attempt?.rows = rows.length()
-        val found = linkedMapOf<HttpUrl, Candidate>()
-        for (i in 0 until minOf(rows.length(), 32)) {
-            val row = rows.optJSONArray(i) ?: continue
-            val url = runCatching { destination(search, row.getString(0)) }.getOrNull()
-            if (url == null) { attempt?.reject(Reject.DESTINATION); continue }
-            if (!document(url, t, attempt)) continue
-            val title = label(row.optString(1), 140)
-            if (title.isBlank()) { attempt?.reject(Reject.TITLE); continue }
-            val snippet = label(row.optString(2), 260)
-            if (found.putIfAbsent(url, Candidate(url, "${url.host}${url.encodedPath} | $title | $snippet")) != null)
-                attempt?.reject(Reject.DUPLICATE)
-            if (found.size == 8) break
-        }
-        attempt?.accepted = found.size
-        attempt?.stage = Stage.DONE
-        return found.values.toList()
-    }
-
-    private fun label(value: String, limit: Int): String = value
-        .replace(Regex("(?i)https?://\\S+|(?:[?&#]|%3f|%26|%23)\\S+|\\b(?:uddg|msclkid|u|url)=\\S+"), " ")
-        .replace(Regex("[\\p{C}\\s|]+"), " ").trim().take(limit)
-
-    // Unwrap known search links locally. Never visit a click tracker, or retain query/fragment.
-    private fun destination(search: HttpUrl, href: String): HttpUrl? {
-        val link = search.resolve(href) ?: return null
-        val target = when {
-            link.host.on("duckduckgo.com") && link.encodedPath.trim('/') == "l" ->
-                link.queryParameter("uddg")?.toHttpUrlOrNull()
-            link.host.on("bing.com") && link.encodedPath == "/ck/a" -> {
-                val u = link.queryParameter("u") ?: return null
-                if (u.startsWith("a1")) String(Base64.decode(u.drop(2), Base64.URL_SAFE), Charsets.UTF_8)
-                    .toHttpUrlOrNull() else u.toHttpUrlOrNull()
-            }
-            else -> link
-        } ?: return null
-        return target.newBuilder().query(null).fragment(null).build()
-    }
-
-    private fun String.on(domain: String) = this == domain || endsWith(".$domain")
-
-    private fun document(url: HttpUrl, t: MediaTarget, attempt: Attempt? = null): Boolean {
-        var reason = Reject.HOST
-        val allowed = runCatching {
-            if (url.host != GenerationPublicNetworkHttp.checkedHost(url.toString()) || url.port != 443) return@runCatching false
-            reason = Reject.SEARCH
-            if (url.host.on("duckduckgo.com") || url.host.on("bing.com")) return@runCatching false
-            reason = Reject.ACTION
-            if (ACTION.containsMatchIn(url.encodedPath)) return@runCatching false
-            reason = Reject.SOURCE
-            MediaDiscovery.allowed(url.toString(), t)
-        }.getOrDefault(false)
-        if (!allowed) attempt?.reject(reason)
-        return allowed
-    }
-
     private suspend fun page(start: HttpUrl, t: MediaTarget, searching: Boolean, progress: () -> Unit,
-        attempt: Attempt?): Pair<HttpUrl, String>? {
+        attempt: Attempt?, rss: Boolean = false): Pair<HttpUrl, String>? {
         // Distinguish a page deadline from a completed null result without changing cancellation.
         var completed = false
         val result = withTimeoutOrNull(if (searching) 14_000L else 25_000L) {
@@ -170,19 +95,24 @@ internal class MediaDocumentBrowser(context: Context) {
                 val network = PublicReads(start.host, attempt)
                 try {
                     var url = start
-                    var reply = network.main(url) ?: return@withContext null
+                    var reply = network.main(url, rss) ?: return@withContext null
                     // Resolve redirects ourselves, before rendering. Selection never authorizes
                     // a different host, a downgrade, a sign-in flow or a query-bearing location.
                     var hops = 0
                     while (reply.location != null) {
                         if (searching || ++hops > 4) return@withContext null
                         val next = url.resolve(requireNotNull(reply.location)) ?: return@withContext null
-                        if (next.host != start.host || !document(next, t))
+                        if (next.host != start.host || !MediaSearchResults.document(next, t))
                             return@withContext null
                         url = next
                         reply = network.main(url) ?: return@withContext null
                     }
                     progress()
+                    if (rss) {
+                        // Never render feed markup or use it as a document body.
+                        require(searching)
+                        return@withContext url to reply.bytes.toString(Charsets.UTF_8)
+                    }
                     val text = try {
                         val html = reply.bytes.toString(Charsets.UTF_8)
                         if (searching && attempt != null) {
@@ -238,7 +168,7 @@ internal class MediaDocumentBrowser(context: Context) {
             return client.newCall(Request.Builder().url(url).get().header("User-Agent", AGENT).build())
         }
 
-        suspend fun main(url: HttpUrl): Reply? = suspendCancellableCoroutine { continuation ->
+        suspend fun main(url: HttpUrl, rss: Boolean = false): Reply? = suspendCancellableCoroutine { continuation ->
             attempt?.stage = Stage.NETWORK
             val call = call(url)
             continuation.invokeOnCancellation { call.cancel() }
@@ -256,12 +186,13 @@ internal class MediaDocumentBrowser(context: Context) {
                                 301, 302, 303, 307, 308 -> Reply(byteArrayOf(), requireNotNull(it.header("Location")))
                                 200 -> {
                                     attempt?.stage = Stage.MIME
-                                    require(it.header("Content-Type")?.substringBefore(';')?.trim()
-                                        .equals("text/html", ignoreCase = true))
+                                    val mime = it.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                                    require(if (rss) mime in setOf("application/rss+xml", "application/xml", "text/xml")
+                                        else mime == "text/html")
                                     attempt?.stage = Stage.READ
-                                    val bytes = read(it)
+                                    val bytes = if (rss) read(it, 128 * 1024L) else read(it)
                                     attempt?.bytes = bytes.size
-                                    attempt?.stage = Stage.HTML
+                                    attempt?.stage = if (rss) Stage.XML else Stage.HTML
                                     Reply(bytes)
                                 }
                                 else -> null
@@ -273,11 +204,11 @@ internal class MediaDocumentBrowser(context: Context) {
             })
         }
 
-        private fun read(response: Response): ByteArray {
+        private fun read(response: Response, limit: Long = 4L * 1024 * 1024): ByteArray {
             val source = requireNotNull(response.body).source()
             val buffer = okio.Buffer()
             while (true) {
-                require(!closed.get() && buffer.size <= 4L * 1024 * 1024)
+                require(!closed.get() && buffer.size <= limit)
                 val n = source.read(buffer, 8192)
                 if (n < 0) return buffer.readByteArray()
                 require(remaining.addAndGet(-n.toInt()) >= 0)
@@ -290,7 +221,7 @@ internal class MediaDocumentBrowser(context: Context) {
             val local = request.url.toString().toHttpUrlOrNull() ?: return null
             if (!local.isHttps || local.host != origin || local.port != 443 || local.username.isNotEmpty() ||
                 local.password.isNotEmpty() || !ASSET.matches(local.encodedPath) ||
-                ACTION.containsMatchIn(local.encodedPath) || count.incrementAndGet() > 64) return null
+                MediaSearchResults.ACTION.containsMatchIn(local.encodedPath) || count.incrementAndGet() > 64) return null
             val url = local.newBuilder().host(host).query(null).fragment(null).build()
             val mime = when (url.encodedPath.substringAfterLast('.')) {
                 "css" -> "text/css"
@@ -372,7 +303,7 @@ internal class MediaDocumentBrowser(context: Context) {
                 while (!ready && !gone) delay(100)
                 if (gone) return@withContext null
                 attempt?.stage = Stage.SNAPSHOT
-                if (searching) return@withContext view.evaluate(RESULTS)
+                if (searching) return@withContext view.evaluate(MediaSearchResults.RESULTS)
                 repeat(24) {
                     delay(350)
                     if (gone || view.url?.substringBefore('#') != base) return@withContext null
@@ -403,10 +334,8 @@ internal class MediaDocumentBrowser(context: Context) {
     }
 
     private companion object {
-        val ENGINES = listOf("https://html.duckduckgo.com/html/", "https://www.bing.com/search").map { it.toHttpUrl() }
         const val AGENT = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
         val CHALLENGE = Regex("(?i)anomaly-modal|challenge-form|verify you are human|人机验证|安全验证|b_captcha")
-        val ACTION = Regex("(?i)/(?:logout|login|sign-?in|sign-?out|oauth|delete|unsubscribe|redirect|track|click|confirm|activate|revoke|remove)(?:/|$)")
         val SECRET = Regex("(?i)(?:^|[^a-z0-9])(?:sk-|AIza|bearer[+]|api[_-]?key:|access[_-]?token:)")
         val ASSET = Regex("/[a-zA-Z0-9_./~-]{1,1024}\\.(?:js|mjs|css|json)")
 
@@ -415,19 +344,6 @@ internal class MediaDocumentBrowser(context: Context) {
             for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','WebTransport','WebSocket'])
                 Object.defineProperty(window,key,{value:undefined,writable:false,configurable:false});
         </script>"""
-
-        const val RESULTS = """(() => {
-            const out = [];
-            for (const a of document.querySelectorAll('a.result__a,li.b_algo h2 a,h2 a[href],h3 a[href]')) {
-                const href = a.getAttribute('href') || '';
-                if (!href || href.length > 4096 || a.closest('.result--ad,.b_ad')) continue;
-                const box = a.closest('.result,li.b_algo,article,li') || a.parentElement.parentElement;
-                const s = box && box.querySelector('.result__snippet,.b_caption p,p');
-                out.push([href, a.textContent.slice(0,220), s ? s.textContent.slice(0,400) : '']);
-                if (out.length === 32) break;
-            }
-            return out;
-        })()"""
 
         // innerText preserves visible preformatted request examples, table tabs and row breaks.
         // On very long pages reserve space for structured blocks beyond the opening text.

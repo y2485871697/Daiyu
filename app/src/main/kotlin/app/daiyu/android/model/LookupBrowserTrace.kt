@@ -9,16 +9,16 @@ import kotlin.coroutines.CoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One lookup, two search pages and one selected document at most. No addresses, model,
+/** One lookup, up to three search responses and one selected document at most. No addresses, model,
  * headers, error messages, search results or page text in the diagnostic record. */
 internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LookupBrowserTrace>
-    enum class Page { DUCK, BING, DOCUMENT }
+    enum class Page { DUCK, BING, BING_RSS, DOCUMENT }
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
-        MIME, READ, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, JSON, FILTER, DONE }
+        MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, JSON, FILTER, DONE }
     enum class Reject { DESTINATION, HOST, SEARCH, ACTION, SOURCE, TITLE, DUPLICATE }
     private val pages = mutableListOf<Attempt>()
-    fun start(page: Page): Attempt? = if (pages.size < 3) Attempt(page).also { pages.add(it) } else null
+    fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
     fun appendTo(out: JSONObject) {
         if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.forEach { rows.put(it.json()) } })
     }

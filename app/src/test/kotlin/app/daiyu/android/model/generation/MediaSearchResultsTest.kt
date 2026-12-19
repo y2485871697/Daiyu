@@ -1,0 +1,145 @@
+package app.daiyu.android.model.generation
+
+import app.daiyu.android.model.LookupBrowserTrace
+import java.io.File
+import java.nio.file.Files
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class MediaSearchResultsTest {
+    private val target = MediaTarget("unknown-8-preview", "relay.domain.org", "chat", true, false, "private-slot")
+    private val query = "unknown-8-preview text to video official API documentation request parameters"
+    private val url = "https://docs.newpublisher.org/api/generate"
+    private fun item(link: String) = """<item><title>API &amp; Reference</title><link>$link</link>
+        <description><![CDATA[<b>Request fields</b>]]></description></item>"""
+    private fun feed(items: String) = "<rss version='2.0'><channel><link>https://www.bing.com/search</link>$items</channel></rss>"
+
+    @Test fun noDuckResponseAndZeroHtmlRowsUseOneFeedAndKeepDocumentSlot() = runBlocking {
+        val trace = LookupBrowserTrace()
+        val hosts = mutableListOf<String>()
+        val candidates = MediaSearchResults.find(target, query, trace) { request, rss, attempt ->
+            assertEquals(query, request.queryParameter("q"))
+            assertEquals(if (rss) setOf("q", "format") else setOf("q"), request.queryParameterNames)
+            assertFalse(request.toString().contains(target.host))
+            hosts.add(request.host)
+            when (hosts.size) {
+                1 -> { attempt!!.status = 202; null }
+                2 -> { attempt!!.status = 200; attempt.resultHint = true; "[]" }
+                else -> {
+                    assertTrue(rss)
+                    assertEquals("rss", request.queryParameter("format"))
+                    feed(item("$url?track=drop&amp;other=drop#section") + item(url))
+                }
+            }
+        }
+        assertEquals(listOf("html.duckduckgo.com", "www.bing.com", "www.bing.com"), hosts)
+        assertEquals(url, candidates.single().url.toString())
+        assertTrue("Request fields" in candidates.single().description)
+        assertFalse("drop" in candidates.single().description)
+        assertNotNull(trace.start(LookupBrowserTrace.Page.DOCUMENT))
+        assertNull(trace.start(LookupBrowserTrace.Page.DOCUMENT))
+        val log = JSONObject().also(trace::appendTo)
+        val pages = log.getJSONArray("browser_pages")
+        assertEquals(0, pages.getJSONObject(1).getInt("rows"))
+        assertEquals("BING_RSS", pages.getJSONObject(2).getString("page"))
+        assertEquals(1, pages.getJSONObject(2).getInt("accepted"))
+        assertEquals(1, pages.getJSONObject(2).getInt("reject_duplicate"))
+        for (text in listOf(url, target.model, target.host, "Request fields")) assertFalse(text in log.toString())
+    }
+
+    @Test fun bothFormatsExcludeActionsTrackersRelayCredentialsAndPrivateLocations() = runBlocking {
+        val bad = listOf("https://127.0.0.1/local", "https://relay.domain.org/docs", "https://sub.relay.domain.org/docs",
+            "https://user:pass@docs.newpublisher.org/api", "https://www.bing.com/other", "https://docs.newpublisher.org/login",
+            "https://docs.newpublisher.org:9443/api", "https://host.invalid/docs", "http://docs.newpublisher.org/api")
+        var count = 0
+        val candidates = MediaSearchResults.find(target, query, null) { _, rss, _ ->
+            count++
+            if (rss) feed(bad.joinToString("") { item(it) })
+            else JSONArray(bad.map { listOf(it, "API", "docs") }).toString()
+        }
+        assertEquals(3, count)
+        assertTrue(candidates.isEmpty())
+    }
+
+    @Test fun firstValidHtmlStopsSearchAndCleansKnownRedirectsInAllModes() = runBlocking {
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString("$url?click=drop#fragment".toByteArray())
+        for (video in listOf(true, false)) for (image in listOf(true, false)) {
+            var calls = 0
+            val candidates = MediaSearchResults.find(target.copy(video = video, hasImage = image), query, null) { _, rss, _ ->
+                calls++
+                assertFalse(rss)
+                if (video && calls == 1) null else {
+                    val link = if (video) "/ck/a?u=a1$encoded" else "/l/?uddg=https%3A%2F%2Fdocs.newpublisher.org%2Fapi%2Fgenerate"
+                    JSONArray().put(JSONArray().put(link).put("API").put("docs ?click=drop")).toString()
+                }
+            }
+            assertEquals(if (video) 2 else 1, calls)
+            assertEquals(url, candidates.single().url.toString())
+            assertFalse("drop" in candidates.single().description)
+        }
+    }
+
+    @Test fun rejectsInvalidFeedsAndDoesNotRetryRefusedPages() = runBlocking {
+        val valid = feed(item(url))
+        for (bad in listOf("<!DOCTYPE rss>" + valid, "<html>$valid</html>", valid.dropLast(1),
+            valid + " ".repeat(131072), feed("<other>${item(url)}</other>"), feed("<item><link>$url</link></item>"))) {
+            assertTrue(MediaSearchResults.find(target, query, null) { _, rss, _ -> if (rss) bad else "[]" }.isEmpty())
+        }
+        var calls = 0
+        assertTrue(MediaSearchResults.find(target, query, null) { _, _, _ -> calls++; null }.isEmpty())
+        assertEquals(2, calls)
+        try {
+            MediaSearchResults.find(target, query, null) { _, _, _ -> calls++; throw CancellationException() }
+            fail("cancelled lookup continued")
+        } catch (_: CancellationException) { assertEquals(3, calls) }
+    }
+
+    @Test fun feedItemsAreBoundedAndNeverReplaceDocumentEvidence() = runBlocking {
+        val items = (1..40).joinToString("") { item("$url/$it") }
+        val candidates = MediaSearchResults.find(target, query, null) { _, rss, _ -> if (rss) feed(items) else "[]" }
+        assertEquals(8, candidates.size)
+        assertThrows(MediaLookupFailure::class.java) {
+            MediaLookupDocument.rendered(target, url, candidates.first().description) { false }
+        }
+        Unit
+    }
+
+    // Exercise the exact WebView expression against offline markup on the Linux CI browser.
+    @Test fun chromeExtractsMobileCardsWithoutNavigationOrAds() {
+        val browser = File("/usr/bin/google-chrome")
+        assumeTrue("Headless Chrome required for DOM fixtures", browser.canExecute())
+        val dir = Files.createTempDirectory("media-dom").toFile()
+        try {
+            val page = File(dir, "cards.html")
+            val out = File(dir, "out")
+            page.writeText("""<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+                <nav><h2><a href="$url/nav">ignore</a></h2></nav>
+                <div class="b_ad"><div class="b_algo"><a href="$url/ad"><h2>ignore</h2></a></div></div>
+                <li class="b_algo"><a href="$url/mobile"><h2>Nested title</h2></a><p>Request fields</p></li>
+                <div class="b_algo"><a href="$url/card"><span>Mobile card</span></a></div>
+                <div class="b_algo"><a href="$url/role"><span role="heading">API</span></a></div>
+                <li class="b_algo"><h2><a href="$url/desktop">Desktop</a></h2></li>
+                <div class="result"><a class="result__a" href="$url/duck">Duck</a></div>
+                <div><a href="$url/nav2">navigation</a></div>
+                <script>const rows = ${MediaSearchResults.RESULTS};document.body.textContent=JSON.stringify(rows);</script>""")
+            val process = ProcessBuilder(browser.path, "--headless", "--disable-background-networking", "--disable-sync",
+                "--no-first-run", "--user-data-dir=${dir.path}/profile", "--dump-dom", page.toURI().toString())
+                .redirectOutput(out).redirectError(File(dir, "err")).start()
+            try {
+                assertTrue(process.waitFor(30, TimeUnit.SECONDS))
+                assertEquals(0, process.exitValue())
+                val rows = JSONArray(out.readText().substringAfter("<body>").substringBefore("</body>"))
+                assertEquals(5, rows.length())
+                assertEquals(setOf("mobile", "card", "role", "desktop", "duck"),
+                    (0 until rows.length()).map { rows.getJSONArray(it).getString(0).substringAfterLast('/') }.toSet())
+            } finally { if (process.isAlive) process.destroyForcibly() }
+        } finally { dir.deleteRecursively() }
+    }
+}

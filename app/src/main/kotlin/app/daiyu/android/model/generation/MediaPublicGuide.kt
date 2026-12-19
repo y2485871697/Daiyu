@@ -101,7 +101,6 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 }
                 if (candidates.isNotEmpty()) break
             }
-            if (candidates.isEmpty()) fail("公开检索未找到可核对的原厂接口页")
             val pending = candidates.sortedByDescending { marker.containsMatchIn(it) || it.contains(id,true) }.take(5).toMutableList()
             val visited = mutableSetOf<String>()
             val guides = mutableListOf<MediaPublicGuide>()
@@ -124,12 +123,41 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     .filter { safe(it) && it !in visited && it !in pending }
                 pending.addAll(0, next.take((12 - pending.size).coerceAtLeast(0)))
             }
+            // A brand homepage may have no developer index. A localised release can link
+            // to the publisher's documentation under an unrelated product brand.
+            if (guides.isEmpty() && (candidates.isEmpty() || candidates.any { it.endsWith("/llms.txt") }) && visited.size + 3 <= budget) {
+                val term = URLEncoder.encode("$id 模型 API 文档", "UTF-8")
+                val regional = MediaLookupDocument.read(http,
+                    "https://www.bing.com/search?format=rss&setlang=zh-cn&mkt=zh-CN&q=$term",128*1024,"公开检索结果",search=true)
+                progress()
+                suspend fun fetch(url: String): String? {
+                    if (visited.size >= budget-1 || !safe(url) || !visited.add(url)) return null
+                    val page = try { MediaLookupDocument.read(http,url,512*1024,"接口文档",guide=true) }
+                        catch (_: MediaLookupFailure) { return null }
+                    progress()
+                    return page.replace(blocks," ")
+                }
+                for (hit in items.findAll(regional).take(16)) {
+                    val entry = hit.groupValues[1]
+                    val url = links.find(entry)?.groupValues?.get(1) ?: continue
+                    val title = Regex("(?is)<title>(.*?)</title>").find(entry)?.groupValues?.get(1) ?: continue
+                    if (!safe(url) || unrelated.containsMatchIn(title) || !MediaHtmlRequest.isLaunch(url,title,id)) continue
+                    val release = fetch(url) ?: continue
+                    for (ref in MediaHtmlRequest.references(url,release,id)) {
+                        val html = fetch(ref) ?: continue
+                        extract(host,id,marker,html,ref,sensitive,requireHtml=true)?.let(guides::add)
+                    }
+                }
+            }
+            if (guides.isEmpty() && candidates.isEmpty()) fail("公开检索未找到可核对的原厂接口页")
             return guides
         }
 
-        private fun extract(host: String, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean): MediaPublicGuide? {
+        private fun extract(host: String, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean, requireHtml: Boolean = false): MediaPublicGuide? {
             val main = Regex("""(?is)<main\b[^>]*>(.*?)</main>""").find(page)?.groupValues?.get(1) ?: page
-            val body = MediaGuideLinks.requestSection(main,marker) ?: return null
+            val html = MediaHtmlRequest.read(main,id,marker)
+            if (requireHtml && html == null) return null
+            val body = html ?: MediaGuideLinks.requestSection(main,marker) ?: return null
             // Normalize numeric inequalities before stripping tags; still reject residual '<'.
             val plain = body.replace(Regex("""<=([ \t]*[0-9])"""), "≤$1")
                 .replace(Regex("(?i)</?(?:tr|p|h[1-6]|br)\\b[^>]*>"),"\n")

@@ -93,4 +93,55 @@ class MediaOutputRecognitionTest {
             assertEquals("720x960",out.get(key)); assertEquals(6,gets)
         }
     }
+    @Test fun differentPublisherBrandAndHtmlRequestEnumBindOnlyExactOutput() {
+        for (video in listOf(true,false)) {
+            val id = "orbit${token()}"
+            val brand = "press${token()}.org"
+            val settings = base.copy(model="privateSpace/$id")
+            val landing = "https://www.$brand/release"
+            val api = "https://docs.$brand/${token()}/$id-ref"
+            val pub = "${id.uppercase()} 发布"
+            val kind = if (video) "文生视频、图生视频" else "文生图、图生图"
+            val doc = """<main><h1>$id API参考</h1><p>支持$kind</p><h2>调用</h2>
+                <code>POST /tasks</code><h4>请求头</h4>Authorization: Bearer not-for-extraction
+                <h4>请求体（Request Body）<span></span></h4><strong>model</strong> <code>string</code>
+                可选值：<ul><li><code>$id</code></li><li><code>$id-plus</code></li></ul>
+                <strong>input</strong> <code>object</code><p>输入</p>
+                <h4>响应参数</h4><li><code>response-only</code></li></main>"""
+            var page = doc
+            var link = api
+            var reads = 0
+            val http = GenerationHttp { req ->
+                reads++
+                assertEquals("GET",req.method); assertNull(req.body); assertEquals(setOf("Accept"),req.headers.keys)
+                assertFalse(listOf("privateSpace",base.apiKey,"relay.example").any { it in req.url })
+                when {
+                    "mkt=zh-CN" in req.url -> reply("<rss><item><title>$pub</title><link>$landing</link></item></rss>",true)
+                    req.url.startsWith("https://www.bing.com/search?") -> reply("<rss><item><link>https://www.$id.org/</link></item></rss>",true)
+                    req.url == "https://www.$id.org/llms.txt" -> GenerationHttpResponse(404,byteArrayOf())
+                    req.url == landing -> reply("""<title>$pub</title><a href="$link">查看 API 文档</a>""")
+                    req.url == api -> reply(page)
+                    else -> error("Unexpected network destination")
+                }
+            }
+            val target = requireNotNull(runBlocking { MediaOutputRecognition.resolve("public",settings,http) })
+            assertEquals(video,target.video); assertEquals(5,reads)
+            val guide = runBlocking { MediaPublicGuide.find(target,http,{},{false}) }
+            assertEquals(api,guide.source); assertFalse("Bearer" in guide.excerpt || "response-only" in guide.excerpt)
+            fun rejected() {
+                val result = runCatching { runBlocking { MediaPublicGuide.identify(id,"relay.example.org",http) { false } } }
+                assertTrue(result.exceptionOrNull() is MediaLookupFailure || result.isSuccess && result.getOrNull()==null)
+            }
+            page = doc.replace("<code>$id</code>","<code>$id-other</code>")
+            rejected()
+            page = doc.replace("请求体（Request Body）","响应参数")
+            rejected()
+            page = doc.replace(kind,"文生图、文生视频")
+            rejected()
+            page = doc
+            for (bad in listOf(api+"?token=x",api.replace(brand,"other.org"),api.replace("docs.","docs.evil."))) {
+                link = bad; rejected()
+            }
+        }
+    }
 }

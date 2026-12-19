@@ -18,7 +18,8 @@ object MediaPublicReadCheck {
         PrintWriter(out).use { log ->
             val reader = ModelSettings("https://reader.example.org/v1", "reader", "offline-fixture", false)
             val settings = reader.copy(endpoint="https://relay.example.org/v1",model=args[1])
-            val dir = args.getOrNull(4)?.let(::File)
+            val identifyOnly = args.getOrNull(4) == "--identify"
+            val dir = if (identifyOnly) null else args.getOrNull(4)?.let(::File)
             val network = GenerationPublicNetworkHttp()
             var count = 0
             try {
@@ -40,6 +41,11 @@ object MediaPublicReadCheck {
                 val t = requireNotNull(MediaTarget.from("fixture",settings,args[3]=="image"))
                 check(t.video == recognized?.video && t.video == (args[2]=="video"))
                 log.println("TARGET_OK video=${t.video} image=${t.hasImage} gets=$count")
+                if (identifyOnly) {
+                    val guide = runBlocking { MediaPublicGuide.find(t,http,{}) { MediaCapabilityLookup.sensitive(it,settings) } }
+                    log.println("IDENTIFY_OK source=${guide.source} gets=$count posts=0")
+                    return
+                }
                 val evidence = runBlocking {
                     MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,http=http,
                         createPort={ _,_ -> error("text extraction required") })

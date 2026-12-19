@@ -15,16 +15,7 @@ internal class SendHistoryPressureException : IllegalStateException("send_histor
 
 internal object SendHistoryRead {
     const val LARGE = 128 * 1024L
-    private const val MIB = 1024L * 1024
-
-    fun guard(extra: Long = 0L) {
-        val rt = Runtime.getRuntime()
-        val max = rt.maxMemory()
-        val remaining = max - (rt.totalMemory() - rt.freeMemory())
-        val reserve = minOf(16 * MIB, max / 16) + extra
-        if (remaining < reserve) SendHistoryBudget.reject(
-            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.HISTORY_HEAP_RESERVE, max - remaining, max - reserve)
-    }
+    fun guard() = SendHistoryBudget.guardLiveHeap()
 
     // Nullable plain text is independent of the three JSON columns. Do not
     // bind a UTF-16 string as SQL TEXT: embedded NULs and suffixes matter.

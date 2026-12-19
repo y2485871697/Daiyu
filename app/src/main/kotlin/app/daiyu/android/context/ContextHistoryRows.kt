@@ -4,7 +4,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.estimateTokens
-import app.daiyu.android.storage.ChatHistoryPayload
 import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.HistoryStringReader
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -27,15 +26,14 @@ internal class ContextHistoryRows(
             sendBudget.checkSpace()
         }
     }
-    private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?, val bytes: Long)
-    private val sizeColumn = if (sendBudget == null) "0" else ChatHistoryPayload.RAW_BYTES_SQL
-    private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at,$sizeColumn FROM messages WHERE conversation_id=? ORDER BY seq",
+    private data class Key(val id: MessageId, val run: RunId, val role: String, val status: RunStatus, val time: Long?)
+    private val keys: List<Key> = db.rawQuery("SELECT id,run_id,role,status,created_at FROM messages WHERE conversation_id=? ORDER BY seq",
         arrayOf(owner.value), signal).use { c ->
         buildList { while (c.moveToNext()) {
             signal?.throwIfCanceled()
             sendBudget?.checkSpace()
             add(Key(MessageId(c.getString(0)), RunId(c.getString(1)), c.getString(2), RunStatus.valueOf(c.getString(3)),
-                if (c.isNull(4)) null else c.getLong(4), c.getLong(5)))
+                if (c.isNull(4)) null else c.getLong(4)))
         } }
     }
     private val scratch = HistoryStringReader.Scratch(sendBudget = sendBudget)
@@ -44,7 +42,7 @@ internal class ContextHistoryRows(
     private fun read(key: Key, adjacent: List<MessageHistorySegment> = emptyList(),
         receipt: ScreenHistoryReceiptReuse = ScreenHistoryReceiptReuse(maxEntries = 1)): Message {
         signal?.throwIfCanceled()
-        sendBudget?.before(key.bytes)
+        sendBudget?.checkSpace()
         send?.sample()
         val id = key.id.value
         val proposed = if (key.role == Message.ASSISTANT_ROLE && adjacent.size == 1)
@@ -67,9 +65,8 @@ internal class ContextHistoryRows(
         return message
     }
 
-    fun all(frozen: List<Message>? = null, edit: app.daiyu.android.storage.EditHistoryBudget? = null): List<Message> {
-        check(sendBudget == null || (edit == null && frozen == null))
-        check(edit == null || (frozen == null && evidence == null && db.inTransaction()))
+    fun all(frozen: List<Message>? = null): List<Message> {
+        check(sendBudget == null || frozen == null)
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.HISTORY)
         var adjacent = emptyList<MessageHistorySegment>()
         // The writer publishes a new spelling at every commit. Check the hot
@@ -82,7 +79,6 @@ internal class ContextHistoryRows(
         val verifiedTail = tail?.let { proven(it) }
         return keys.mapIndexed { index, key ->
             signal?.throwIfCanceled()
-            edit?.before(key.id)
             val hit = when {
                 frozen != null -> null
                 key === tail -> verifiedTail
@@ -102,7 +98,6 @@ internal class ContextHistoryRows(
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
             if (frozen == null) {
                 if (sendBudget != null) sendBudget.retain(message)
-                else if (edit != null) edit.retain(message)
                 else {
                     val compact = SharedReceiptProtocol.compact(message)
                     evidence?.retain(compact, receipt) ?: compact

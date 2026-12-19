@@ -11,9 +11,8 @@ internal class HistoryMemoryBudget(private val maxHeap: Long, usedHeap: Long) {
     val usageBytes = minOf(8 * MIB, pageBytes)
     val usageCheckpointBytes = minOf(2 * MIB, usageBytes)
     val mutationBytes = minOf(maxHeap / 6, (maxHeap - usedHeap - maxHeap / 8).coerceAtLeast(0) / 3)
-    // Retained, decoded objects (including UTF-16), not their encoded SQL columns.
-    // Leave at least half of the available working set for send and commit verification.
-    val editRetainedBytes = minOf(maxHeap / 4, (maxHeap - usedHeap - maxHeap / 8).coerceAtLeast(0) / 2)
+    val remainingHeap = maxHeap - usedHeap
+    val emergencyReserve = minOf(16 * MIB, maxHeap / 16)
     val actionRowBytes = minOf(64 * MIB, maxHeap / 8)
 
     companion object {

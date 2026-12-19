@@ -152,6 +152,21 @@ internal class PackedSqlBytes private constructor(
             } finally { deflater.end() }
         }
 
+        // The scratch prefix is valid for just one cold text chunk. Never copy or
+        // compress the suffix, or keep the caller's mutable slab in a packed page.
+        internal fun packColdPrefix(raw: ByteArray, size: Int, limit: Int): PackedSqlBytes? {
+            require(size in 1..raw.size && limit in PAGE..(512 * 1024))
+            if (temp.size < limit) temp = ByteArray(limit)
+            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+            return try {
+                deflater.setInput(raw, 0, size)
+                deflater.finish()
+                val n = deflater.deflate(temp, 0, limit - 64)
+                if (n <= 0 || !deflater.finished()) null
+                else PackedSqlBytes(size, n + 64, null, temp.copyOf(n))
+            } finally { deflater.end() }
+        }
+
         fun pack(raw: ByteArray, limit: Int): PackedSqlBytes? {
             require(limit in PAGE..(512 * 1024))
             if (raw.size < 4 * PAGE) return null
@@ -175,15 +190,7 @@ internal class PackedSqlBytes private constructor(
                 offset += len
             }
             if (offset == raw.size) return PackedSqlBytes(raw.size, cost, parts, null)
-            if (temp.size < limit) temp = ByteArray(limit)
-            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
-            return try {
-                deflater.setInput(raw)
-                deflater.finish()
-                val n = deflater.deflate(temp, 0, limit - 64)
-                if (n <= 0 || !deflater.finished()) null
-                else PackedSqlBytes(raw.size, n + 64, null, temp.copyOf(n))
-            } finally { deflater.end() }
+            return packColdPrefix(raw, raw.size, limit)
         }
     }
     private companion object { const val PAGE = 8192 }

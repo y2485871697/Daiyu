@@ -4,6 +4,11 @@ import app.daiyu.android.domain.*
 import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 
+/** Private to one traversal, never retained by an immutable list or its getters. */
+internal class ColdTextScratch {
+    val slab by lazy(LazyThreadSafetyMode.NONE) { ByteArray(2 * (ColdText.CHUNK + ColdText.MIN)) }
+}
+
 /** Immutable, transaction-independent leaves. No closures over the source row, SQL
  * connection or builder. A frozen send must not expand these lists into ArrayLists. */
 internal class ColdHistoryList<T> private constructor(private val entries: List<() -> T>) :
@@ -35,16 +40,14 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
         }
         private fun reason(base: ReportedReasoning, body: ColdText): () -> ReportedReasoning = { base.copy(text = body()) }
 
-        fun pack(row: Message, encoder: PackedSqlBytes.Encoder, charge: (String, Long) -> Unit): Message {
+        fun pack(row: Message, encoder: PackedSqlBytes.Encoder, scratch: ColdTextScratch): Message {
             // Only within this already validated row. Equal independent spellings share
             // one compressed representation. The lookup itself never escapes.
             val folded = HashMap<String, ColdText?>()
             fun leaf(value: String): ColdText? {
                 if (value.length < ColdText.MIN) return null
                 if (!folded.containsKey(value)) {
-                    val saved = ColdText.make(value, encoder)
-                    folded[value] = saved
-                    if (saved != null) charge(value, saved.bytes)
+                    folded[value] = ColdText.make(value, encoder, scratch.slab)
                 }
                 return folded[value]
             }
@@ -85,7 +88,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
 /** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
  * parse protocol JSON or treat a compressed size as a SQL revision witness. */
 private class ColdText private constructor(private val units: Int, private val pages: List<PackedSqlBytes>,
-    val bytes: Long, original: String) : () -> String {
+    original: String) : () -> String {
     private var recent = WeakReference(original)
     @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }
 
@@ -105,8 +108,8 @@ private class ColdText private constructor(private val units: Int, private val p
 
     companion object {
         const val MIN = 16 * 1024
-        private const val CHUNK = 128 * 1024
-        fun make(value: String, encoder: PackedSqlBytes.Encoder): ColdText? {
+        const val CHUNK = 128 * 1024
+        fun make(value: String, encoder: PackedSqlBytes.Encoder, bytes: ByteArray): ColdText? {
             val pages = ArrayList<PackedSqlBytes>()
             var total = 160L
             var pos = 0
@@ -114,17 +117,16 @@ private class ColdText private constructor(private val units: Int, private val p
                 if (Thread.currentThread().isInterrupted) throw CancellationException()
                 val left = value.length - pos
                 val count = if (left < CHUNK + MIN) left else CHUNK
-                val bytes = ByteArray(count * 2)
                 for (i in 0 until count) {
                     val code = value[pos + i].code
                     bytes[2 * i] = code.toByte()
                     bytes[2 * i + 1] = (code ushr 8).toByte()
                 }
-                val packed = encoder.pack(bytes, bytes.size * 7 / 8) ?: return null
+                val packed = encoder.packColdPrefix(bytes, count * 2, count * 2 * 7 / 8) ?: return null
                 total += packed.charge + 64L
                 if (total >= value.length * 2L) return null
                 // Verify one chunk at a time; never require another whole string to verify it.
-                packed.restore(bytes)
+                packed.restorePrefix(bytes)
                 for (i in 0 until count) {
                     val code = ((bytes[2 * i].toInt() and 255) or (bytes[2 * i + 1].toInt() shl 8)).toChar()
                     check(code == value[pos + i]) { "历史文本压缩回读不一致" }
@@ -132,7 +134,7 @@ private class ColdText private constructor(private val units: Int, private val p
                 pages.add(packed)
                 pos += count
             }
-            return ColdText(value.length, pages, total, value)
+            return ColdText(value.length, pages, value)
         }
     }
 }

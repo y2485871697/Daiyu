@@ -165,6 +165,44 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             popupFinalizers.add(::update)
         }
     }
+    // Private fixture only. Compute after listener drain, including the frame straddling UP.
+    // Report whole-window costs, not attribution to any particular composable.
+    fun reportNavigation(intervals: org.json.JSONArray, log: (String) -> Unit) {
+        check(closed && !thread.isAlive)
+        val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        for (i in 0 until intervals.length()) {
+            val row = intervals.getJSONObject(i)
+            val phase = when (row.getString("kind")) {
+                "settings_enter" -> 1
+                "release" -> if (row.getBoolean("commit")) 3 else 2
+                else -> continue
+            }
+            val from = row.getLong(if (phase == 1) "start_ns" else "release_ns")
+            val end = row.getLong("end_ns")
+            val period = (1e9 / row.getDouble("hz")).toLong().coerceAtLeast(1L)
+            val window = frames.slice(vsync, from - period, end).filter {
+                it.values[vsync] + it.values[total] >= from
+            }
+            val costs = window.map { it.values[total] }.sorted()
+            val early = window.filter { it.values[vsync] < from + 100_000_000L }
+            val moving = window.filter { it.values[vsync] < from + 400_000_000L }
+            val gap = moving.zipWithNext { a, b -> b.values[vsync] - a.values[vsync] }.maxOrNull() ?: 0L
+            log("nav_phase=$phase")
+            log("nav_travel=${(row.optDouble("travel", 0.0) * 100 + .5).toInt()}")
+            log("nav_period_us=${period / 1000}")
+            log("nav_frames=${costs.size}")
+            log("nav_early=${early.size}")
+            log("nav_moving=${moving.size}")
+            log("nav_over=${costs.count { it > period }}")
+            log("nav_slow=${costs.count { it > 32_000_000L }}")
+            log("nav_gap_us=${gap / 1000}")
+            log("nav_early_us=${(early.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
+            log("nav_peak_us=${(costs.lastOrNull() ?: 0L) / 1000}")
+            log("nav_pninetyfive_us=${(costs.getOrNull((costs.size * 95 + 99) / 100 - 1) ?: 0L) / 1000}")
+        }
+    }
+
     fun framesBetween(startNs: Long, endNs: Long): Int {
         check(closed)
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")

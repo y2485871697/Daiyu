@@ -56,6 +56,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val queueDelays = mutableListOf<Long>()
     @Volatile private var settingsReady = false
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
+    @Volatile private var releaseNs = 0L
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
     private val timing = if (rich && expanded) ScrollTextTiming() else null
     private val textNames = ScrollTextTiming.Part.entries.map { it.name } +
@@ -80,7 +81,10 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 distance.addAndGet((y * 1000).toLong())
                 if (!fromFinger) inertia.addAndGet((y * 1000).toLong())
             }
-            ChatGeometryTrace.replayRelease = { ratio, speed, commit -> released = Triple(ratio, speed, commit) }
+            ChatGeometryTrace.replayRelease = { ratio, speed, commit ->
+                releaseNs = System.nanoTime()
+                released = Triple(ratio, speed, commit)
+            }
         }
     }
     override fun close() {
@@ -215,6 +219,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
+        if (privateProfile != null && kind == "release") row.put("release_ns", releaseNs)
         intervals.put(row)
         privateProfile?.stage = 1
     }

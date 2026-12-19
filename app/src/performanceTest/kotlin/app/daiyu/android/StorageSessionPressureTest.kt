@@ -578,6 +578,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     log("completed_flows=${session.stream?.completed?.get() ?: 0}")
                 }
                 paint?.let { main { it.close() } }; motion?.close(); collector.close()
+                motion?.let { collector.reportNavigation(it.intervals, ::log) }
             }
             phase = "drain"
             owners.forEach { owner -> main { check(ctl.stop(owner)) } }

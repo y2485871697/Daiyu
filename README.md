@@ -1,5 +1,12 @@
 # 代鱼（Daiyu）项目介绍
 
+<a href="https://st.123336.xyz/i/jc7">
+  <picture>
+    <source media="(max-width: 660px)" srcset="./docs/images/st-invite-mobile.svg">
+    <img src="./docs/images/st-invite.svg" width="100%" alt="ST API 模型中转（推广）：一个 Key，多种模型。点击邀请注册。">
+  </picture>
+</a>
+
 代鱼是一款运行在 Android 平台上的开源 AI 智能体（AI Agent）应用，集大模型对话、代码开发、终端执行、网页浏览、手机自动化、多智能体协作及多模态交互等能力于一体。
 
 项目旨在为 Android 设备提供一个完整、可扩展、高度自定义的 AI 工作环境，使 AI 能够根据用户需求自主规划任务、调用工具、执行操作并验证结果。

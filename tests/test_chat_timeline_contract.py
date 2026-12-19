@@ -226,7 +226,7 @@ class ChatTimelineContractTest(unittest.TestCase):
     def test_unretried_errors_share_the_notice_sheet_and_reconnect_errors_are_not_duplicated(self):
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
         self.assertIn('TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,', divider)
-        self.assertIn('TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)', divider)
+        self.assertIn('TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel, noticeId = id)', divider)
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
         self.assertIn('ChatFailureDivider(turn.listKey, turn.error)', listing)
         self.assertNotIn('Text(turn.error', listing)

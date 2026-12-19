@@ -10,6 +10,9 @@ internal object MediaFieldTable {
     private val ratios = Regex("[0-9]+:[0-9]+")
     private val tiers = Regex("[0-9]+(?:[.][0-9]+)?K|[0-9]+p")
     private val seconds = Regex("(?i)duration|seconds|时长|秒")
+    // Match field tokens (including camelCase), not substrings in unrelated names.
+    private val wordBreak = Regex("(?<=[a-z0-9])(?=[A-Z])")
+    private val aspect = Regex("(?i)(?<![a-z])(?:aspect(?:ratio)?|ratio)(?![a-z])|画幅|比例")
     private val heading = Regex("""(?im)^#{1,6}[ \t]+(?:request (?:body|parameters)|请求体|请求参数)\s*$""")
     private val sample = Regex("""(?im)^#{1,6}[ \t]+(?:request example|请求示例)""")
     private val statement = Regex("""(?m)^[ \t]*(?:--data(?:-raw)?\s+['"]?)?\{""")
@@ -61,7 +64,7 @@ internal object MediaFieldTable {
         }
         if ("resolution" !in fields || t.video != ("duration" in fields)) return null
         if ("ratio" !in fields && (!t.hasImage || lines.any { it.size > 1 && it.size > path &&
-                Regex("(?i)ratio|aspect|画幅|比例").containsMatchIn(it[path]) })) return null
+                aspect.containsMatchIn(it[path].replace(wordBreak, " ")) })) return null
         val shape = PublisherShape(fields)
         val allow = JSONArray()
         val seen = mutableSetOf<String>()

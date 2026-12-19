@@ -77,7 +77,9 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private fun extract(t: MediaTarget, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean): MediaPublicGuide? {
             val main = Regex("""(?is)<main\b[^>]*>(.*?)</main>""").find(page)?.groupValues?.get(1) ?: page
             val body = MediaGuideLinks.requestSection(main,marker) ?: return null
-            val plain = body.replace(Regex("(?i)</?(?:tr|p|h[1-6]|br)\\b[^>]*>"),"\n")
+            // Normalize numeric inequalities before stripping tags; still reject residual '<'.
+            val plain = body.replace(Regex("""<=([ \t]*[0-9])"""), "≤$1")
+                .replace(Regex("(?i)</?(?:tr|p|h[1-6]|br)\\b[^>]*>"),"\n")
                 .replace(Regex("(?i)</t[hd]>"),"|").replace(tags," ").replace("&nbsp;"," ").replace("&quot;","\"")
                 .replace(Regex("""https?://[^\s"']+""")," ").replace("```","").replace("~~~","").replace("×","x")
                 .replace(Regex("[ \\t]+")," ").trim()

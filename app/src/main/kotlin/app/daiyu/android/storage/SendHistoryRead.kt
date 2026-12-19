@@ -21,7 +21,9 @@ internal object SendHistoryRead {
         val rt = Runtime.getRuntime()
         val max = rt.maxMemory()
         val remaining = max - (rt.totalMemory() - rt.freeMemory())
-        if (remaining < minOf(16 * MIB, max / 16) + extra) throw SendHistoryPressureException()
+        val reserve = minOf(16 * MIB, max / 16) + extra
+        if (remaining < reserve) SendHistoryBudget.reject(
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.HISTORY_HEAP_RESERVE, max - remaining, max - reserve)
     }
 
     // Nullable plain text is independent of the three JSON columns. Do not

@@ -70,7 +70,10 @@ class SubAgentResumeDisplayContractTest(unittest.TestCase):
         binding = text.split("fun bindParallel(config:", 1)[1].split("fun editParallel", 1)[0]
         self.assertIn("} ?: return", binding)
         self.assertNotIn('parallelValue = if (next == null) ""', binding)
-        self.assertIn("bindingChanged = true; resetParallel()", text)
+        self.assertIn("bindingChanged = true; parallelModel = null", text)
+        self.assertNotIn("resetParallel()", text)
+        self.assertLess(binding.index("parallelModel = next"), binding.index("if (parallelEdited) return"))
+        self.assertLess(binding.index("if (parallelEdited) return"), binding.index("parallelValue = limit.toString()"))
         regression = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/SubAgentResumeGeometryActivityTest.kt").read_text()
         failed = regression.split("fun testARealRemovedModelIsNotKeptAsAValidBinding()", 1)[1]
         self.assertEqual(2, failed.count('assertEquals("7", session.parallelValue)'))

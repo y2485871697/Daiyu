@@ -112,7 +112,7 @@ class ProductionCompressionRefreshTest {
         assertEquals(listOf(first to ProviderProtocol.CHAT_COMPLETIONS, second to ProviderProtocol.RESPONSES), calls)
     }
 
-    @Test fun disablingCustomModelUsesTheFrozenChatModelAndLatestProtocol() {
+    @Test fun disablingCustomModelKeepsFrozenChatProtocolInsteadOfCustomOverride() {
         val root = runtime()
         store.save(store.snapshot().copy(automatic = true, summaryModel = first))
         compact(root.compressionSnapshot())
@@ -120,7 +120,12 @@ class ProductionCompressionRefreshTest {
             contextWindowTokens = 65536))
         compact(root.compressionSnapshot())
         assertEquals(1, chatResolutions)
-        assertEquals(SummaryModelBinding("chat", "chat-model") to ProviderProtocol.RESPONSES, calls.last())
+        // A disabled custom model must not force its endpoint onto the frozen chat binding.
+        val (resolved, protocolOverride) = calls.last()
+        assertEquals(SummaryModelBinding("chat", "chat-model"), resolved)
+        assertNull(protocolOverride)
+        assertEquals(ProviderProtocol.CHAT_COMPLETIONS,
+            CatalogSummaryExecutionPolicy.chatConfiguration(provider, 4096L, protocolOverride).provider.protocol)
     }
 
     @Test fun missingNewCustomModelFailsWithoutFallingBackToOldOrChatModel() {

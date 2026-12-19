@@ -1091,13 +1091,17 @@ class ProviderSummaryModelTest {
         }
     }
 
-    @Test fun networkFailureAfterThinkingRejectionStopsAtThatAttempt() {
-        val wires = listOf(Connection(rejection(), 400), Connection("", readFailure = IOException("synthetic network failure")))
+    @Test fun networkFailureAfterThinkingRejectionRetriesOnlyTheSameLevelTwice() {
+        val wires = listOf(Connection(rejection(), 400)) + List(3) {
+            Connection("", readFailure = IOException("synthetic network failure"))
+        }
         val (call, admissions) = negotiated(configuration(ProviderProtocol.RESPONSES), wires)
         val error = assertThrows(ModelRequestException::class.java) { call() }
         assertEquals(ModelFailure.NETWORK, error.failure)
-        assertEquals(2, admissions())
-        assertEquals(listOf("none", "minimal"), wires.map { it.json().getJSONObject("reasoning").getString("effort") })
+        assertEquals(4, admissions())
+        assertTrue(wires.all { it.posts == 1 && it.disconnected })
+        assertEquals(listOf("none", "minimal", "minimal", "minimal"),
+            wires.map { it.json().getJSONObject("reasoning").getString("effort") })
     }
 
     @Test fun nvidiaSummaryNegotiationDoesNotChangeTheExplicitConversationOffChoice() {

@@ -48,9 +48,20 @@ internal fun ChatTurnUi.archiveSummary(): ChatTurnUi {
         reconnectSource = reconnectSource?.let { it.copy(content = it.content.headers()) })
 }
 
-internal fun List<ChatTurnUi>.archivedToolDetail(key: String): WorkStepUi? = asSequence()
+private fun List<ChatTurnUi>.archivedSteps(): Sequence<WorkStepUi> = asSequence()
     .filterIsInstance<ChatTurnUi.Assistant>().flatMap { turn ->
         sequenceOf(turn.content, turn.reconnectSource?.content.orEmpty()).flatten()
             .filterIsInstance<MessageContentUi.Tool>().map { it.step } +
             turn.workProcess?.segments.orEmpty().asSequence().flatMap { it.steps.asSequence() }
-    }.firstOrNull { it.renderKey == key }
+    }
+
+internal fun List<ChatTurnUi>.archivedToolDetail(key: String): WorkStepUi? =
+    archivedSteps().firstOrNull { it.renderKey == key }
+
+internal fun List<ChatTurnUi>.archivedToolDetails(keys: Set<String>): Map<String, WorkStepUi> = buildMap {
+    for (step in archivedSteps()) {
+        val key = step.renderKey
+        if (key in keys && key !in this) put(key, step)
+        if (size == keys.size) break
+    }
+}

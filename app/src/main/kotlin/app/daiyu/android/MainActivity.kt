@@ -6458,6 +6458,15 @@ class MainActivity : ComponentActivity() {
         val count = index.prefixSize(before)
         var computed = 0
         val pass = app.daiyu.android.storage.PreparedDisplayPass(index, variant, previous)
+        val details = ArchivedDetailBatch { position, keys ->
+            try { runInterruptible(Dispatchers.IO) {
+                val row = index.rows[position]
+                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible emptyMap<String, WorkStepUi>()
+                val turns = mapArchivedDisplay(id, display, timestamps, zone, checkActive).first
+                turns.archivedToolDetails(keys)
+            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyMap() }
+        }
         val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
             displayReceipts = pass.receipts, load = { row ->
             val started = System.nanoTime()
@@ -6490,14 +6499,7 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
-            onPreview = onPreview, detail = { position, key ->
-            try { runInterruptible(Dispatchers.IO) {
-                val row = index.rows[position]
-                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible null
-                mapArchivedDisplay(id, display, timestamps, zone, checkActive).first.archivedToolDetail(key)
-            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-        })
+            onPreview = onPreview, detail = details::load)
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",

@@ -127,6 +127,8 @@ android {
         }
         // The same direct-input and attachment drawing checks can run without touching the user's app.
         getByName("androidTest").kotlin.directories.add(layout.projectDirectory.dir("src/directMediaTest/kotlin").asFile.absolutePath)
+        // Share only these UI scenarios, not the regular suite, with the isolated handset APK.
+        getByName("androidTest").kotlin.directories.add(layout.projectDirectory.dir("src/deviceUiTest/kotlin").asFile.absolutePath)
     }
     val signingValues = listOf(
         "DAIYU_RELEASE_STORE_FILE", "DAIYU_RELEASE_STORE_PASSWORD",

@@ -1,22 +1,23 @@
 package app.daiyu.android.terminal
 
+import android.net.LocalServerSocket
+import android.net.LocalSocket
 import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.File
 import java.io.InputStream
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
-/** Opt-in, process-local. Only foreground Settings can start a channel. Never start a new su
- * from a comparison, even after a timeout. The fixed script accepts no arguments or paths. */
+/** Piggyback on one already requested root launch. No su probe, launcher or retry here. */
 internal object KsuWitness {
     private val lock = Any()
-    private val enabled = MutableStateFlow(false)
-    val active = enabled.asStateFlow()
-    private var epoch = 0L
+    private class Host(val authorized: () -> Boolean, val helper: () -> File)
+    @Volatile private var host: Host? = null
     @Volatile private var session: Session? = null
-    private var starting = false
-    private var enrolling: Process? = null
+    private var pending: Join? = null
+    private var attempted = false
     private val format = Regex("[0-9a-f]{64}")
     private val time = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\\.([0-9]{9}) [+]0000")
 
@@ -44,10 +45,6 @@ internal object KsuWitness {
         }
     }
 
-    private class Session(val process: Process, anchor: String, digest: String) {
-        val pins = Pins(anchor, digest)
-    }
-
     private fun line(input: InputStream): String {
         val out = StringBuilder()
         while (out.length <= 320) {
@@ -59,137 +56,133 @@ internal object KsuWitness {
         error("ksu_witness_frame")
     }
 
-    internal fun measure(process: Process, expected: Expected, seconds: Long): String {
-        val task = FutureTask<String> {
-            process.outputStream.write(86) // V; not a command line
-            process.outputStream.flush()
-            checkNotNull(expected.accept(line(process.inputStream)))
+    private class Session(val socket: LocalSocket, val pins: Pins, var latest: String)
+
+    internal class Join(val server: LocalServerSocket, val prefix: String,
+                        val transport: List<String>, val pin: String, val expected: Expected) {
+        @Volatile var socket: LocalSocket? = null
+        fun close() {
+            runCatching { server.close() }
+            socket?.let { drop(it) }
         }
-        Thread(task, "ksu-fixed-read").apply { isDaemon = true; start() }
-        return task.get(seconds, TimeUnit.SECONDS)
     }
 
-    private fun dispose(p: Process) {
-        Thread({
-            runCatching { p.outputStream.close() }
-            runCatching { if (!p.waitFor(1, TimeUnit.SECONDS)) p.destroyForcibly() }
-            runCatching { p.inputStream.close() }
-            runCatching { p.errorStream.close() }
-        }, "ksu-witness-close").apply { isDaemon = true; start() }
+    private fun drop(socket: LocalSocket) {
+        runCatching { socket.shutdownOutput() }
+        runCatching { socket.close() }
+    }
+    fun bind(authorized: () -> Boolean, helper: () -> File) {
+        synchronized(lock) { if (host == null) host = Host(authorized, helper) }
+    }
+    fun stop() = synchronized(lock) {
+        val old = session
+        session = null
+        pending?.close()
+        pending = null
+        attempted = false
+        old?.let { drop(it.socket) }
+        Unit
     }
 
-    // A late EOF from an older session cannot revoke its successor.
-    private fun detach(only: Session? = null) {
-        val prior = synchronized(lock) {
-            if (only != null && session !== only) return
-            epoch++
-            enrolling?.let { dispose(it) }
-            enrolling = null
-            val current = session
-            session = null
-            enabled.value = false
-            current
-        }
-        prior?.let { dispose(it.process) }
+    private fun transport() = ChrootTransportTrust.Component.entries.map { ChrootTransportTrust.fixedIdentity(it) }
+    internal fun prefix(helper: File, id: String): String {
+        require(id.matches(Regex("[0-9a-f]{32}")))
+        val path = helper.path.replace("'", "'\"'\"'")
+        // Never inherit the command's stdin, stdout, stderr or environment. The foreground
+        // exec and its original exit/drain protocol are unchanged. No guest arguments here.
+        return "/system/bin/env -i PATH=/system/bin HOME=/ '$path' --ksu-read-only $id " +
+            "${android.os.Process.myUid()} ${android.os.Process.myPid()} </dev/null >/dev/null 2>&1 & "
     }
-    fun stop() = detach()
 
-    /** User gesture only. Acquire the initial measurement before publishing the session. */
-    fun enable(stillAuthorized: () -> Boolean): Boolean {
-        check(Looper.myLooper() != Looper.getMainLooper())
-        val ticket = synchronized(lock) {
-            if (starting || session != null || !stillAuthorized()) return false
-            starting = true
-            epoch += 1
-            epoch
+    fun prepare(su: String, installed: File? = null): Join? {
+        val app = host ?: return null
+        if (su != SuTransportRenewal.PATH || !app.authorized() || session != null ||
+            Looper.myLooper() == Looper.getMainLooper()) return null
+        return synchronized(lock) {
+            if (attempted || pending != null || session != null || !app.authorized()) return@synchronized null
+            try {
+                val snapshot = transport()
+                val pin = ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU)
+                val expected = SuTransportRenewal.virtualStamp(pin) ?: return@synchronized null
+                if (pin !in snapshot) return@synchronized null
+                val helper = app.helper()
+                if (installed != null && installed != helper) return@synchronized null
+                val id = UUID.randomUUID().toString().replace("-", "")
+                val command = prefix(helper, id)
+                val join = Join(LocalServerSocket("dy-ksu-$id"), command, snapshot, pin, expected)
+                attempted = true
+                pending = join
+                join
+            } catch (_: Exception) { null }
         }
-        var pending: Process? = null
+    }
+
+    internal fun accept(server: LocalServerSocket): LocalSocket {
+        val fd = StructPollfd().apply { this.fd = server.fileDescriptor; events = OsConstants.POLLIN.toShort() }
+        check(Os.poll(arrayOf(fd), 1500) == 1 && (fd.revents.toInt() and OsConstants.POLLIN.toInt()) != 0)
+        val peer = server.accept()
         try {
-            fun transport() = ChrootTransportTrust.Component.entries.map { ChrootTransportTrust.fixedIdentity(it) }
-            val before = transport()
-            val proof = ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU)
-            val expected = SuTransportRenewal.virtualStamp(proof) ?: return false
-            if (synchronized(lock) { epoch != ticket || !stillAuthorized() }) return false
-            val builder = ProcessBuilder(SuTransportRenewal.PATH, "-c", SCRIPT).redirectErrorStream(true)
-            builder.environment().apply { clear(); put("PATH", "/system/bin"); put("HOME", "/") }
-            val p = builder.start()
-            pending = p
+            check(peer.peerCredentials.uid == 0)
+            peer.soTimeout = 2500
+            return peer
+        } catch (e: Exception) { drop(peer); throw e }
+    }
+
+    internal fun measure(socket: LocalSocket, expected: Expected): String {
+        socket.outputStream.write(86) // V; not a command line
+        socket.outputStream.flush()
+        return checkNotNull(expected.accept(line(socket.inputStream)))
+    }
+
+    // Never turn a successful launch into a failure, or an unsuccessful one into a retry.
+    fun finish(join: Join?, authorizedLaunch: Boolean) {
+        if (join == null) return
+        try {
+            if (!authorizedLaunch || synchronized(lock) { pending !== join }) return
+            val peer = accept(join.server)
+            join.socket = peer
+            if (synchronized(lock) { pending !== join }) return
+            val hash = measure(peer, join.expected)
+            if (transport() != join.transport || ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) != join.pin) return
             synchronized(lock) {
-                if (epoch != ticket || !stillAuthorized()) return false
-                enrolling = p
-                pending = null
+                if (pending === join && host?.authorized?.invoke() == true) {
+                    session = Session(peer, Pins(join.pin, hash), join.pin)
+                    join.socket = null
+                }
             }
-            val hash = measure(p, expected, 45)
-            if (transport() != before ||
-                ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) != proof) return false
-            val opened = Session(p, proof, hash)
-            synchronized(lock) {
-                if (epoch != ticket || !stillAuthorized() || !p.isAlive) return false
-                session = opened
-                enrolling = null
-                pending = null
-                enabled.value = true
-            }
-            Thread({
-                try { p.waitFor() } finally { detach(opened) }
-            }, "ksu-witness-exit").apply { isDaemon = true; start() }
-            return true
-        } catch (_: Exception) { return false }
+        } catch (_: Exception) { /* Unavailable proof: strict comparison remains in effect. */ }
         finally {
-            val failed = synchronized(lock) {
-                val abandoned = enrolling
-                enrolling = null
-                starting = false
-                abandoned
-            }
-            (failed ?: pending)?.let { dispose(it) }
+            synchronized(lock) { if (pending === join) pending = null }
+            join.close()
         }
     }
 
-    /** Never treat two missing digests as equal. Both exact pins must have been observed by
-     * this very channel, with the same content. No new process, no retry on communication error. */
     fun equivalent(old: String, now: String, expected: Expected): Boolean {
         val current = session ?: return false
         if (Looper.myLooper() == Looper.getMainLooper()) return false
         return synchronized(current) {
-            if (session !== current || !current.process.isAlive || !current.pins.knows(old)) return@synchronized false
-            if (current.pins.knows(now)) return@synchronized session === current && current.process.isAlive
+            if (session !== current || host?.authorized?.invoke() != true || !current.pins.knows(old)) return@synchronized false
             try {
-                val hash = measure(current.process, expected, 4)
-                if (!current.process.isAlive || session !== current ||
-                    ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) != now ||
-                    !current.pins.record(old, now, hash)) {
-                    detach(current)
-                    return@synchronized false
+                // Repeated lease checks of the same exact pin need not hash megabytes again.
+                // No outstanding reply is permitted, so any event (including EOF) revokes it.
+                if (current.latest == now) {
+                    val fd = StructPollfd().apply {
+                        this.fd = current.socket.fileDescriptor
+                        events = OsConstants.POLLIN.toShort()
+                    }
+                    check(Os.poll(arrayOf(fd), 0) == 0)
+                    return@synchronized session === current && host?.authorized?.invoke() == true
                 }
-                session === current && current.process.isAlive
-            } catch (_: Exception) { detach(current); false }
+                val hash = measure(current.socket, expected)
+                check(ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) == now)
+                check(current.pins.record(old, now, hash))
+                current.latest = now
+                session === current && host?.authorized?.invoke() == true
+            } catch (_: Exception) {
+                synchronized(lock) { if (session === current) session = null }
+                drop(current.socket)
+                false
+            }
         }
     }
-
-    internal val SCRIPT = """
-set -eu
-umask 077
-export PATH=/system/bin LC_ALL=C TZ=UTC0
-cd / || exit 1
-[ "${'$'}(/system/bin/id -u)" = 0 ] || exit 1
-file=/data/adb/ksud
-fmt='%d:%i:%u:%g:%f:%s:%Y:%Z|%y|%z'
-while IFS= read -r -n 1 req; do
-    [ "${'$'}req" = V ] || exit 2
-    [ "${'$'}(/system/bin/stat -c '%u:%g:%f' /data/adb)" = 0:0:41c0 ] || exit 3
-    [ "${'$'}(/system/bin/stat -c '%u:%g:%f' "${'$'}file")" = 0:0:81ed ] || exit 4
-    first=${'$'}(/system/bin/stat -c "${'$'}fmt" "${'$'}file") || exit 5
-    bytes=${'$'}(/system/bin/stat -c %s "${'$'}file") || exit 6
-    [ "${'$'}bytes" -ge 1 ] && [ "${'$'}bytes" -le 33554432 ] || exit 7
-    {
-        [ "${'$'}(/system/bin/stat -L -c "${'$'}fmt" /proc/self/fd/0)" = "${'$'}first" ] || exit 8
-        sum=${'$'}(/system/bin/sha256sum) || exit 9
-        [ "${'$'}(/system/bin/stat -L -c "${'$'}fmt" /proc/self/fd/0)" = "${'$'}first" ] || exit 10
-    } < "${'$'}file"
-    [ "${'$'}(/system/bin/stat -c "${'$'}fmt" "${'$'}file")" = "${'$'}first" ] || exit 11
-    [ "${'$'}(/system/bin/stat -c "${'$'}fmt" /system/bin/su)" = "${'$'}first" ] || exit 12
-    printf '%s|%s\n' "${'$'}first" "${'$'}{sum%% *}"
-done
-""".trimIndent()
 }

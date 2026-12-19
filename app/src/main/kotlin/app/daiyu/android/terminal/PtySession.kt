@@ -362,6 +362,8 @@ class PtySession internal constructor(
                     .put("workspace_device", rootScope.workspaceIdentity?.device).put("workspace_inode", rootScope.workspaceIdentity?.inode)
             }
             val result = try { journal.once("open", "pty_open", args) {
+                var witness: KsuWitness.Join? = null
+                var readyForProof = false
                 try {
                     fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
                     val helperArgv = if (rootScope == null) {
@@ -373,8 +375,9 @@ class PtySession internal constructor(
                                 rootScope.workspaceIdentity.inode.toULong().toString()) }.orEmpty() +
                             (if (rootScope.command == null) emptyList() else listOf("--command")) + listOf("--") + rootScope.guestArgv()
                     }
+                    if (rootScope != null && !rootScope.identityProbe) witness = KsuWitness.prepare(rootScope.su.path, helper)
                     val command = if (rootScope == null) helperArgv else
-                        listOf(rootScope.su.path, "-c", "exec " +
+                        listOf(rootScope.su.path, "-c", witness?.prefix.orEmpty() + "exec " +
                             (listOf("/system/bin/env", "-i") + frozenEnvironment.toSortedMap().map { (key, value) -> "$key=$value" } +
                                 listOf("/system/bin/sh", "-c", "exec \"$@\"", "daiyu-root-pty") + helperArgv).joinToString(" ") { quote(it) })
                     val builder = ProcessBuilder(command)
@@ -400,13 +403,16 @@ class PtySession internal constructor(
                     if (!session.ready.await(3, TimeUnit.SECONDS) || !session.started || session.failure != null) {
                         JSONObject().put("ok", false).put("execution", "unknown").put("error", "pty_startup_unknown_not_replayed")
                             .put("startup_diagnostics", session.startupDiagnostics())
-                    } else JSONObject().put("ok", true).put("execution", "executed").put("session_scope", sessionScope)
+                    } else {
+                        readyForProof = true
+                        JSONObject().put("ok", true).put("execution", "executed").put("session_scope", sessionScope)
+                    }
                 } catch (error: Exception) {
                     startupCause = error
                     if (error is InterruptedException) Thread.currentThread().interrupt()
                     JSONObject().put("ok", false).put("execution", "unknown").put("error", "pty_startup_unknown_not_replayed")
                         .put("startup_diagnostics", created?.startupDiagnostics() ?: JSONObject().put("session_created", false))
-                }
+                } finally { KsuWitness.finish(witness, readyForProof) }
             } } catch (failure: Throwable) {
                 if (cleanup == null) throw failure
                 throw failed("pty_startup_unknown_not_replayed", failure)

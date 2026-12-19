@@ -8,7 +8,7 @@ import java.security.MessageDigest
 object SuTransportDeviceCheck {
     @JvmStatic fun main(args: Array<String>) {
         val root = File(args.first()).canonicalFile
-        require(args.size == 1 || (args.size == 2 && args[1] == "--ksu-read-only"))
+        require(args.size == 1 || (args.size == 3 && args[1] == "--ksu-read-only"))
         check(root.name.startsWith("dy-su-test-") && root.list()?.isEmpty() == true)
         val path = SuTransportRenewal.PATH
         val file = File(root, "fixture")
@@ -97,19 +97,33 @@ object SuTransportDeviceCheck {
             val observation = proof.capture("${ino.length}:${ino}1:0", fixed)
             println("DEVICE: callerUid=${Os.getuid()}, fixed su stat=ok, digest=${proof.readEvidence(observation)}")
         }
-        if (args.size == 2) {
+        if (args.size == 3) {
             check(Os.getuid() == 0 && fixed != null)
             val ino = fixed.st_ino.toString()
             val stamp = checkNotNull(proof.virtualStamp(proof.capture("${ino.length}:${ino}1:0", fixed)))
-            val child = ProcessBuilder("/system/bin/sh", "-c", KsuWitness.SCRIPT).redirectErrorStream(true).start()
+            val helper = File(args[2]).canonicalFile
+            check(helper.isFile && helper.canExecute() && helper.name == "libdaiyu_pty.so")
+            val id = java.util.UUID.randomUUID().toString().replace("-", "")
+            val server = android.net.LocalServerSocket("dy-ksu-$id")
+            val request = KsuWitness.prefix(helper, id) + "exec /system/bin/id -u"
+            // Already running as root in this optional test. Do not request su or start a guest.
+            val child = ProcessBuilder("/system/bin/sh", "-c", request).redirectErrorStream(true).start()
             try {
-                val digest = KsuWitness.measure(child, stamp, 6)
-                check(digest == KsuWitness.measure(child, stamp, 6))
-                check(digest == proof.digestFile("/data/adb/ksud", fixed))
-                child.outputStream.close()
-                check(child.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && child.exitValue() == 0)
-                println("PASS: live virtual su, two Kotlin pipe measurements, direct fd digest, EOF exit")
-            } finally { if (child.isAlive) child.destroyForcibly() }
+                check(child.waitFor(4, java.util.concurrent.TimeUnit.SECONDS) && child.exitValue() == 0)
+                check(child.inputStream.bufferedReader().readText().trim() == "0")
+                val peer = KsuWitness.accept(server)
+                try {
+                    val digest = KsuWitness.measure(peer, stamp)
+                    check(digest == KsuWitness.measure(peer, stamp))
+                    check(digest == proof.digestFile("/data/adb/ksud", fixed))
+                    peer.shutdownOutput()
+                    check(peer.inputStream.read() == -1)
+                    println("PASS: foreground UID exit, authenticated socket, two live KSU readings, fd digest and EOF")
+                } finally { peer.close() }
+            } finally {
+                server.close()
+                if (child.isAlive) child.destroyForcibly()
+            }
         }
         println("PASS: closed diagnostic vocabulary, unreadable, different image, multiple trust fields, settlement")
         println("PASS: inode renewal, digest, race, trust, denial, explicit approval, old task isolation")

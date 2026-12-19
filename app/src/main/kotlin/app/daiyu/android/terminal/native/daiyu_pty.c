@@ -55,6 +55,7 @@ static int positive(const char *s) {
     char *end; long n=strtol(s,&end,10);
     return *s && !*end && n>0 && n<=1000 ? (int)n : -1;
 }
+#include "daiyu_ksu_witness.h"
 #include "daiyu_root_scope.h"
 #include "daiyu_rootfs_backup.h"
 #include "daiyu_storage.h"
@@ -68,6 +69,7 @@ static int root_pre_scope_failure(int result) {
     return root_setup_failure(result,"",0);
 }
 int main(int argc, char **argv) {
+    if(argc>1 && !strcmp(argv[1],"--ksu-read-only")) return ksu_witness(argc,argv);
     int storage_result = storage_main(argc, argv);
     if (storage_result >= 0) return storage_result;
     int workspace_result = workspace_repair_main(argc, argv);

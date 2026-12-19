@@ -10,6 +10,9 @@ internal object AndroidRunningModeStore {
         val file = File(context.applicationContext.noBackupFilesDir, "running-mode-v1.txt")
         return stores.getOrPut(file.path) {
             RunningModeStore(Persistence(file)).apply {
+                val appContext = context.applicationContext
+                app.daiyu.android.terminal.KsuWitness.bind({ mode.value == RunningMode.ROOT },
+                    { app.daiyu.android.terminal.AndroidPtyHost.helper(appContext) })
                 onRootExit = { app.daiyu.android.terminal.KsuWitness.stop() }
             }
         }

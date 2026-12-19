@@ -242,8 +242,15 @@ internal object BackendSelection {
                 if (!File("/system/bin/sh").canExecute()) throw BackendUnavailable("android_shell_unavailable")
                 val shell = if (config.root) listOf(config.rootExecutable, "-c", "/system/bin/sh") else listOf("/system/bin/sh")
                 if (config.root) requireRootExecutable(config.rootExecutable)
-                val probe = if (config.root) listOf(config.rootExecutable, "-c", "/system/bin/id -u") else listOf("/system/bin/id", "-u")
-                val uid = probeUid(probe, env, cwd, if (config.root) "root_unavailable" else "identity_unavailable")
+                val witness = if (config.root) KsuWitness.prepare(config.rootExecutable) else null
+                var rootVerified = false
+                val uid = try {
+                    val request = if (witness == null) "/system/bin/id -u" else witness.prefix + "exec /system/bin/id -u"
+                    val probe = if (config.root) listOf(config.rootExecutable, "-c", request) else listOf("/system/bin/id", "-u")
+                    probeUid(probe, env, cwd, if (config.root) "root_unavailable" else "identity_unavailable").also {
+                        rootVerified = config.root && it == 0
+                    }
+                } finally { KsuWitness.finish(witness, rootVerified) }
                 if (config.root && uid != 0) throw BackendUnavailable("root_unavailable")
                 if (!config.root && uid != android.os.Process.myUid()) throw BackendUnavailable("identity_mismatch")
                 SelectedBackend("android", uid, config.root, shell, env, cwd, true)

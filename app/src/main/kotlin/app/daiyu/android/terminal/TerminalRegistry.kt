@@ -250,7 +250,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             val effective = if (name == "terminal_exec") TerminalArguments.execution(arguments) else JSONObject(arguments.toString())
             val identity = if (name == "terminal_exec") TerminalArguments.identity(effective) else effective
             val result=journal!!.once(effective.getString("request_id"),name,identity) {
-                try { when(name) {
+                val receipt = try { when(name) {
                     "terminal_open" -> open()
                     "terminal_exec" -> exec(effective)
                     "terminal_stop" -> stop(arguments.getString("job_id"))
@@ -262,7 +262,14 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     if(e.code.startsWith("linux_")) put("installation_entry",configuration.linux?.installationEntry ?: "settings://terminal/linux")
                     if(e.code.startsWith("root_")) put("required_identity","root; user command not executed")
                 } } catch(_:IllegalArgumentException) { error("invalid_arguments") }
+                // Process snapshot only, not an input, fingerprint or authorization signal.
+                if ((name == "terminal_open" || name == "terminal_exec") &&
+                    (configuration.root || configuration.linux?.rootScope != null)) {
+                    runCatching { receipt.put("ksu_witness", KsuWitness.diagnostic()) }
+                }
+                receipt
             }
+            result.remove("ksu_witness") // local journal only, including on replay
             if(name=="terminal_open" && result.optBoolean("ok") && !synchronized(sessions) { result.optString("session_id") in sessions })
                 return error("session_expired_not_reopened").put("state","expired").put("session_id",result.optString("session_id"))
             return result

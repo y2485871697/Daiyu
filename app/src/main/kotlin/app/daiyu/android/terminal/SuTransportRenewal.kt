@@ -104,12 +104,15 @@ internal object SuTransportRenewal {
 
     // Only KSU virtual entries with an ENOENT open are candidates. A denied read or a
     // partially readable file must not become another way to accept a changed binary.
-    internal fun virtualStamp(proof: String): KsuWitness.Expected? {
-        val observation = last ?: return null
-        if (observation.proof != proof || !proof.startsWith(PREFIX) || image(proof) != "-" ||
-            !observation.missingOnOpen || android.os.Build.VERSION.SDK_INT < 27) return null
+    internal fun virtualStamp(proof: String, rejected: (KsuWitness.Phase) -> Unit = {}): KsuWitness.Expected? {
+        fun reject(phase: KsuWitness.Phase): KsuWitness.Expected? { rejected(phase); return null }
+        val observation = last ?: return reject(KsuWitness.Phase.NO_SAMPLE)
+        if (observation.proof != proof) return reject(KsuWitness.Phase.OTHER_SAMPLE)
+        if (!proof.startsWith(PREFIX) || image(proof) != "-") return reject(KsuWitness.Phase.NOT_VIRTUAL)
+        if (!observation.missingOnOpen || android.os.Build.VERSION.SDK_INT < 27) return reject(KsuWitness.Phase.NOT_MISSING)
         val s = observation.stamp
-        if (s.uid != 0 || s.gid != 0 || s.mode != 0x81ed || s.size !in 1L..MAX_BYTES) return null
+        if (s.uid != 0 || s.gid != 0 || s.mode != 0x81ed) return reject(KsuWitness.Phase.BAD_OWNER_MODE)
+        if (s.size !in 1L..MAX_BYTES) return reject(KsuWitness.Phase.BAD_SIZE)
         return KsuWitness.Expected(s.dev, s.ino, s.size, s.mSec, s.mNs, s.cSec, s.cNs)
     }
 

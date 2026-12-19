@@ -18,17 +18,49 @@ internal object KsuWitness {
     @Volatile private var session: Session? = null
     private var pending: Join? = null
     private var attempted = false
+
+    // Process-local observations, never consulted by admission. A skipped later launch must
+    // not overwrite the first failure. Separate setup from the last renewal check.
+    internal enum class Phase {
+        NOT_STARTED, STOPPED, MODE, MAIN_THREAD, TRANSPORT, VIRTUAL_STAMP, SNAPSHOT,
+        NO_SAMPLE, OTHER_SAMPLE, NOT_VIRTUAL, NOT_MISSING, BAD_OWNER_MODE, BAD_SIZE,
+        HELPER, HELPER_MISMATCH, LISTEN, PENDING, LAUNCH_FAILED, WAIT_PEER, ACCEPT,
+        PEER_UID, TIMEOUT_SETUP, WRITE, READ, EOF, INVALID_FRAME, METADATA, MTIME,
+        CTIME, DIGEST_FORMAT, RECHECK, AUTHORIZATION, READY, NO_SESSION, UNSEEN_PIN,
+        POLL, CONTENT, RENEWED, CACHED, REVOKED,
+        READER_UID, DIRECTORY, FILE_MODE, STAT, SIZE_READ, SIZE_RANGE, FD_BEFORE,
+        HASH_READ, FD_AFTER, FILE_AFTER, SU_AFTER
+    }
+    private class Trace {
+        @Volatile var origin = "none"
+        @Volatile var setup = Phase.NOT_STARTED
+        @Volatile var renewal = Phase.NOT_STARTED
+    }
+    @Volatile private var trace = Trace()
+    internal fun diagnostic(): String = trace.let { "${it.origin}:${it.setup.name}:${it.renewal.name}" }
+
     private val format = Regex("[0-9a-f]{64}")
     private val time = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\\.([0-9]{9}) [+]0000")
 
     internal data class Expected(val dev: Long, val ino: Long, val size: Long,
         val mSec: Long, val mNs: Long, val cSec: Long, val cNs: Long) {
-        fun accept(line: String): String? {
+        fun accept(line: String): String? = inspect(line) {}
+        internal fun inspect(line: String, mark: (Phase) -> Unit): String? {
+            mark(Phase.INVALID_FRAME)
             if (size !in 1L..33554432L || line.length > 320) return null
             val fields = line.split('|')
-            if (fields.size != 4 || fields[0] != "$dev:$ino:0:0:81ed:$size:$mSec:$cSec") return null
+            if (fields.size != 4) {
+                readerFailures[line]?.let(mark)
+                return null
+            }
+            mark(Phase.METADATA)
+            if (fields[0] != "$dev:$ino:0:0:81ed:$size:$mSec:$cSec") return null
             fun nanos(text: String) = time.matchEntire(text)?.groupValues?.get(1)?.toLongOrNull()
-            if (nanos(fields[1]) != mNs || nanos(fields[2]) != cNs) return null
+            mark(Phase.MTIME)
+            if (nanos(fields[1]) != mNs) return null
+            mark(Phase.CTIME)
+            if (nanos(fields[2]) != cNs) return null
+            mark(Phase.DIGEST_FORMAT)
             return fields[3].takeIf { format.matches(it) }
         }
     }
@@ -45,14 +77,24 @@ internal object KsuWitness {
         }
     }
 
-    private fun line(input: InputStream): String {
+    // Only these fixed negative replies are classified. They can never be proof frames.
+    private val readerFailures = mapOf(
+        "E1" to Phase.READER_UID, "E3" to Phase.DIRECTORY, "E4" to Phase.FILE_MODE,
+        "E5" to Phase.STAT, "E6" to Phase.SIZE_READ, "E7" to Phase.SIZE_RANGE,
+        "E8" to Phase.FD_BEFORE, "E9" to Phase.HASH_READ, "E10" to Phase.FD_AFTER,
+        "E11" to Phase.FILE_AFTER, "E12" to Phase.SU_AFTER,
+    )
+
+    private fun line(input: InputStream, mark: (Phase) -> Unit): String {
         val out = StringBuilder()
         while (out.length <= 320) {
             val c = input.read()
             if (c == 10) return out.toString()
+            if (c !in 32..126) mark(if (c == -1) Phase.EOF else Phase.INVALID_FRAME)
             check(c in 32..126)
             out.append(c.toChar())
         }
+        mark(Phase.INVALID_FRAME)
         error("ksu_witness_frame")
     }
 
@@ -80,6 +122,7 @@ internal object KsuWitness {
         pending?.close()
         pending = null
         attempted = false
+        trace = Trace().apply { setup = Phase.STOPPED }
         old?.let { drop(it.socket) }
         Unit
     }
@@ -96,20 +139,31 @@ internal object KsuWitness {
 
     fun prepare(su: String, installed: File? = null): Join? {
         val app = host ?: return null
-        if (su != SuTransportRenewal.PATH || !app.authorized() || session != null ||
-            Looper.myLooper() == Looper.getMainLooper()) return null
+        if (su != SuTransportRenewal.PATH || !app.authorized() || session != null) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            trace.let { if (it.setup == Phase.NOT_STARTED) it.setup = Phase.MAIN_THREAD }
+            return null
+        }
         return synchronized(lock) {
             if (attempted || pending != null || session != null || !app.authorized()) return@synchronized null
             try {
+                trace.origin = if (installed == null) "android" else "chroot"
+                trace.setup = Phase.TRANSPORT
                 val snapshot = transport()
                 val pin = ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU)
-                val expected = SuTransportRenewal.virtualStamp(pin) ?: return@synchronized null
+                trace.setup = Phase.VIRTUAL_STAMP
+                val expected = SuTransportRenewal.virtualStamp(pin) { trace.setup = it } ?: return@synchronized null
+                trace.setup = Phase.SNAPSHOT
                 if (pin !in snapshot) return@synchronized null
+                trace.setup = Phase.HELPER
                 val helper = app.helper()
+                trace.setup = Phase.HELPER_MISMATCH
                 if (installed != null && installed != helper) return@synchronized null
+                trace.setup = Phase.LISTEN
                 val id = UUID.randomUUID().toString().replace("-", "")
                 val command = prefix(helper, id)
                 val join = Join(LocalServerSocket("dy-ksu-$id"), command, snapshot, pin, expected)
+                trace.setup = Phase.PENDING
                 attempted = true
                 pending = join
                 join
@@ -117,37 +171,52 @@ internal object KsuWitness {
         }
     }
 
-    internal fun accept(server: LocalServerSocket): LocalSocket {
+    internal fun accept(server: LocalServerSocket): LocalSocket = accept(server) {}
+    private fun accept(server: LocalServerSocket, mark: (Phase) -> Unit): LocalSocket {
+        mark(Phase.WAIT_PEER)
         val fd = StructPollfd().apply { this.fd = server.fileDescriptor; events = OsConstants.POLLIN.toShort() }
         check(Os.poll(arrayOf(fd), 1500) == 1 && (fd.revents.toInt() and OsConstants.POLLIN.toInt()) != 0)
+        mark(Phase.ACCEPT)
         val peer = server.accept()
         try {
+            mark(Phase.PEER_UID)
             check(peer.peerCredentials.uid == 0)
+            mark(Phase.TIMEOUT_SETUP)
             peer.soTimeout = 2500
             return peer
         } catch (e: Exception) { drop(peer); throw e }
     }
 
-    internal fun measure(socket: LocalSocket, expected: Expected): String {
+    internal fun measure(socket: LocalSocket, expected: Expected): String = measure(socket, expected) {}
+    private fun measure(socket: LocalSocket, expected: Expected, mark: (Phase) -> Unit): String {
+        mark(Phase.WRITE)
         socket.outputStream.write(86) // V; not a command line
         socket.outputStream.flush()
-        return checkNotNull(expected.accept(line(socket.inputStream)))
+        mark(Phase.READ)
+        return checkNotNull(expected.inspect(line(socket.inputStream, mark), mark))
     }
 
     // Never turn a successful launch into a failure, or an unsuccessful one into a retry.
     fun finish(join: Join?, authorizedLaunch: Boolean) {
         if (join == null) return
         try {
-            if (!authorizedLaunch || synchronized(lock) { pending !== join }) return
-            val peer = accept(join.server)
+            val observation = synchronized(lock) {
+                if (pending !== join) return
+                trace
+            }
+            if (!authorizedLaunch) { observation.setup = Phase.LAUNCH_FAILED; return }
+            val peer = accept(join.server) { observation.setup = it }
             join.socket = peer
             if (synchronized(lock) { pending !== join }) return
-            val hash = measure(peer, join.expected)
+            val hash = measure(peer, join.expected) { observation.setup = it }
+            observation.setup = Phase.RECHECK
             if (transport() != join.transport || ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) != join.pin) return
             synchronized(lock) {
+                observation.setup = Phase.AUTHORIZATION
                 if (pending === join && host?.authorized?.invoke() == true) {
                     session = Session(peer, Pins(join.pin, hash), join.pin)
                     join.socket = null
+                    observation.setup = Phase.READY
                 }
             }
         } catch (_: Exception) { /* Unavailable proof: strict comparison remains in effect. */ }
@@ -158,26 +227,44 @@ internal object KsuWitness {
     }
 
     fun equivalent(old: String, now: String, expected: Expected): Boolean {
-        val current = session ?: return false
-        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val observation = trace
+        val current = session ?: run {
+            if (observation.renewal == Phase.NOT_STARTED) observation.renewal = Phase.NO_SESSION
+            return false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            observation.renewal = Phase.MAIN_THREAD
+            return false
+        }
         return synchronized(current) {
-            if (session !== current || host?.authorized?.invoke() != true || !current.pins.knows(old)) return@synchronized false
+            if (session !== current) return@synchronized false
+            observation.renewal = Phase.MODE
+            if (host?.authorized?.invoke() != true) return@synchronized false
+            observation.renewal = Phase.UNSEEN_PIN
+            if (!current.pins.knows(old)) return@synchronized false
             try {
                 // Repeated lease checks of the same exact pin need not hash megabytes again.
                 // No outstanding reply is permitted, so any event (including EOF) revokes it.
                 if (current.latest == now) {
+                    observation.renewal = Phase.POLL
                     val fd = StructPollfd().apply {
                         this.fd = current.socket.fileDescriptor
                         events = OsConstants.POLLIN.toShort()
                     }
                     check(Os.poll(arrayOf(fd), 0) == 0)
-                    return@synchronized session === current && host?.authorized?.invoke() == true
+                    return@synchronized (session === current && host?.authorized?.invoke() == true).also {
+                        observation.renewal = if (it) Phase.CACHED else Phase.REVOKED
+                    }
                 }
-                val hash = measure(current.socket, expected)
+                val hash = measure(current.socket, expected) { observation.renewal = it }
+                observation.renewal = Phase.RECHECK
                 check(ChrootTransportTrust.fixedIdentity(ChrootTransportTrust.Component.SU) == now)
+                observation.renewal = Phase.CONTENT
                 check(current.pins.record(old, now, hash))
                 current.latest = now
-                session === current && host?.authorized?.invoke() == true
+                (session === current && host?.authorized?.invoke() == true).also {
+                    observation.renewal = if (it) Phase.RENEWED else Phase.REVOKED
+                }
             } catch (_: Exception) {
                 synchronized(lock) { if (session === current) session = null }
                 drop(current.socket)

@@ -55,6 +55,12 @@ internal class VideoThumbnailCache(private val directory: File,
         } finally { if (acquired) gate.unlock() }
     }
 
+    private inline fun <T> watch(kind: Work, block: () -> T): T {
+        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe ?: return block()
+        probe.work(kind, 1)
+        return try { block() } finally { probe.work(kind, -1) }
+    }
+
     private fun loadLocked(key: String, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(edge in 1..1024 && key.matches(Regex("[0-9a-f]{64}")))
@@ -63,14 +69,14 @@ internal class VideoThumbnailCache(private val directory: File,
         var bitmap: Bitmap? = null
         var delivered = false
         return try {
-            bitmap = root?.let { optional { read(File(it, "$key.cover"), key, edge) } }
+            bitmap = watch(Work.COVER_DISK) { root?.let { optional { read(File(it, "$key.cover"), key, edge) } } }
             val hit = bitmap != null
             checkVideoCancellation(cancelled)
             if (!hit) bitmap = decode()
             val result = checkNotNull(bitmap)
             checkVideoCancellation(cancelled)
             if (!hit && root != null && result.width in 1..edge && result.height in 1..edge) {
-                optional { write(File(root, "$key.cover"), key, result, cancelled); trim(root) }
+                watch(Work.COVER_SAVE) { optional { write(File(root, "$key.cover"), key, result, cancelled); trim(root) } }
             }
             checkVideoCancellation(cancelled)
             delivered = true

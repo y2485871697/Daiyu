@@ -126,10 +126,11 @@ internal object SQLiteText {
 
     // Decode a whole, SQL-proven writer buffer. Increase the readable limit, not
     // the array: a split code point remains at the original decoder position.
-    internal fun decodeBoundUtf8(bytes: ByteArray): String {
-        fun checkCancelled() {
-            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-        }
+    internal fun decodeBoundUtf8(bytes: ByteArray): String = decodeSingleBlob(bytes) {
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+    }
+
+    private fun decodeSingleBlob(bytes: ByteArray, checkCancelled: () -> Unit): String {
         checkCancelled()
         // This SQL-proven array is private and never recycled. For valid UTF-8 each
         // 2-byte lead saves one UTF-16 unit, 3- and 4-byte leads save two. Only
@@ -194,11 +195,16 @@ internal object SQLiteText {
     internal fun decodeChunks(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): String {
         check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
-        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         checkCancelled()
-        if (length <= CHUNK_BYTES) return decoder.decode(java.nio.ByteBuffer.wrap(first)).toString().also {
+        if (length <= CHUNK_BYTES) {
+            // first is a private SQLite blob, never a loan. Avoid an input-sized
+            // UTF-16 scratch for large ASCII and multi-byte JSON columns.
+            val text = if (length >= 64 * 1024) decodeSingleBlob(first, checkCancelled) else
+                Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(first)).toString()
             checkCancelled()
+            return text
         }
         return chunkReader(length, first, checkCancelled, load).use { reader ->
             val result = StringBuilder(length.toInt())

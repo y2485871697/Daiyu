@@ -634,11 +634,26 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
             check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
             log("frames_drained=1")
+            // Capture both original verifiers after drain even on a budget failure.
+            // No exception text or user content; preserve the first failing gate.
+            phase = "draw_observation"
+            fun observeDraw(label: String, verify: () -> Unit): Exception? = try {
+                verify(); log("${label}_passed=1"); null
+            } catch (failure: Exception) {
+                log("${label}_passed=0")
+                val line = failure.stackTrace.firstOrNull { it.fileName == "ComplexMotionReplay.kt" ||
+                    it.fileName == "WorkflowPaintProbe.kt" }?.lineNumber ?: 0
+                log("${label}_line=${line.coerceAtLeast(0)}")
+                failure
+            }
+            val motionError = observeDraw("motion") { checkNotNull(motion).verify() }
+            val paintError = observeDraw("paint") { checkNotNull(paint).verify(plan) }
             phase = "budget"
             check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
             check(maxOf(sendPeak, visitPeak) <= 350L * 1024 * 1024)
             phase = "draw"
-            checkNotNull(motion).verify(); checkNotNull(paint).verify(plan)
+            if (motionError != null) throw motionError
+            if (paintError != null) throw paintError
             if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")
         } catch (failure: Exception) {
             log("failed=$phase type=${failure.javaClass.simpleName}")

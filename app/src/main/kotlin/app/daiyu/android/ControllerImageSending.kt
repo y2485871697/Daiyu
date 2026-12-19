@@ -347,8 +347,17 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
             }
             override fun read(owner: app.daiyu.android.media.MessageImageOwner,
                 reference: app.daiyu.android.media.MessageImageReference): ByteArray {
-                authorize(owner, listOf(reference))
-                return assets.resolver.read(owner, reference)
+                val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+                if (probe == null) {
+                    authorize(owner, listOf(reference))
+                    return assets.resolver.read(owner, reference)
+                }
+                probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.IMAGE_AUTH) {
+                    authorize(owner, listOf(reference))
+                }
+                return probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.IMAGE_BYTES) {
+                    assets.resolver.read(owner, reference)
+                }
             }
             override fun freeze(owner: app.daiyu.android.media.MessageImageOwner,
                 references: List<app.daiyu.android.media.MessageImageReference>, imageInputSupported: Boolean,

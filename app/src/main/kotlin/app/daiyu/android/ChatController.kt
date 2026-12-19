@@ -1876,8 +1876,17 @@ class ChatController internal constructor(private val application:Application,
         cancelled: () -> Boolean): android.graphics.Bitmap = imageRead {
         require(video.expectedOwner.conversationId == conversation.value && video.expectedOwner == video.reference.owner)
         messageVideoCovers.load(video.reference, edge, cancelled) {
-            ControllerMessageMedia(database, videoAttachments.store).openOriginal(conversation, video, cancelled).use {
-                app.daiyu.android.media.video.decodeVideoThumbnail(it, video.reference, edge, cancelled)
+            val media = ControllerMessageMedia(database, videoAttachments.store)
+            val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+            val original = if (probe == null) media.openOriginal(conversation, video, cancelled)
+                else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.VIDEO_OPEN) {
+                    media.openOriginal(conversation, video, cancelled)
+                }
+            original.use { stream ->
+                if (probe == null) app.daiyu.android.media.video.decodeVideoThumbnail(stream, video.reference, edge, cancelled)
+                else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.VIDEO_DECODE) {
+                    app.daiyu.android.media.video.decodeVideoThumbnail(stream, video.reference, edge, cancelled)
+                }
             }
         }
     }

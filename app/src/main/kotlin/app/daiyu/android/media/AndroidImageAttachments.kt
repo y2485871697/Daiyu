@@ -115,7 +115,13 @@ class AndroidMessageImagePreviews(private val resolver: MessageImageResolver) {
 
     internal fun decodeDisplay(owner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): Bitmap {
         require(maxEdge in 1..IMAGE_DISPLAY_MAX_EDGE)
-        return decodeImagePreview(reference.asAttachment(), resolver.read(owner, reference), maxEdge)
+        val attachment = reference.asAttachment()
+        val bytes = resolver.read(owner, reference)
+        val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+        if (probe == null) return decodeImagePreview(attachment, bytes, maxEdge)
+        return probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.IMAGE_DECODE) {
+            decodeImagePreview(attachment, bytes, maxEdge)
+        }
     }
 }
 

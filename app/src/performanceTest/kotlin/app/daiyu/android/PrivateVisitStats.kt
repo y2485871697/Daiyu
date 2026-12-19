@@ -93,9 +93,18 @@ private class VisitEvidence : VisitProbe {
     // Current counts deliberately span visits: a cancelled read can outlive its pane.
     private val live = AtomicIntegerArray(VisitProbe.Work.values().size)
     private val entered = AtomicIntegerArray(live.length())
+    // Only the serialized load has a single owner. No thread or object references.
+    private val since = AtomicLong()
+    private val longestMs = AtomicLong()
     fun capture(counts: IntArray) { for (i in counts.indices) counts[i] = live.get(i) }
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (delta > 0) entered.incrementAndGet(kind.ordinal)
+        if (kind == VisitProbe.Work.THUMB_LOAD) {
+            if (delta > 0) since.set(System.nanoTime()) else {
+                val start = since.getAndSet(0L)
+                if (start != 0L) longestMs.set(maxOf(longestMs.get(), (System.nanoTime() - start) / 1_000_000L))
+            }
+        }
         live.addAndGet(kind.ordinal, delta)
     }
     private class Seen(val visit: Int, value: Any) : WeakReference<Any>(value)
@@ -137,6 +146,9 @@ private class VisitEvidence : VisitProbe {
             recording = false
             buildList<String> {
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
+                val start = since.get()
+                add("thumbnail_active_ms=${if (start == 0L) 0L else (System.nanoTime() - start) / 1_000_000L}")
+                add("thumbnail_longest_ms=${longestMs.get()}")
                 for (item in VisitProbe.Work.values()) {
                     val label = item.name.lowercase(java.util.Locale.ROOT)
                     add("active_${label}=${live.get(item.ordinal)}")

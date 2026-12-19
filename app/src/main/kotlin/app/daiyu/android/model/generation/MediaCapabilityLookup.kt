@@ -35,7 +35,7 @@ internal object MediaCapabilityLookup {
     private const val MAX_JSON = 24 * 1024
     private const val MAX_WIRE = 512 * 1024
     private const val NO_SOURCE = "未找到与生成接口匹配的可靠检索依据"
-    // Legacy search receipt fixtures only; query() has no search or fallback branch.
+    // Only uncatalogued targets use the native-search path. No retry after a direct read fails.
     internal fun instructions(video: Boolean, hasImage: Boolean, model: String = ""): String {
         val scope = if (GrokVideoReference.eligible(model, video))
             "从首次搜索起，每条检索词都带上 ${GrokVideoReference.searchSites} 之一，按型号查 Video Generation 的 Configuration 部分，检索词包含 duration、aspect_ratio、resolution。" +
@@ -119,18 +119,25 @@ internal object MediaCapabilityLookup {
             if (ArkParameters.matches(direct)) return withContext(Dispatchers.IO) { ArkParameters.load(direct, http) }
             return MediaLookupIdleTimeout().withDocument { progress, documentReady ->
                 withContext(Dispatchers.IO) {
-                    val snapshot = textSnapshot(settings, effort, direct = true)
+                    val discover = MediaDiscovery.needed(direct)
+                    val native = discover && settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint)
+                    val snapshot = textSnapshot(settings, effort, direct = !native)
                     val trace = snapshot.requestOptions.lookupTrace
                     evidence = trace
                     phase = Code.LOOKUP_TARGET
                     val input = lookupInput(settings, model, host, video, hasImage, protocol)
-                    val target = MediaTarget(model, host, protocol, video, hasImage, cacheKey)
-                    phase = Code.LOOKUP_DOCUMENT
-                    val document = MediaLookupDocument.load(target, http, trace, documentReady) { sensitive(it, settings) }
+                    val document = if (native) null else if (discover) {
+                        phase = Code.LOOKUP_DOCUMENT
+                        val guide = MediaPublicGuide.find(direct,http,documentReady) { sensitive(it,settings) }
+                        MediaLookupDocument.fromGuide(direct,guide)
+                    } else {
+                        phase = Code.LOOKUP_DOCUMENT
+                        MediaLookupDocument.load(direct, http, trace, documentReady) { sensitive(it, settings) }
+                    }
                     documentReady()
-                    val payload = JSONObject(input).put("document", document.excerpt).toString()
+                    val payload = if (document == null) input else JSONObject(input).put("document", document.excerpt).toString()
                     require(!sensitive(payload, settings))
-                    val prompt = extractionInstructions(video, hasImage)
+                    val prompt = if (discover) MediaDiscovery.prompt(direct, native) else extractionInstructions(video, hasImage)
                     val id = UUID.randomUUID().toString()
                     val question = Message(MessageId(id), ConversationId(id), RunId(id), Message.USER_ROLE,
                         listOf(MessageBlock.Text(id, payload)), RunStatus.COMPLETED)
@@ -139,6 +146,14 @@ internal object MediaCapabilityLookup {
                     val port = app.daiyu.android.model.usage.UsageRecorder.wrap(createPort(snapshot, prompt),
                         snapshot, inferConversation = false)
                     val session = port.open(listOf(question), emptyList<ToolDefinition>())
+                    if (document == null) {
+                        val receipt = readOnce(session, trace, progress)
+                        ensureActive()
+                        phase = Code.LOOKUP_SEARCH
+                        val answer = Answer(trace)
+                        answer.read(snapshot.protocol, receipt)
+                        return@withContext answer.validated(direct, settings, discovery = true) { phase = it }
+                    }
                     val receipt = readOnce(session, trace) { event ->
                         if (event is ModelEvent.NativeSearch) throw MediaLookupFailure("文档提取不允许联网搜索", Code.LOOKUP_RECEIPT)
                         progress(event)
@@ -188,7 +203,7 @@ internal object MediaCapabilityLookup {
         stage(Code.LOOKUP_SEARCH)
         val answer = Answer(result.trace)
         answer.read(snapshot.protocol, result)
-        return answer.validated(MediaTarget(model, host, protocol, video, hasImage, cacheKey), settings, stage)
+        return answer.validated(MediaTarget(model, host, protocol, video, hasImage, cacheKey), settings, stage = stage)
     }
 
     internal fun textSnapshot(settings: ModelSettings, effort: ReasoningEffort, direct: Boolean = false): ProviderSnapshot {
@@ -369,7 +384,7 @@ internal object MediaCapabilityLookup {
             if (sources.keys.isEmpty()) throw MediaLookupFailure("搜索回执中没有可核对的来源链接")
         }
 
-        fun validated(target: MediaTarget, settings: ModelSettings, stage: (Code) -> Unit): MediaLookupEvidence {
+        fun validated(target: MediaTarget, settings: ModelSettings, discovery: Boolean = false, stage: (Code) -> Unit): MediaLookupEvidence {
             val (model, _, _, video, hasImage) = target
             stage(Code.LOOKUP_JSON)
             val root = MessagesRequest.jsonObject(text.toString(), 4, rejectDuplicateKeys = true)
@@ -409,6 +424,7 @@ internal object MediaCapabilityLookup {
             trace?.check = Check.ANSWER_SOURCE_REFERENCE
             if (upstream && !GrokVideoReference.accepts(url, hasImage, model)) throw MediaLookupFailure(NO_SOURCE)
             // Reject unrelated pages even on the right domain. Never use model-written prose as a title.
+            if (discovery) MediaDiscovery.source(url, match, root, target)
             trace?.check = Check.ANSWER_SOURCE_TOPIC
             val topic = url.substringAfter("://").substringAfter('/') + " " + title
             val family = if (video) VIDEO_DOC else IMAGE_DOC
@@ -419,6 +435,10 @@ internal object MediaCapabilityLookup {
             stage(Code.LOOKUP_OPTIONS)
             val ranges = root.has("parameters")
             trace?.check = if (ranges) Check.ANSWER_RULES else Check.ANSWER_OPTIONS
+            val binding = if (discovery) {
+                require(ranges)
+                root.remove("binding")
+            } else null
             if (!ranges) validateRows(root, video, hasImage)
             // Only the exact receipt URL may reach the review sheet or the existing cache format.
             if (match.byCitation) {
@@ -428,7 +448,8 @@ internal object MediaCapabilityLookup {
             val raw = root.toString().also { require(it.toByteArray().size <= MAX_JSON) }
             val caps = MediaCapabilities.parse(raw, target)
             trace?.check = null
-            return MediaLookupEvidence(target, caps, match.byCitation)
+            val publisher = if (discovery) MediaDiscovery.binding(binding, target, caps) else null
+            return MediaLookupEvidence(target, caps, match.byCitation, publisher = publisher)
         }
 
         private fun validateRows(root: JSONObject, video: Boolean, hasImage: Boolean) {

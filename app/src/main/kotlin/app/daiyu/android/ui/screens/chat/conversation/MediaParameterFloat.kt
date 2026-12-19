@@ -65,6 +65,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         private set
     val ark = ArkParameters.matches(target)
     val table = ark || HappyWan.matches(target)
+    val discover = MediaDiscovery.needed(target)
     val wireHint get() = when {
         checking -> "正在核对请求格式，尚未发送生成请求…"
         blocked != null -> blocked!!
@@ -102,7 +103,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     suspend fun load() {
         try {
             val (cached, previous) = withContext(Dispatchers.IO) {
-                val saved = runCatching { prefs.getString(key, null)?.let {
+                val saved = if (discover) null else runCatching { prefs.getString(key, null)?.let {
                     val entry = JSONObject(it)
                     require(System.currentTimeMillis() - entry.getLong("checked") in 0L until 86_400_000L)
                     MediaCapabilities.parse(entry.getString("caps"), target) to MediaDocumentPolicy.decode(entry.getJSONObject("policy"))
@@ -194,16 +195,17 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     }
     private fun acceptDocument(evidence: MediaLookupEvidence) {
         // Only a locally checked document for this exact target can update the parameter cache.
-        require(evidence.document && !evidence.byCitation && scope.isActive)
+        require(scope.isActive && if (discover) (evidence.byCitation != evidence.document) && evidence.publisher != null
+            else evidence.document && !evidence.byCitation)
         val data = requireNotNull(evidence.resolve(target, true))
         policy = evidence.policy
         publisher = evidence.publisher
         val last = prior?.takeIf { it in data }
         val entry = JSONObject().put("checked", System.currentTimeMillis()).put("policy", policy.encode()).put("caps", data.encode())
         // An example-only mapping is intentionally in-memory: never recover just its options.
-        val cacheable = publisher == null || table || MediaDocumentCatalog.entries.any {
+        val cacheable = !discover && (publisher == null || table || MediaDocumentCatalog.entries.any {
             it.matches(target.model, target.video) && !(it == MediaDocumentCatalog.MINIMAX && target.video)
-        }
+        })
         prefs.edit().putString(key, entry.toString().takeIf { cacheable }).putString("last:$key", last?.encode()?.toString()).apply()
         caps = data; prior = last; clear(); expanded = true; minimized = false
     }
@@ -334,12 +336,14 @@ private fun MediaParameterFloat(s: MediaParameterState, enabled: Boolean, modifi
             }
             val subtitle = when {
                 s.checking || s.blocked != null || selected != null -> s.wireHint
+                busy && s.discover -> "联网查找原厂接口文档，核对参数"
                 busy -> "查阅原厂目录和文档，提取参数"
                 s.error != null -> s.error.orEmpty()
                 caps?.viewOnly == true -> "未查到明确搭配，仅供查看"
                 caps != null -> s.prior?.let { "上次：${it.summary}" } ?: "已记住支持范围"
                 s.table -> "直接读取参数表，不调用模型"
                 s.agent == null -> "请先选择查询模型"
+                s.discover -> "联网检索型号，提取可能计费"
                 else -> "提取参数可能计费"
             }
             Row(Modifier.fillMaxWidth().then(drag).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

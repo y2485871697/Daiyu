@@ -155,7 +155,10 @@ class MediaLookupDocumentTest {
         }
         val failure = runCatching { runBlocking {
             MediaCapabilityLookup.query(offline, "other-model", target.host, true, false, target.protocol,
-                http = GenerationHttp { throw AssertionError("no document route") })
+                http = GenerationHttp { req ->
+                    assertTrue(req.url.startsWith("https://www.bing.com/search?"))
+                    GenerationHttpResponse(503, byteArrayOf())
+                })
         } }.exceptionOrNull()
         assertEquals(Code.LOOKUP_DOCUMENT, (failure as MediaLookupFailure).code)
     }

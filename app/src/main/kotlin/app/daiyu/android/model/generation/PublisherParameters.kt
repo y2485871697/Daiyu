@@ -43,11 +43,13 @@ internal object PublisherParameters {
         val values = linkedMapOf<String, Any>()
         if ("size" in keys) values["size"] = o.size ?: return null
         val ratio = keys.intersect(MediaFields.ratios).singleOrNull()
-        val res = keys.intersect(MediaFields.resolutions).singleOrNull()
+        val res = keys.intersect(MediaFields.resolutions + "mode").singleOrNull()
         if (o.ratio == MediaOption.FOLLOW_IMAGE) {
             if (ratio != null || "size" in keys) return null
         } else if (ratio != null) values[ratio] = o.ratio else if ("size" !in keys) return null
-        if (res != null) values[res] = o.resolution else if ("size" !in keys) return null
+        if (res != null) {
+            values[res] = if (tiers.isEmpty() && res != "mode") o.resolution else tiers[o.resolution] ?: return null
+        } else if ("size" !in keys) return null
         o.duration?.let { seconds ->
             val field = keys.intersect(MediaFields.durations).singleOrNull() ?: return null
             values[field] = if (types[field] == "integer") seconds else seconds.toString()

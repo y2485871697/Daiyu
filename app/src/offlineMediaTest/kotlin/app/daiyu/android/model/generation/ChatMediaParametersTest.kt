@@ -140,13 +140,16 @@ class ChatMediaParametersTest {
         assertEquals(original, saved.requestOptions.customBody)
     }
 
-    @Test fun missingCatalogFailsBeforeNetworkWithoutRequiringSearch() {
+    @Test fun missingCatalogWithoutSearchUsesPublicLookupNotRelay() {
         val result = runCatching { runBlocking {
             MediaCapabilityLookup.query(settings.copy(model = "text"),"sora-2","api.openai.com",true,false,"responses",
-                http = GenerationHttp { throw AssertionError("unexpected GET") })
+                http = GenerationHttp { request ->
+                    assertTrue(request.url.startsWith("https://www.bing.com/search?"))
+                    GenerationHttpResponse(200, "<rss/>".toByteArray(), "text/xml")
+                }, createPort = { _, _ -> error("empty results") })
         } }
         assertTrue(result.exceptionOrNull() is MediaLookupFailure)
-        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("文档目录"))
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("公开检索"))
     }
 
     @Test fun modelProjectionPreservesDraftAndHostedSizeUsesOneTool() {

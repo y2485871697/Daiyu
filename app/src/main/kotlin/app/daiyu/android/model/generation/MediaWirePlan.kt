@@ -12,6 +12,7 @@ internal data class MediaPlacement(val path: String, val values: Map<String, Any
     fun write(body: JSONObject, hosted: Boolean = false) {
         for (container in MediaFields.containers) {
             val node = MediaFields.at(body, container) ?: continue
+            if ("mode" in values && node.has("mode")) require(container == path && node.get("mode") == values["mode"])
             for (key in MediaFields.all) if (node.has(key)) {
                 require(container == path && values[key] == node.get(key))
             }

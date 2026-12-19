@@ -138,10 +138,9 @@ class MediaDocumentCatalogTest {
         assertTrue(runCatching { MediaDocumentSections.read(MediaDocumentCatalog.RUNWAY, run.copy(hasImage = false), doc) }.isFailure)
     }
 
-    @Test fun noModelRequestForUnknownPublisherWrongVersionOrMissingModeConfiguration() {
+    @Test fun noModelRequestForWrongVersionOrMissingModeConfiguration() {
         val edit = "https://docs.grok.com/developers/model-capabilities/images/editing.md"
         val cases = listOf(
-            Triple("unknown/image-7", emptyList<String>(), ""),
             Triple("google/gemini-7-flash-image-lite", listOf(index, imageUrl), images),
             Triple("xai/grok-imagine-image-7", listOf("https://docs.grok.com/llms.txt", edit),
                 "# Image editing\n`grok-imagine-image-7`\n## Related\nSee text-to-image settings")

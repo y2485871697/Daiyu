@@ -13,11 +13,14 @@ import org.json.JSONObject
 
 /** A document cannot be constructed from a model answer, search hit or user-supplied address. */
 internal class MediaLookupDocument private constructor(
-    private val facts: MediaDocumentFacts, private val target: MediaTarget, val source: String,
-    private val publisher: PublisherShape?,
+    private val facts: MediaDocumentFacts?, private val target: MediaTarget, val source: String,
+    private val publisher: PublisherShape?, private val guide: MediaPublicGuide? = null,
 ) {
-    val excerpt get() = facts.excerpt
+    val excerpt get() = facts?.excerpt ?: requireNotNull(guide).excerpt
     companion object {
+        fun fromGuide(target: MediaTarget, publicGuide: MediaPublicGuide) =
+            MediaLookupDocument(null, target, publicGuide.source, null, publicGuide)
+
         suspend fun load(target: MediaTarget, http: GenerationHttp, trace: LookupSearchTrace?,
             progress: () -> Unit = {}, sensitive: (String) -> Boolean = { false }): MediaLookupDocument {
             trace?.sourceForm = LookupSearchTrace.SourceForm.DOCUMENT
@@ -40,7 +43,8 @@ internal class MediaLookupDocument private constructor(
             return MediaLookupDocument(facts, target, source, PublisherShape.read(page, target))
         }
 
-        internal suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String): String {
+        internal suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String,
+            search: Boolean = false, guide: Boolean = false): String {
             val html = url == HappyWan.PAGE
             val response = suspendCancellableCoroutine<GenerationHttpResponse> { continuation ->
                 val cancel = GenerationCancellation()
@@ -48,7 +52,12 @@ internal class MediaLookupDocument private constructor(
                 try {
                     continuation.context.ensureActive()
                     continuation.resume(http.execute(GenerationHttpRequest("GET", url,
-                        mapOf("Accept" to if (html) "text/html" else "text/markdown, text/plain"), null, limit), cancel))
+                        mapOf("Accept" to when {
+                            search -> "application/rss+xml, application/xml, text/xml"
+                            guide -> "text/html, text/markdown, text/plain"
+                            html -> "text/html"
+                            else -> "text/markdown, text/plain"
+                        }), null, limit), cancel))
                 } catch (_: Exception) {
                     continuation.resumeWithException(MediaLookupFailure("无法读取原厂${kind}，未调用查询模型", Code.LOOKUP_DOCUMENT))
                 }
@@ -57,11 +66,16 @@ internal class MediaLookupDocument private constructor(
                 "原厂${kind}请求失败（HTTP ${response.statusCode}），未调用查询模型", Code.LOOKUP_DOCUMENT)
             return try {
                 val mime = response.mimeType.substringBefore(';').trim().lowercase()
-                require(if (html) mime == "text/html" else mime in setOf("text/markdown", "text/plain"))
+                require(when {
+                    search -> mime in setOf("application/rss+xml", "application/xml", "text/xml")
+                    guide -> mime in setOf("text/html", "text/markdown", "text/plain")
+                    html -> mime == "text/html"
+                    else -> mime in setOf("text/markdown", "text/plain")
+                })
                 val bytes = response.bytes
                 require(bytes.size in 1..limit)
                 val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().replace("\r\n", "\n")
-                require('\u0000' !in text && (html || !text.trimStart().startsWith('<')))
+                require('\u0000' !in text && (search || guide || html || !text.trimStart().startsWith('<')))
                 text
             } catch (_: Exception) {
                 throw MediaLookupFailure("原厂${kind}格式或大小不符合要求，未调用查询模型", Code.LOOKUP_DOCUMENT)
@@ -131,11 +145,17 @@ internal class MediaLookupDocument private constructor(
         stage(Code.LOOKUP_OPTIONS)
         trace?.check = LookupSearchTrace.Check.ANSWER_RULES
         require(root.has("parameters"))
+        val binding = if (guide != null) root.remove("binding") else null
         val raw = root.put("source", source).toString()
         require(raw.toByteArray().size <= 24 * 1024)
         val caps = MediaCapabilities.parse(raw, target)
-        if (!facts.supports(root, target)) throw MediaLookupFailure("提取值与本次原厂配置不一致，未采用", Code.LOOKUP_OPTIONS)
+        val shape = guide?.let { page ->
+            val fields = MediaDiscovery.binding(binding, target, caps)
+            page.check(root, caps, fields, target)
+            fields
+        } ?: publisher
+        if (facts != null && !facts.supports(root, target)) throw MediaLookupFailure("提取值与本次原厂配置不一致，未采用", Code.LOOKUP_OPTIONS)
         trace?.check = null
-        return MediaLookupEvidence(target, caps, byCitation = false, document = true, publisher = publisher)
+        return MediaLookupEvidence(target, caps, byCitation = false, document = true, publisher = shape)
     }
 }

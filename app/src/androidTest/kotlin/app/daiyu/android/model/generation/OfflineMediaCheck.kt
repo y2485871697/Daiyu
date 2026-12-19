@@ -1,6 +1,6 @@
 package app.daiyu.android.model.generation
 
-import java.io.FileDescriptor
+import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintStream
 import org.junit.runner.JUnitCore
@@ -8,14 +8,17 @@ import org.junit.runner.JUnitCore
 /** Physical-device entry point. Local fixtures only, no Context, installed app or credentials. */
 object OfflineMediaCheck {
     @JvmStatic fun main(args: Array<String>) {
-        val out = PrintStream(FileOutputStream(FileDescriptor.out), true)
+        require(args.size == 1)
+        val file = File(File(args.single()).canonicalFile.parentFile, "offline-result.txt")
+        require(file.createNewFile())
+        val out = PrintStream(FileOutputStream(file), true)
+        out.println("OFFLINE_MEDIA_START")
         System.setOut(out)
         System.setErr(out)
-        require(args.size == 1)
         val classes = listOf(ArkChatTest::class.java, ChatMediaParametersTest::class.java,
             GrokImageProfileRetainedTest::class.java, MediaCapabilityRulesTest::class.java,
             MediaCitationPathTest::class.java, MediaLookupDocumentTest::class.java,
-            MediaLookupCatalogDeviceTest::class.java)
+            MediaLookupCatalogDeviceTest::class.java, MediaDocumentCatalogTest::class.java, MediaDiscoveryTest::class.java)
         var failures = 0
         for (suite in classes) {
             val result = JUnitCore.runClasses(suite)

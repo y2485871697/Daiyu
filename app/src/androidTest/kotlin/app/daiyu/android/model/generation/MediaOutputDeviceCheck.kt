@@ -12,75 +12,14 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Standalone on-device check. Pass a saved public HappyWan HTML page. No network or app storage. */
+/** Standalone on-device check. Use only offline output metadata. No network or app storage. */
 object MediaOutputDeviceCheck {
     private val base = ModelSettings("https://example.invalid/v1", "plain", "fixture", false)
     private fun target(s: ModelSettings, image: Boolean = false) = MediaTarget.from("slot", s, image)
 
-    @JvmStatic fun main(args: Array<String>) = runBlocking {
-        val file = File(args.single())
-        require(file.length() in 1L..524288L)
+    @JvmStatic fun main(args: Array<String>) {
         catalog()
-        println("PASS catalog, persisted output, selection, snapshot, overrides, lookup exclusion")
-        val html = file.readText()
-        var gets = 0
-        val docs = GenerationHttp { request ->
-            check(request.url == HappyWan.PAGE && request.method == "GET" && request.body == null)
-            check(request.headers == mapOf("Accept" to "text/html"))
-            gets++
-            GenerationHttpResponse(200, html.toByteArray(), "text/html; charset=UTF-8")
-        }
-        var requests = 0
-        for (id in listOf("happywan", "vendor/HappyWan-Prime", "happywan-prime-us")) {
-            for (image in listOf(false, true)) {
-                val settings = base.copy(model = id)
-                val t = requireNotNull(target(settings, image))
-                check(t.video && t.host == "example.invalid")
-                val evidence = HappyWan.load(t, docs)
-                check(evidence.document && !evidence.byCitation)
-                val caps = MediaCapabilities.parse(requireNotNull(evidence.resolve(t, true)).encode(), t)
-                check(caps.parameters.durations == (2..45).toList())
-                val four = !image && id == "vendor/HappyWan-Prime"
-                check(caps.available(null, "4K", null) == four)
-                check((MediaOption("17:9", "4K", 45) in caps) == four)
-                check(!caps.available("17:9", "720p", null))
-                check(!caps.available("16:9", "720p", 1) && !caps.available("16:9", "720p", 46))
-                check(caps.choice("16:9", "720p", null) == null)
-                check(MediaOption("9:16", "1080p", 2) in caps && MediaOption("1:1", "480p", 45) in caps)
-                val clip = requireNotNull(caps.choice("4:3", "720p", 6))
-                val policy = MediaDocumentPolicy.decode(JSONObject(evidence.policy.encode().toString()))
-                if (four) check(HappyWan.placement(t, MediaOption("17:9", "4K", 6), policy).values["ratio"] == "DCI")
-                for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS)) {
-                    val s = settings.copy(protocol = protocol)
-                    val plan = MediaWirePlan.resolve(requireNotNull(target(s, image)), clip, s, null, policy)
-                    val send = plan.newSend(s)
-                    val parts = JSONArray().put(JSONObject().put("text", clip.instruction))
-                    if (image) parts.put(JSONObject().put("type", if (protocol == ProviderProtocol.RESPONSES) "input_image" else "image_url"))
-                    val row = JSONObject().put("role", "user").put("content", parts)
-                    val key = if (protocol == ProviderProtocol.RESPONSES) "input" else "messages"
-                    val body = JSONObject().put("model", id).put(key, JSONArray().put(row))
-                    send.apply(s, body)
-                    val p = body.getJSONObject("parameters")
-                    check(p.length() == 4 && p.get("ratio") == "4:3" && p.get("resolution") == "720P")
-                    check(p.get("duration") == 6 && p.get("reference_task_type") == "auto")
-                    check(runCatching { send.apply(s, body) }.isFailure)
-                    requests++
-                }
-            }
-        }
-        check(gets == 6 && requests == 12)
-        val next = requireNotNull(target(base.copy(model = "happywan-future")))
-        val updated = html.replace("happywan-prime", next.model).replace("DCI", "WIDE")
-        val proof = HappyWan.parse(next, updated)
-        val wide = requireNotNull(proof.resolve(next, true)?.choice("17:9", "4K", 6))
-        check(HappyWan.placement(next, wide, proof.policy).values["ratio"] == "WIDE")
-        check(runCatching { HappyWan.parse(next, html) }.isFailure)
-        val t = requireNotNull(target(base.copy(model = "happywan")))
-        check(runCatching { HappyWan.parse(t, html.substringBefore("<tbody>")) }.isFailure)
-        val conflict = base.copy(model = "happywan", requestOptions = ProviderRequestOptions(customBody = """{"parameters":{"duration":5}}"""))
-        check(runCatching { MediaWirePlan.resolve(requireNotNull(target(conflict)), MediaOption("4:3", "720p", 6),
-            conflict, null) }.exceptionOrNull() is MediaConfigurationConflict)
-        println("PASS documents=$gets mockRequests=$requests replayBlocked=$requests conflicts=1 truncatedPage=1")
+        println("MEDIA_OUTPUT_OK")
     }
 
     private fun catalog() {

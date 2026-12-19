@@ -146,8 +146,6 @@ internal data class MediaCapabilities private constructor(
             val source = obj.get("source") as String
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
             if (target != null) require(MediaCapabilityLookup.safeSource(source))
-            if (target != null && GrokVideoReference.eligible(target.model, video))
-                require(GrokVideoReference.accepts(source, target.hasImage, target.model))
             if (obj.has("parameters")) {
                 val rules = MediaCapabilityRules.read(obj, video, target?.hasImage == true)
                 // Preserve the reviewed document and cache exactly. Do not synthesize allow groups

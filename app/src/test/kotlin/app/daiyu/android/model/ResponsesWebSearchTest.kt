@@ -6,7 +6,6 @@ import app.daiyu.android.model.generation.MediaCapabilityLookup
 import app.daiyu.android.model.generation.MediaLookupFailure
 import app.daiyu.android.model.generation.MediaCapabilities
 import app.daiyu.android.model.generation.MediaTarget
-import app.daiyu.android.model.generation.GrokVideoReference
 import app.daiyu.android.model.generation.MediaLookupIdleTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -658,9 +657,6 @@ class ResponsesWebSearchTest {
         val target = MediaTarget(grok, "api.example.org", "responses", true, false, "key")
         val text = lookupResult(search(), grokMessage(), model = grok)
         val caps = MediaCapabilities.parse(text, target)
-        assertTrue(GrokVideoReference.isRelayReference(target, caps.source))
-        assertFalse(GrokVideoReference.isRelayReference(target.copy(host = "api.x.ai"), caps.source))
-        assertFalse(GrokVideoReference.isRelayReference(target, lookupSource))
         assertEquals("16:9", caps.options.single().ratio)
         assertEquals(caps, MediaCapabilities.parse(caps.encode(), target))
         assertTrue(runCatching { lookupResult(search(), grokMessage(lookupSource), model = grok) }.isFailure)

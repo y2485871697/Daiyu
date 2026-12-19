@@ -116,7 +116,7 @@ internal object CloudLookupProbe {
             val body = JSONObject(wire.sent.toString("UTF-8"))
             check(body.getString("model") == AGENT && body.getBoolean("stream") && !body.getBoolean("store"))
             check(body.getInt("max_output_tokens") == 8192 && !body.toString().contains(FAKE))
-            check("site:docs.grok.com" in body.getString("instructions"))
+            check("site:" !in body.getString("instructions"))
             val tools = body.getJSONArray("tools")
             check(tools.length() == 1 && tools.getJSONObject(0).getString("type") == "web_search")
             check(report.getJSONObject("search").getBoolean("wire_sources_include"))

@@ -179,13 +179,13 @@ class MediaCitationPathTest {
         checkReceipt(links, page("prism-8/#Output"), 26, null, mismatch = true, pageDifference = "HOST")
     }
 
-    @Test fun searchScopeUsesOnlyKnownVideoSitesAndNeverAnAnswerOrRoute() {
+    @Test fun searchScopeDoesNotDependOnModelOrHardcodedSites() {
         val model = "grok-imagine-video-1.5"
         for (image in listOf(false, true)) {
             for (name in listOf(model, "xai/$model", model.uppercase(), "$model-lite")) {
                 val prompt = MediaCapabilityLookup.instructions(true, image, name)
-                assertTrue("site:docs.grok.com" in prompt && "site:docs.x.ai" in prompt)
-                assertTrue("站点提示不是来源" in prompt && "示例值不是默认值" in prompt)
+                assertFalse("site:" in prompt)
+                assertTrue("原厂官方接口文档" in prompt && "示例值不是默认值" in prompt)
                 assertFalse(listOf("/video/", "https://", "720p", "480p", "16:9", name).any { it in prompt })
             }
             for (name in listOf("vendor/$model", "other-video-lite", "unknown"))
@@ -225,7 +225,7 @@ class MediaCitationPathTest {
             } }
             assertEquals(1, requests)
             val request = wire.request()
-            assertTrue("site:docs.grok.com" in request.getString("instructions"))
+            assertFalse("site:" in request.getString("instructions"))
             assertFalse("relay.example.org" in request.toString() || request.has("include"))
             assertEquals(1, request.getJSONArray("tools").getJSONObject(0).length())
             val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
@@ -236,10 +236,10 @@ class MediaCitationPathTest {
                 assertNull(result.getOrThrow().verifiedOnly())
             } else {
                 val failure = result.exceptionOrNull()
-                assertTrue(failure is MediaLookupFailure && "没有可核验的原厂文档" in failure.message.orEmpty())
+                assertTrue(failure is MediaLookupFailure && "选定页未匹配" in failure.message.orEmpty())
                 assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
                 assertEquals("HOST", log.getString("source_difference"))
-                assertEquals(0, log.getInt("reference_citations"))
+                assertFalse(log.has("reference_citations"))
             }
         }
     }
@@ -276,7 +276,7 @@ class MediaCitationPathTest {
             val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
             assertEquals("ANSWER_PAGE_MISSING", log.getString("validation_site"))
             assertEquals("HOST", log.getString("source_difference"))
-            assertEquals(listOf(image, generation).count { it }, log.getInt("reference_citations"))
+            assertFalse(log.has("reference_citations"))
             assertEquals(links.length(), log.getInt("missing_ranges"))
             assertFalse(listOf(guide, domain, title, "secret", "other-page").any { it in log.toString() })
         }

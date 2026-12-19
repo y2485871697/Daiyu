@@ -63,7 +63,7 @@ class ChatMediaParametersTest {
         assertFalse(image.video)
         assertNull(MediaTarget.from("one",settings.copy(model = "qwen-vl"),false))
         assertNull(MediaTarget.from("one",settings.copy(model = "image-understanding"),false))
-        assertTrue(checkNotNull(MediaTarget.from("one",settings.copy(model = "sora-2"),true)).video)
+        assertTrue(checkNotNull(MediaTarget.from("one",settings.copy(model = "new-t2v"),true)).video)
         assertNull(MediaTarget.from("one",settings.copy(requestOptions = ProviderRequestOptions("""{"model":"gpt-4o"}""")),false))
         assertEquals(5, listOf(image, MediaTarget.from("two",settings,false), MediaTarget.from("one",settings,true),
             MediaTarget.from("one",settings.copy(model = "gpt-image-2"),false),
@@ -268,15 +268,12 @@ class ChatMediaParametersTest {
     }
 
     private val videoSettings = settings.copy(model = "grok-imagine-video-1.5")
+    private fun videoFields() = PublisherShape(mapOf("duration" to PublisherField("duration", "integer"),
+        "resolution" to PublisherField("resolution", "string"), "ratio" to PublisherField("aspect_ratio", "string")))
     private val portrait = MediaOption("3:4", "480p", 1)
     @Test fun confirmedResponsesWritesExactTypedFieldsOnceAndDoesNotDependOnTrace() = runBlocking {
         val target = checkNotNull(MediaTarget.from("slot", videoSettings, false))
-        val example = """```json
-            {"model":"grok-imagine-video-1.5","prompt":"example","duration":8,"resolution":"720p","aspect_ratio":"16:9"}
-            ```"""
-        val publisher = checkNotNull(PublisherShape.read(example, target))
-        assertNull(PublisherShape.read(example, target.copy(hasImage = true)))
-        assertEquals("integer", publisher.types["duration"])
+        val publisher = videoFields()
         val plan = MediaWirePlan.resolve(target, portrait, videoSettings, publisher)
         assertTrue(plan.label.contains("原厂"))
         val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
@@ -298,23 +295,21 @@ class ChatMediaParametersTest {
     @Test fun unknownOrIncompletePublisherFieldsNeverGrantAPost() {
         val other = videoSettings.copy(model = "other-t2v")
         val t = checkNotNull(MediaTarget.from("slot", other, false))
-        for (shape in listOf(null, PublisherShape("", mapOf("duration" to "integer")),
-            PublisherShape("untrusted", mapOf("aspect_ratio" to "string", "resolution" to "string", "duration" to "integer")))) {
+        for (shape in listOf(null, PublisherShape(mapOf("resolution" to PublisherField("dims", "string"))))) {
             assertTrue(runCatching { MediaWirePlan.resolve(t, portrait, other, shape) }.isFailure)
         }
         val config = videoSettings.copy(requestOptions = ProviderRequestOptions("""{"duration":8}"""))
         assertTrue(runCatching { MediaWirePlan.resolve(checkNotNull(MediaTarget.from("slot", config,false)), portrait,
-            config, null) }.exceptionOrNull() is MediaConfigurationConflict)
+            config, videoFields()) }.exceptionOrNull() is MediaConfigurationConflict)
     }
 
     @Test fun nestedStringSecondsAndFollowInputAreBoundToCurrentImageAndProtocol() = runBlocking {
         val config = videoSettings.copy(model = "other-t2v", endpoint = "https://example.invalid/v1", protocol = ProviderProtocol.CHAT_COMPLETIONS)
         val t = checkNotNull(MediaTarget.from("slot", config, true))
         val follow = MediaOption(MediaOption.FOLLOW_IMAGE, "480p", 1)
-        val example = """```json
-            {"model":"other-t2v","prompt":"scene","image":"fixture","video_config":{"resolution":"480p","video_length":"8"}}
-            ```"""
-        val plan = MediaWirePlan.resolve(t, follow, config, requireNotNull(PublisherShape.read(example, t)))
+        val shape = PublisherShape(mapOf("duration" to PublisherField("video_config.video_length", "string"),
+            "resolution" to PublisherField("video_config.resolution", "string")))
+        val plan = MediaWirePlan.resolve(t, follow, config, shape)
         val parts = JSONArray().put(JSONObject().put("text", follow.instruction))
         val body = JSONObject().put("model", t.model).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", parts)))
         assertTrue(runCatching { plan.newSend(config).apply(config, body) }.isFailure)
@@ -325,10 +320,10 @@ class ChatMediaParametersTest {
         assertTrue(runCatching { plan.newSend(videoSettings) }.isFailure)
     }
 
-    @Test fun imageToolAndGeminiStructuredFieldsNeedNoRelayLookup() = runBlocking {
+    @Test fun documentedFieldsNeverUseTheModelNameToChangePaths() = runBlocking {
         val size = checkNotNull(MediaOption.fixedImageSize("1536x1024"))
         val t = checkNotNull(MediaTarget.from("slot", settings, false))
-        val plan = MediaWirePlan.resolve(t, size, settings, null)
+        val plan = MediaWirePlan.resolve(t, size, settings, PublisherShape(mapOf("size" to PublisherField("size", "string"))))
         val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
             listOf(MessageBlock.Text("t", "draw")), RunStatus.COMPLETED)
         val bytes = ByteArrayOutputStream(); var posts = 0
@@ -338,11 +333,13 @@ class ChatMediaParametersTest {
         }
         assertTrue(runCatching { submit(user) }.isFailure); assertEquals(0, posts)
         submit(MediaSelection(t, size, plan).project(user)); assertEquals(1, posts)
-        assertEquals(size.size, JSONObject(bytes.toString("UTF-8")).getJSONArray("tools").getJSONObject(0).getString("size"))
+        assertEquals(size.size, JSONObject(bytes.toString("UTF-8")).getString("size"))
         val gemini = settings.copy(endpoint = "https://example.invalid", model = "gemini-3-pro-image", protocol = ProviderProtocol.GEMINI)
         val gt = checkNotNull(MediaTarget.from("slot", gemini, false)); val opt = MediaOption("3:4", "2K")
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", opt.instruction)))))
-        MediaWirePlan.resolve(gt, opt, gemini, null).newSend(gemini).apply(gemini, body)
+        MediaWirePlan.resolve(gt, opt, gemini, PublisherShape(mapOf(
+            "ratio" to PublisherField("generationConfig.imageConfig.aspectRatio", "string"),
+            "resolution" to PublisherField("generationConfig.imageConfig.imageSize", "string")))).newSend(gemini).apply(gemini, body)
         val image = body.getJSONObject("generationConfig").getJSONObject("imageConfig")
         assertEquals("3:4", image.get("aspectRatio")); assertEquals("2K", image.get("imageSize"))
     }

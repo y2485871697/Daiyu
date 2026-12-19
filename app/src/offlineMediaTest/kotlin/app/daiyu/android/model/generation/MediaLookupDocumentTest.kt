@@ -21,35 +21,34 @@ import org.junit.Test
 
 class MediaLookupDocumentTest {
     private val target = MediaTarget("grok-imagine-video-1.5", "relay.example.org", "responses", true, false, "private-cache")
-    private val index = "https://docs.grok.com/llms.txt"
     private val url = "https://docs.grok.com/developers/model-capabilities/video/generation.md"
-    private fun directory() = response("- [Video generation]($url)")
-    private fun fixture() = GenerationHttp { if (it.url == index) directory() else response() }
+    private fun directory() = GenerationHttpResponse(200, "<rss><item><link>$url</link></item></rss>".toByteArray(),"text/xml")
+    private fun fixture() = GenerationHttp { if (it.url == url) response() else directory() }
     private val guide = """
-        # Video generation
-        do-not-forward
-        ## Configuration
+        <script>do-not-forward</script>
+        # Video generation for grok-imagine-video-1.5
+        ## Configuration for text-to-video and image-to-video
         ### Duration
-        Choose `duration` from 2 to 6 seconds; default is 4.
+        Choose `duration` integer from 2 to 6 seconds; default is 4 seconds.
         ### Aspect ratio
-        | `3:2` | default: `3:2` |
+        | `frame` | default: `3:2` |
         Image-to-video matches the input image shape.
         ### Resolution
-        | `720p` | normal (default) |
-        | `480p` | low |
-        `grok-imagine-video-1.5` supports text-to-video and image-to-video.
-        ### Example
-        do-not-forward
-        ## Next
+        `quality` 720p (default)
+        `quality` 480p
     """.trimIndent()
     private val settings = ModelSettings("https://api.openai.com/v1", "gpt-4.1", "offline-fixture", false,
-        requestOptions = ProviderRequestOptions(customBody = """{"temperature":0.77}""", openAiWebSearchEnabled = true))
+        requestOptions = ProviderRequestOptions(customBody = """{"temperature":0.77}""", openAiWebSearchEnabled = false))
     private fun response(s: String = guide) = GenerationHttpResponse(200, s.toByteArray(), "text/markdown; charset=UTF-8")
     private fun body(image: Boolean = false): String {
         val axis = JSONObject().put("ratios", JSONArray().put(if (image) MediaOption.FOLLOW_IMAGE else "3:2"))
             .put("resolutions", JSONArray().put("720p").put("480p"))
             .put("durationRange", JSONObject().put("min", 2).put("max", 6).put("step", 1))
-        return JSONObject().put("parameters", axis).put("allow", JSONArray().put(axis))
+        fun field(name: String, type: String = "string") = JSONObject().put("path",name).put("type",type)
+        val fields = JSONObject().put("resolution",field("quality")).put("duration",field("duration","integer"))
+        if (!image) fields.put("ratio",field("frame"))
+        val binding = JSONObject().put("model",target.model).put("input",mediaInputMode(true,image)).put("fields",fields)
+        return JSONObject().put("binding",binding).put("parameters", axis).put("allow", JSONArray().put(axis))
             .put("defaults", JSONObject().put("duration", 4).put("resolution", "720p")).toString()
     }
     private fun row(text: String) = JSONObject().put("id", "m").put("role", "assistant").put("type", "message")
@@ -77,20 +76,20 @@ class MediaLookupDocumentTest {
             val axes = JSONObject().put("ratios", JSONArray().put("7:5")).put("resolutions", JSONArray().put("1440p"))
                 .put("durations", JSONArray().put(23))
             val answer = JSONObject().put("parameters", axes).put("allow", JSONArray().put(axes)).put("source", url)
-            val facts = MediaDocumentSections.read(MediaDocumentCatalog.forTarget(t), t, page)
-            assertTrue(facts.supports(answer, t))
-            val caps = MediaCapabilities.parse(answer.toString(), t)
-            val option = requireNotNull(caps.choice("7:5", "1440p", 23))
-            assertEquals(23, requireNotNull(PublisherParameters.resolve(t, option, null)).values["duration"])
-            assertFalse(MediaDocumentSections.read(MediaDocumentCatalog.forTarget(t), t, page.replace("23 seconds", "7 seconds")).supports(answer, t))
-            val ref = t.copy(hasImage = true)
-            assertFalse(MediaDocumentSections.read(MediaDocumentCatalog.forTarget(ref), ref, page).supports(answer, ref))
+            val doc = runBlocking { MediaLookupDocument.load(t, GenerationHttp { if (it.url == url) response(page) else directory() }, null) }
+            answer.remove("source")
+            answer.put("binding", JSONObject(body()).getJSONObject("binding").put("model", id))
+            val evidence = doc.extract(ProviderProtocol.RESPONSES, listOf(row(answer.toString()).toString()), null) {}
+            val caps = requireNotNull(evidence.resolve(t,true))
+            assertNotNull(caps.choice("7:5", "1440p", 23))
+            val wrong = answer.toString().replace("1440p", "1600p")
+            assertTrue(runCatching { doc.extract(ProviderProtocol.RESPONSES, listOf(row(wrong).toString()), null) {} }.isFailure)
         }
     }
 
     @Test fun directGetAndOneResponsesPostNoSearchOrImageAndSeparateApproval() {
         for (image in listOf(false, true)) {
-            val t = target.copy(hasImage = image, model = if (image) "xai/${target.model}" else target.model)
+            val t = target.copy(hasImage = image)
             val terminal = JSONObject().put("status", "completed").put("output", JSONArray().put(row(body(image))))
             val wire = Wire("data: " + JSONObject().put("type", "response.completed").put("response", terminal) + "\n\n")
             var gets = 0; var posts = 0
@@ -98,7 +97,7 @@ class MediaLookupDocumentTest {
                 MediaCapabilityLookup.query(settings, t.model, t.host, true, image, t.protocol, cacheKey = t.cacheKey,
                     http = GenerationHttp { request ->
                         gets++; assertEquals("GET", request.method); assertNull(request.body)
-                        assertEquals(setOf("Accept"), request.headers.keys); assertEquals(if (gets == 1) index else url, request.url)
+                        assertEquals(setOf("Accept"), request.headers.keys); if (gets == 1) assertTrue(request.url.startsWith("https://www.bing.com/search?")) else assertEquals(url,request.url)
                         if (gets == 1) directory() else response()
                     }, createPort = { snapshot, prompt ->
                         assertFalse(snapshot.requestOptions.nativeSearchRequested)
@@ -124,9 +123,9 @@ class MediaLookupDocumentTest {
     }
 
     @Test fun invalidDocumentStopsBeforeModelAndNeverFallsBack() {
-        for (reply in listOf(GenerationHttpResponse(302, byteArrayOf()), GenerationHttpResponse(200, guide.toByteArray(), "text/html"),
-            response("<html>\n$guide"), response(guide.replace("1.5", "1.5-lite")), response(guide.substringBefore("## Next")),
-            response(guide + "x".repeat(131072)), GenerationHttpResponse(200, byteArrayOf(-1), "text/markdown"))) {
+        for (reply in listOf(GenerationHttpResponse(302, byteArrayOf()), response("<html>unrelated</html>"),
+            response(guide.replace("1.5", "1.5-lite")), response(guide.replace("text-to-video", "image-to-video")),
+            response(guide + "x".repeat(524288)), GenerationHttpResponse(200, byteArrayOf(-1), "text/markdown"))) {
             var gets = 0
             val failure = runCatching { runBlocking {
                 MediaCapabilityLookup.query(settings, target.model, target.host, true, false, target.protocol,

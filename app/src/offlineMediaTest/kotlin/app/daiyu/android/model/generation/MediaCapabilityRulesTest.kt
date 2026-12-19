@@ -68,7 +68,7 @@ class MediaCapabilityRulesTest {
         val updated = MediaCapabilities.parse(raw.replace(":15", ":16"), known)
         assertNotNull(updated.choice("16:9", "720p", 16))
         assertNull(updated.choice("16:9", "720p", 17))
-        assertTrue(runCatching { MediaCapabilities.parse(raw.replace(guide, source), known) }.isFailure)
+        assertEquals(source, MediaCapabilities.parse(raw.replace(guide, source), known).source)
         assertEquals(0, MediaCapabilities.parse(answer(axes).replace(source, guide), known).groupCount)
     }
 

@@ -17,11 +17,11 @@ class MediaLookupCatalogDeviceTest {
     @Test fun scopeIsNotAPageOrAnswer() {
         for (image in listOf(false, true)) {
             val prompt = MediaCapabilityLookup.instructions(true, image, model)
-            check("site:docs.grok.com/developers/model-capabilities" in prompt && "Configuration" in prompt)
-            check(listOf("duration", "resolution", "aspect_ratio").all { it in prompt })
+            check("site:" !in prompt && "原厂官方接口文档" in prompt)
+            check(prompt == MediaCapabilityLookup.instructions(true,image,"opaque"))
             check(listOf("/video/", "https://", "720p", "16:9").none { it in prompt })
             check("site:" !in MediaCapabilityLookup.instructions(false, image, model))
-            check("site:" in MediaCapabilityLookup.instructions(true, image, "$model-lite"))
+            check("site:" !in MediaCapabilityLookup.instructions(true, image, "$model-lite"))
         }
     }
 
@@ -55,27 +55,26 @@ class MediaLookupCatalogDeviceTest {
     @Test fun twoCatalogCitationsAreNotParameters() {
         val (answer, log) = read(listOf(catalog, catalog))
         val failure = answer.exceptionOrNull()
-        check(failure is MediaLookupFailure && "只引用了原厂模型目录" in failure.message.orEmpty())
+        check(failure is MediaLookupFailure && "未找到确切依据" in failure.message.orEmpty())
         check(log.getString("validation_site") == "EMPTY_ANSWER")
         check(log.getInt("source_count") == 1 && log.getInt("citation_links") == 2)
-        check(log.getInt("reference_citations") == 0 && !log.getBoolean("reference_present"))
+        check(!log.has("reference_citations"))
         check("fixture" !in log.toString() && "docs.x.ai" !in log.toString())
-        check(!GrokVideoReference.accepts(catalog, false) && !GrokVideoReference.accepts(catalog.substringBefore('?'), false))
     }
 
     @Test fun openedPagesAndLookalikesAreNotCitations() {
         val (empty, log) = read(emptyList(), opened = guide)
-        check("没有可核验" in empty.exceptionOrNull()?.message.orEmpty())
-        check(log.getBoolean("reference_present") && log.getInt("reference_citations") == 0)
+        check("未找到确切依据" in empty.exceptionOrNull()?.message.orEmpty())
+        check(!log.has("reference_citations"))
         for (other in listOf("https://docs.x.ai.example.org/docs/models", "http://docs.x.ai/docs/models", "$guide?fixture=1", "bad url")) {
-            check("没有可核验" in read(listOf(catalog, other)).first.exceptionOrNull()?.message.orEmpty())
+            check("未找到确切依据" in read(listOf(catalog, other)).first.exceptionOrNull()?.message.orEmpty())
         }
     }
 
     @Test fun aGuideStillNeedsExplicitParametersAndReview() {
         val (empty, log) = read(listOf(catalog, guide))
-        check("已引用原厂视频文档" in empty.exceptionOrNull()?.message.orEmpty())
-        check(log.getInt("reference_citations") == 1)
+        check("未找到确切依据" in empty.exceptionOrNull()?.message.orEmpty())
+        check(!log.has("reference_citations"))
         val body = """{"source":{"domain":"docs.grok.com","page":"generation"},"parameters":{"ratios":["9:16"]}}"""
         check(read(listOf(catalog), body, guide).first.isFailure)
         val answer = read(listOf(catalog, guide), body).first.getOrThrow()

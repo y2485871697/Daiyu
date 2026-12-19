@@ -32,12 +32,7 @@ internal object SavedMediaGenerationBindings {
             "video_generations" -> GenerationProtocol.OPENAI_VIDEO_GENERATIONS_JSON
             "ark_contents" -> GenerationProtocol.ARK_CONTENTS_JSON
             "videos_multipart" -> GenerationProtocol.OPENAI_VIDEO_MULTIPART
-            null -> {
-                val host = URI(saved.endpoint).host.orEmpty()
-                if (host == "volces.com" || host.endsWith(".volces.com") || host == "volcengine.com" ||
-                    host.endsWith(".volcengine.com") || host.startsWith("ark.")) GenerationProtocol.ARK_CONTENTS_JSON
-                else GenerationProtocol.OPENAI_VIDEO_MULTIPART
-            }
+            null -> GenerationProtocol.OPENAI_VIDEO_MULTIPART
             else -> error("未识别的视频生成协议")
         }
         if (image && profile.imageResolution != null) body.put("resolution", profile.imageResolution)
@@ -46,7 +41,7 @@ internal object SavedMediaGenerationBindings {
         var path = uri.rawPath.orEmpty().trimEnd('/')
         val suffixes = GenerationProtocol.entries.map { it.suffix } + listOf("/chat/completions", "/responses", "/messages")
         suffixes.sortedByDescending { it.length }.firstOrNull { path.endsWith(it) }?.let { path = path.removeSuffix(it) }
-        if ((protocol == GenerationProtocol.ARK_CONTENTS_JSON || image && ArkParameters.isHost(uri.host)) &&
+        if (protocol == GenerationProtocol.ARK_CONTENTS_JSON &&
             (path.isEmpty() || path == "/api/coding/v3")) path = "/api/v3"
         val endpoint = URI(uri.scheme, null, uri.host, uri.port, path + protocol.suffix, null, null).toASCIIString()
         val encodedHeaders = JSONObject(saved.customHeaders.encode())

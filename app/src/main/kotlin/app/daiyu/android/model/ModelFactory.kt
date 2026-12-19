@@ -21,7 +21,7 @@ object ModelFactory {
     }
 
     /** Production path: the controller has already committed/resolved the conversation. */
-    fun create(snapshot: ProviderSnapshot, session: SessionGatewayContext): ModelPort = if (session.mediaSend?.arkDirect == true) ArkChatModel(snapshot, session) else when (snapshot.protocol) {
+    fun create(snapshot: ProviderSnapshot, session: SessionGatewayContext): ModelPort = when (snapshot.protocol) {
         ProviderProtocol.RESPONSES -> ResponsesModel(snapshot, sessionContext = session)
         ProviderProtocol.MESSAGES -> MessagesModel(snapshot, sessionContext = session)
         ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI -> NativeCompletionModel(snapshot, sessionContext = session)

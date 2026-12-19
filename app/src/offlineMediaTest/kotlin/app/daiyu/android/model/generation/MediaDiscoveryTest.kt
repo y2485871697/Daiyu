@@ -14,17 +14,18 @@ class MediaDiscoveryTest {
     private val lookup = ModelSettings("https://api.example.org/v1", "text-engine", "fixture-token", false,
         requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
     private var calls = 0
-    private fun read(t: MediaTarget, host: String = "app.klingai.com", publicDoc: String? = null, change: (JSONObject) -> Unit = {}): MediaLookupEvidence = runBlocking {
+    private fun read(t: MediaTarget, host: String = "docs.orbivane.org", publicDoc: String? = null, incomplete: String? = null, change: (JSONObject) -> Unit = {}): MediaLookupEvidence = runBlocking {
         val page = if (t.video) "video-example" else "image-example"
         val link = "https://$host/dev/api/$page"
         val axes = JSONObject().put("ratios", JSONArray().put("7:5")).put("resolutions", JSONArray().put("1440p"))
-        val fields = JSONObject().put("aspect_ratio", "string").put("mode", "string")
+        fun field(name: String) = JSONObject().put("type", "string").put("path", "parameters.$name")
+        val fields = JSONObject().put("ratio", field("aspect_ratio")).put("resolution", field("mode"))
         if (t.video) {
-            fields.put("duration", "string")
+            fields.put("duration", field("duration"))
             axes.put("durations", JSONArray().put(23))
         }
         val binding = JSONObject().put("model", t.model).put("input", mediaInputMode(t.video,t.hasImage))
-            .put("fields", fields).put("path", "parameters").put("tiers", JSONObject().put("1440p", "example"))
+            .put("fields", fields).put("tiers", JSONObject().put("1440p", "example"))
         val body = JSONObject().put("parameters", axes).put("allow", JSONArray().put(axes)).put("binding", binding)
             .put("source", JSONObject().put("domain", host).put("page", page))
         if (publicDoc != null) body.remove("source")
@@ -34,7 +35,7 @@ class MediaDiscoveryTest {
         val call = JSONObject().put("type", "web_search_call").put("id", "s").put("status", "completed")
             .put("action", JSONObject().put("type", "search"))
         val answer = JSONObject().put("type", "message").put("role", "assistant").put("content", JSONArray().put(text))
-        val saved = if (publicDoc != null) lookup.copy(requestOptions = ProviderRequestOptions()) else lookup
+        val saved = if (publicDoc != null && incomplete == null) lookup.copy(requestOptions = ProviderRequestOptions()) else lookup
         val requests = mutableListOf<String>()
         MediaCapabilityLookup.query(saved,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,
             http = GenerationHttp { req ->
@@ -44,24 +45,31 @@ class MediaDiscoveryTest {
                 requests.add(req.url)
                 if (requests.size == 1) {
                     check(req.url.startsWith("https://www.bing.com/search?") && t.model in req.url)
-                    val rss = "<rss><item><link>https://example.org/dev/api/other</link></item><item><link>$link</link></item></rss>"
+                    val rss = "<rss><item><link>https://example.org/dev/api/other</link></item><item><title>Orbivane API reference</title><link>$link</link></item></rss>"
                     GenerationHttpResponse(200,rss.toByteArray(),"application/rss+xml")
                 } else {
                     check(requests.size == 2 && req.url == link)
                     GenerationHttpResponse(200,publicDoc.toByteArray(),"text/html")
                 }
             }, createPort = { snapshot, instructions ->
-                check(snapshot.requestOptions.nativeSearchRequested == (publicDoc == null) && "binding" in instructions)
-                check(requests.size == if (publicDoc == null) 0 else 2)
+                val native = publicDoc == null || (incomplete != null && requests.isEmpty())
+                check(snapshot.requestOptions.nativeSearchRequested == native && "binding" in instructions)
+                check(requests.size == if (native) 0 else 2)
                 ModelPort { messages ->
                     val input = (messages.single().blocks.single() as MessageBlock.Text).text
                     check(t.model in input && t.host !in input && lookup.apiKey !in input)
-                    if (publicDoc != null) check("document" in input && "hidden-script" !in input)
+                    if (!native) check("document" in input && "hidden-script" !in input)
                     object : ModelSession {
                         override fun cancel() = Unit
                         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                             calls++
-                            if (publicDoc == null) {
+                            if (native && incomplete != null) {
+                                val partial = JSONObject(answer.toString())
+                                partial.getJSONArray("content").getJSONObject(0).put("text", "{}").remove("annotations")
+                                if (incomplete == "running") sink(ModelEvent.NativeSearch("s",NativeSearchPhase.RUNNING))
+                                if (incomplete == "uncited") sink(ModelEvent.NativeSearch("s",NativeSearchPhase.COMPLETED))
+                                sink(ModelEvent.ProtocolOutput(listOf(partial.toString())))
+                            } else if (native) {
                                 sink(ModelEvent.NativeSearch("s", NativeSearchPhase.COMPLETED))
                                 sink(ModelEvent.ProtocolOutput(listOf(call.toString(),answer.toString())))
                             } else {
@@ -75,10 +83,9 @@ class MediaDiscoveryTest {
     }
     @Test fun allModesUseOneQueryBindTypedFieldsAndKeepRelay() {
         for (video in listOf(true,false)) for (image in listOf(true,false)) {
-            val settings = lookup.copy(model = if (video) "kling-4.5-preview" else "future-image-render",
+            val settings = lookup.copy(model = if (video) "future-t2v" else "future-image-render",
                 endpoint = "https://relay.example.org/v1", requestOptions = ProviderRequestOptions())
             val t = requireNotNull(MediaTarget.from("slot",settings,image))
-            assertTrue(MediaDiscovery.needed(t))
             val result = read(t)
             assertTrue(result.byCitation && !result.document)
             val caps = requireNotNull(result.resolve(t,true))
@@ -104,16 +111,16 @@ class MediaDiscoveryTest {
         denied { it.getJSONObject("binding").put("input","图生视频") }
         denied { it.getJSONObject("binding").put("path","tools") }
         denied { it.getJSONObject("binding").getJSONObject("fields").put("callback_url","string") }
-        denied { it.getJSONObject("binding").remove("tiers") }
+        denied { it.getJSONObject("binding").getJSONObject("fields").getJSONObject("resolution").put("path","billing.price") }
         denied { it.getJSONObject("source").put("page","other") }
-        assertTrue(runCatching { read(t,"app.klingai.com.example.org") }.exceptionOrNull() is MediaLookupFailure)
+        assertTrue(runCatching { read(t,"relay.example.org") }.exceptionOrNull() is MediaLookupFailure)
         assertEquals(8,calls)
     }
 
     @Test fun disabledNativeSearchUsesOnlyTheFetchedGuideAndNeverGuesses() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) {
             val t = MediaTarget("new-render-7", "relay.example.org", "responses", video, image, "k")
-            val doc = "<main>new-render-7 ${mediaInputMode(video,image)} parameters aspect_ratio 7:5 mode example 1440p duration 23 <script>hidden-script</script></main>"
+            val doc = "<main>new-render-7 ${mediaInputMode(video,image)} parameters.aspect_ratio 7:5 parameters.mode example 1440p parameters.duration 23 <script>hidden-script</script></main>"
             val result = read(t,publicDoc=doc)
             assertTrue(result.document && !result.byCitation)
             assertNotNull(result.resolve(t,true)?.choice("7:5","1440p", if (video) 23 else null))
@@ -123,5 +130,16 @@ class MediaDiscoveryTest {
             assertTrue(changed.exceptionOrNull() is MediaLookupFailure)
         }
         assertEquals(8,calls)
+    }
+
+    @Test fun completedReplyWithoutSearchEvidenceUsesASeparateDocumentOnlyCall() {
+        val t = MediaTarget("new-render-7", "relay.example.org", "responses", true, false, "k")
+        val doc = "<main>new-render-7 text-to-video parameters.aspect_ratio 7:5 parameters.mode example 1440p parameters.duration 23</main>"
+        for (reason in listOf("zero","running","uncited")) {
+            val result = read(t, publicDoc = doc, incomplete = reason)
+            assertTrue(result.document && !result.byCitation)
+            assertNotNull(result.resolve(t,true)?.choice("7:5","1440p",23))
+        }
+        assertEquals(6, calls)
     }
 }

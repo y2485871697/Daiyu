@@ -15,10 +15,10 @@ object OfflineMediaCheck {
         out.println("OFFLINE_MEDIA_START")
         System.setOut(out)
         System.setErr(out)
-        val classes = listOf(ArkChatTest::class.java, ChatMediaParametersTest::class.java,
+        val classes = listOf(MediaFieldSafetyTest::class.java, ChatMediaParametersTest::class.java,
             GrokImageProfileRetainedTest::class.java, MediaCapabilityRulesTest::class.java,
             MediaCitationPathTest::class.java, MediaLookupDocumentTest::class.java,
-            MediaLookupCatalogDeviceTest::class.java, MediaDocumentCatalogTest::class.java, MediaDiscoveryTest::class.java)
+            MediaLookupCatalogDeviceTest::class.java, MediaUnseenPublisherTest::class.java, MediaDiscoveryTest::class.java)
         var failures = 0
         for (suite in classes) {
             val result = JUnitCore.runClasses(suite)

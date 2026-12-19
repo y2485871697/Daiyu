@@ -386,7 +386,7 @@ class ResponsesModel internal constructor(
                 request.optJSONArray("include")?.put("web_search_call.action.sources")
             }
             if (directImage) request.remove("include")
-            hostedImage = directImage && !settings.requestOptions.voiceTextOnly && !settings.requestOptions.codex &&
+            hostedImage = sessionContext?.mediaSend == null && directImage && !settings.requestOptions.voiceTextOnly && !settings.requestOptions.codex &&
                 ResponsesImageOutput.applies(wireModel)
             val imageOutput = if (hostedImage) {
                 ResponsesImageOutput.configure(request)

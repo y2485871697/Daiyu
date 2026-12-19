@@ -61,7 +61,11 @@ internal object RuntimeRowCheck {
                     arrayOf<Any>(data, data))
                 fun prove() = RuntimeRowRead.Written(writer).also {
                     it.body = tree; it.history = tree
-                    checkNotNull(RuntimeRowRead.read(db, "m", "c", Point.AFTER_MESSAGE, it))
+                    val row = checkNotNull(RuntimeRowRead.read(db, "m", "c", Point.AFTER_MESSAGE, it))
+                    if (it.body != null) check(row.blocks.isEmpty() && data.contentEquals(row.compactBody))
+                    else check(row.blocks == "[]" && row.compactBody == null)
+                    if (it.history != null) check(row.history.isEmpty() && data.contentEquals(row.compactHistory))
+                    else check(row.history == "[1]" && row.compactHistory == null)
                 }
                 check(prove().let { it.body === tree && it.history === tree })
                 db.execSQL("CREATE TRIGGER alter_body AFTER UPDATE OF protocol ON messages BEGIN UPDATE messages SET blocks='[]'; END")
@@ -69,6 +73,9 @@ internal object RuntimeRowCheck {
                 check(prove().let { it.body == null && it.history === tree })
                 db.execSQL("UPDATE messages SET history_segments='[1]'")
                 check(prove().let { it.body == null && it.history == null })
+                db.execSQL("UPDATE messages SET history_segments=CAST(x'F09F' AS TEXT)")
+                try { prove(); error("accepted_partial_history") }
+                catch (_: java.nio.charset.CharacterCodingException) { }
                 db.execSQL("UPDATE messages SET role='user',status='RUNNING'")
                 check(read(Point.BEFORE) == null)
             } finally { db.endTransaction() }

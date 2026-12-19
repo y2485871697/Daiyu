@@ -198,6 +198,7 @@ internal class CheckpointPressure {
     fun bufferSnapshot() = LongArray(bufferCounts.size) { bufferCounts[it].get() }
     val compactBefore = AtomicLong()
     val compactAfter = AtomicLong()
+    val compactByteHits = AtomicLong()
     val bodyTree = AtomicLong()
     val historyTree = AtomicLong()
     private val runtimeReads = Array(6) { AtomicLong() }

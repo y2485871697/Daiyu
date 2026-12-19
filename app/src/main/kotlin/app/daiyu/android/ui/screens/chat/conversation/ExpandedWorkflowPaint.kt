@@ -30,6 +30,8 @@ internal fun Modifier.replayContentPaint(key: String, part: Int, chars: () -> In
             if (bounds != null && size.width > 0f && size.height > 0f && bounds.width >= size.width * .5f &&
                 bounds.height >= minOf(size.height * .9f, 48f * density)) {
                 ChatGeometryTrace.replayWorkflow?.content(checkNotNull(ChatGeometryTrace.replayOwnerId(key)), part, chars())
+            } else if (part in 0..2) {
+                ChatGeometryTrace.replayWorkflow?.clippedContent(checkNotNull(ChatGeometryTrace.replayOwnerId(key)), part)
             }
         }
     }

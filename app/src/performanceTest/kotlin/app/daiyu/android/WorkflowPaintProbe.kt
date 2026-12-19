@@ -57,6 +57,12 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var sourceIncreases = 0
         var lastSource = 0
         var surfaceCalls = 0
+        var thoughtClipped = 0
+        var terminalClipped = 0
+        var thoughtDraws = 0
+        var firstGrowthMs = 0L
+        var lastGrowthMs = 0L
+        var firstInkMs = 0L
         var expandedRunning = 0
         var clipped = 0
         var mapped = 0
@@ -183,7 +189,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             if (work.running) window.runningSamples++
             val last = work.segments.lastOrNull() ?: return@withoutReadObservation
             val length = last.reasoning?.text?.length ?: 0
-            if (length > window.lastSource) window.sourceIncreases++
+            if (length > window.lastSource) {
+                val ms = (System.nanoTime() - windowStart) / 1_000_000L + 1
+                if (window.sourceIncreases++ == 0) window.firstGrowthMs = ms
+                window.lastGrowthMs = ms
+            }
             window.lastSource = length
             val steps = last.steps
             for (step in steps) {
@@ -244,6 +254,19 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendOwner = checkNotNull(ChatGeometryTrace.replayOwnerId("wf-thought-$index-0"))
         resendFocus = focused
     }
+    // A clipped draw is diagnostic only. Never count it as ink or a terminal pair.
+    override fun clippedContent(id: Long, part: Int) {
+        if (foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        for (round in maxOf(0, pass - 2)..pass) {
+            if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {
+                prep.thoughtClipped++; return
+            }
+            if (part in 1..2 && ChatGeometryTrace.replayOwnerId("wf-$lane-$round-2") == id) {
+                prep.terminalClipped++; return
+            }
+        }
+    }
     override fun content(id: Long, part: Int, chars: Int) {
         fling?.paint(id, part, chars)
         if (part == 4) return
@@ -256,6 +279,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         for (round in maxOf(0, pass - 2)..pass) {
             if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {
+                if (prep.thoughtDraws++ == 0) prep.firstInkMs = (System.nanoTime() - windowStart) / 1_000_000L + 1
                 val previous = ink[id] ?: 0
                 if (previous > 0 && chars > previous) visibleAdvances++
                 if (chars > previous) ink[id] = chars
@@ -332,6 +356,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("new_rounds", stream.completed.get() - roundStart).put("new_reason_deltas", stream.thinking.get() - thoughtStart)
             .put("new_body_deltas", sessions[lane].emitted.get() - bodyStart)
             .put("rounds", stream.completed.get()).put("reason_deltas", stream.thinking.get())
+            .put("thought_clipped", prep.thoughtClipped).put("terminal_clipped", prep.terminalClipped)
+            .put("thought_draws", prep.thoughtDraws).put("first_ink_ms", prep.firstInkMs)
+            .put("first_growth_ms", prep.firstGrowthMs).put("last_growth_ms", prep.lastGrowthMs)
             .put("projection_samples", prep.samples).put("projection_running", prep.runningSamples)
             .put("projection_growth", prep.sourceIncreases).put("surface_calls", prep.surfaceCalls)
             .put("surface_open", prep.expandedRunning).put("surface_clipped", prep.clipped)

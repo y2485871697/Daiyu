@@ -24,11 +24,16 @@ internal data class StoredMessageColumns(
     // Replaces (never supplements) the raw blocks string for a proven large
     // running column. A distinct ByteArray is a miss even for equal content.
     val blocksWitness: ByteArray? = null,
+    // Fresh cursor BLOBs, never lent, packed, or confused with streamed witnesses.
+    // Their presence replaces the corresponding string in a compact running row.
+    val compactBody: ByteArray? = null,
+    val compactHistory: ByteArray? = null,
 ) {
     // Charge one unit per retained UTF-16 code unit or byte of a streamed SQL witness.
     val characterCount: Long get() = messageId.length.toLong() + conversationId.length + runId.length +
         role.length + status.length + blocks.length + (error?.length ?: 0) + protocol.length + history.length +
-        (historyWitness?.size ?: 0) + (blocksWitness?.size ?: 0)
+        (historyWitness?.size ?: 0) + (blocksWitness?.size ?: 0) +
+        (compactBody?.size ?: 0) + (compactHistory?.size ?: 0)
 }
 
 /** 当前存储租约内的有界解析缓存，写入失败、终态提交或租约释放时清空。
@@ -269,7 +274,9 @@ internal class CommitMessageDecodeReuse(
             "AND CAST(history_segments AS BLOB)=CAST(? AS BLOB))").use { q ->
             q.bindString(1, id); q.bindString(2, conversation); q.bindString(3, c.runId)
             if (c.createdAt == null) q.bindNull(4) else q.bindLong(4, c.createdAt)
-            q.bindString(5, c.blocks); q.bindString(6, c.protocol); q.bindString(7, c.history)
+            if (c.compactBody == null) q.bindString(5, c.blocks) else q.bindBlob(5, c.compactBody)
+            q.bindString(6, c.protocol)
+            if (c.compactHistory == null) q.bindString(7, c.history) else q.bindBlob(7, c.compactHistory)
             q.simpleQueryForLong() == 1L
         }
         if (!matches) return null
@@ -277,6 +284,7 @@ internal class CommitMessageDecodeReuse(
         app.daiyu.android.domain.MessageImages.validate(entry.message)
         RuntimeDiagnostics.checkpointPressure?.let {
             it.observedRuntimeRow(point.ordinal, true)
+            if (c.compactBody != null || c.compactHistory != null) it.compactByteHits.incrementAndGet()
             if (point == RuntimeRowRead.Point.BEFORE) it.compactBefore.incrementAndGet()
             else it.compactAfter.incrementAndGet()
         }

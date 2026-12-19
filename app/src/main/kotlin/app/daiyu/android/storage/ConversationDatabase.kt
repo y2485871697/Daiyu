@@ -593,6 +593,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } else null
         if (compact != null) {
             fun decode(): Message {
+                // A compact byte key has no parseable string fallback. Only a
+                // matching local tree from this read may supply that decoder.
+                check(compact.compactBody == null || candidate?.body != null)
+                check(compact.compactHistory == null || candidate?.history != null)
                 if (candidate == null || runtimePoint != RuntimeRowRead.Point.AFTER_MESSAGE || strictBlocks ||
                     decodeReuse == null || (candidate.body == null && candidate.history == null)) {
                     return decodeStoredMessage(compact, strictBlocks, receipts = decodeReuse?.historyReceipts)

@@ -52,6 +52,22 @@ internal object CompactPassCheck {
                         check(cache.compactPrior(db, "c$n", id, Point.AFTER_MESSAGE) == null)
                         check(cache.compactPrior(db, "other", id, Point.BEFORE) == null)
                     }
+                    // Repeat with mixed and paired byte keys before the trigger checks.
+                    for (n in 0 until 20) {
+                        val id = "r$n"
+                        val row = checkNotNull(RuntimeRowRead.read(db, id, "c$n", Point.BEFORE))
+                        val prior = checkNotNull(cache.compactPrior(db, "c$n", id, Point.BEFORE))
+                        val key = row.copy(
+                            blocks = if (n % 3 != 2) "" else row.blocks,
+                            compactBody = if (n % 3 != 2) row.blocks.toByteArray() else null,
+                            history = if (n % 3 != 1) "" else row.history,
+                            compactHistory = if (n % 3 != 1) row.history.toByteArray() else null)
+                        cache.read(key, { prior }, {})
+                    }
+                    check(cache.retainedEntries == 40)
+                    for (n in 0 until 20) {
+                        check(cache.compactPrior(db, "c$n", "r$n", Point.AFTER_CHECKPOINT)?.id?.value == "r$n")
+                    }
                     db.execSQL("CREATE TABLE events(n INTEGER)")
                     db.execSQL("CREATE TRIGGER changed AFTER INSERT ON events BEGIN UPDATE messages SET " +
                         "history_segments='[ ]' WHERE id='r0'; END")

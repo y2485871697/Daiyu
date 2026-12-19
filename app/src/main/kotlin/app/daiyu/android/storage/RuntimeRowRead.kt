@@ -31,15 +31,24 @@ internal object RuntimeRowRead {
         check(db.inTransaction())
         val row = db.rawQuery(SQL, arrayOf(id, conversation)).use { cursor ->
             if (!cursor.moveToFirst()) return@use null
+            // The lossless writer compares every byte, including the permitted
+            // ASCII padding. A match proves valid UTF-8 without building a second
+            // copy of the JSON as a UTF-16 string. Keep the actual SQL spelling.
+            var bodyBytes: ByteArray? = null
+            var historyBytes: ByteArray? = null
             fun text(index: Int): String {
                 val bytes = checkNotNull(cursor.getBlob(index))
-                val value = SQLiteText.decodeBoundUtf8(bytes)
-                if (point == Point.AFTER_MESSAGE) written?.verify(index, bytes)
-                return value
+                if (point == Point.AFTER_MESSAGE && written != null && (index == 4 || index == 7)) {
+                    written.verify(index, bytes)
+                    if (index == 4 && written.body != null) { bodyBytes = bytes; return "" }
+                    if (index == 7 && written.history != null) { historyBytes = bytes; return "" }
+                }
+                return SQLiteText.decodeBoundUtf8(bytes)
             }
             StoredMessageColumns(id, conversation, cursor.getString(0), cursor.getString(1), cursor.getString(2),
                 if (cursor.isNull(3)) null else cursor.getLong(3), text(4),
-                if (cursor.isNull(5)) null else text(5), text(6), text(7))
+                if (cursor.isNull(5)) null else text(5), text(6), text(7),
+                compactBody = bodyBytes, compactHistory = historyBytes)
         }
         RuntimeDiagnostics.checkpointPressure?.observedRuntimeRow(point.ordinal, row != null)
         return row

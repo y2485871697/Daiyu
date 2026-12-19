@@ -201,7 +201,7 @@ class ChildModelBatchTest {
     @Test fun transportCannotSwallowPolicyViolationAndReturnConfirmed() {
         for (bad in listOf<ModelEvent>(ModelEvent.TextDelta("t", "x".repeat(65537)),
             ModelEvent.ToolReady(ToolInvocation(ToolCallId("evil"), "write_file", "{}")))) {
-            val events = java.util.Collections.synchronizedList(mutableListOf<ChildTaskDiagnosticEvent>())
+            val events = java.util.concurrent.CopyOnWriteArrayList<ChildTaskDiagnosticEvent>()
             val opens = AtomicInteger()
             val batch = bind(ChildModelBatch(mapOf("one" to ChildModelDefinition("pool", 1) {
                 opens.incrementAndGet()
@@ -403,7 +403,7 @@ class ChildModelBatchTest {
     @Test fun confirmedRejectionFromOpenHasAConfirmedFailureReceiptWithoutRetry() {
         val opens = AtomicInteger(); val records = Records()
         val child = ModelPort { opens.incrementAndGet(); throw ModelRequestException(ModelFailure.AUTHENTICATION) }
-        val events = java.util.Collections.synchronizedList(mutableListOf<ChildTaskDiagnosticEvent>())
+        val events = java.util.concurrent.CopyOnWriteArrayList<ChildTaskDiagnosticEvent>()
         val batch = bind(ChildModelBatch(mapOf("one" to ChildModelDefinition("pool", 1) { child }.routed("provider", "actual-model")),
             store = records, diagnostics = ChildTaskDiagnostics { events.add(it) }))
         try {

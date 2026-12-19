@@ -80,6 +80,8 @@ internal fun ComposerWorkspaceAccessibilityStrip(onOpenWorkspace: () -> Unit) {
 
 /** A passive ancestor sees pointers split across the strip, editor and controls. */
 internal class WorkspacePullUpPointers {
+    var editor: androidx.compose.ui.layout.LayoutCoordinates? = null
+    var summary: androidx.compose.ui.layout.LayoutCoordinates? = null
     var rejected: Boolean = false
         private set
     // A down on the parameter summary belongs to detach, even with an empty draft.

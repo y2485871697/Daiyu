@@ -38,12 +38,14 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         private set
     var querying by mutableStateOf(false)
         private set
+    var lift by mutableStateOf<MediaLift?>(null)
+    var reference by mutableStateOf<MediaReference?>(null)
     var expanded by mutableStateOf(false)
     var minimized by mutableStateOf(false)
     // Position is measured from the bottom-left of the usable message viewport.
     var displacement by mutableStateOf<Offset?>(null)
     var iconDisplacement by mutableStateOf<Offset?>(null)
-    fun fold() { expanded = false; minimized = false }
+    fun fold() { lift = null; expanded = false; minimized = false }
     var refreshed by mutableStateOf(false)
         private set
     private var feedback: Job? = null

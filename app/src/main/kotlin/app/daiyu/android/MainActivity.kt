@@ -3068,6 +3068,16 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                 @Composable { presented, onReady ->
                             val pageCurrent = pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration
+                            if (mediaParameters != null && mediaParameters.target.hasImage && routeActive && pageCurrent &&
+                                presented && !sidebarVisible && inlineMessageEditor == null && pageState.composer.mediaSubmissionKey == null) {
+                                val first = images.items.firstOrNull() as? ImageAttachmentItem.Ready
+                                if (first != null) DisposableEffect(mediaParameters, imageHost.session, first) {
+                                    val preview = imageHost.actions(::launchImagePicker).onPreview
+                                    val reference = MediaReference(first, imageHost.draftLoader) { preview(first.key) }
+                                    mediaParameters.reference = reference
+                                    onDispose { if (mediaParameters.reference === reference) mediaParameters.reference = null }
+                                }
+                            }
                             chatPageState.SaveableStateProvider(pageState.conversationKey ?: "new-chat") {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val extrasMaxHeight = minOf(200.dp, maxHeight * 0.35f)

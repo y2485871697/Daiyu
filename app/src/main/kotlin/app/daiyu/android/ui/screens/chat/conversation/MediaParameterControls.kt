@@ -1,22 +1,25 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -24,7 +27,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.model.generation.MediaCapabilities
@@ -35,7 +40,12 @@ import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.haptics.material.Slider
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentItem
+import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentPreviewLoader
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
@@ -65,9 +75,15 @@ private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: 
     val ratios = caps.parameters.ratios
     var all by remember(caps) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val font = LocalDensity.current.fontScale
-        val minCell = maxOf(54f, ratios.maxOf { if (it == MediaOption.FOLLOW_IMAGE) 62f else it.length * 7.8f + 10f } * font)
-        val columns = ((maxWidth.value + 6f) / (minCell + 6f)).toInt().coerceIn(1, 5).coerceAtMost(ratios.size)
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val cell = remember(ratios, measurer, density) {
+            val style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+            val widest = ratios.maxOf { measurer.measure(it, style, softWrap = false).size.width }
+            with(density) { maxOf(48.dp, widest.toDp() + 8.dp) }
+        }
+        val gap = if (maxWidth < 286.dp) 5.dp else 6.dp
+        val columns = ((maxWidth + gap) / (cell + gap)).toInt().coerceIn(1, 5).coerceAtMost(ratios.size)
         val current = s.ratio
         val visible = if (all || ratios.size <= columns) ratios else {
             val first = ratios.take(columns)
@@ -77,20 +93,22 @@ private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: 
             Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
                 AxisLabel("画面比例", Modifier.weight(1f))
                 if (ratios.size > columns) Row(Modifier.heightIn(min = 32.dp).testTag("media-ratios-all")
-                    .clickable(role = Role.Button) { all = !all }.padding(horizontal = 5.dp),
+                    .clickable(!s.querying, role = Role.Button) { all = !all }.padding(horizontal = 5.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (all) "收起" else "全部", color = colors.toolbar, fontSize = 13.sp, lineHeight = 18.sp)
                     Icon(if (all) ChatPreviewIcons.ChevronUp else ChatPreviewIcons.Chevron, null, Modifier.size(14.dp), tint = colors.toolbar)
                 }
             }
             visible.chunked(columns).forEach { line ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (ratio in line) {
                         val active = current == ratio
                         val allowed = caps.available(ratio, s.resolution, s.duration)
-                        RatioCard(ratio, active, allowed || caps.viewOnly, enabled && allowed, Modifier.weight(1f)) {
-                            s.choose(ratio = ratio.takeUnless { active })
-                        }
+                        val choose = { s.choose(ratio = ratio.takeUnless { active }) }
+                        if (ratio == MediaOption.FOLLOW_IMAGE && columns == 1) {
+                            FollowImage(s.reference, active, enabled && allowed, Modifier.weight(1f), choose)
+                        } else RatioCard(ratio, s.reference, active, allowed || caps.viewOnly,
+                            enabled && allowed, Modifier.weight(1f), choose)
                     }
                     repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                 }
@@ -99,25 +117,65 @@ private fun RatioGrid(s: MediaParameterState, caps: MediaCapabilities, enabled: 
     }
 }
 
+internal class MediaReference(val item: ImageAttachmentItem.Ready, val load: ImageAttachmentPreviewLoader, val preview: () -> Unit)
+
 @Composable
-private fun RatioCard(value: String, active: Boolean, available: Boolean, enabled: Boolean,
+private fun ReferenceImage(reference: MediaReference?, modifier: Modifier) {
+    val accent = usagePalette().accent
+    Box(modifier.clip(RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+        // Restart from an empty image on replacement, even if both photos have the same dimensions.
+        key(reference) {
+            val thumbnail by produceState<ImageBitmap?>(null) {
+                if (reference != null) value = try {
+                    withContext(Dispatchers.IO) { reference.load(reference.item.attachment, 256) }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
+            val bitmap = thumbnail
+            if (bitmap != null) Image(bitmap, "参考图", Modifier.fillMaxSize().testTag("media-reference-photo"), contentScale = ContentScale.Crop)
+            else Icon(DaiyuIcons.Image, null, Modifier.size(24.dp), tint = accent)
+        }
+    }
+}
+
+@Composable
+private fun FollowImage(reference: MediaReference?, active: Boolean, enabled: Boolean, modifier: Modifier, choose: () -> Unit) {
+    val colors = usagePalette()
+    val shape = RoundedCornerShape(16.dp)
+    val value = MediaOption.FOLLOW_IMAGE
+    Row(modifier.clip(shape).background(if (active) colors.selectionContainer else colors.bubble)
+        .then(if (active) Modifier.border(1.5.dp, colors.accent, shape) else Modifier)
+        .padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val open = if (reference == null) Modifier else Modifier.clickable(onClickLabel = "预览参考图", role = Role.Button, onClick = reference.preview)
+        ReferenceImage(reference, Modifier.size(55.dp, 42.dp).then(open))
+        Row(Modifier.weight(1f).heightIn(min = 42.dp).testTag("media-ratio:$value").semantics { selected = active }
+            .clickable(enabled, role = Role.Button, onClick = choose).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(value, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp, color = colors.text)
+            if (active) Icon(DaiyuIcons.Check, null, Modifier.size(18.dp), tint = colors.accent)
+        }
+    }
+}
+
+@Composable
+private fun RatioCard(value: String, reference: MediaReference?, active: Boolean, available: Boolean, enabled: Boolean,
     modifier: Modifier, onClick: () -> Unit) {
     val colors = usagePalette()
     val action = resolveAppearanceActions(colors.dark)
     val shape = RoundedCornerShape(14.dp)
-    Box(modifier.heightIn(min = 68.dp).alpha(if (available) 1f else .42f).clip(shape)
+    Box(modifier.heightIn(min = 66.dp).alpha(if (available) 1f else .42f).clip(shape)
         .background(if (active) colors.selectionContainer else colors.bubble)
         .then(if (active) Modifier.border(1.5.dp, action.primary, shape) else Modifier)
         .testTag("media-ratio:$value").semantics { selected = active }
         .clickable(enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        Column(Modifier.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
-                if (value == MediaOption.FOLLOW_IMAGE) Icon(DaiyuIcons.Image, null, Modifier.size(26.dp), tint = colors.accent)
+                if (value == MediaOption.FOLLOW_IMAGE) ReferenceImage(reference, Modifier.size(34.dp, 28.dp))
                 else Landscape(value, active)
             }
             Text(value, color = if (active) colors.onSecondaryContainer else colors.toolbar,
-                fontSize = 13.sp, lineHeight = 18.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                fontSize = 13.sp, style = TextStyle(letterSpacing = 0.sp), lineHeight = 18.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
         }
         if (active) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(14.dp).background(action.primary, CircleShape),
             contentAlignment = Alignment.Center) {
@@ -168,7 +226,10 @@ private fun ResolutionGroup(s: MediaParameterState, caps: MediaCapabilities, ena
                             for (value in group) {
                                 val active = value == s.resolution
                                 val allowed = caps.available(s.ratio, value, s.duration)
-                                Box(Modifier.weight(1f).heightIn(min = 36.dp).clip(RoundedCornerShape(11.dp))
+                                val shape = RoundedCornerShape(11.dp)
+                                Box(Modifier.weight(1f).heightIn(min = 36.dp)
+                                    .then(if (active) Modifier.shadow(2.dp, shape).border(1.dp, colors.line, shape) else Modifier)
+                                    .clip(shape)
                                     .background(if (active) colors.card else Color.Transparent)
                                     .alpha(if (allowed || caps.viewOnly) 1f else .42f)
                                     .testTag("media-resolution:$value").semantics { selected = active }
@@ -227,8 +288,16 @@ private fun TimeSlider(index: Int, count: Int, caption: String, enabled: Boolean
         if (next != index) pick(next)
     }, valueRange = 0f..count.toFloat(), steps = count - 1, enabled = enabled,
         modifier = modifier.testTag("media-time-slider").semantics { stateDescription = caption; contentDescription = "视频时长" },
-        colors = SliderDefaults.colors(thumbColor = action.primary, activeTrackColor = action.primary,
-            inactiveTrackColor = colors.line, activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
+        thumb = {
+            Box(Modifier.size(21.dp).alpha(if (enabled) 1f else .5f).shadow(3.dp, CircleShape)
+                .background(Color.White, CircleShape).padding(4.dp).background(action.primary, CircleShape))
+        },
+        track = {
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(colors.line)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(index.toFloat() / count).alpha(if (enabled) 1f else .5f)
+                    .background(action.primary, CircleShape))
+            }
+        })
 }
 
 @Composable

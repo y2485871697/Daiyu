@@ -393,7 +393,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         finally { lifecycleDismissInProgress = false }
         onOpenWorkspace()
     }
-    Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = ChatComposerBottomPadding)) {
+    Column(modifier.observeWorkspacePointers(workspacePointers)
+        .observeMediaDetach(mediaLayer, workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = ChatComposerBottomPadding)) {
         ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)) {
         ComposerWorkspaceAccessibilityStrip(openWorkspace)
         // Keep the original top inset and the explicit accessibility entry.
@@ -467,7 +468,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         }
                 Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp).height(1.dp)
                     .testTag("chat-composer-divider").background(dividerColor))
-                if (mediaLayer != null && !mediaLayer.panel.expanded) {
+                val inlineParameters = mediaLayer != null && !mediaLayer.panel.expanded
+                if (inlineParameters) {
                     MediaParameterBar(mediaLayer, workspacePointers)
                 }
                 Column(Modifier.fillMaxWidth()) {
@@ -584,8 +586,10 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     if (it.isFocused && !inputFocused && mediaParameters?.minimized == false) mediaParameters.fold()
                                     inputFocused = it.isFocused
                                     onInputFocusChanged(it.isFocused)
-                                }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
-                                .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp)
+                                }.fillMaxWidth().heightIn(
+                                    min = if (inlineParameters) 45.dp else 53.dp,
+                                    max = if (inlineParameters) 164.dp else 176.dp)
+                                .padding(start = 14.dp, end = 14.dp, top = if (inlineParameters) 5.dp else 13.dp, bottom = 7.dp)
                                 .onSizeChanged { textExit.viewportHeight = it.height }
                                 .then(deleteDraw)
                                 .then(outgoingText?.draw ?: Modifier),

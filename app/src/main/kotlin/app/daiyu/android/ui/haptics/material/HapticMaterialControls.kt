@@ -238,6 +238,7 @@ internal fun DropdownMenuItem(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Slider(
     value: Float,
@@ -249,6 +250,8 @@ internal fun Slider(
     onValueChangeFinished: (() -> Unit)? = null,
     colors: SliderColors = SliderDefaults.colors(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    thumb: (@Composable () -> Unit)? = null,
+    track: (@Composable () -> Unit)? = null,
 ) {
     val view = LocalView.current
     val changed = remember { mutableStateOf(false) }
@@ -274,5 +277,13 @@ internal fun Slider(
         },
         colors = colors,
         interactionSource = interactionSource,
+        thumb = {
+            if (thumb != null) thumb()
+            else SliderDefaults.Thumb(interactionSource = interactionSource, colors = colors, enabled = enabled)
+        },
+        track = { state ->
+            if (track != null) track()
+            else SliderDefaults.Track(sliderState = state, colors = colors, enabled = enabled)
+        },
     )
 }

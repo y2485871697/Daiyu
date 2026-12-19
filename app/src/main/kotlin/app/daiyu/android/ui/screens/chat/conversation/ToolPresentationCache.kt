@@ -30,6 +30,10 @@ class ToolPresentationCache internal constructor(
     private var largeEntries = 0
     private var conversation: String? = null
 
+    // Main-thread diagnostic only. Mounted sources may overlap the LRU.
+    internal fun sourceCharge(): Long = entries.keys.sumOf { it.sourceChars }
+    internal fun mountedCount(): Int = mounted.size
+
     internal fun present(block: MessageBlock.Tool): ToolCardPresentations.Presentation {
         mounted[block]?.let { return it }
         val key = key(block)

@@ -6503,7 +6503,11 @@ class MainActivity : ComponentActivity() {
             } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { emptyMap() }
         }
-        val result = IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
+        val work = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+        val archive = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE
+        work?.work(archive, 1)
+        val result = try {
+            IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
             displayReceipts = pass.receipts, load = { row ->
             val started = System.nanoTime()
             val cpuStart = if (tracing) android.os.Debug.threadCpuTimeNanos() else 0L
@@ -6536,6 +6540,7 @@ class MainActivity : ComponentActivity() {
         } },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed) },
             onPreview = onPreview, detail = details::load)
+        } finally { work?.work(archive, -1) }
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
@@ -9527,6 +9532,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private var toolPresentations = app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache()
+    internal fun presentationCharges(): LongArray = longArrayOf(toolPresentations.sourceCharge(),
+        toolPresentations.mountedCount().toLong())
     private var toolReceiptKey: ToolReceiptKey? = null
     private var toolReceiptSnapshot: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot? = null
     private var toolReceiptRead: kotlinx.coroutines.Job? = null

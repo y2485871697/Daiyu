@@ -463,6 +463,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             phase = "pressure_guard"
             input.verifyPressureGuard(f.database, chats.first().id)
             log("pressure_guard=1")
+            phase = "thumbnail_queue"
+            checkThumbnailQueue(f.context.cacheDir)
+            log("thumbnail_queue=1")
             ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"
             main { app.controller = ctl }
@@ -545,6 +548,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     try { driver.cycle(chats[lane], i, lane) } finally {
                         val sample = live.endVisit(i, lane)
                         stats.finish(::log)
+                        logPublishedSizes(chats.mapNotNull { ctl.activeFor(it.id) }, main { activity.presentationCharges() }, ::log)
                         peaks.put(sample)
                         visitPeak = maxOf(visitPeak, sample.getLong("max_bytes"))
                         log("interaction_peak=$visitPeak")

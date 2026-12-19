@@ -1,6 +1,10 @@
 package app.daiyu.android.media.video
 
 import android.graphics.Bitmap
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import android.graphics.BitmapFactory
 import android.os.Looper
 import android.util.AtomicFile
@@ -19,7 +23,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 internal class VideoThumbnailCache(private val directory: File,
     private val maxBytes: Long = 32L * 1024 * 1024, private val maxEntries: Int = 64) {
     // Controllers recreated in this process still use the same on-disk AtomicFiles.
-    private companion object { val gate = Any() }
+    private companion object { val gate = ReentrantLock(true) }
     private val names = Regex("[0-9a-f]{64}\\.cover")
     private val maxEntryBytes = 5 * 1024 * 1024
 
@@ -31,14 +35,34 @@ internal class VideoThumbnailCache(private val directory: File,
         return loadDerivative(key, edge, cancelled, decode)
     }
 
-    internal fun loadDerivative(key: String, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap = synchronized(gate) {
+    internal fun loadDerivative(key: String, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap {
+        // An obsolete pane must not retain its prepared history behind another owner's
+        // disk read/decode. Some callers only revoke a lease, others interrupt IO.
+        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+        var acquired = false
+        try {
+            probe?.work(Work.THUMB_WAIT, 1)
+            try {
+                while (!gate.tryLock(50, TimeUnit.MILLISECONDS)) checkVideoCancellation(cancelled)
+                acquired = true
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                videoFail(VideoAttachmentFailure.CANCELLED)
+            } finally { probe?.work(Work.THUMB_WAIT, -1) }
+            probe?.work(Work.THUMB_LOAD, 1)
+            try { return loadLocked(key, edge, cancelled, decode) }
+            finally { probe?.work(Work.THUMB_LOAD, -1) }
+        } finally { if (acquired) gate.unlock() }
+    }
+
+    private fun loadLocked(key: String, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(edge in 1..1024 && key.matches(Regex("[0-9a-f]{64}")))
         checkVideoCancellation(cancelled)
         val root = optional { initializeMediaRoot(directory) }
         var bitmap: Bitmap? = null
         var delivered = false
-        try {
+        return try {
             bitmap = root?.let { optional { read(File(it, "$key.cover"), key, edge) } }
             val hit = bitmap != null
             checkVideoCancellation(cancelled)

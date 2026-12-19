@@ -18,6 +18,7 @@ internal class MarkdownProjectionCache(
     private data class Entry(val projection: MarkdownProjection, val sourceChars: Long)
     private val entries = LinkedHashMap<Key, Entry>(16, .75f, true)
     private var sourceChars = 0L
+    @Synchronized internal fun sourceCharge(): Long = sourceChars
 
     @Synchronized
     fun get(sources: List<String>, parser: (String) -> List<MarkdownBlock>,

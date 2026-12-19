@@ -7,6 +7,11 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.lang.ref.WeakReference
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicIntegerArray
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.ReportedReasoning
+import app.daiyu.android.ui.screens.chat.conversation.markdownProjectionCache
 
 /** Opt-in private replay only. Uses the existing sampler and category counters.
  * No thread dumps, heap dumps, text, identifiers or manual GC. */
@@ -74,6 +79,13 @@ internal class PrivateVisitStats : AutoCloseable {
 // bytes. Old means from an earlier visit, including still-mounted windows. No
 // manual GC: a non-null weak reference may simply not have been collected yet.
 private class VisitEvidence : VisitProbe {
+    // Current counts deliberately span visits: a cancelled read can outlive its pane.
+    private val live = AtomicIntegerArray(VisitProbe.Work.values().size)
+    private val entered = AtomicIntegerArray(live.length())
+    override fun work(kind: VisitProbe.Work, delta: Int) {
+        if (delta > 0) entered.incrementAndGet(kind.ordinal)
+        live.addAndGet(kind.ordinal, delta)
+    }
     private class Seen(val visit: Int, value: Any) : WeakReference<Any>(value)
     private class Bucket {
         val seen = ArrayList<Seen>()
@@ -113,6 +125,11 @@ private class VisitEvidence : VisitProbe {
             recording = false
             buildList<String> {
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
+                for (item in VisitProbe.Work.values()) {
+                    val label = item.name.lowercase(java.util.Locale.ROOT)
+                    add("active_${label}=${live.get(item.ordinal)}")
+                    add("entered_${label}=${entered.get(item.ordinal)}")
+                }
                 for (kind in kinds) {
                     val bucket = buckets[kind.ordinal]
                     val label = kind.name.lowercase()
@@ -135,4 +152,33 @@ private class VisitEvidence : VisitProbe {
         }
         lines.forEach(log)
     }
+}
+
+// Sample published owners only. Count UTF-16 units by String identity across mirrored
+// segments and lanes, not heap bytes. No DB reads, string hashing or cross-visit roots.
+internal fun logPublishedSizes(rows: List<Message>, charges: LongArray, log: (String) -> Unit) {
+    val seen = java.util.IdentityHashMap<String, Boolean>()
+    var body = 0L
+    var reasoning = 0L
+    var tools = 0L
+    var protocol = 0L
+    fun size(text: String?): Long = if (text != null && seen.put(text, true) == null) text.length.toLong() else 0L
+    fun record(blocks: List<MessageBlock>, reported: List<ReportedReasoning>, wire: List<String>) {
+        for (block in blocks) when (block) {
+            is MessageBlock.Text -> body += size(block.text)
+            is MessageBlock.Tool -> tools += size(block.invocation.arguments) + size(block.result)
+            else -> Unit
+        }
+        for (item in reported) reasoning += size(item.text)
+        for (item in wire) protocol += size(item)
+    }
+    for (row in rows) {
+        record(row.blocks, row.reportedReasoning, row.protocolItems)
+        for (segment in row.historySegments) record(segment.blocks, segment.reportedReasoning, segment.protocolItems)
+    }
+    log("published_owners=${rows.size}")
+    log("published_body_chars=$body"); log("published_reason_chars=$reasoning")
+    log("published_tool_chars=$tools"); log("published_protocol_chars=$protocol")
+    log("tool_lru_chars=${charges[0]}"); log("tool_mounted=${charges[1]}")
+    log("markdown_source_charge=${markdownProjectionCache.sourceCharge()}")
 }

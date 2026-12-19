@@ -12,6 +12,8 @@ internal class CheckpointPressure {
     // a graph, weak reference, observation history or observer for these samples.
     internal interface VisitProbe {
         enum class Kind { HISTORY, RECENT, DISPLAY, INDEX, HEADER, MARKDOWN, MEDIA, FRAME, BITMAP, MAPPED }
+        enum class Work { ARCHIVE, THUMB_WAIT, THUMB_LOAD }
+        fun work(kind: Work, delta: Int) {}
         fun prepared(kind: Kind, value: Any, count: Long)
         fun field(category: Int, length: Long)
     }

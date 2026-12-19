@@ -57,13 +57,19 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         fun recorded(size: IntSize) {
             this.size = size
             generation++
+            // A live recording supersedes the inherited bitmap. Keep any active
+            // capture and the departure's own target until their owners finish.
+            if (inheritedImage != null && ready === inheritedImage && image == null) ready = null
             inheritedImage = null
         }
     }
     internal class Departure(val frame: Frame, val target: Any, val progress: Float,
         val predictive: Boolean, val direction: Float, val forward: Boolean = false,
-        val velocity: Float = 0f, val targetImage: ImageBitmap? = null,
+        val velocity: Float = 0f, targetImage: ImageBitmap? = null,
         val motion: PageBackCompletionMotion? = null) {
+        var targetImage: ImageBitmap? = targetImage
+            private set
+        fun detachTarget() { targetImage = null }
         var forwardSkipped by mutableStateOf(false)
         var returnSkipped by mutableStateOf(false)
         // Draw-time flags, not Compose state. Never rebind a late draw to the next swipe.
@@ -410,6 +416,18 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             pending = null
             // The visible cancel settle still owns this image; resume unlocks it at rest.
         } else BackPerformance.mark(BackPerformanceRecorder.Event.ABANDON_NOT_PENDING, departure.motion?.diagnosticToken)
+    }
+
+    // A completed pop cannot show its outgoing visit again. Checked by identity:
+    // a quick push of the same key must never release the replacement frame.
+    fun finishPop(pop: Departure, current: Frame, target: Frame?, ancestors: Set<Any>) {
+        if (closed || pop.forward || pop.target != current.key || frames[currentKey] !== current) return
+        pop.detachTarget()
+        val old = pop.frame
+        if (frames[old.key] !== old || old === current || old === target || old.key in ancestors ||
+            old.key == current.sourceKey || old === pending?.frame || pending?.target == old.key) return
+        frames.remove(old.key)
+        release(old)
     }
 
     fun trim(current: Frame, target: Frame?, departure: Departure?, ancestors: Set<Any>) {

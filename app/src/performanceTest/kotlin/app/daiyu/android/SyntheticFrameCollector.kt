@@ -230,6 +230,13 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 log("nav_${prefix}_slow=${samples.count { it.values[total] > 32_000_000L }}")
             }
             peak("onset", early)
+            if (row.has("control_lanes")) {
+                for (key in listOf("control_lanes", "control_early", "control_tail")) {
+                    log("nav_${key}=${row.getInt(key)}")
+                }
+                // The slowest return can start outside the first 100 ms.
+                if (costs.lastOrNull()?.let { it > 100_000_000L } == true) peak("worst", window)
+            }
             // Relative-to-action bands, not a claim that the spring finished at 700 ms.
             peak("tail", window.filter { it.values[vsync] - from in 400_000_000L until 700_000_000L })
             peak("post", window.filter { it.values[vsync] - from >= 700_000_000L })

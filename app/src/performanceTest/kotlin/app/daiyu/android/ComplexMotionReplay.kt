@@ -174,23 +174,24 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             else -> 1
         }
         val child = kind == "child_enter" || kind == "child_swipe"
-        if (child) {
-            await("child_source_not_ready") { readyPage == childSource }
+        val control = privateProfile != null && (kind == "settings_enter" || kind == "release")
+        if (child || control) {
+            if (child) await("child_source_not_ready") { readyPage == childSource }
             releaseNs = 0L
             outputWindow = null
             WorkflowReplay.navigationDelta = { lane -> outputWindow?.delta(lane) }
         }
         val start = System.nanoTime()
-        if (kind == "child_enter") outputWindow = OutputWindow(start)
+        if (kind == "child_enter" || control && kind == "settings_enter") outputWindow = OutputWindow(start)
         val before = moves.get()
         action()
         val returned = System.nanoTime()
         Thread.sleep(settle)
         if (rich && kind == "settings_enter") await("settings_not_ready") { settingsReady }
         if (kind == "release" && released?.third == false) await("cancel_not_settled") { settingsReady }
-        if (child) {
+        if (child || control) {
             WorkflowReplay.navigationDelta = null
-            await("child_destination_not_ready") { readyPage == childTarget }
+            if (child) await("child_destination_not_ready") { readyPage == childTarget }
         }
         val end = System.nanoTime()
         val textEnd = timing?.completedWork()
@@ -259,6 +260,12 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
         if (privateProfile != null && kind == "release") row.put("release_ns", releaseNs)
+        if (control) {
+            val window = checkNotNull(outputWindow)
+            row.put("control_lanes", (0 until 20).count { window.lanes.get(it) > 0 })
+                .put("control_early", window.early.get()).put("control_tail", window.tail.get())
+            outputWindow = null
+        }
         if (child) {
             check(main { page.invoke(host) } == when (childTarget) {
                 1 -> "settings"; 2, 3 -> "appearance"; 4 -> "providers"; 5 -> "compression-settings"

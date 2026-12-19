@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import app.daiyu.android.ui.navigation.PageBackStack
+import app.daiyu.android.ui.navigation.PageRetainedContent
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 
@@ -96,18 +97,21 @@ internal fun AppearanceSettingsScreen(
     val pages = rememberSaveableStateHolder()
     PageBackStack(if (iconExpanded) "icon-studio" else null) {
         iconContent(iconExpanded) { iconExpanded = false }
-        if (iconExpanded) return@PageBackStack
-        pages.SaveableStateProvider("appearance-list") {
-            val openIcons: () -> Unit = { iconExpanded = true }
-            if (app.daiyu.android.BuildConfig.APPLICATION_ID.endsWith(".synthetic")) {
-                app.daiyu.android.diagnostics.ChatGeometryTrace.replayIconEntry?.let { publish ->
-                    androidx.compose.runtime.DisposableEffect(publish, openIcons) {
-                        publish(openIcons)
-                        onDispose { publish(null) }
+        // The icon editor is the only child. Keep the visited parent in this branch,
+        // not a second copy or an active list behind the editor.
+        PageRetainedContent(visible = !iconExpanded, active = !iconExpanded) { active ->
+            pages.SaveableStateProvider("appearance-list") {
+                val openIcons: () -> Unit = remember { { iconExpanded = true } }
+                if (active && app.daiyu.android.BuildConfig.APPLICATION_ID.endsWith(".synthetic")) {
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.replayIconEntry?.let { publish ->
+                        androidx.compose.runtime.DisposableEffect(publish, openIcons) {
+                            publish(openIcons)
+                            onDispose { publish(null) }
+                        }
                     }
                 }
+                AppearanceList(state, onChange, onBack, modifier, scaleRange, openIcons)
             }
-            AppearanceList(state, onChange, onBack, modifier, scaleRange, openIcons)
         }
     }
 }

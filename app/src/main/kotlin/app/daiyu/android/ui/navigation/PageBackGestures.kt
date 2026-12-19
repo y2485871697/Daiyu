@@ -538,7 +538,11 @@ internal fun PageBackGestureHost(
             departing = false
         }
     }
-    SideEffect { layers.trim(frame, target, departure.takeIf { departing }, stack.ancestorKeys(routeKey, backTargetKey)) }
+    SideEffect {
+        val ancestors = stack.ancestorKeys(routeKey, backTargetKey)
+        if (!departing && departure != null) layers.finishPop(departure, frame, target, ancestors)
+        layers.trim(frame, target, departure.takeIf { departing }, ancestors)
+    }
     val currentTarget by rememberUpdatedState(target)
     val state = remember(visualRouteKey, swipeDismissEnabled, predictiveBackEnabled, resumed, layers, visualBackTargetKey) {
         PageBackGestureState(predictiveBackEnabled && Build.VERSION.SDK_INT >= 34, resumed, if (layoutDirection == LayoutDirection.Ltr) 1f else -1f, scope, diagnosticOwner,

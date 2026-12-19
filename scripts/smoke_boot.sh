@@ -327,6 +327,11 @@ child_stop_sources = {Path("app/src/androidTest/kotlin") / (name.replace(".", "/
 import sys
 sys.path.insert(0, str(Path(os.environ["SMOKE_SCRIPT_DIR"]) / "acceptance"))
 from record_tool_tests import CHILD_HOT_CONFIGURATION_PLATFORM_CLASSES, child_hot_configuration_scope
+from record_tool_tests import COMPRESSION_HISTORY_CLASSES
+
+compression_history_only = mode == "smoke" and sorted(raw_filter.split(",")) == sorted(COMPRESSION_HISTORY_CLASSES)
+compression_history_sources = {Path("app/src/androidTest/kotlin") / (name.replace(".", "/") + ".kt")
+                               for name in COMPRESSION_HISTORY_CLASSES}
 
 child_hot_configuration_only = mode == "smoke" and child_hot_configuration_scope(raw_filter)
 child_hot_configuration_sources = {Path("app/src/androidTest/kotlin") / (name.replace(".", "/") + ".kt")
@@ -561,6 +566,8 @@ for path in sorted([] if diagnostic else [release_dialog_source] if release_dial
         continue
     if terminal_command_pager_only and path != terminal_command_pager_source:
         continue
+    if compression_history_only and path not in compression_history_sources:
+        continue
     if composer_context_only and path not in composer_context_sources:
         continue
     if child_task_card_only and path not in child_task_card_sources:
@@ -600,7 +607,7 @@ if terminal_command_pager_only and (os.environ.get("SMOKE_API") != "all" or shar
     raise ValueError("TerminalCommandPagerTest requires smoke_api=all and its sole shard")
 if mode == "candidate" and shards not in (1, 4, 10):
     raise ValueError("Candidate mode requires one diagnostic, four legacy, or ten parallel shards per API")
-if not 1 <= shards <= 16 or not 0 <= shard < shards or (not search_history_only and not file_text_only and not voice_browser_only and not child_hot_configuration_only and not child_stop_only and not st_provider_only and not catalog_model_editor_only and not search_browser_only and not subagent_preset_only and not batch_delete_only and not conversation_date_only and not assistant_picker_only and not provider_catalog_only and not doubao_motion_only and not workflow_body_only and not workspace_import_only and not platform_only and not speech_only and not gui_parser_only and not screen_history_only and not rootless_content_only and not sqlite_text_only and not runtime_screenshot_only and not rootless_commit_only and not screen_cleanup_only and not pane_receipt_only and not pause_receipt_only and not linux_pin_only and not linux_settings_only and not chat_status_bar_only and not rename_presentation_only and not workspace_entry_only and not question_card_only and not child_task_card_read_only_only and not task_scroll_complement_only and not task_scroll_resume_only and not pane_question_core_only and not session_entry_only and not message_action_only and len(classes) < shards):
+if not 1 <= shards <= 16 or not 0 <= shard < shards or (not search_history_only and not file_text_only and not voice_browser_only and not child_hot_configuration_only and not compression_history_only and not child_stop_only and not st_provider_only and not catalog_model_editor_only and not search_browser_only and not subagent_preset_only and not batch_delete_only and not conversation_date_only and not assistant_picker_only and not provider_catalog_only and not doubao_motion_only and not workflow_body_only and not workspace_import_only and not platform_only and not speech_only and not gui_parser_only and not screen_history_only and not rootless_content_only and not sqlite_text_only and not runtime_screenshot_only and not rootless_commit_only and not screen_cleanup_only and not pane_receipt_only and not pause_receipt_only and not linux_pin_only and not linux_settings_only and not chat_status_bar_only and not rename_presentation_only and not workspace_entry_only and not question_card_only and not child_task_card_read_only_only and not task_scroll_complement_only and not task_scroll_resume_only and not pane_question_core_only and not session_entry_only and not message_action_only and len(classes) < shards):
     raise ValueError("Invalid instrumentation shard")
 # Use one shared plan for both APIs, so allocation and completeness stay identical.
 import sys
@@ -620,7 +627,7 @@ Path("smoke/shard-plan.json").write_text(json.dumps(plan, sort_keys=True) + "\n"
 assert sum(len(group) for group in groups) == len(classes)
 assert set().union(*(set(group) for group in groups)) == set(classes)
 manifest = dict(schema_version=1, shard_index=shard, shard_count=shards,
-                discovery_scope="targeted" if diagnostic or release_dialog_only or message_action_only or file_text_only or error_details_only or media_send_only or voice_browser_only or child_hot_configuration_only or child_stop_only or pane_question_only or pane_question_core_only or question_card_only or generation_port_only or pet_model_only or timeline_divider_only or st_provider_only or catalog_model_editor_only or search_browser_only or pet_presentation_only or delete_confirm_only or subagent_preset_only or batch_delete_only or ime_only or conversation_date_only or search_history_only or provider_catalog_only or doubao_motion_only or workspace_entry_only or workflow_body_only or workspace_import_only or scroll_popup_only or platform_only or compression_dialog_only or assistant_picker_only or popup_title_only or rename_presentation_only or chat_status_bar_only or speech_only or gui_parser_only or screen_history_only or rootless_content_only or menu_only or page_back_only or task_scroll_only or page_performance_only or markdown_entry_only or session_entry_only or sqlite_text_only or cold_display_only or runtime_screenshot_only or rootless_commit_only or screen_cleanup_only or pane_receipt_only or pause_receipt_only or linux_pin_only or linux_settings_only or terminal_screen_only or terminal_command_pager_only or composer_context_only or child_task_card_only or rendering_only or popup_scroll_only else "full",
+                discovery_scope="targeted" if diagnostic or release_dialog_only or message_action_only or file_text_only or error_details_only or media_send_only or voice_browser_only or child_hot_configuration_only or compression_history_only or child_stop_only or pane_question_only or pane_question_core_only or question_card_only or generation_port_only or pet_model_only or timeline_divider_only or st_provider_only or catalog_model_editor_only or search_browser_only or pet_presentation_only or delete_confirm_only or subagent_preset_only or batch_delete_only or ime_only or conversation_date_only or search_history_only or provider_catalog_only or doubao_motion_only or workspace_entry_only or workflow_body_only or workspace_import_only or scroll_popup_only or platform_only or compression_dialog_only or assistant_picker_only or popup_title_only or rename_presentation_only or chat_status_bar_only or speech_only or gui_parser_only or screen_history_only or rootless_content_only or menu_only or page_back_only or task_scroll_only or page_performance_only or markdown_entry_only or session_entry_only or sqlite_text_only or cold_display_only or runtime_screenshot_only or rootless_commit_only or screen_cleanup_only or pane_receipt_only or pause_receipt_only or linux_pin_only or linux_settings_only or terminal_screen_only or terminal_command_pager_only or composer_context_only or child_task_card_only or rendering_only or popup_scroll_only else "full",
                 total_tests=sum(classes.values()), all_classes=classes,
                 shards=[dict(index=index, expected_tests=sum(group.values()), classes=sorted(group))
                         for index, group in enumerate(groups)])

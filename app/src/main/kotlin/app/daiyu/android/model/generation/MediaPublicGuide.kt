@@ -21,19 +21,49 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private fun fail(why: String): Nothing = throw MediaLookupFailure("$why，未调用查询模型", Code.LOOKUP_DOCUMENT)
 
         suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean): MediaPublicGuide {
-            val id = t.model.substringAfterLast('/')
-            if (!id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}")) || sensitive(id) ||
-                id.contains(t.host, true) || id.matches(Regex("(?i)[0-9a-f]{24,}"))) fail("型号不适合公开检索")
             val input = if (t.hasImage) "image" else "text"
             val output = if (t.video) "video" else "image"
             val mode = "$input-to-$output"
-            val marker = Regex("(?i)$input[-_ ]?to[-_ ]?$output|${input}2$output|${mediaInputMode(t.video,t.hasImage)}" +
-                if (t.hasImage && !t.video) "|image edit(?:ing)?" else "")
-            val query = URLEncoder.encode("\"$id\" $mode official API documentation", "UTF-8")
+            val marker = when {
+                t.video -> if (t.hasImage) imageVideo else textVideo
+                else -> if (t.hasImage) imageEdit else textImage
+            }
+            val guides = search(t.model,t.host,mode,marker,http,progress,sensitive)
+            return guides.distinctBy { it.excerpt }.singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
+                else "多个原厂页面同时匹配，无法确定对应接口")
+        }
+
+        // A title from the search engine (or a link in an index) is never an output declaration.
+        private val imageEdit = Regex("(?i)image(?:[-_ ]?to[-_ ]?|2)image|图生图|images?\\W{1,8}edit|edit images?")
+        private val textImage = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)image|文生图|(?:create|generate) images?(?! edit)|images?\\W{1,8}generat(?:e|ion)s?")
+        private val textVideo = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)video|文生视频|(?:create|generate) videos?|videos?\\W{1,8}generat(?:e|ion)s?")
+        private val imageVideo = Regex("(?i)image(?:[-_ ]?to[-_ ]?|2)video|图生视频")
+        private val generation = Regex(listOf(imageEdit,textImage,textVideo,imageVideo).joinToString("|") { "(?:${it.pattern})" })
+
+        suspend fun identify(model: String, host: String, http: GenerationHttp, sensitive: (String) -> Boolean): Boolean? {
+            val id = exact(model.substringAfterLast('/'))
+            val outputs = mutableSetOf<Boolean>()
+            for (guide in search(model,host,"",generation,http,{},sensitive)) {
+                val start = MediaGuideLinks.section.find(guide.excerpt) ?: continue
+                val head = guide.excerpt.take(start.range.first)
+                if (!id.containsMatchIn(head) && !MediaTypedFields.declares(guide.excerpt, model.substringAfterLast('/'))) continue
+                if (imageEdit.containsMatchIn(head) || textImage.containsMatchIn(head)) outputs += false
+                if (imageVideo.containsMatchIn(head) || textVideo.containsMatchIn(head)) outputs += true
+            }
+            return outputs.singleOrNull()
+        }
+
+        private suspend fun search(model: String, host: String, mode: String, marker: Regex,
+            http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean): List<MediaPublicGuide> {
+            val id = model.substringAfterLast('/')
+            if (!id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}")) || sensitive(id) ||
+                id.contains(host, true) || id.matches(Regex("(?i)[0-9a-f]{24,}"))) fail("型号不适合公开检索")
+            val query = URLEncoder.encode("\"$id\"${if (mode.isEmpty()) "" else " $mode"} official API documentation", "UTF-8")
             val index = MediaLookupDocument.read(http,"https://www.bing.com/search?format=rss&q=$query", 128*1024, "公开检索结果", search = true)
             progress()
             val candidates = linkedSetOf<String>()
-            fun safe(url: String) = !sensitive(url) && runCatching { MediaDiscovery.allowed(url,t) }.getOrDefault(false)
+            fun safe(url: String) = !sensitive(url) && runCatching { MediaDiscovery.allowed(url,host) }.getOrDefault(false)
+            val publishers = linkedSetOf<String>()
             for (item in items.findAll(index).take(32)) {
                 val hit = item.groupValues[1]
                 val url = links.find(hit)?.groupValues?.get(1)?.substringBefore('#') ?: continue
@@ -42,17 +72,39 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 val title = Regex("(?is)<title>(.*?)</title>").find(hit)?.groupValues?.get(1).orEmpty()
                 if (unrelated.containsMatchIn(title)) continue
                 val label = origin.split('.').dropLast(1).lastOrNull() ?: continue
-                val brand = t.model.split('/', '-', '_', '.').any { it.length >= 3 && it.equals(label,true) }
+                val brand = model.split('/', '-', '_', '.').any { it.length >= 3 && it.equals(label,true) }
                 val firstParty = docs.containsMatchIn(title) && label.length >= 3 && exact(label).containsMatchIn(title.lowercase())
+                // A branded title with a model token can locate a developer portal, never authorize fields.
+                if (label.length >= 3 && exact(label).containsMatchIn(title.lowercase()) &&
+                    id.split('-', '_', '.').any { it.length >= 3 && Regex("(?i)(?<![a-z0-9])${Regex.escape(it)}(?![a-z0-9])").containsMatchIn(title) })
+                    publishers.add(origin.substringAfter("www."))
                 if (!(brand || firstParty)) continue
                 if (URI(url).path.trim('/').isEmpty()) candidates.add("https://$origin/llms.txt")
                 else if (safe(url)) candidates.add(url)
+            }
+            var budget = 9
+            if (candidates.isEmpty()) for (domain in publishers.take(2)) {
+                val label = domain.split('.').dropLast(1).last()
+                val term = URLEncoder.encode("$label developers", "UTF-8")
+                budget--
+                val portal = MediaLookupDocument.read(http,"https://www.bing.com/search?format=rss&q=$term",128*1024,"公开检索结果",search=true)
+                progress()
+                for (hit in items.findAll(portal).take(16)) {
+                    val entry = hit.groupValues[1]
+                    val url = links.find(entry)?.groupValues?.get(1) ?: continue
+                    val title = Regex("(?is)<title>(.*?)</title>").find(entry)?.groupValues?.get(1) ?: continue
+                    if (!docs.containsMatchIn(title) || unrelated.containsMatchIn(title) || !safe(url.trimEnd('/')+"/llms.txt")) continue
+                    val site = URI(url).host.lowercase()
+                    if (site != domain && !site.endsWith(".$domain")) continue
+                    if (URI(url).path.trim('/').isEmpty()) candidates.add("https://$site/llms.txt")
+                }
+                if (candidates.isNotEmpty()) break
             }
             if (candidates.isEmpty()) fail("公开检索未找到可核对的原厂接口页")
             val pending = candidates.sortedByDescending { marker.containsMatchIn(it) || it.contains(id,true) }.take(5).toMutableList()
             val visited = mutableSetOf<String>()
             val guides = mutableListOf<MediaPublicGuide>()
-            while (pending.isNotEmpty() && visited.size < 9) {
+            while (pending.isNotEmpty() && visited.size < budget) {
                 currentCoroutineContext().ensureActive()
                 val url = pending.removeAt(0)
                 if (!safe(url) || !visited.add(url)) continue
@@ -60,9 +112,10 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     catch (_: MediaLookupFailure) { continue }
                 progress()
                 val clean = page.replace(blocks," ")
-                val guide = if (URI(url).path.endsWith("/llms.txt")) null else extract(t,id,marker,clean,url,sensitive)
+                val guide = if (URI(url).path.endsWith("/llms.txt")) null else extract(host,id,marker,clean,url,sensitive)
                 if (guide != null) {
                     guides.add(guide)
+                    if (mode.isNotEmpty()) pending.removeAll { link -> URI(link).host == URI(url).host && link.endsWith("/llms.txt") }
                     pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
                     continue
                 }
@@ -70,11 +123,10 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     .filter { safe(it) && it !in visited && it !in pending }
                 pending.addAll(0, next.take((12 - pending.size).coerceAtLeast(0)))
             }
-            return guides.distinctBy { it.excerpt }.singleOrNull() ?: fail(if (guides.isEmpty()) "原厂正文无法核实该型号的${mediaInputMode(t.video,t.hasImage)}配置"
-                else "多个原厂页面同时匹配，无法确定对应接口")
+            return guides
         }
 
-        private fun extract(t: MediaTarget, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean): MediaPublicGuide? {
+        private fun extract(host: String, id: String, marker: Regex, page: String, url: String, sensitive: (String) -> Boolean): MediaPublicGuide? {
             val main = Regex("""(?is)<main\b[^>]*>(.*?)</main>""").find(page)?.groupValues?.get(1) ?: page
             val body = MediaGuideLinks.requestSection(main,marker) ?: return null
             // Normalize numeric inequalities before stripping tags; still reject residual '<'.
@@ -83,11 +135,17 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 .replace(Regex("(?i)</t[hd]>"),"|").replace(tags," ").replace("&nbsp;"," ").replace("&quot;","\"")
                 .replace(Regex("""https?://[^\s"']+""")," ").replace("```","").replace("~~~","").replace("×","x")
                 .replace(Regex("[ \\t]+")," ").trim()
+            val heading = MediaGuideLinks.section.find(plain)
+            if (heading != null) {
+                val head = plain.take(heading.range.first)
+                if (marker == textImage && imageEdit.containsMatchIn(head)) return null
+                if (marker == textVideo && imageVideo.containsMatchIn(head)) return null
+            }
             val first = exact(id).find(plain) ?: return null
             val start = (first.range.first - 6000).coerceIn(0, (plain.length - 16384).coerceAtLeast(0))
             val excerpt = plain.drop(start).take(16384)
             if (!marker.containsMatchIn(excerpt) || excerpt.length < 32 || '<' in excerpt || sensitive(excerpt) ||
-                unrelated.containsMatchIn(excerpt.take(256)) || excerpt.contains(t.host,true) || !exact(id).containsMatchIn(excerpt)) return null
+                unrelated.containsMatchIn(excerpt.take(256)) || excerpt.contains(host,true) || !exact(id).containsMatchIn(excerpt)) return null
             return MediaPublicGuide(url,excerpt)
         }
     }

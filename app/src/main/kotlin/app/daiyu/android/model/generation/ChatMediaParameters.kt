@@ -31,7 +31,7 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
                 output == CatalogOutput.OTHER -> return null
                 VideoGenerationModels.matches(model) -> true
                 ImageGenerationModels.dedicated(model) -> false
-                else -> return null
+                else -> MediaOutputRecognition.known(slot, settings, model) ?: return null
             }
             val host = runCatching { URI(settings.endpoint).host }.getOrNull().orEmpty()
             val protocol = settings.protocol.wireName

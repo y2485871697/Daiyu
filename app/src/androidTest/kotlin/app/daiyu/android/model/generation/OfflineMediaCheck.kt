@@ -15,7 +15,7 @@ object OfflineMediaCheck {
         out.println("OFFLINE_MEDIA_START")
         System.setOut(out)
         System.setErr(out)
-        val classes = listOf(MediaFieldTableTest::class.java, MediaFieldSafetyTest::class.java, ChatMediaParametersTest::class.java,
+        val classes = listOf(MediaOutputRecognitionTest::class.java, MediaFieldTableTest::class.java, MediaFieldSafetyTest::class.java, ChatMediaParametersTest::class.java,
             GrokImageProfileRetainedTest::class.java, MediaCapabilityRulesTest::class.java,
             MediaCitationPathTest::class.java, MediaLookupDocumentTest::class.java,
             MediaLookupCatalogDeviceTest::class.java, MediaUnseenPublisherTest::class.java, MediaDiscoveryTest::class.java)

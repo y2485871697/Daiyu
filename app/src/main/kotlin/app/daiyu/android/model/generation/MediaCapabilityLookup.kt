@@ -492,7 +492,7 @@ internal object MediaCapabilityLookup {
     private val IMAGE_DOC = Regex("(?i)image|图片|图像|生图|绘图|绘画")
     private val SECRET = Regex("(?i)(?:^|[^a-z0-9])(?:sk-|AIza|Bearer[ +]|api[_-]?key[:=]|access[_-]?token[:=])")
 
-    private fun sensitive(value: String, settings: ModelSettings): Boolean =
+    internal fun sensitive(value: String, settings: ModelSettings): Boolean =
         SECRET.containsMatchIn(value) || (settings.apiKey.isNotBlank() && value.contains(settings.apiKey)) ||
             settings.oauth?.id?.let { it in value } == true
 

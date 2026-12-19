@@ -18,6 +18,7 @@ internal class MediaLookupDocument private constructor(
     val excerpt get() = guide.excerpt
     val source get() = guide.source
     fun direct() = MediaParameterTable.read(target, guide) ?: MediaFieldTable.read(target, guide)
+        ?: MediaTypedFields.read(target, guide)
     companion object {
         suspend fun load(target: MediaTarget, http: GenerationHttp, trace: LookupSearchTrace?,
             progress: () -> Unit = {}, sensitive: (String) -> Boolean = { false }): MediaLookupDocument {

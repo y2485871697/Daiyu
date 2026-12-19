@@ -206,12 +206,24 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
 
 @Composable
 internal fun rememberMediaParameters(controller: ChatController, model: ChatGptSpeedSelection?,
-    owner: String?, visit: Long, hasImage: Boolean): MediaParameterState? {
-    val target = remember(model, hasImage) { model?.let { MediaTarget.from(it.editor.slotId, it.editing.settings, hasImage) } } ?: return null
-    return key(target, owner, visit) {
+    owner: String?, visit: Long, hasImage: Boolean, active: Boolean): MediaParameterState? {
+    val selected = model ?: return null
+    val settings = selected.editing.settings
+    val slot = selected.editor.slotId
+    // Only the active selection may start discovery. Changing attachments just rebinds the target.
+    var revision by remember(slot, settings) { mutableIntStateOf(0) }
+    val target = remember(slot, settings, hasImage, revision) { MediaTarget.from(slot, settings, hasImage) }
+    if (target == null) {
+        LaunchedEffect(slot, settings, active, owner, visit) {
+            if (!active || selected.editing.credentialUnavailable || selected.editing.requestOptionsUnavailable) return@LaunchedEffect
+            if (MediaOutputRecognition.resolve(slot, settings) != null) revision++
+        }
+        return null
+    }
+    return key(target, settings, owner, visit) {
         val app = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()
-        val state = remember { MediaParameterState(target, controller, scope, app, requireNotNull(model).editing.settings) }
+        val state = remember { MediaParameterState(target, controller, scope, app, settings) }
         LaunchedEffect(state) { state.load() }
         state
     }

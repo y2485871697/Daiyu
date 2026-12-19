@@ -1,7 +1,6 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.GenerationPublicNetworkHttp
-import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.storage.ModelSettings
 import java.io.File
 import java.io.PrintWriter
@@ -18,26 +17,32 @@ object MediaPublicReadCheck {
         val out = File(args[0]); require(out.createNewFile())
         PrintWriter(out).use { log ->
             val reader = ModelSettings("https://reader.example.org/v1", "reader", "offline-fixture", false)
-            val settings = reader.copy(endpoint="https://relay.example.org/v1",model=args[1],
-                catalogOutput=if (args[2]=="video") CatalogOutput.VIDEO else CatalogOutput.IMAGE)
-            val t = requireNotNull(MediaTarget.from("fixture",settings,args[3]=="image"))
+            val settings = reader.copy(endpoint="https://relay.example.org/v1",model=args[1])
             val dir = args.getOrNull(4)?.let(::File)
             val network = GenerationPublicNetworkHttp()
             var count = 0
             try {
+                val http = GenerationHttp { req ->
+                    check(req.method=="GET" && req.body==null && req.headers.keys==setOf("Accept"))
+                    check(++count <= 20)
+                    val uri = URI(req.url)
+                    log.print("GET ${uri.host}${uri.path} "); log.flush()
+                    val result = if (dir==null) network.execute(req) else {
+                        val index = File(dir,"urls").readLines().indexOf(req.url)
+                        if (index < 0) GenerationHttpResponse(404,byteArrayOf(),"text/plain")
+                        else GenerationHttpResponse(200,File(dir,"$index.body").readBytes(),File(dir,"$index.mime").readText())
+                    }
+                    log.println("${result.statusCode} ${result.bytes.size}"); log.flush(); result
+                }
+                check(settings.catalogOutput == null)
+                log.println("local=${MediaTarget.from("fixture",settings,false)?.video} outputHint=none")
+                val recognized = runBlocking { MediaOutputRecognition.resolve("fixture",settings,http) }
+                val t = requireNotNull(MediaTarget.from("fixture",settings,args[3]=="image"))
+                check(t.video == recognized?.video && t.video == (args[2]=="video"))
+                log.println("TARGET_OK video=${t.video} image=${t.hasImage} gets=$count")
                 val evidence = runBlocking {
-                    MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,http=GenerationHttp { req ->
-                        check(req.method=="GET" && req.body==null && req.headers.keys==setOf("Accept"))
-                        check(++count <= 10)
-                        val uri = URI(req.url)
-                        log.print("GET ${uri.host}${uri.path} "); log.flush()
-                        val result = if (dir==null) network.execute(req) else {
-                            val index = File(dir,"urls").readLines().indexOf(req.url)
-                            if (index < 0) GenerationHttpResponse(404,byteArrayOf(),"text/plain")
-                            else GenerationHttpResponse(200,File(dir,"$index.body").readBytes(),File(dir,"$index.mime").readText())
-                        }
-                        log.println("${result.statusCode} ${result.bytes.size}"); log.flush(); result
-                    },createPort={ _,_ -> error("text extraction required") })
+                    MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,http=http,
+                        createPort={ _,_ -> error("text extraction required") })
                 }
                 val caps = requireNotNull(evidence.resolve(t,true))
                 log.println("axes=${caps.parameters} groups=${caps.groupCount}")

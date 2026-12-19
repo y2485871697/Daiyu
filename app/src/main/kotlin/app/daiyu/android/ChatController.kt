@@ -4589,6 +4589,10 @@ class ChatController internal constructor(private val application:Application,
             localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
         } catch (_:Exception) {localProblem("请在模型设置里配置Responses地址、模型与密钥");notifyChanged();return null}
         val mediaOutput = token.composerSendPause?.output
+        if (mediaOutput == null && MediaOutputRecognition.pending(frozenProvider.editor.slotId, config)) {
+            localProblem("正在识别模型输出类型，请稍后再发送。未提交请求。")
+            notifyChanged(); return null
+        }
         val actualMedia = MediaTarget.from(frozenProvider.editor.slotId, config, imageAttempt != null || videoAttempt?.request?.images != null)
         if (actualMedia != mediaOutput?.target || (mediaOutput != null &&
             (voiceConversation || actionRevision != null || sessionModel == null || gui != null ||

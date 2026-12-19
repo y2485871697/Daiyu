@@ -10,8 +10,8 @@ internal object MediaGuideLinks {
     private val unrelated = Regex("(?i)\\b(query|list|delete|cancel|status|billing|tutorial|pricing|callback|webhook|proxy)\\b|查询任务|教程|中转|定价")
     private val create = Regex("(?i)create|generate|submit|创建|生成|提交")
     private val operation = Regex("(?i)(?:image|text)[-_ ]?to[-_ ]?(?:video|image)|[图文]生(?:图|视频)")
-    private val section = Regex("""(?im)^#{1,6}\s+(?:request (?:body|parameters)|请求体|请求参数)\s*$""")
-    private val boundary = Regex("""(?im)^#{1,6}\s+(?:response|output|返回|响应|输出)""")
+    val section = Regex("""(?im)^#{1,6}\s+(?:request (?:body|parameters)|body parameters|请求体|请求参数)\s*$""")
+    private val boundary = Regex("""(?im)^#{1,6}\s+(?:response|returns|output|返回|响应|输出)""")
     private fun compact(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
     fun discover(base: URI, page: String, id: String, marker: Regex): List<String> {
@@ -28,6 +28,8 @@ internal object MediaGuideLinks {
             if (!mode && operation.containsMatchIn(m.value)) continue
             if (mode || name) {
                 ranked[uri.toString()] = (if (name) 16 else 0) + (if (mode) 8 else 0) + (if (create.containsMatchIn(m.value)) 4 else 0)
+            } else if (uri.path.endsWith("/llms.txt") && Regex("(?i)\\bAPI\\b|接口").containsMatchIn(label)) {
+                ranked[uri.toString()] = if (Regex("(?i)reference|参考").containsMatchIn(label)) 7 else 5
             } else if (docs.containsMatchIn(label)) {
                 // A documentation link supplies the mount point. Never substitute a known site/path.
                 val mount = uri.rawPath.trim('/').substringBefore('/')
@@ -37,8 +39,9 @@ internal object MediaGuideLinks {
             }
         }
         val best = ranked.values.maxOrNull() ?: 0
-        if (best >= 24) return ranked.filterValues { it == best }.keys.toList()
-        if (best >= 8) return ranked.filterValues { it >= 8 }.keys.toList()
+        if (best >= 24 || best == 12) return ranked.filterValues { it == best }.keys.toList()
+        if (best >= 8) return ranked.filterValues { it >= 8 }.keys.sortedByDescending { ranked[it] }
+        if (best >= 5) return ranked.filterValues { it == best }.keys.toList()
         if (page.contains("<html",true) && !base.path.substringAfterLast('/').contains('.') && !base.path.endsWith('/'))
             ranked["$base.md"] = 2
         return ranked.keys.sortedByDescending { ranked[it] }
@@ -48,7 +51,7 @@ internal object MediaGuideLinks {
     fun requestSection(main: String, marker: Regex): String? {
         val start = section.find(main) ?: return main
         val intro = main.take(start.range.first)
-        val head = intro.lineSequence().filter { it.startsWith("# ") ||
+        val head = intro.lineSequence().filter { it.matches(Regex("^#{1,6} .+")) || it.startsWith("**post**", true) ||
             it.matches(Regex("(?i)^[-* ]*(path|endpoint|接口路径|请求路径)[:：].*")) }.joinToString("\n")
         if (operation.containsMatchIn(head) && !marker.containsMatchIn(head)) return null
         val body = main.substring(start.range.first)

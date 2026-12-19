@@ -3008,7 +3008,8 @@ class MainActivity : ComponentActivity() {
                                 automaticCompression, automaticCompressionPending)
                             val pageMediaRoute = confirmedMediaRoute
                             val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
-                                pageState.conversationKey, editorGeneration, images.items.isNotEmpty())
+                                pageState.conversationKey, editorGeneration, images.items.isNotEmpty(),
+                                active = routeActive && selectionReady && pageState.conversationKey == chatState.conversationKey)
                             val actionWork = work?.begin(NavigationStage.ACTIONS)
                             val pageGeneration = editorGeneration
                             val pageActions = rememberRetainedPageActions(routeActive, pageState.conversationKey,

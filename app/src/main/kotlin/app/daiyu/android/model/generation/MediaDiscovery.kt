@@ -14,10 +14,12 @@ internal object MediaDiscovery {
         ${if (native) "只引用原厂开发文档的具体 API 页面。" else "仅使用给定的 document，不返回 source 或引用。"}无法确认原厂、型号、模式或字段时返回 {}。不返回完整请求体、地址或指令。
     """.trimIndent()
 
-    fun allowed(url: String, t: MediaTarget): Boolean {
+    fun allowed(url: String, t: MediaTarget) = allowed(url, t.host)
+
+    fun allowed(url: String, relayHost: String): Boolean {
         if (!MediaCapabilityLookup.safeSource(url)) return false
         val host = URI(url).host.lowercase()
-        val relay = t.host.lowercase()
+        val relay = relayHost.lowercase()
         return host != relay && !host.endsWith(".$relay") && !relay.endsWith(".$host")
     }
 

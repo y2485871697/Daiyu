@@ -55,7 +55,7 @@ class SubAgentProfileDeleteContractTest(unittest.TestCase):
     def test_repository_deletes_one_profile_under_the_existing_durability_transaction(self):
         text = (SRC / 'delegation/ConversationSubAgentPreferences.kt').read_text()
         self.assertIn('fun removeProfile(', text)
-        block = text.split('fun removeProfile(', 1)[1].split('fun modelDefaults(', 1)[0]
+        block = text.split('fun removeProfile(', 1)[1].split('fun updateConfirmedProfile(', 1)[0]
         for part in ('= synchronized(lock)', 'ensureClean()', 'canCommit()', 'canEdit(owner)',
                      'presetExists(owner.value)', 'owner !is SubAgentConfigKey.Draft || stored(key(owner)) != null',
                      'current.presetApplicationToken != expectedApplicationToken',

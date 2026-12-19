@@ -87,7 +87,10 @@ internal class ConversationSubAgentEditor(
         } } catch (_: LostOwner) { ConversationSubAgentPreferences.WriteResult.Rejected }
         catch (failure: Exception) { fail(failure); ConversationSubAgentPreferences.WriteResult.Rejected }
     }
-    private val resolvedBindings = mutableMapOf<String, SubAgentParallelModel>()
+    // API identity for stale-limit checks only; settings belong to the profile.
+    private val resolvedBindings = mutableMapOf<Pair<String, String>, SubAgentParallelModel>()
+    private fun boundModel(profile: SubAgentProfile): SubAgentModel? = modelSource?.providers?.value
+        ?.singleOrNull { it.id == profile.providerId }?.models?.singleOrNull { it.id == profile.modelId }
     fun newProfileDraft(): SubAgentProfile {
         val current = repository.previewSnapshot(owner)
         var number = current.profiles.size + 1
@@ -96,11 +99,12 @@ internal class ConversationSubAgentEditor(
     }
     fun changeProfileModel(profile: SubAgentProfile, selection: ModelFeatureSelection): SubAgentProfile {
         require(selection.providerId.isNotBlank() && selection.modelId.isNotBlank()) { "A model selection is required" }
-        val blank = profile.copy(providerId = selection.providerId, modelId = selection.modelId,
-            tier = null, reasoning = null, imageResolution = null, reasoningByModel = emptyMap(), gptSpeedByModel = emptyMap())
-        return repository.modelDefaults(blank)?.restore(blank) ?: blank
+        if (profile.providerId == selection.providerId && profile.modelId == selection.modelId) return profile
+        val previous = boundModel(profile)
+        // Preserve the displayed effort even when it came from the previous model's default.
+        return profile.copy(providerId = selection.providerId, modelId = selection.modelId,
+            reasoning = profile.reasoning ?: previous?.defaultReasoning)
     }
-    fun rememberedParallelLimit(profile: SubAgentProfile): Int? = profile.parallelLimit
     suspend fun commitProfileDraft(draft: SubAgentProfile, expectedProfile: SubAgentProfile?, expectedApplicationToken: String?,
         parallelLimitChange: SubAgentParallelLimitChange?, canCommit: () -> Boolean = { true }): ConversationSubAgentPreferences.WriteResult {
         if (!enabled || !canCommit()) return ConversationSubAgentPreferences.WriteResult.Rejected
@@ -125,7 +129,7 @@ internal class ConversationSubAgentEditor(
                 val confirmed = draft.copy(parallelLimit = parallelLimitChange?.value ?: draft.parallelLimit ?: old.parallelLimit(draft.id, binding))
                 old.copy(profiles = if (expectedProfile == null) old.profiles + confirmed else old.profiles.map { if (it.id == draft.id) confirmed else it })
             }.also { result -> if (result is ConversationSubAgentPreferences.WriteResult.Saved) {
-                resolvedBindings[SubAgentProfile.modelReasoningKey(draft.providerId, draft.modelId)] = binding
+                resolvedBindings[draft.providerId to draft.modelId] = binding
                 storedState = SubAgentEditorState.Loaded(result.config)
             } }
         } catch (_: LostOwner) { ConversationSubAgentPreferences.WriteResult.Rejected }
@@ -168,10 +172,11 @@ internal class ConversationSubAgentEditor(
             val profile = old.profiles.singleOrNull { it.id == id } ?: throw LostOwner()
             if (profile != expectedProfile || old.presetApplicationToken != expectedApplicationToken ||
                 old.parallelLimit(id, binding) != expectedLimit) throw LostOwner()
-            val known = resolvedBindings[SubAgentProfile.modelReasoningKey(providerId, modelId)] ?: repository.modelDefaults(profile)?.apiModel?.let { SubAgentParallelModel(providerId, it) }
+            val known = boundModel(profile)?.modelId?.takeIf { it.isNotBlank() }?.let { SubAgentParallelModel(providerId, it) }
+                ?: resolvedBindings[providerId to modelId]
             if (known != null && known != binding) throw LostOwner()
             old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(parallelLimit = limit) else it })
-        }.also { result -> if (result is ConversationSubAgentPreferences.WriteResult.Saved) resolvedBindings[SubAgentProfile.modelReasoningKey(providerId, modelId)] = binding }
+        }.also { result -> if (result is ConversationSubAgentPreferences.WriteResult.Saved) resolvedBindings[providerId to modelId] = binding }
     }
     suspend fun cycleGptSpeed(id: String, providerId: String, modelId: String, expected: SubAgentProfile? = null): ConversationSubAgentPreferences.WriteResult {
         if (!enabled) return ConversationSubAgentPreferences.WriteResult.Rejected
@@ -189,8 +194,8 @@ internal class ConversationSubAgentEditor(
                 if (config.presetApplicationToken != capturedToken) throw LostOwner()
                 val old = config.profiles.singleOrNull { it.id == id } ?: throw LostOwner()
                 if (old != (expected ?: captured) || old.providerId != providerId || old.modelId != modelId || !supportsGptSpeedBinding(provider, model)) throw LostOwner()
-                config.copy(profiles = config.profiles.map { profile -> if (profile.id != id) profile else old.copy(gptSpeedByModel = old.gptSpeedByModel + (SubAgentProfile.modelReasoningKey(providerId, modelId) to old.gptSpeedForModel(fallback = model.defaultGptSpeed).next())) })
-            }.also { result -> if (result is ConversationSubAgentPreferences.WriteResult.Saved) resolvedBindings[SubAgentProfile.modelReasoningKey(providerId, modelId)] = binding }
+                config.copy(profiles = config.profiles.map { profile -> if (profile.id != id) profile else old.copy(gptSpeed = old.gptSpeedForModel(fallback = model.defaultGptSpeed).next()) })
+            }.also { result -> if (result is ConversationSubAgentPreferences.WriteResult.Saved) resolvedBindings[providerId to modelId] = binding }
         } catch (_: LostOwner) { ConversationSubAgentPreferences.WriteResult.Rejected }
         catch (failure: Exception) { fail(failure); ConversationSubAgentPreferences.WriteResult.Rejected }
     }
@@ -199,14 +204,11 @@ internal class ConversationSubAgentEditor(
         val old = config.profiles.singleOrNull { it.id == id } ?: throw LostOwner()
         if (expected != null && old != expected) throw LostOwner()
         if (old.providerId == selection.providerId && old.modelId == selection.modelId) config else {
-            val previousBinding = resolvedBindings[SubAgentProfile.modelReasoningKey(old.providerId, old.modelId)]
-                ?: modelSource?.providers?.value?.singleOrNull { it.id == old.providerId }?.models
-                    ?.singleOrNull { it.id == old.modelId }?.modelId?.takeIf { it.isNotBlank() }
-                    ?.let { SubAgentParallelModel(old.providerId, it) }
-                ?: repository.modelDefaults(old)?.apiModel?.let { SubAgentParallelModel(old.providerId, it) }
+            val previousBinding = boundModel(old)?.modelId?.takeIf { it.isNotBlank() }
+                ?.let { SubAgentParallelModel(old.providerId, it) } ?: resolvedBindings[old.providerId to old.modelId]
             val limit = old.parallelLimit ?: previousBinding?.let { config.parallelLimit(old.id, it) } ?: 1
-            val restored = changeProfileModel(old, selection).copy(parallelLimit = limit)
-            config.copy(profiles = config.profiles.map { if (it.id == id) restored else it })
+            val changed = changeProfileModel(old, selection).copy(parallelLimit = limit)
+            config.copy(profiles = config.profiles.map { if (it.id == id) changed else it })
         }
     }
 }

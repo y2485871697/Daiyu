@@ -57,6 +57,8 @@ jobs:
           for pattern in ('test_delegation_batch_and_send_contract.py', 'test_child_stop_hot_configuration_contract.py',
                           'test_run_controls_contract.py',
                           'test_subagent_resume_display_contract.py', 'test_subagent_collaboration_contract.py',
+                          'test_subagent_profile_delete_contract.py', 'test_subagent_always_enabled_contract.py',
+                          'test_subagent_parallel_per_profile_contract.py', 'test_rename_presentation_contract.py',
                           'test_sidebar_task_entry_contract.py', 'test_child_task_card_contract.py',
                           'test_chat_return_refresh_contract.py', 'test_record_tool_tests_scope.py',
                           'test_acceptance_tool_receipt.py'):
@@ -104,6 +106,8 @@ jobs:
             --tests 'app.daiyu.android.data.repository.RecordedUsageProjectionTest' \
             --tests 'app.daiyu.android.delegation.SubAgentDescriptorTest' \
             --tests 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest' \
+            --tests 'app.daiyu.android.delegation.SubAgentGptSpeedDefaultsTest' \
+            --tests 'app.daiyu.android.delegation.SavedCatalogSubAgentModelSourceTest' \
             --tests 'app.daiyu.android.delegation.ConversationSubAgentPreferencesTest' \
             --tests 'app.daiyu.android.delegation.ConversationSubAgentHotConfigurationTest' \
             --tests 'app.daiyu.android.diagnostics.ChildTaskRuntimeDiagnosticsTest' \
@@ -133,6 +137,7 @@ jobs:
           assert {'ChildModelBatchTest', 'ChildFailureDiagnosticsTest', 'ChildModelExecutionToolsTest', 'ChildTaskCommandTest',
                   'RunnerReceiptBatchTest', 'RunnerToolBoundaryTest', 'ChildUsagePipelineTest'} <= names, names
           assert {s.attrib['name'].rsplit('.', 1)[-1] for s in app} == {'SubAgentStatusRowsTest', 'LargeChildTaskBackupTest', 'RecordedUsageProjectionTest', 'SubAgentDescriptorTest',
+              'SubAgentGptSpeedDefaultsTest', 'SavedCatalogSubAgentModelSourceTest',
               'SavedSubAgentRuntimeBindingsTest', 'ConversationSubAgentPreferencesTest', 'ConversationSubAgentHotConfigurationTest', 'ChildTaskRuntimeDiagnosticsTest', 'DiagnosticLogStoreTest', 'RunChildModelsTest', 'RunChildTasksTest',
               'RunChildTaskAccessTest', 'RunOrdinaryJobToolsTest', 'RunOrdinaryGenerationToolsTest',
               'ChildTaskCardPresentationTest', 'ToolBodyLayoutTest', 'ToolRichDetailsTest', 'ToolCardPresentationTest', 'ChildTaskPresentationTest', 'BatchDelegationPresentationTest', 'ToolCardChildControlTest'}

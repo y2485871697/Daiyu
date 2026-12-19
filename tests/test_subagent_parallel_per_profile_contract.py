@@ -59,11 +59,12 @@ class SubAgentParallelPerProfileContractTest(unittest.TestCase):
     def test_new_profile_and_model_change_keep_independent_value(self):
         text = self.text('ui/components/ConversationSubAgentEditor.kt')
         self.assertIn('"子代理 $number", parallelLimit = 1)', text)
-        self.assertIn('fun rememberedParallelLimit(profile: SubAgentProfile): Int? = profile.parallelLimit', text)
+        self.assertNotIn('repository.modelDefaults(', text)
         self.assertIn('changeProfileModel(old, selection).copy(parallelLimit = limit)', text)
         self.assertNotIn('val limit = memory?.parallelLimit', text)
         defaults = self.text('delegation/ConversationSubAgentPreferences.kt')
-        self.assertIn('SubAgentModelDefaults.confirmed(profile, previous, resolved, null)', defaults)
+        self.assertNotIn('changes[SubAgentModelDefaults.KEY]', defaults)
+        self.assertNotIn('fun modelDefaults(', defaults)
 
     def test_both_limit_inputs_drop_helper_copy_but_keep_zero_in_label(self):
         for path in ('ui/components/SubAgentProfileConfigDialog.kt', 'ui/components/SubAgentParallelLimitRow.kt'):

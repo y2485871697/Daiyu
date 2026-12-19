@@ -62,17 +62,14 @@ internal class SubAgentProfileDraftSession private constructor(
         expectedProfile != null && ticket === openToken && isCurrent(currentEditor, allowed) && editor.enabled
     fun edit(change: (SubAgentProfile) -> SubAgentProfile) {
         val old = draft; draft = change(old)
-        if (old.providerId != draft.providerId || old.modelId != draft.modelId) { bindingChanged = true; resetParallel() }
+        if (old.providerId != draft.providerId || old.modelId != draft.modelId) { bindingChanged = true; parallelModel = null }
     }
     fun selectModel(selection: ModelFeatureSelection) { edit { editor.changeProfileModel(it, selection) } }
-    private fun resetParallel() {
-        parallelEdited = false; parallelModel = null
-        parallelValue = editor.rememberedParallelLimit(draft)?.toString().orEmpty()
-    }
     fun bindParallel(config: SubAgentModelConfig?) {
         val next = config?.takeIf { it.providerId.isNotBlank() && it.model.isNotBlank() }?.let { SubAgentParallelModel(it.providerId, it.model) } ?: return
         if (next != parallelModel) {
             parallelModel = next
+            if (parallelEdited) return
             val limit = draft.parallelLimit ?: if (bindingChanged) 1 else openedConfig.parallelLimit(draft.id, next)
             parallelValue = limit.toString()
             draft = draft.copy(parallelLimit = limit)
@@ -175,7 +172,7 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
                     if (canEditSpeed) SubAgentSettingRow("GPT 速度", subAgentGptSpeedDisplayName(draft.gptSpeedForModel(fallback = defaultSpeed)), Icons.Rounded.Speed, "草稿GPT速度", usable, onClick = { interact {
                         session.edit { profile ->
                             if (profile.providerId != draft.providerId || profile.modelId != draft.modelId || profile.role != draft.role) profile
-                            else profile.copy(gptSpeedByModel = profile.gptSpeedByModel + (SubAgentProfile.modelReasoningKey(profile.providerId, profile.modelId) to profile.gptSpeedForModel(fallback = defaultSpeed).next()))
+                            else profile.copy(gptSpeed = profile.gptSpeedForModel(fallback = defaultSpeed).next())
                         }
                     } })
                     SubAgentSettingRow("职责", draft.roleLabel, Icons.Rounded.Assignment, "草稿职责", usable, onClick = { interact { choices = "role" } })

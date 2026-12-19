@@ -80,7 +80,7 @@ private fun BoundSubAgentGptSpeedButton(profile: SubAgentProfile, editor: Conver
                 coroutineContext.ensureActive()
                 if (result !is ConversationSubAgentPreferences.WriteResult.Saved) return@launch
                 val savedProfile = result.config.profiles.singleOrNull { it.id == profile.id && it.providerId == profile.providerId && it.modelId == profile.modelId } ?: return@launch
-                val savedMode = savedProfile.gptSpeedForModel(profile.providerId, profile.modelId)
+                val savedMode = savedProfile.gptSpeedForModel()
 
                 Toast.makeText(context, subAgentGptSpeedToastMessage(savedMode), Toast.LENGTH_SHORT).show()
                 if (!settings) {

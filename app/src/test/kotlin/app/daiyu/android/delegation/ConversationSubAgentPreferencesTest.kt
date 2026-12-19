@@ -1,12 +1,52 @@
 package app.daiyu.android.delegation
 
 import android.content.SharedPreferences
+import app.daiyu.android.model.GptSpeedMode
+import app.daiyu.android.ui.components.SubAgentProfileDraftSession
 import app.daiyu.android.ui.components.ConversationSubAgentEditor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationSubAgentPreferencesTest {
+    @Test fun switchingToAnotherAgentsModelKeepsProfileAndIgnoresLegacyDefaultsAcrossReopen() = runBlocking {
+        val legacy = """{"version":1,"models":[{"provider":"p","model":"b","enabled":true,"role":"review","tier":"","reasoning":"low","image_resolution":"","gpt_speed":"NORMAL","api_model":"other","parallel_limit":9}]}"""
+        val disk = MemoryPreferences(mapOf(SubAgentModelDefaults.KEY to legacy))
+        val repository = ConversationSubAgentPreferences(disk)
+        val owner = SubAgentConfigKey.Preset(repository.addPreset("group").id)
+        val first = SubAgentProfile("worker", "执行", providerId = "p", modelId = "a", tier = SubAgentTaskTier.COMPLEX,
+            reasoning = ReasoningEffort.HIGH, gptSpeed = GptSpeedMode.FAST, parallelLimit = 0)
+        val review = SubAgentProfile("review", "审查", "review", "p", "b", reasoning = ReasoningEffort.LOW, parallelLimit = 9)
+        repository.updateConfirmedProfile(owner, review.id) { it.copy(profiles = listOf(first, review)) }
+        val provider = SubAgentProvider("p", "P", listOf(SubAgentModel("a", "gpt-6", supportsGptSpeed = true), SubAgentModel("b", "other")))
+        val editor = ConversationSubAgentEditor(owner, repository, { provider }) { true }
+        val next = ModelFeatureSelection(true, "p", "b")
+        assertTrue(editor.saveModel(first.id, next, first) is ConversationSubAgentPreferences.WriteResult.Saved)
+        val switched = first.copy(modelId = "b")
+        assertEquals(listOf(switched, review), ConversationSubAgentPreferences(disk.reopen()).snapshot(owner).profiles)
+        assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, editor.cycleGptSpeed(first.id, "p", "b"))
+        val fresh = editor.newProfileDraft()
+        assertEquals(fresh.copy(providerId = "p", modelId = "b"), editor.changeProfileModel(fresh, next))
+        val session = requireNotNull(SubAgentProfileDraftSession.open(editor, switched))
+        session.bindParallel(buildSubAgentModelConfig(provider, provider.models.last()))
+        session.edit { it.copy(reasoning = ReasoningEffort.MEDIUM) }
+        session.editParallel("")
+        session.selectModel(first.selection)
+        session.bindParallel(buildSubAgentModelConfig(provider, provider.models.first()))
+        assertFalse(session.parallelIsValid())
+        session.editParallel("4")
+        session.selectModel(next)
+        session.bindParallel(buildSubAgentModelConfig(provider, provider.models.last()))
+        session.selectModel(first.selection)
+        session.bindParallel(buildSubAgentModelConfig(provider, provider.models.first()))
+        assertEquals("4", session.parallelValue)
+        assertTrue(editor.commitProfileDraft(session.draft, switched, session.expectedApplicationToken, session.parallelChange())
+            is ConversationSubAgentPreferences.WriteResult.Saved)
+        assertEquals(listOf(first.copy(reasoning = ReasoningEffort.MEDIUM, parallelLimit = 4), review),
+            ConversationSubAgentPreferences(disk.reopen()).snapshot(owner).profiles)
+        assertEquals(legacy, disk.getString(SubAgentModelDefaults.KEY, null))
+    }
+
     @Test fun activeMediaBindingIgnoresUnrelatedEditsAndKeepsCompatibleChanges() {
         for (role in listOf("image_generation", "video_generation")) {
             val repository = ConversationSubAgentPreferences(MemoryPreferences())
@@ -137,7 +177,7 @@ class ConversationSubAgentPreferencesTest {
         assertEquals(3, stored.parallelLimit(first.id, model))
         assertEquals(0, stored.parallelLimit(second.id, model))
         assertEquals(mapOf(model to 7), stored.parallelLimits)
-        assertNull(repository.modelDefaults(first)?.parallelLimit)
+        assertFalse(disk.contains(SubAgentModelDefaults.KEY))
         assertSame(ConversationSubAgentPreferences.WriteResult.Rejected,
             editor.saveParallelLimit(first, model.apiModel, 5, null, 1))
         assertEquals(3, repository.snapshot(owner).profiles.first().parallelLimit)
@@ -202,7 +242,7 @@ class ConversationSubAgentPreferencesTest {
     @Test fun legacyProfileKeepsItsEffectiveLimitWhenCardSwitchesModelBeforeAnyConfirmation() {
         val repository = ConversationSubAgentPreferences(MemoryPreferences())
         val owner = SubAgentConfigKey.Conversation("owner")
-        val firstModel = SubAgentModel("selection", "api")
+        val firstModel = SubAgentModel("selection", "api", defaultReasoning = ReasoningEffort.HIGH)
         val nextModel = SubAgentModel("next", "other-api")
         val provider = SubAgentProvider("provider", "Provider", listOf(firstModel, nextModel))
         val source = object : SubAgentModelSource {
@@ -216,6 +256,7 @@ class ConversationSubAgentPreferencesTest {
         assertTrue(editor.saveModel(profile.id, ModelFeatureSelection(true, provider.id, nextModel.id), profile)
             is ConversationSubAgentPreferences.WriteResult.Saved)
         assertEquals(7, repository.snapshot(owner).profiles.single().parallelLimit)
+        assertEquals(ReasoningEffort.HIGH, repository.snapshot(owner).profiles.single().reasoning)
     }
 
     @Test fun modelChangesKeepOwnLimitAndNewProfilesDoNotInheritModelLimits() = runBlocking {
@@ -311,7 +352,7 @@ class ConversationSubAgentPreferencesTest {
         val presetOwner = SubAgentConfigKey.Preset(preset.id)
         val model = SubAgentParallelModel("provider", "api-model")
         val profile = SubAgentProfile("profile", "执行", providerId = "provider", modelId = "selection",
-            reasoningByModel = mapOf(SubAgentProfile.modelReasoningKey("provider", "selection") to ReasoningEffort.HIGH), parallelLimit = 3)
+            reasoning = ReasoningEffort.HIGH, parallelLimit = 3)
         repository.update(presetOwner) { it.copy(profiles = listOf(profile)) }
         val a = SubAgentConfigKey.Conversation("a")
         val b = SubAgentConfigKey.Conversation("b")
@@ -353,11 +394,9 @@ class ConversationSubAgentPreferencesTest {
         val source = SubAgentConfigKey.Conversation("source")
         val target = SubAgentConfigKey.Conversation("branch")
         val pool = SubAgentParallelModel("provider", "api-model")
-        val key = SubAgentProfile.modelReasoningKey("provider", "local-model")
         val profile = SubAgentProfile("worker", "Worker", providerId = "provider", modelId = "local-model",
             tier = SubAgentTaskTier.COMPLEX, reasoning = ReasoningEffort.HIGH,
-            reasoningByModel = mapOf(key to ReasoningEffort.HIGH),
-            gptSpeedByModel = mapOf(key to app.daiyu.android.model.GptSpeedMode.FAST), parallelLimit = 0)
+            gptSpeed = app.daiyu.android.model.GptSpeedMode.FAST, parallelLimit = 0)
         val image = SubAgentProfile("image", "Image", role = "image_generation", providerId = "media", modelId = "image-model", imageResolution = "high", parallelLimit = 2)
         val preset = repository.addPreset("Preset")
         val presetOwner = SubAgentConfigKey.Preset(preset.id)
@@ -443,7 +482,7 @@ class ConversationSubAgentPreferencesTest {
         repository.updateConfirmedProfile(owner, first.id, pool) {
             it.copy(profiles = listOf(first, neighbor), parallelLimits = mapOf(pool to 4))
         }
-        val defaults = repository.modelDefaults(first)
+        assertFalse(disk.contains(SubAgentModelDefaults.KEY))
         val conversation = SubAgentConfigKey.Conversation("conversation")
         repository.applyPreset(conversation, preset.id)
         val copy = repository.snapshot(conversation)
@@ -454,7 +493,7 @@ class ConversationSubAgentPreferencesTest {
         assertEquals(listOf(neighbor), reopened.snapshot(owner).profiles)
         assertTrue(reopened.presetExists(preset.id))
         assertEquals(4, reopened.snapshot(owner).parallelLimit(neighbor.id, pool))
-        assertEquals(defaults, reopened.modelDefaults(first))
+        assertFalse(disk.contains(SubAgentModelDefaults.KEY))
         assertEquals(copy, reopened.snapshot(conversation))
     }
 
@@ -616,7 +655,7 @@ class ConversationSubAgentPreferencesTest {
         val model = SubAgentParallelModel("provider", "api-model")
         val profile = SubAgentProfile("execution", "原名称", providerId = "provider", modelId = "local-model",
             tier = SubAgentTaskTier.COMPLEX, reasoning = ReasoningEffort.HIGH,
-            reasoningByModel = mapOf(SubAgentProfile.modelReasoningKey("provider", "local-model") to ReasoningEffort.HIGH), parallelLimit = 0)
+            parallelLimit = 0)
         repository.update(presetOwner) { it.copy(profiles = listOf(profile)) }
         val source = SubAgentConfigKey.Conversation("source-for-new-chat")
         repository.applyPreset(source, preset.id)

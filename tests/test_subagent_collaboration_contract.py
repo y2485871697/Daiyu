@@ -179,7 +179,7 @@ class SubAgentCollaborationContractTest(unittest.TestCase):
         projection = (SRC / 'delegation/SavedCatalogSubAgentModelSource.kt').read_text()
         self.assertIn('defaultGptSpeed = record.settings.requestOptions.speedMode ?: GptSpeedMode.NORMAL', projection)
         profile = (SRC / 'delegation/SubAgentProfile.kt').read_text()
-        self.assertIn('gptSpeedByModel[modelReasoningKey(providerId, modelId)] ?: fallback', profile)
+        self.assertIn('gptSpeed ?: fallback', profile)
         button = (UI / 'SubAgentGptSpeedButton.kt').read_text()
         self.assertIn('profile.gptSpeedForModel(fallback = boundModel.defaultGptSpeed)', button)
         form = (UI / 'SubAgentProfileConfigDialog.kt').read_text()
@@ -193,10 +193,11 @@ class SubAgentCollaborationContractTest(unittest.TestCase):
         self.assertIn('old.profiles + confirmed', commit)
         self.assertIn('if (it.id == draft.id) confirmed else it', commit)
         confirmed = commit.split('val confirmed = draft.copy(', 1)[1].split(')\n', 1)[0]
-        self.assertNotIn('gptSpeedByModel =', confirmed)
-        defaults = (SRC / 'delegation/SubAgentModelDefaults.kt').read_text()
-        self.assertIn('gptSpeedByModel = if (gptSpeedInherited) emptyMap() else mapOf(key to gptSpeed)', defaults)
-        self.assertIn('!in profile.gptSpeedByModel', defaults)
+        self.assertNotIn('gptSpeed =', confirmed)
+        self.assertNotIn('repository.modelDefaults(', editor)
+        self.assertNotIn('gptSpeedByModel', profile)
+        runtime = (SRC / 'delegation/SavedSubAgentRuntimeBindings.kt').read_text()
+        self.assertIn('profile.gptSpeed?.takeIf { supportsGptSpeedBinding(provider, model) }', runtime)
 
     def test_role_indicators_are_not_buttons(self):
         icon = (UI / 'SubAgentRoleIcon.kt').read_text()

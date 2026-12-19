@@ -54,7 +54,7 @@ internal class SavedSubAgentRuntimeBindings(
             val body = if (options.customBody.isEmpty()) org.json.JSONObject() else MessagesRequest.jsonObject(options.customBody, 64)
             require(!body.has("model") || body.get("model") == model.modelId) { "Saved custom model conflicts with child selection" }
             require(!body.has("service_tier")) { "Child service tier must use its configured speed" }
-            val speed = profile.gptSpeedByModel[SubAgentProfile.modelReasoningKey(profile.providerId, profile.modelId)] ?: options.speedMode
+            val speed = profile.gptSpeed?.takeIf { supportsGptSpeedBinding(provider, model) } ?: options.speedMode
             if (speed != null || options.codex) require(saved.protocol == ProviderProtocol.RESPONSES &&
                 model.supportsGptSpeed && GptServiceTier.isGptSpeedModel(model.modelId)) { "Child GPT policy is unsupported" }
             val childBase = ModelFactory.snapshot(saved.asModelSettings().copy(batteryEnabled = false, deviceStatusEnabled = false,

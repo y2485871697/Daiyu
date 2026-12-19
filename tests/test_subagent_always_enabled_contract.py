@@ -31,7 +31,8 @@ class SubAgentAlwaysEnabledContractTest(unittest.TestCase):
         defaults = (MAIN / 'delegation/SubAgentModelDefaults.kt').read_text()
         self.assertNotIn('val enabled:', defaults)
         self.assertNotIn('profile.enabled', defaults)
-        self.assertIn('.put("enabled", true)', defaults)
+        self.assertIn('item.opt("enabled") is Boolean', defaults)
+        self.assertNotIn('fun encode(', defaults)
 
     def test_runtime_admits_existing_profiles_and_keeps_group_gate(self):
         runtime = (MAIN / 'delegation/SavedSubAgentRuntimeBindings.kt').read_text()

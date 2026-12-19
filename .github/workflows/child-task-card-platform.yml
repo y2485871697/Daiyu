@@ -3,6 +3,10 @@ run-name: 代鱼子任务双API检查 ${{ inputs.check_id }}
 on:
   workflow_dispatch:
     inputs:
+      profile_editor:
+        description: 定向核对设置页和会话子代理编辑、模型切换与 GPT 速度
+        type: boolean
+        default: false
       expected_sha:
         description: 冻结被检源码完整SHA（必须等于source_sha）
         type: string
@@ -60,6 +64,9 @@ jobs:
           ref: ${{ inputs.expected_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: 选择子代理配置界面回归
+        if: inputs.profile_editor
+        run: echo 'SMOKE_TEST_CLASSES=app.daiyu.android.SubAgentCollaborationLayoutTest,app.daiyu.android.RenamePresentationActivityTest' >> "$GITHUB_ENV"
       - name: 绑定冻结源码及真实执行身份
         shell: bash
         run: |
@@ -88,7 +95,12 @@ jobs:
         working-directory: validation-tools
         env:
           EXPECTED_SHA: ${{ github.sha }}
+        if: ${{ !inputs.profile_editor }}
         run: python3 scripts/acceptance/record_tool_tests.py --python python3
+      - name: 子代理编辑界面契约
+        if: inputs.profile_editor
+        working-directory: validation-tools/tests
+        run: python3 -B -m unittest -v test_subagent_collaboration_contract test_rename_presentation_contract test_subagent_parallel_per_profile_contract
       - name: 绑定本次执行脚本与冻结测试源码
         run: |
           cp validation-tools/scripts/smoke_boot.sh scripts/frozen-child-smoke.sh

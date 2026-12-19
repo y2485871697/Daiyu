@@ -3,6 +3,7 @@ package app.daiyu.android
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.foundation.layout.Column
@@ -119,7 +120,7 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
             } }
             val label = if (inherited == GptSpeedMode.FAST) "快速" else "极速"
             ui.onNodeWithText("GPT 速度 · $label", useUnmergedTree = true).assertIsDisplayed()
-            assertTrue(data.repository.snapshot(data.editor.owner).profiles.single().gptSpeedByModel.isEmpty())
+            assertTrue(data.repository.snapshot(data.editor.owner).profiles.single().gptSpeed == null)
             val next = inherited.next()
             node("subagent-gpt-speed-worker").performClick()
             ui.waitUntil(5_000) { data.repository.snapshot(data.editor.owner).profiles.single().gptSpeedForModel() == next }
@@ -146,7 +147,7 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
                 }
             }
             val before = data.repository.snapshot(data.editor.owner)
-            assertTrue(before.profiles.single().gptSpeedByModel.isEmpty())
+            assertTrue(before.profiles.single().gptSpeed == null)
             val label = if (inherited == GptSpeedMode.FAST) "快速" else "极速"
             ui.onNode(hasText(label) and hasAnyAncestor(hasContentDescription("草稿GPT速度")),
                 useUnmergedTree = true).assertIsDisplayed()
@@ -158,6 +159,39 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
             assertEquals(before, data.repository.snapshot(data.editor.owner))
         }
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testProfileModelSwitchKeepsEditedFieldsAndOnlyShowsSpeedForGpt() {
+        val data = profileFixture()
+        lateinit var session: SubAgentProfileDraftSession
+        mainThread {
+            session = requireNotNull(SubAgentProfileDraftSession.open(data.editor, data.profile))
+            session.edit { it.copy(tier = SubAgentTaskTier.COMPLEX, reasoning = ReasoningEffort.HIGH, gptSpeed = GptSpeedMode.FAST) }
+            session.editParallel("0")
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalConversationAgentStyle provides true) {
+                        SubAgentProfileConfigDialog(session, data.editor, listOf(data.provider), onDismiss = {})
+                    }
+                }
+            }
+        }
+        val expected = session.draft
+        for (id in listOf("other-local", "gpt-local")) {
+            ui.runOnIdle { session.selectModel(ModelFeatureSelection(true, data.provider.id, id)) }
+            awaitVisualIdle()
+            val speed = ui.onNodeWithContentDescription("草稿GPT速度")
+            if (id == "gpt-local") speed.assertIsDisplayed() else speed.assertDoesNotExist()
+            assertEquals(expected.copy(modelId = id), session.draft)
+            assertEquals("0", session.parallelValue)
+            val image = captureScreenNode(node("subagent-config-body")).asAndroidBitmap()
+            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/subagent")
+            check(dir.isDirectory || dir.mkdirs())
+            java.io.File(dir, "$id.png").outputStream().use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        assertEquals(data.profile, data.repository.snapshot(data.editor.owner).profiles.single())
     }
 
     fun testFourRoleIndicatorsHaveNoClickAction() {

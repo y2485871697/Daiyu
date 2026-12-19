@@ -33,7 +33,7 @@ internal data class ConversationSubAgentConfig(
     val presetApplicationToken: String? = null,
 ) {
     fun detached(): ConversationSubAgentConfig = copy(
-        profiles = profiles.map { it.copy(reasoningByModel = it.reasoningByModel.toMap(), gptSpeedByModel = it.gptSpeedByModel.toMap()) }.toList(),
+        profiles = profiles.toList(),
         parallelLimits = parallelLimits.toMap(), legacyParallelLimits = legacyParallelLimits.toMap())
     fun parallelLimit(model: SubAgentParallelModel): Int = parallelLimits[model] ?: legacyParallelLimits[model.legacyKey()] ?: 1
     fun parallelLimit(profileId: String, model: SubAgentParallelModel): Int =
@@ -43,12 +43,6 @@ internal data class ConversationSubAgentConfig(
         profiles.forEach { profile ->
             require(profile.role == "implementation" || profile.tier == null)
             require(profile.imageResolution == null || profile.imageResolution in ImageResolutionTier.values) { "Invalid profile image resolution" }
-            require(profile.reasoningByModel.keys.all { key ->
-                val parts = key.split('\u0000'); parts.size == 2 && parts.all { it.isNotBlank() }
-            }) { "Invalid reasoning-memory model key" }
-            require(profile.gptSpeedByModel.keys.all { key ->
-                val parts = key.split('\u0000'); parts.size == 2 && parts.all { it.isNotBlank() }
-            }) { "Invalid GPT-speed-memory model key" }
         }
         require(listOf(appliedPresetId, appliedPresetName, presetApplicationToken).all { it == null || it.isNotBlank() }) { "Invalid preset application metadata" }
         require(parallelLimits.values.all { it >= 0 })
@@ -236,7 +230,6 @@ internal class ConversationSubAgentPreferences(
         changes[SubAgentPreferences.PROFILES_KEY] = JSONObject().put("version", 1).put("agents", JSONArray()).toString()
         changes[SEED_KEY] = encode(ConversationSubAgentConfig(emptyList(), enabled = false))
         changes[SubAgentPresetCatalog.KEY] = SubAgentPresetCatalog.encode(emptyList())
-        changes[SubAgentModelDefaults.KEY] = SubAgentModelDefaults.encode(emptyMap())
         transaction(changes, *state.owners.keys.toTypedArray(), kind = CommitKind.RESET)
         true
     }
@@ -398,8 +391,6 @@ internal class ConversationSubAgentPreferences(
         transaction(mapOf(key(owner) to encode(next)), owner)
         WriteResult.Saved(revision(owner).value, next.detached())
     }
-    fun modelDefaults(profile: SubAgentProfile): SubAgentModelDefaults.Entry? = synchronized(lock) { defaults()[SubAgentProfile.modelReasoningKey(profile.providerId, profile.modelId)] }
-    private fun defaults(): Map<String, SubAgentModelDefaults.Entry> = stored(SubAgentModelDefaults.KEY)?.let(SubAgentModelDefaults::decode).orEmpty()
     fun updateConfirmedProfile(owner: SubAgentConfigKey, profileId: String, binding: SubAgentParallelModel? = null,
         canCommit: () -> Boolean = { true }, expectedOwnerState: OwnerState? = null,
         change: (ConversationSubAgentConfig) -> ConversationSubAgentConfig): WriteResult = synchronized(lock) {
@@ -410,15 +401,8 @@ internal class ConversationSubAgentPreferences(
             (owner is SubAgentConfigKey.Preset && !presetExists(owner.value))) return@synchronized WriteResult.Rejected
         val next = change(read(owner).detached()).detached(); next.validate()
         val profile = next.profiles.singleOrNull { it.id == profileId } ?: return@synchronized WriteResult.Rejected
-        val changes = mutableMapOf<String, String?>(key(owner) to encode(next))
-        if (profile.providerId.isNotBlank() && profile.modelId.isNotBlank()) {
-            val entries = defaults(); val identity = SubAgentProfile.modelReasoningKey(profile.providerId, profile.modelId)
-            val previous = entries[identity]
-            require(binding == null || binding.providerId == profile.providerId) { "Profile/provider binding mismatch" }
-            val resolved = binding ?: previous?.apiModel?.let { SubAgentParallelModel(profile.providerId, it) }
-            val remembered = SubAgentModelDefaults.confirmed(profile, previous, resolved, null)
-            changes[SubAgentModelDefaults.KEY] = SubAgentModelDefaults.encode(entries + (identity to remembered))
-        }
+        require(binding == null || binding.providerId == profile.providerId) { "Profile/provider binding mismatch" }
+        val changes = mapOf(key(owner) to encode(next))
         if (!canCommit() || (owner !is SubAgentConfigKey.Preset && !canEdit(owner)) ||
             (owner is SubAgentConfigKey.Draft && stored(key(owner)) == null) ||
             (expectedOwnerState != null && ownerState(owner) != expectedOwnerState) ||
@@ -431,36 +415,6 @@ internal class ConversationSubAgentPreferences(
         val json = JSONObject(raw); require(int(json, "version") == VERSION) { "Invalid legacy profile version" }
         val agents = array(json, "agents"); val profiles = (0 until agents.length()).map { profile(agents.getJSONObject(it)) }
         ConversationSubAgentConfig(profiles).validate(); profiles
-    }
-    fun saveLegacyConfiguration(profiles: List<SubAgentProfile>? = null, confirmedProfile: SubAgentProfile? = null,
-        binding: SubAgentParallelModel? = null, parallelLimit: Int? = null) = synchronized(lock) {
-        ensureClean(); val changes = mutableMapOf<String, String?>()
-        profiles?.let {
-            ConversationSubAgentConfig(it).validate()
-            changes[SubAgentPreferences.PROFILES_KEY] = JSONObject().put("version", 1).put("agents", JSONArray(it.map(SubAgentProfile::toJson))).toString()
-        }
-        require(parallelLimit == null || (binding != null && parallelLimit >= 0))
-        if (parallelLimit != null) changes[binding!!.legacyKey()] = parallelLimit.toString()
-        var entries = defaults()
-        confirmedProfile?.takeIf { it.providerId.isNotBlank() && it.modelId.isNotBlank() }?.let { profile ->
-            require(binding == null || binding.providerId == profile.providerId)
-            val identity = SubAgentProfile.modelReasoningKey(profile.providerId, profile.modelId); val previous = entries[identity]
-            val api = binding ?: previous?.apiModel?.let { SubAgentParallelModel(profile.providerId, it) }
-            val limit = parallelLimit ?: api?.let { model ->
-                when (val raw = preferences.all[model.legacyKey()]) {
-                    null -> previous?.parallelLimit ?: 1
-                    is Int -> raw
-                    is String -> raw.toIntOrNull() ?: error("Invalid legacy parallel limit")
-                    else -> error("Invalid legacy parallel limit type")
-                }.also { require(it == null || it >= 0) }
-            }
-            entries = entries + (identity to SubAgentModelDefaults.confirmed(profile, previous, api, limit))
-        }
-        if (parallelLimit != null && binding != null) entries = entries.mapValues { (_, entry) ->
-            if (entry.providerId == binding.providerId && entry.apiModel == binding.apiModel) entry.copy(parallelLimit = parallelLimit) else entry
-        }
-        if (confirmedProfile != null || parallelLimit != null) changes[SubAgentModelDefaults.KEY] = SubAgentModelDefaults.encode(entries)
-        transaction(changes)
     }
     fun delete(owner: SubAgentConfigKey): Boolean = synchronized(lock) {
         ensureClean()

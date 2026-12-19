@@ -72,15 +72,15 @@ class SavedCatalogSubAgentModelSourceTest {
             val profile = SubAgentProfile("profile", "Profile", providerId = provider.id, modelId = model.id)
             assertEquals(speed, profile.gptSpeedForModel(fallback = model.defaultGptSpeed))
             for (override in GptSpeedMode.entries) {
-                val selected = profile.copy(gptSpeedByModel = mapOf(SubAgentProfile.modelReasoningKey(provider.id, model.id) to override))
+                val selected = profile.copy(gptSpeed = override)
                 assertEquals(override, selected.gptSpeedForModel(fallback = model.defaultGptSpeed))
-                assertEquals(GptSpeedMode.NORMAL, selected.gptSpeedForModel(modelId = other.settings.localIdentity,
-                    fallback = provider.models[1].defaultGptSpeed))
-                assertEquals(speed, selected.gptSpeedForModel(providerId = "another-provider", fallback = model.defaultGptSpeed))
+                assertEquals(override, selected.copy(modelId = other.settings.localIdentity)
+                    .gptSpeedForModel(fallback = provider.models[1].defaultGptSpeed))
+                assertEquals(override, selected.copy(providerId = "another-provider").gptSpeedForModel(fallback = model.defaultGptSpeed))
             }
             assertEquals(GptSpeedMode.entries[(speed.ordinal + 1) % GptSpeedMode.entries.size],
                 profile.gptSpeedForModel(fallback = model.defaultGptSpeed).next())
-            assertTrue(profile.gptSpeedByModel.isEmpty())
+            assertNull(profile.gptSpeed)
         }
     }
 

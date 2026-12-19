@@ -602,11 +602,18 @@ class SavedSubAgentRuntimeBindingsTest {
         assertEquals("none", JSONObject(off.requestOptions.customBody).getJSONObject("reasoning").getString("effort"))
     }
 
+    @Test fun nonGptRequestNeverReceivesTheProfilesSpeed() {
+        val selected = profile.copy(gptSpeed = GptSpeedMode.FAST, reasoning = ReasoningEffort.HIGH)
+        val frozen = capture(selected, saved)
+        assertNull(frozen.requestOptions.speedMode)
+        assertEquals("high", JSONObject(frozen.requestOptions.customBody).getJSONObject("reasoning").getString("effort"))
+        assertEquals(GptSpeedMode.FAST, selected.gptSpeed)
+    }
+
     @Test fun changedSpeedOnlyAffectsTheNextFrozenDefinition() {
         val gpt = child.copy(modelId = "gpt-6.1-sol", supportsGptSpeed = true, defaultReasoning = ReasoningEffort.HIGH)
-        val key = SubAgentProfile.modelReasoningKey(provider.id, child.id)
-        val fast = profile.copy(gptSpeedByModel = mapOf(key to GptSpeedMode.FAST))
-        val normal = fast.copy(gptSpeedByModel = mapOf(key to GptSpeedMode.NORMAL))
+        val fast = profile.copy(gptSpeed = GptSpeedMode.FAST)
+        val normal = fast.copy(gptSpeed = GptSpeedMode.NORMAL)
         val captured = mutableListOf<ProviderSnapshot>()
         val bindings = SavedSubAgentRuntimeBindings { captured += it; noNetwork }
         val source = listOf(provider.copy(models = listOf(gpt)))
@@ -620,14 +627,13 @@ class SavedSubAgentRuntimeBindingsTest {
     @Test fun codexAndOAuthFreezeAllThreeSpeedModesAndPreserveAuthentication() {
         val gpt = child.copy(modelId = "gpt-6.1-sol", supportsGptSpeed = true, defaultReasoning = ReasoningEffort.HIGH)
         val auth = app.daiyu.android.model.oauth.CodexAuth("00000000-0000-0000-0000-000000000001")
-        val key = SubAgentProfile.modelReasoningKey(provider.id, child.id)
         for (oauth in listOf(false, true)) for (speed in GptSpeedMode.entries) {
             val settings = saved.copy(model = gpt.modelId,
                 endpoint = if (oauth) app.daiyu.android.model.oauth.CodexOAuthProtocol.BASE_URL else saved.endpoint,
                 responsesPath = if (oauth) "/responses" else "", apiKey = if (oauth) "" else saved.apiKey,
                 oauth = auth.takeIf { oauth }, requestOptions = ProviderRequestOptions(codex = !oauth,
                     customBody = """{"metadata":{"fixture":"kept"}}"""))
-            val frozen = capture(profile.copy(gptSpeedByModel = mapOf(key to speed)), settings, gpt)
+            val frozen = capture(profile.copy(gptSpeed = speed), settings, gpt)
             assertEquals(settings.oauth, frozen.oauth)
             assertEquals(settings.apiKey, frozen.apiKey)
             assertEquals(settings.requestOptions.codex, frozen.requestOptions.codex)
@@ -649,16 +655,15 @@ class SavedSubAgentRuntimeBindingsTest {
 
     @Test fun absentProfileOverrideInheritsSavedSpeedAndExplicitNormalWins() {
         val gpt = child.copy(modelId = "gpt-6.1-sol", supportsGptSpeed = true, defaultReasoning = ReasoningEffort.HIGH)
-        val key = SubAgentProfile.modelReasoningKey(provider.id, child.id)
         for (speed in GptSpeedMode.entries) {
             val settings = saved.copy(model = gpt.modelId, requestOptions = ProviderRequestOptions(speedMode = speed))
             val inherited = capture(profile, settings, gpt)
             assertEquals(speed, inherited.requestOptions.speedMode)
-            val explicit = capture(profile.copy(gptSpeedByModel = mapOf(key to GptSpeedMode.NORMAL)), settings, gpt)
+            val explicit = capture(profile.copy(gptSpeed = GptSpeedMode.NORMAL), settings, gpt)
             assertEquals(GptSpeedMode.NORMAL, explicit.requestOptions.speedMode)
             assertEquals(speed, inherited.requestOptions.speedMode)
             assertEquals(speed, settings.requestOptions.speedMode)
-            assertTrue(profile.gptSpeedByModel.isEmpty())
+            assertNull(profile.gptSpeed)
         }
     }
     @Test fun everyChildPreferenceReachesItsFactoryDespiteMandatoryModelMetadata() {

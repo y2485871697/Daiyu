@@ -223,7 +223,7 @@ class RenamePresentationActivityTest : WiredActivityTestCase() {
             mountProfile(data)
             val speed = node("subagent-gpt-speed-worker").assertIsEnabled()
             val initial = data.repository.snapshot(data.editor.owner)
-            assertTrue(initial.profiles.single().gptSpeedByModel.isEmpty())
+            assertTrue(initial.profiles.single().gptSpeed == null)
             speed.assertTextContains(subAgentGptSpeedDisplayName(inherited))
             speed.performClick()
             val next = inherited.next()
@@ -232,8 +232,7 @@ class RenamePresentationActivityTest : WiredActivityTestCase() {
             }
             node("subagent-gpt-speed-worker").assertTextContains(subAgentGptSpeedDisplayName(next))
             val saved = data.repository.snapshot(data.editor.owner)
-            assertEquals(initial.profiles.single().copy(gptSpeedByModel = mapOf(
-                SubAgentProfile.modelReasoningKey("provider", "gpt-local") to next)), saved.profiles.single())
+            assertEquals(initial.profiles.single().copy(gptSpeed = next), saved.profiles.single())
             assertEquals(next, ConversationSubAgentPreferences(instrumentation.targetContext
                 .getSharedPreferences(preferenceNames.last(), 0)).snapshot(data.editor.owner).profiles.single().gptSpeedForModel())
             mountProfile(data)

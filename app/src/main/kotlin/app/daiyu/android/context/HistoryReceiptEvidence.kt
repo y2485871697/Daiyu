@@ -22,7 +22,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
     private val codec by lazy(LazyThreadSafetyMode.NONE) { PackedSqlBytes.Encoder() }
     private fun cancelled() {
         signal?.throwIfCanceled()
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        if (app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
     }
     fun reuse(owner: ConversationId, id: MessageId, run: RunId, role: String, status: RunStatus, time: Long?): Message? {
         if (role != Message.ASSISTANT_ROLE || !db.inTransaction()) return null

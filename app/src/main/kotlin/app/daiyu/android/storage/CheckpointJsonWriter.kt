@@ -282,7 +282,7 @@ internal class CheckpointJsonWriter(
     internal fun matchesColumn(array: JSONArray, raw: ByteArray, text: String? = null,
         capture: ((Spelling) -> Unit)? = null): Boolean {
         fun cancelled() {
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }
         cancelled()
         var offset = 0

@@ -21,7 +21,7 @@ internal object SQLiteText {
         val initial = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
         fun decode() = decodeChunks(initial.first, initial.second, {
             cancellationSignal?.throwIfCanceled()
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }) { consumed ->
             nextChunk(db, table, column, key, id, cancellationSignal, consumed)
         }
@@ -49,7 +49,7 @@ internal object SQLiteText {
         val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, cancellationSignal) ?: return null
         fun work() = chunkInput(length, first, {
             checkCancelled()
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }) { offset -> nextChunk(db, table, column, key, id, cancellationSignal, offset) }.use(read)
         return if (length < CHUNK_BYTES) work() else RuntimeDiagnostics.measure(
             RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::work)
@@ -65,7 +65,7 @@ internal object SQLiteText {
         fun decode(): T = run {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
-                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
             }) { consumed -> nextChunk(db, table, column, key, id, cancellationSignal, consumed).also { part ->
                 witness?.let { part.copyInto(it, consumed.toInt()) }
             } }.use { source -> read(source).also { if (witness != null) check(source.read() == -1) } }
@@ -128,7 +128,7 @@ internal object SQLiteText {
     // the array: a split code point remains at the original decoder position.
     internal fun decodeBoundUtf8(bytes: ByteArray): String {
         fun checkCancelled() {
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }
         checkCancelled()
         // This SQL-proven array is private and never recycled. For valid UTF-8 each

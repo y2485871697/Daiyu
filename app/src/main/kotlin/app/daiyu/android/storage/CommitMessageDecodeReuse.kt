@@ -261,7 +261,7 @@ internal class CommitMessageDecodeReuse(
         val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
         val c = entry.columns
         if (!c.smallRunning() || c.conversationId != conversation) return null
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         val matches = db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
             "AND run_id=? AND role='assistant' AND status='RUNNING' AND error IS NULL " +
             "AND typeof(created_at) IN ('integer','null') AND created_at IS ? " +
@@ -466,7 +466,7 @@ internal class CommitMessageDecodeReuse(
         if (segment.messageId != prior.id || segment.role != prior.role || segment.blocks != prior.blocks ||
             segment.protocolItems.isNotEmpty() || segment.reportedReasoning.isNotEmpty() ||
             text.itemId.length !in 1..200 || text.text.length !in SQLiteText.CHUNK_BYTES..limit.toInt()) return null
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         val candidate = MessageHistoryCodec.encode(prior.historySegments, historyReceipts)
         val history = writer.writeRunningColumnUtf8(candidate, RunCheckpointCodec.MAX_BYTES)
         if (history.size.toLong() != historySize) return null
@@ -533,7 +533,7 @@ internal class CommitMessageDecodeReuse(
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val source = object : java.io.ByteArrayInputStream(bytes) {
             override fun read(target: ByteArray, off: Int, len: Int): Int {
-                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
                 return super.read(target, off, len)
             }
         }

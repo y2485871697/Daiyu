@@ -685,7 +685,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         return value.takeIf {
             writer.matchesUtf8(value, source) {
-                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
             }
         }
     }

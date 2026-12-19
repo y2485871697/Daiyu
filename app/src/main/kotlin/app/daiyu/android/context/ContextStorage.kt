@@ -341,7 +341,7 @@ object ArchiveCodec {
             reader.beginArray()
             val rows = buildList {
                 while (reader.hasNext()) {
-                    if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                    if (app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
                     require(size < MAX_MESSAGES) { "归档消息数量超限" }
                     val decoded = decodeMessage(readJsonValue(reader, 0, MAX_MESSAGES) as? JSONObject ?: error("归档消息格式无效"), identities)
                     add(current.getOrNull(size)?.takeIf { it == decoded } ?: decoded)

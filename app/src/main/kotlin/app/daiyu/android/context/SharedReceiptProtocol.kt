@@ -132,7 +132,7 @@ internal class SharedReceiptProtocol private constructor(
             var previous = 0
             var j = first
             for (i in result.indices) {
-                if (i % 8192 == 0 && Thread.currentThread().isInterrupted) throw CancellationException()
+                if (i % 8192 == 0 && app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw CancellationException()
                 if (j >= raw.length) return row
                 val c = result[i]
                 if (raw[j] == '\\' && j + 1 < raw.length && raw[j + 1] == c &&

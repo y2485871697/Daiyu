@@ -51,7 +51,8 @@ internal class ContextHistoryRows(
         return message
     }
 
-    fun all(frozen: List<Message>? = null): List<Message> {
+    fun all(frozen: List<Message>? = null, edit: app.daiyu.android.storage.EditHistoryBudget? = null): List<Message> {
+        check(edit == null || (frozen == null && evidence == null && db.inTransaction()))
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.HISTORY)
         var adjacent = emptyList<MessageHistorySegment>()
         // The writer publishes a new spelling at every commit. Check the hot
@@ -64,6 +65,7 @@ internal class ContextHistoryRows(
         val verifiedTail = tail?.let { proven(it) }
         return keys.mapIndexed { index, key ->
             signal?.throwIfCanceled()
+            edit?.before(key.id)
             val hit = when {
                 frozen != null -> null
                 key === tail -> verifiedTail
@@ -83,7 +85,7 @@ internal class ContextHistoryRows(
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
             if (frozen == null) {
                 val compact = SharedReceiptProtocol.compact(message)
-                evidence?.retain(compact, receipt) ?: compact
+                edit?.retain(compact) ?: evidence?.retain(compact, receipt) ?: compact
             } else message
         }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
             .also { rows -> if (rows.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(

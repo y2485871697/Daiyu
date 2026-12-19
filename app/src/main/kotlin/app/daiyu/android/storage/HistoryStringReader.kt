@@ -54,7 +54,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
 
     private fun fill(): Boolean {
         if (at < end) return true
-        if (Thread.currentThread().isInterrupted) throw CancellationException()
+        if (CheckpointInterrupt.shouldCancel()) throw CancellationException()
         if (end < 0) return false
         at = 0
         do { end = source.read(input, 0, input.size) } while (end == 0)
@@ -69,7 +69,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         at = 0
         end = left
         while (end < 2049) {
-            if (Thread.currentThread().isInterrupted) throw CancellationException()
+            if (CheckpointInterrupt.shouldCancel()) throw CancellationException()
             val n = source.read(input, end, input.size - end)
             if (n < 0) break
             end += n

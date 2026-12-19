@@ -22,7 +22,7 @@ internal class ContextMessageColumns(
 ) {
     private fun cancelled() {
         signal?.throwIfCanceled()
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        if (app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
     }
 
     // One bounded scratch per traversal, allocated only for a large column.

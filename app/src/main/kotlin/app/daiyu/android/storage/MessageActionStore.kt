@@ -375,7 +375,12 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         if (replacementText == null && supportsStreamedCut(db, target.conversationId)) {
             return@run prepareStreamedRegeneration(db, target)
         }
-        val history = authorize(db, target)
+        val history = if (replacementText == null) authorize(db, target) else {
+            validateTargetBinding(db, target)
+            val budget = EditHistoryBudget(db, target.conversationId, cancelled)
+            app.daiyu.android.context.ContextHistoryRows(db, target.conversationId).all(edit = budget)
+                .also { validateTarget(target, it) }
+        }
         val logical = MessageHistory.expand(history)
         val index = MessageHistoryCut.index(history, target)
         val userIndex = if (replacementText != null) {

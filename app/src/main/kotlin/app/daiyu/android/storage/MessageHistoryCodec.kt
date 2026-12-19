@@ -74,7 +74,7 @@ object MessageHistoryCodec {
         reader.beginArray()
         val segments = buildList {
             while (reader.hasNext()) {
-                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
                 val row = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE, restore) as? JSONObject
                     ?: error("历史片段须为对象")
                 add(decodeSegment(row, reuse))

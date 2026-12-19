@@ -101,7 +101,7 @@ internal class RunningHistoryFrame private constructor(
                     val result = JSONArray()
                     reader.beginArray()
                     while (reader.hasNext()) {
-                        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
                         require(result.length() < app.daiyu.android.context.ArchiveCodec.MAX_MESSAGES)
                         result.put(app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE))
                     }

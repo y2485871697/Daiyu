@@ -251,6 +251,7 @@ internal class CheckpointPressure {
     private val priorUs = AtomicLong()
     private val cohorts = Array(5) { AtomicLong() }
     val linkedCold = AtomicLong()
+    val indexChargeHigh = AtomicLong()
     val linkedWrites = AtomicLong()
     val frameReads = AtomicLong()
     val frameReadBytes = AtomicLong()
@@ -367,6 +368,7 @@ internal class CheckpointPressure {
 
     fun appendTo(row: JSONObject) {
         row.put("cp_pending", pending.get()).put("cp_admitted_total", admissions.get())
+            .put("cp_index_charge_high", indexChargeHigh.get())
             .put("cp_link_cold", linkedCold.get()).put("cp_link_writes", linkedWrites.get())
             .put("cp_frame_reads", frameReads.get()).put("cp_frame_bytes", frameReadBytes.get())
             .put("cp_wait_us_total", waitUs.get()).put("cp_proven_total", proven.get())

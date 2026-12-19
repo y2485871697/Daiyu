@@ -350,6 +350,10 @@ internal class SQLiteRuntimeStore private constructor(
             if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
+            val runtime = Runtime.getRuntime()
+            val indexCharge = messageDecodeReuse.trimSecondaryIndexes(checkpointJsonWriter,
+                runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+            pressure?.let { if (indexCharge > it.indexChargeHigh.get()) it.indexChargeHigh.set(indexCharge) }
             if (checkpoint.phase != ExecutionPhase.TERMINAL) {
                 messageDecodeReuse.committed(checkpoint.message.id.value)
                 app.daiyu.android.context.HistoryReceiptEvidence.attach(committedPool, messageDecodeReuse)

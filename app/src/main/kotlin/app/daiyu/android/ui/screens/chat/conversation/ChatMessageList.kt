@@ -3996,7 +3996,7 @@ private fun AssistantTurnContent(
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val sections = remember(WorkflowSnapshotKey(sourceWorkflow)) { sourceWorkflow.presentationSections() }
+    val sections = rememberWorkflowPartition(turn.listKey, revealResetEpoch, sourceWorkflow)
     val ready = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
@@ -4056,26 +4056,7 @@ private fun AssistantTurnContent(
             // The foreground cannot wait for a clipped glyph to mount a card already
             // reached offscreen: resume alignment itself waits for all cards to mount.
             // This grants layout only. Draw, reveal and action receipts stay independent.
-            val admitSection = historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1
-            if (last && observedLive && replayExpandedCards) {
-                val thought = (section.steps.lastOrNull { it is MessageContentUi.Reasoning } as? MessageContentUi.Reasoning)?.reported
-                if (thought != null) {
-                    val waitingBody = !admitSection && index > 0 && sections[index - 1].body.isNotEmpty() &&
-                        settled[index - 1] != receiptSources[index - 1]
-                    val priorMask = if (!waitingBody) 0 else {
-                        val prior = receiptSources[index - 1]
-                        (if (ready[index - 1] == prior) 1 else 0) or
-                            (if (displayed[index - 1] == prior) 2 else 0) or
-                            (if (drawn[index - 1] == prior) 4 else 0)
-                    }
-                    SideEffect {
-                        ChatGeometryTrace.replayWorkflow?.sectionGate(checkNotNull(ChatGeometryTrace.replayOwnerId(thought.itemId)),
-                            admitSection, waitingBody, priorMask, if (waitingBody) ChatGeometryTrace.replayOwnerId(
-                                workflowSectionKey(turn.listKey, index - 1)) else null)
-                    }
-                }
-            }
-            if (admitSection) key(sectionKey) {
+            val admitSection = if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey) {
                 val archiveTurns = LocalArchiveTurnCount.current
                 val eligible = archiveTurns > 0 && (sections.size > 1 || archiveTurns > 1) &&
                     historicalSections && playbackControl == null && turn.status == RunStatus.COMPLETED &&
@@ -4116,6 +4097,25 @@ private fun AssistantTurnContent(
                             settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
                                 (turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming),
                             backgroundBodyComplete = index + 1 < backgroundSections)
+                    }
+                }
+                true
+            } else false
+            if (last && observedLive && replayExpandedCards) {
+                val thought = (section.steps.lastOrNull { it is MessageContentUi.Reasoning } as? MessageContentUi.Reasoning)?.reported
+                if (thought != null) {
+                    val waitingBody = !admitSection && index > 0 && sections[index - 1].body.isNotEmpty() &&
+                        settled[index - 1] != receiptSources[index - 1]
+                    val priorMask = if (!waitingBody) 0 else {
+                        val prior = receiptSources[index - 1]
+                        (if (ready[index - 1] == prior) 1 else 0) or
+                            (if (displayed[index - 1] == prior) 2 else 0) or
+                            (if (drawn[index - 1] == prior) 4 else 0)
+                    }
+                    SideEffect {
+                        ChatGeometryTrace.replayWorkflow?.sectionGate(checkNotNull(ChatGeometryTrace.replayOwnerId(thought.itemId)),
+                            admitSection, waitingBody, priorMask, if (waitingBody) ChatGeometryTrace.replayOwnerId(
+                                workflowSectionKey(turn.listKey, index - 1)) else null)
                     }
                 }
             }

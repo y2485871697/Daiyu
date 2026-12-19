@@ -680,7 +680,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
                         "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
                         "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",
-                        "cp_link_cold", "cp_link_writes", "cp_frame_reads", "cp_frame_bytes", "cp_packed", "cp_small",
+                        "cp_index_charge_high", "cp_link_cold", "cp_link_writes", "cp_frame_reads", "cp_frame_bytes", "cp_packed", "cp_small",
                         "cp_medium", "cp_large", "cp_four",
                         "cp_new_payload_b", "cp_reuse_payload_b", "cp_before_rows_us", "cp_finish_us", "cp_publish_us")) {
                         if (counters.has(key)) log("$key=${counters.getLong(key)}")

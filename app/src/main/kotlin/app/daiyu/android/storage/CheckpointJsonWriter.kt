@@ -121,6 +121,28 @@ internal class CheckpointJsonWriter(
         quoted.clear(); retainedChars = 0
     }
 
+    internal val optionalTextBytes: Long get() = retainedUtf8Bytes +
+        2L * (retainedChars + utf8LengthChars + utf8Strings.keys.sumOf { it.source.length.toLong() })
+
+    internal fun trimOptionalText(limit: Long) {
+        // Between transactions only. Discard size-only keys first; preserve the hot
+        // quoted fragment when possible. No projection, loan or SQL witness is touched.
+        if (utf8Lengths.isNotEmpty() && optionalTextBytes > limit) {
+            utf8Lengths.clear(); utf8LengthChars = 0
+        }
+        if (quoted.isNotEmpty() && optionalTextBytes > limit) {
+            quoted.clear(); retainedChars = 0
+        }
+        var used = optionalTextBytes
+        val it = utf8Strings.entries.iterator()
+        while (used > limit && it.hasNext()) {
+            val entry = it.next()
+            used -= entry.value.bytes + 2L * entry.key.source.length
+            retainedUtf8Bytes -= entry.value.bytes
+            it.remove()
+        }
+    }
+
     internal fun trimBeforeCheckpoint() {
         if (pressure?.inspect(0, boundary = true) == true) dropStrings()
     }

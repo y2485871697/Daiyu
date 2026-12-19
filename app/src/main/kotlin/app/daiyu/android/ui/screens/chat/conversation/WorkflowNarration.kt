@@ -77,6 +77,13 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         return count
     }
 
+    fun resumeBackgroundAt(row: String, sections: List<AssistantWorkflowContent>): Int {
+        val first = backgroundSectionCount(row, sections) - 1
+        var index = first
+        while (backgroundBoundaries.remove(workflowSectionKey(row, index)) != null) index++
+        return first
+    }
+
     // This is a presentation baseline, never a visible tool-card receipt.
     fun advanceBackgroundEntry(ownerKey: String, steps: List<MessageContentUi>, through: Int) {
         val prefix = steps.take(through)

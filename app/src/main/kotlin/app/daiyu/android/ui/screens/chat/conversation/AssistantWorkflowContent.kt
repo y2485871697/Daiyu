@@ -17,6 +17,28 @@ internal data class AssistantWorkflowContent(
     fun presentationSections(): List<AssistantWorkflowContent> = sections.ifEmpty { listOf(this) }
 }
 
+/** The active slot owns only the last applied partition. A tail delta may reuse the
+ * unchanged prefix, never an old tail, a receipt, or a section after the first edit. */
+private class AppliedPartition(var prefix: List<AssistantWorkflowContent> = emptyList())
+
+@Composable
+internal fun rememberWorkflowPartition(row: String, epoch: Long, source: AssistantWorkflowContent): List<AssistantWorkflowContent> {
+    val applied = remember(row, epoch) { AppliedPartition() }
+    val selected = remember(applied, WorkflowSnapshotKey(source)) {
+        val next = source.presentationSections()
+        val previous = applied.prefix
+        var through = 0
+        while (through < next.lastIndex && through < previous.size && previous[through] == next[through]) through++
+        if (through == 0) next else List(next.size) { i -> if (i < through) previous[i] else next[i] }
+    }
+    // Never pin the mutable tail via a subList or publish a speculative composition.
+    val prefix = remember(applied, WorkflowSnapshotKey(source)) {
+        if (selected.size <= 1) emptyList() else selected.dropLast(1)
+    }
+    androidx.compose.runtime.SideEffect { applied.prefix = prefix }
+    return selected
+}
+
 internal fun workflowSectionKey(rowKey: String, index: Int): String =
     if (index == 0) rowKey else "$rowKey:workflow-section:$index"
 
@@ -29,13 +51,16 @@ internal fun streamingBodyPart(turn: ChatTurnUi.Assistant, ordered: AssistantWor
 
 /** Keep source partitions intact: reconnect offsets are classified before display filtering. */
 internal fun AssistantWorkflowContent.withResolvedTerminalCards(): AssistantWorkflowContent {
-    val visibleSteps = steps.filter { it !is MessageContentUi.Tool || it.step.isVisibleInWorkflow }
+    val visibleSteps = if (steps.all { it !is MessageContentUi.Tool || it.step.isVisibleInWorkflow }) steps
+        else steps.filter { it !is MessageContentUi.Tool || it.step.isVisibleInWorkflow }
     val visibleWork = work?.withResolvedTerminalCards()
+    if (sections.isEmpty() && visibleSteps === steps && visibleWork === work) return this
     return copy(work = visibleWork ?: work?.takeIf { visibleSteps.isNotEmpty() }?.copy(segments = emptyList()),
         steps = visibleSteps, sections = sections.map { it.withResolvedTerminalCards() })
 }
 
 internal fun WorkProcessUi.withResolvedTerminalCards(): WorkProcessUi? {
+    if (segments.all { segment -> segment.steps.all { it.isVisibleInWorkflow } }) return this
     val visibleSegments = segments.mapNotNull { segment ->
         val steps = segment.steps.filter { it.isVisibleInWorkflow }
         when {

@@ -66,6 +66,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         // A transient null cancels collectLatest's active cursor. A completed reply has
         // no next delta to wake it, so observe one extra invalidation on that edge.
         val recheck = mutableIntStateOf(0)
+        // collectLatest cancels on each network publication. Retain one clock sample
+        // only for the same cursor within this effect (owner, parser, epoch, route).
+        var previousInk: MarkdownInk? = null
+        var previousFrame = 0L
+        var completedRow: String? = null
+        var completedPrefix = 0
         try {
             snapshotFlow {
                 recheck.intValue
@@ -84,6 +90,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 else null
                 playback.control.detachedProgress = progress
                 if (input == null) {
+                    previousInk = null
                     if (!currentViewportDetached()) viewportGate = null
                     else viewportDiagnostic(if (currentPlayback.paused) HC.VIEWPORT_REPLY_PAUSED else HC.VIEWPORT_REPLY_INACTIVE)
                     if (currentBackground()) {
@@ -113,6 +120,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input
                 if (!playback.control.pending(turn)) {
+                    previousInk = null
                     viewportDiagnostic(HC.VIEWPORT_REPLY_NO_PENDING)
                     HapticTrace.mark(HC.BACKGROUND_NO_PENDING)
                     val fallback = traceHost?.backgroundReplyTraceSink()
@@ -124,6 +132,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val source = part?.workflow ?: turn.workflowContent()
                 val activity = source.work?.controlActivity
                 if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) {
+                    previousInk = null
                     viewportDiagnostic(HC.VIEWPORT_REPLY_PAUSED)
                     return@collectLatest
                 }
@@ -290,6 +299,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             }
                             val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
                             if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull { it.hasRemaining() }
+                            if (pending == null) previousInk = null
                             if (pending == null && waitForWorkflow) {
                                 viewportDiagnostic(if (waitForSource) HC.VIEWPORT_REPLY_WAITING_SOURCE else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
                                 before = now
@@ -310,7 +320,11 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                 break
                             }
                             // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
-                            val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
+                            val start = before ?: if (pending.ink === previousInk && now - previousFrame in 1L..50_000_000L)
+                                previousFrame else now
+                            previousInk = pending.ink
+                            previousFrame = now
+                            val seconds = (now - start).coerceIn(0L, 16_000_000L) / 1e9
                             val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds,
                                 viewportBody = detachedAtAcquire && turn.status == RunStatus.COMPLETED &&
                                     pending.kind == DetachedLane.BODY)
@@ -346,8 +360,17 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 // Use the same section keys and order as the foreground. A blocked section
                 // cannot spend later text's cursor while the window is detached.
-                for ((index, section) in sections.withIndex()) {
+                // Only skip whole boundaries that this scope actually completed in
+                // order. A rewrite invalidates the suffix, including an equal later row.
+                if (completedRow != rowKey) {
+                    completedRow = rowKey
+                    completedPrefix = 0
+                }
+                completedPrefix = minOf(completedPrefix, visualScope.resumeBackgroundAt(rowKey, sections))
+                for (index in completedPrefix..sections.lastIndex) {
+                    val section = sections[index]
                     if (!advanceSection(index, section)) break
+                    if (index < sections.lastIndex) completedPrefix = index + 1
                 }
             }
         } finally {

@@ -75,6 +75,23 @@ internal class CommitMessageDecodeReuse(
     private var packedCost = 0L
     private var credit = 0L
     private val budget get() = maxCharacters + credit
+    // These are optional secondary indexes, not the packed proof and not live session state.
+    // Count aliases conservatively; the charge is not a measurement of live heap.
+    internal fun trimSecondaryIndexes(writer: CheckpointJsonWriter, used: Long, capacity: Long): Long {
+        val limit = minOf(16L * 1024 * 1024, capacity / 32).let {
+            if (used >= capacity / 2) it / 4 else it
+        }
+        val receipts = historyReceipts.retainedCharacters * 2L
+        val raw = textReads.retainedCharacters * 2L
+        val charge = writer.optionalTextBytes + receipts + raw
+        if (charge > limit) {
+            if (raw > 0) textReads.clear()
+            if (receipts > limit / 2) historyReceipts.clear()
+            writer.trimOptionalText(limit - historyReceipts.retainedCharacters * 2L)
+        }
+        return charge
+    }
+
     internal fun limitPacking(bytes: Int) {
         credit = bytes.toLong()
         makeSpace(0L)

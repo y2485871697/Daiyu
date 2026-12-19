@@ -165,6 +165,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     hideSubmittedEditAttachments: Boolean = false,
     quoteImageLoader: MessageImageLoader? = null, quoteImage: (String) -> MessageImageUi? = { null },
     mediaParameters: MediaParameterState? = null,
+    mediaLayer: MediaParameterLayer? = null,
     attachmentContent: @Composable () -> Unit = {}) {
     var lifecycleDismissInProgress by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -466,6 +467,9 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         }
                 Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp).height(1.dp)
                     .testTag("chat-composer-divider").background(dividerColor))
+                if (mediaLayer != null && !mediaLayer.panel.expanded) {
+                    MediaParameterBar(mediaLayer, workspacePointers)
+                }
                 Column(Modifier.fillMaxWidth()) {
                     if (!hideSubmittedEditAttachments) ComposerAttachmentExit {
                     ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,
@@ -577,6 +581,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                             "retaining_input_connection" to retainInputConnection)
                                     }
                                     if (!it.isFocused) deleteTrace.reset()
+                                    if (it.isFocused && !inputFocused && mediaParameters?.minimized == false) mediaParameters.fold()
                                     inputFocused = it.isFocused
                                     onInputFocusChanged(it.isFocused)
                                 }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
@@ -763,7 +768,7 @@ internal fun ComposerChip(label: String, enabled: Boolean, onClick: () -> Unit, 
             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
                 lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
-            color = contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            color = contentColor, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         Icon(ChatPreviewIcons.Chevron, null, Modifier.size(12.dp), tint = if (visualEnabled) chrome.muted else contentColor)
     }
 }

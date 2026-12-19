@@ -82,6 +82,8 @@ internal fun ComposerWorkspaceAccessibilityStrip(onOpenWorkspace: () -> Unit) {
 internal class WorkspacePullUpPointers {
     var rejected: Boolean = false
         private set
+    // A down on the parameter summary belongs to detach, even with an empty draft.
+    fun reserveMediaDrag() { rejected = true }
     fun update(previouslyPressed: Int, pointerCount: Int) {
         if (previouslyPressed == 0) rejected = false
         if (pointerCount > 1) rejected = true

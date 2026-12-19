@@ -557,8 +557,9 @@ internal fun DaiyuChatScreen(
         composer.preparingSendKey == null && composer.regenerationPreparingKey == null &&
         composer.pendingSendPaused == null && composer.mediaSubmissionKey == null &&
         (composer.phase == ComposerPhase.IDLE || composer.presentationOnly) }
-    val floatingContent = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
+    val mediaLayer = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
         presentationActive && !drawerBlocksInputForTrace && composer.enabled)
+    val floatingContent = mediaLayer?.takeIf { it.panel.expanded }?.floating
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()
@@ -624,7 +625,7 @@ internal fun DaiyuChatScreen(
                 }
             }
         }, floatingContent = floatingContent, composer = { backdrop ->
-            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
+            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
                     composerBounds = it.boundsInRoot()
                     callCoordinates.composer = it

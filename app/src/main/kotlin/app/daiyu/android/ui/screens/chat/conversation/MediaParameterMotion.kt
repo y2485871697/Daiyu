@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.ui.components.subagent.SubAgentModelPickerDialog
+import app.daiyu.android.ui.components.subagent.SubAgentThinkingEffortPickerDialog
+import app.daiyu.android.delegation.ReasoningEffort
 import kotlin.math.roundToInt
 
 internal enum class MediaPanelPhase { ENTER, REST, FOLD, DROP, SHRINK }
@@ -84,10 +87,14 @@ internal class MediaParameterMotion {
     }
 }
 
+internal class MediaParameterLayer(val panel: MediaParameterState, val enabled: Boolean, val motion: MediaParameterMotion) {
+    val floating: @Composable () -> Unit = { key(panel) { MediaParameterOverlay(panel, enabled, motion) } }
+}
+
 /** Keep one visual owner through rapid A -> B -> C switches; cancel the previous animation,
  * not the latest selection. No subcomposition or frame clock in ordinary text conversations. */
 @Composable
-internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, isPickerVisible: () -> Boolean, enabled: Boolean): (@Composable () -> Unit)? {
+internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, isPickerVisible: () -> Boolean, enabled: Boolean): MediaParameterLayer? {
     val motion = remember(owner) { MediaParameterMotion() }
     val panel = motion.shown
     if (panel == null && target == null) return null
@@ -100,12 +107,17 @@ internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, i
         if (target !== motion.shown || motion.phase != MediaPanelPhase.REST) motion.switchTo(target, pickerVisible)
     }
     if (panel == null) return null
-    return {
-        key(panel) {
-            MediaParameterOverlay(panel, enabled && !pickerVisible && target === panel && motion.phase == MediaPanelPhase.REST &&
-                app.daiyu.android.ui.navigation.LocalPageInputOwned.current, motion)
-        }
+    val interactive = enabled && !pickerVisible && target === panel && motion.phase == MediaPanelPhase.REST &&
+        app.daiyu.android.ui.navigation.LocalPageInputOwned.current
+    if (interactive && panel.picker.showModels) panel.picker.catalog?.let { models ->
+        SubAgentModelPickerDialog(models, true, panel.picker::dismiss, panel::select, "选择查询模型")
     }
+    if (interactive && panel.picker.thinking) panel.agent?.let { model ->
+        SubAgentThinkingEffortPickerDialog(show = true, mainChat = true, effort = panel.effort,
+            options = ReasoningEffort.textChoices(model.apiModelId), onDismiss = panel.picker::dismiss,
+            onEffortChange = { panel.changeEffort(model, it) })
+    }
+    return remember(panel, interactive, motion) { MediaParameterLayer(panel, interactive, motion) }
 }
 
 /** Measure both endpoints once per size change. The bottom edge stays anchored while the

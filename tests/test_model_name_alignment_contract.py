@@ -62,6 +62,7 @@ class ModelNameAlignmentContract(unittest.TestCase):
         self.assertEqual({
             'ui/screens/chat/conversation/ChatComposer.kt',
             'ui/screens/chat/conversation/ChatModelPicker.kt',
+            'ui/screens/chat/conversation/MediaParameterPanel.kt',
             'ui/components/SubAgentProfileRow.kt',
             'ui/screens/settings/ModelSettingsScreen.kt',
             'ui/screens/settings/ModelPriorityPage.kt',

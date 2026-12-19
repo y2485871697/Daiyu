@@ -353,11 +353,10 @@ private fun ChatModelPickerContent(
                                         Text(model.displayName, color = when { excluded -> colors.muted; selected -> colors.selectionContent; else -> colors.text },
                                             fontSize = 16.sp, lineHeight = 24.sp,
                                             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.testTag("chat-model-name:${provider.id}:${model.id}"))
                                         if (model.displayName != model.apiModelId) Text(model.apiModelId,
                                             color = if (selection != null && selected) colors.selectionContent else colors.muted,
-                                            fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp, lineHeight = 18.sp,
                                             modifier = Modifier.padding(top = 3.dp).testTag("chat-model-id:${provider.id}:${model.id}"))
                                     }
                                     if (excluded) {

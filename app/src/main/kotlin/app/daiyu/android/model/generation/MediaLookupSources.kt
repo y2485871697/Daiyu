@@ -150,3 +150,37 @@ internal class MediaLookupSources(private val trace: LookupSearchTrace?) {
         return Match(url, citedTitle, true)
     }
 }
+
+/** Only a terminal Responses display suffix can be outside the object. Positions are
+ * local to the last part. No offset selects a source or removes any JSON field. */
+internal fun lookupJsonText(raw: String, lastPart: JSONObject?): String {
+    val annotations = lastPart?.optJSONArray("annotations") ?: return raw
+    val part = lastPart.getString("text")
+    val end = raw.trimEnd(' ', '\t', '\r', '\n').length
+    if (end == 0 || raw[end - 1] != ')' || annotations.length() !in 1..128) return raw
+    if (!raw.endsWith(part)) return raw
+    val base = raw.length - part.length
+    val spans = sortedMapOf<Int, Int>()
+    for (i in 0 until annotations.length()) {
+        val cite = annotations.optJSONObject(i) ?: return raw
+        if (cite.opt("type") != "url_citation") return raw
+        val start = cite.opt("start_index") as? Int ?: return raw
+        val stop = cite.opt("end_index") as? Int ?: return raw
+        if (start < 0 || stop <= start || stop > part.length || stop - start > 1400) return raw
+        val link = cite.opt("url") as? String ?: return raw
+        if (link.length !in 1..1024 || link.any { it.isWhitespace() || it in "()[]" || it.isISOControl() }) return raw
+        val host = try { URI(link).host } catch (_: URISyntaxException) { null } ?: return raw
+        val marker = "[$host]($link)"
+        val actual = part.substring(start, stop)
+        if (actual != marker && actual != "($marker)") return raw
+        if (spans.put(base + start, base + stop) != null) return raw
+    }
+    var cursor = spans.firstKey()
+    for ((from, to) in spans) {
+        if (from < cursor || (cursor until from).any { raw[it] !in " \t\r\n" }) return raw
+        cursor = to
+    }
+    if (cursor != end) return raw
+    val prefix = raw.substring(0, spans.firstKey()).trimEnd(' ', '\t', '\r', '\n')
+    return if (prefix.endsWith('}')) prefix else raw
+}

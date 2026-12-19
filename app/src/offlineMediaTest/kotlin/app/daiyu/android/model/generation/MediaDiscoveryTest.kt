@@ -14,7 +14,8 @@ class MediaDiscoveryTest {
     private val lookup = ModelSettings("https://api.example.org/v1", "text-engine", "fixture-token", false,
         requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
     private var calls = 0
-    private fun read(t: MediaTarget, host: String = "docs.orbivane.org", publicDoc: String? = null, incomplete: String? = null, change: (JSONObject) -> Unit = {}): MediaLookupEvidence = runBlocking {
+    private fun read(t: MediaTarget, host: String = "docs.orbivane.org", publicDoc: String? = null, incomplete: String? = null,
+        decorate: (JSONObject) -> Unit = {}, change: (JSONObject) -> Unit = {}): MediaLookupEvidence = runBlocking {
         val page = if (t.video) "video-example" else "image-example"
         val link = "https://$host/dev/api/$page"
         val axes = JSONObject().put("ratios", JSONArray().put("7:5")).put("resolutions", JSONArray().put("1440p"))
@@ -32,6 +33,7 @@ class MediaDiscoveryTest {
         change(body)
         val cite = JSONObject().put("type", "url_citation").put("url", link)
         val text = JSONObject().put("type", "output_text").put("text", body.toString()).put("annotations", JSONArray().put(cite))
+        decorate(text)
         val call = JSONObject().put("type", "web_search_call").put("id", "s").put("status", "completed")
             .put("action", JSONObject().put("type", "search"))
         val answer = JSONObject().put("type", "message").put("role", "assistant").put("content", JSONArray().put(text))
@@ -141,5 +143,83 @@ class MediaDiscoveryTest {
             assertNotNull(result.resolve(t,true)?.choice("7:5","1440p",23))
         }
         assertEquals(6, calls)
+    }
+
+    private fun mark(part: JSONObject, query: String = "?utm_source=fixture", prefix: String = "") {
+        val cite = part.getJSONArray("annotations").getJSONObject(0)
+        val url = cite.getString("url") + query
+        val marker = "([${java.net.URI(url).host}]($url))"
+        val body = part.getString("text") + prefix + " "
+        part.put("text", body + marker + "\n")
+        cite.put("url", url).put("start_index", body.length).put("end_index", body.length + marker.length)
+    }
+
+    @Test fun markedTailAndSingleReferralWorkForEveryMode() {
+        for (video in listOf(true, false)) for (image in listOf(true, false)) {
+            val t = MediaTarget("fresh-27", "relay.example.org", "responses", video, image, "k")
+            val result = read(t, host = "docs.petalwave.org", decorate = { mark(it) })
+            assertTrue(result.byCitation && result.publisher != null)
+            val page = if (video) "video-example" else "image-example"
+            assertEquals("https://docs.petalwave.org/dev/api/$page", result.source)
+            val caps = requireNotNull(result.resolve(t, true))
+            assertNotNull(caps.choice("7:5", "1440p", if (video) 23 else null))
+            assertFalse("utm_source" in caps.encode())
+        }
+        assertEquals(4, calls)
+    }
+
+    @Test fun badTailsAndUnrelatedQueriesAreNotRepairedOrRetried() {
+        val t = MediaTarget("fresh-27", "relay.example.org", "responses", true, false, "k")
+        fun denied(stage: String, edit: (JSONObject) -> Unit) {
+            val before = calls
+            val failure = runCatching { read(t, decorate = edit) }.exceptionOrNull() as? MediaLookupFailure
+            assertEquals(stage, failure?.code?.name)
+            assertEquals(before + 1, calls)
+        }
+        fun citation(p: JSONObject) = p.getJSONArray("annotations").getJSONObject(0)
+        denied("LOOKUP_JSON") { mark(it); citation(it).remove("start_index") }
+        denied("LOOKUP_JSON") { mark(it); citation(it).put("end_index", 99999) }
+        denied("LOOKUP_JSON") { mark(it); citation(it).put("url", "https://wrong.org/video-example") }
+        denied("LOOKUP_JSON") { mark(it); it.put("text", it.getString("text") + "extra") }
+        denied("LOOKUP_JSON") { mark(it, prefix = " {}") }
+        denied("LOOKUP_JSON") { mark(it, prefix = " explanation") }
+        denied("LOOKUP_JSON") { it.put("text", "{\"x\":1,\"x\":2}"); mark(it) }
+        denied("LOOKUP_JSON") { mark(it); it.getJSONArray("annotations").put(JSONObject(citation(it).toString())) }
+        denied("LOOKUP_SOURCE") { mark(it, "?utm_source=abc&other=123") }
+        denied("LOOKUP_SOURCE") { mark(it, "?redirect=abc") }
+        denied("LOOKUP_SOURCE") { mark(it, "?utm_source=abc%20def") }
+        denied("LOOKUP_SOURCE") {
+            mark(it, "")
+            val second = JSONObject(citation(it).toString()).put("url", citation(it).getString("url") + "?utm_source=x")
+            it.put("text", it.getString("text").substringBefore(" (["))
+            it.getJSONArray("annotations").put(second)
+        }
+    }
+
+    companion object {
+        /** Explicit local replay of one redacted answer and its typed citations. No real port or HTTP. */
+        @JvmStatic fun main(args: Array<String>) {
+            require(args.size == 4)
+            val file = java.io.File(args[0])
+            require(file.length() in 1L..262144L)
+            val row = JSONObject(file.readText())
+            require(!row.getBoolean("truncated"))
+            val t = MediaTarget(args[1], "relay.example.org", "responses", args[2].toBooleanStrict(), args[3].toBooleanStrict(), "local")
+            val links = row.getJSONArray("links")
+            val annotations = JSONArray()
+            for (i in 0 until links.length()) {
+                val link = links.getJSONObject(i)
+                if (link.getString("origin") == "CITATION") annotations.put(link.put("type", "url_citation"))
+            }
+            val test = MediaDiscoveryTest()
+            val result = test.read(t, decorate = { it.put("text", row.getString("answer")).put("annotations", annotations) })
+            check(test.calls == 1 && result.byCitation && result.publisher != null)
+            val caps = requireNotNull(result.resolve(t, true))
+            val axes = caps.parameters
+            println("REPLAY_OK ratios=${axes.ratios.size} resolutions=${axes.resolutions.size} durations=${axes.durations.size} groups=${caps.groupCount}")
+            for (r in axes.ratios) for (res in axes.resolutions) for (d in axes.durations) {
+                if (caps.choice(r, res, d) != null) println("CHOICE $r $res $d")
+            }
+        }
     }
 }

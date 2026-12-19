@@ -174,7 +174,7 @@ internal object ResponsesSearchProtocol {
     }
 
     /** One-shot parameter lookups consume plain JSON, not rich text or replayable chat history.
-     * Keep typed URLs and numeric citation offsets for failure-only diagnostics; neither changes
+     * Keep typed URLs and offsets for diagnostics and terminal citation separation. Offsets never change
      * matching or source admission. The caller still requires completed native search evidence. */
     fun projectLookupMessage(item: JSONObject, lookup: LookupSearchTrace?) {
         lookup?.check = Check.CONTENT

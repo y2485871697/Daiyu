@@ -335,6 +335,7 @@ internal object MediaCapabilityLookup {
     private class Answer(private val trace: LookupSearchTrace?) {
         private val text = StringBuilder()
         private val sources = MediaLookupSources(trace)
+        private var lastResponsePart: JSONObject? = null
 
         fun cited() = sources.countCitations { true } > 0
 
@@ -365,6 +366,7 @@ internal object MediaCapabilityLookup {
                         "message" -> row.getJSONArray("content").objects { part ->
                             require(part.opt("type") == "output_text")
                             append(part)
+                            lastResponsePart = part
                             part.optJSONArray("annotations")?.objects { if (it.opt("type") == "url_citation") sources.add(it, Origin.CITATION) }
                         }
                         "reasoning" -> Unit
@@ -410,7 +412,7 @@ internal object MediaCapabilityLookup {
         fun validated(target: MediaTarget, settings: ModelSettings, discovery: Boolean = false, stage: (Code) -> Unit): MediaLookupEvidence {
             val (model, _, _, video, hasImage) = target
             stage(Code.LOOKUP_JSON)
-            val root = MessagesRequest.jsonObject(text.toString(), 7, rejectDuplicateKeys = true)
+            val root = MessagesRequest.jsonObject(lookupJsonText(text.toString(), lastResponsePart), 7, rejectDuplicateKeys = true)
             stage(Code.LOOKUP_SOURCE)
             if (root.length() == 0) {
                 trace?.check = Check.EMPTY_ANSWER
@@ -424,7 +426,11 @@ internal object MediaCapabilityLookup {
                 else -> LookupSearchTrace.ParameterFields.NONE
             }
             val match = sources.match(root.opt("source")) { sensitive(it, settings) }
-            val url = match.url
+            // Match the exact raw citation first, including ambiguity checks. Never
+            // store referral data or discard any other query key, path or fragment.
+            val referral = if (discovery && match.byCitation && match.url.length <= 1024 &&
+                !sensitive(match.url, settings)) URI(match.url).rawQuery?.takeIf(REFERRAL::matches) else null
+            val url = if (referral == null) match.url else match.url.replaceFirst("?$referral", "")
             val title = match.title
             trace?.check = Check.ANSWER_SOURCE_UNSAFE
             if (!safeSource(url) || sensitive(url, settings))
@@ -445,7 +451,7 @@ internal object MediaCapabilityLookup {
                 root.remove("binding")
             } else null
             if (!ranges) validateRows(root, video, hasImage)
-            // Only the exact receipt URL may reach the review sheet or the existing cache format.
+            // Persist only the checked page, never the display marker.
             if (match.byCitation) {
                 require(root.toString().toByteArray().size <= MAX_JSON)
                 root.put("source", url)
@@ -485,6 +491,7 @@ internal object MediaCapabilityLookup {
         for (i in 0 until length()) visit(getJSONObject(i))
     }
 
+    private val REFERRAL = Regex("utm_source=[A-Za-z0-9._-]{1,64}")
     private val RATIO = Regex("[1-9][0-9]{0,5}:[1-9][0-9]{0,5}")
     private val PIXELS = Regex("[1-9][0-9]{0,5}x[1-9][0-9]{0,5}")
     private val TIER = Regex("(?:[1-9][0-9]?(?:\\.[0-9]{1,2})?K|[1-9][0-9]{1,4}p)")

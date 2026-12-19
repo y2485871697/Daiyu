@@ -104,7 +104,7 @@ internal object ProviderHttpFailure {
                             error.isNull("status") && error.isNull("status_code") && error.isNull("http_status")) {
                             failure = ModelFailure.TIMEOUT
                         }
-                        val parsed = diagnostic(error, status, request)
+                        val parsed = diagnostic(error, status, request, root.opt("error") as? String)
                         val semantic = if (status in setOf(400, 404, 422)) parsed
                             else detail.copy(providerCode = providerCode(error))
                         // Redaction masks request values (including the literal type "input_audio").
@@ -240,7 +240,27 @@ internal object ProviderHttpFailure {
     private val rejectedEffortField = Regex("""\b(?:unsupported|invalid) value:\s*['"]?(?:reasoning[._]effort|output_config\.effort|thinking\.type)\b""")
     private val rejectedLevel = Regex("""\b(?:minimal|low|medium|high|xhigh|max)['"]? (?:is )?(?:not supported|unsupported)\b""")
 
-    private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null): ModelRequestDiagnostic {
+    // Match an explicit supported-list + rejected-field pair before request values are redacted.
+    // Never infer a model's capabilities from its name, or pick a level from this untrusted list.
+    private val declaredEfforts = Regex(
+        """(?:支持的|可用的)推理强度\s*(?:为|是|[:：])\s*[\[\]a-z0-9_、，, /'"`-]{1,160}?[，,。]\s*(?:收到|传入)\s*['"`]?\s*(reasoning_effort|reasoning\.effort|output_config\.effort)['"`]?\s*[:：=]"""
+    )
+
+    private fun declaredEffortRejection(error: JSONObject?, status: Int?, raw: String?, message: String): String? {
+        if (status != null && status != 400 && status != 422) return null
+        val field = declaredEfforts.find(message)?.groupValues?.get(1) ?: return null
+        if (error == null || (!error.isNull("param") && raw == null)) return null
+        if (scalar(error, "code") !in setOf(null, "", "400", "422", "invalid_request_error", "invalid_value",
+                "invalid_parameter_value", "unsupported_value", "invalid_argument", "bad_request")) return null
+        if (scalar(error, "type") !in setOf(null, "", "error", "invalid_request_error", "invalid_argument", "bad_request")) return null
+        if (listOf("status", "http_status", "status_code").any { key ->
+                scalar(error, key)?.lowercase() !in setOf(null, "", "400", "422", "invalid_argument", "bad_request")
+            }) return null
+        return field.takeIf { raw.isNullOrBlank() || raw == field }
+    }
+
+    private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null,
+        fallbackMessage: String? = null): ModelRequestDiagnostic {
         val rejection = when (error?.opt("code") as? String) {
             "model_not_found" -> RequestRejection.MODEL_UNAVAILABLE
             "unsupported_parameter" -> RequestRejection.UNSUPPORTED_PARAMETER
@@ -281,6 +301,9 @@ internal object ProviderHttpFailure {
         val effortField = raw in setOf("reasoning", "reasoning.effort", "reasoning_effort", "thinking",
             "thinking.type", "output_config.effort", "enable_thinking", "thinking_mode")
         val message = (error?.opt("message") as? String).orEmpty().take(MAX_ERROR_BYTES).lowercase()
+        val declaredField = declaredEffortRejection(error, status, raw, message.ifEmpty {
+            (scalar(error, "msg") ?: scalar(error, "error_description") ?: fallbackMessage).orEmpty().take(MAX_ERROR_BYTES).lowercase()
+        })
         val invalidThinkingValue = error?.isNull("code") == true && error.opt("type") == "invalid_request_error" ||
             error?.opt("code") in setOf("invalid_request_error", "invalid_value", "invalid_parameter_value")
         val namesEffort = effortField || raw == null && rejectedEffortField.containsMatchIn(message)
@@ -289,11 +312,12 @@ internal object ProviderHttpFailure {
             listOf("not supported", "unsupported", "supported values", "must be", "cannot be disabled", "only supports").any(message::contains) &&
             (listOf("none", "disabled", "unsupported value", "invalid value", "supported values", "only supports", "must be enabled").any(message::contains) ||
                 namesEffort && rejectedLevel.containsMatchIn(message))
-        val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected
-        val effort = if (status in setOf(400, 422) && rejection == RequestRejection.UNSUPPORTED_VALUE && request != null && raw != null)
-            ReasoningRequestPolicy.wireEffort(request, raw) else null
+        val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE || valueRejected || declaredField != null
+        val effortParam = declaredField ?: raw?.takeIf { rejection == RequestRejection.UNSUPPORTED_VALUE }
+        val effort = if (status in setOf(400, 422) && request != null && effortParam != null)
+            ReasoningRequestPolicy.wireEffort(request, effortParam) else null
         return ModelRequestDiagnostic(status,
-            if (valueRejected && rejection == RequestRejection.UNSPECIFIED) RequestRejection.UNSUPPORTED_VALUE else rejection,
+            if (reasoningRejected) RequestRejection.UNSUPPORTED_VALUE else rejection,
             if (reasoningRejected) RequestField.REASONING else field,
             unsupportedReasoningEffort = effort, reasoningLevelRejected = reasoningRejected,
             providerCode = providerCode(error))

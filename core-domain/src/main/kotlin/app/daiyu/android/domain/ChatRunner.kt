@@ -615,7 +615,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     // would incorrectly tell the outer handler that COMPLETED was attempted.
                     terminal = true
                 }
-                error = (failure as? ModelRequestException)?.userMessage ?: failure.message ?: "压缩失败"
+                error = (failure as? ModelRequestException)?.compressionMessage ?: failure.message ?: "压缩失败"
                 val failedRuntime = runtime ?: base
                 try {
                     if (runtime == null) failedRuntime.beginCompaction(compactionBoundary)

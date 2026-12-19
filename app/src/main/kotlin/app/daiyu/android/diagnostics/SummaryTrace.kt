@@ -68,7 +68,8 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
     }
 
     class Attempt(private val part: Part, private val number: Int, private val tokens: Long,
-        private val shared: Boolean, private val start: Long = System.nanoTime()) {
+        private val shared: Boolean, private val start: Long = System.nanoTime(),
+        private val level: app.daiyu.android.model.SummaryReasoningLevel? = null) {
         private var admitted = -1L
         private var opened = -1L
         @Volatile private var firstEvent = -1L
@@ -101,10 +102,12 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
                 put("first_text_ms", firstText).put("first_reasoning_ms", firstReasoning)
                 put("last_progress_ms", last).put("idle_ms", if (last < 0) end else end - last)
                 put("terminal", terminal)
+                level?.let { put("reasoning_level", it.name) }
                 val error = original ?: (failure as? ModelRequestException)
                 error?.let { put("underlying_failure", it.failure.name) }
                 error?.diagnostic?.let { d ->
                     d.httpStatus?.let { put("http_status", it) }
+                    put("reasoning_level_rejected", d.reasoningLevelRejected)
                     d.transport?.let { t ->
                         put("transport_phase", t.phase.name).put("transport_cause", t.cause.name)
                         put("headers_seen", t.responseHeadersSeen).put("sse_frames", t.sseFrames)

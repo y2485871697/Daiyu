@@ -299,6 +299,9 @@ open class ModelRequestException(
         failure == ModelFailure.PROTOCOL && diagnostic?.transport?.streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED
 
     val detailedMessage: String get() = modelFailureDetails(failure, diagnostic)
+    // The compression timeline stores one string for its existing detail sheet.
+    val compressionMessage: String get() = if (diagnostic?.providerDetail != null || diagnostic?.reasoningLevelRejected == true)
+        detailedMessage else userMessage
     val userMessage: String get() {
         val detail = diagnostic ?: return failure.userMessage
         detail.unsupportedReasoningEffort?.let { return it.unsupportedMessage }

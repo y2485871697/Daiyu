@@ -49,12 +49,12 @@ internal class DaiyuSummaryRequest(
         fun checkLive() { cancellation.check(); deadline.check() }
         while (true) {
             checkLive()
-            val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputTokens, batch?.sharesDeadline == true) }
+            val level = bound.reasoningLevels[reasoning]
+            val probe = part?.let { SummaryTrace.Attempt(it, attempts + 1, inputTokens, batch?.sharesDeadline == true, level = level) }
             var requeue = false
             fun attempt(): String {
                 probe?.admitted()
                 val model = if (attempts++ == 0) bound else bound.replacement(nextModel)
-                val level = bound.reasoningLevels[reasoning]
                 var session: ModelSession? = null
                 var registration: AutoCloseable? = null
                 try {

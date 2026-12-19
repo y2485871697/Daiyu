@@ -47,7 +47,8 @@ class SummaryReasoningContract(unittest.TestCase):
         self.assertIn("entry.failure ?: entry.summary", divider)
         self.assertIn("压缩失败", divider)
         self.assertIn("showDetails = true", divider)
-        self.assertIn("(failure as? ModelRequestException)?.userMessage", (DOMAIN / "ChatRunner.kt").read_text())
+        self.assertIn("(failure as? ModelRequestException)?.compressionMessage", (DOMAIN / "ChatRunner.kt").read_text())
+        self.assertIn("?.compressionMessage", (APP / "context/CompressionFailure.kt").read_text())
     def test_failure_is_live_before_the_async_database_writer(self):
         code = (APP / "ChatController.kt").read_text()
         self.assertIn("compressionFailureTimeline[entry.id] = entry", code)

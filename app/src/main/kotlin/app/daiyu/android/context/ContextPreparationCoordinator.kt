@@ -201,14 +201,25 @@ private fun frozenBlocks(blocks: List<MessageBlock>): List<MessageBlock> =
 private fun frozenProtocol(items: List<String>): List<String> =
     if (items is SharedReceiptProtocol) items else immutable(items)
 
-internal fun freezeContextMessages(messages: List<Message>): List<Message> = immutable(messages.map { message ->
+// Only this final, privately constructed view can attest that BOTH the outer
+// collection and every nested list were frozen. An arbitrary read-only List,
+// even one wrapped with unmodifiableList, may still have a mutable backing.
+private class FrozenRows(source: List<Message>) : AbstractList<Message>(), java.util.RandomAccess {
+    private val rows = source.map(::freezeRow)
+    override val size get() = rows.size
+    override fun get(index: Int) = rows[index]
+}
+
+internal fun freezeContextMessages(messages: List<Message>): List<Message> =
+    if (messages is FrozenRows) messages else FrozenRows(messages)
+
+private fun freezeRow(message: Message): Message =
     message.copy(blocks = frozenBlocks(message.blocks), protocolItems = frozenProtocol(message.protocolItems),
         reportedReasoning = immutable(message.reportedReasoning),
-        historySegments = immutable(message.historySegments.map { segment ->
+        historySegments = Collections.unmodifiableList(message.historySegments.map { segment ->
             segment.copy(blocks = frozenBlocks(segment.blocks), protocolItems = frozenProtocol(segment.protocolItems),
                 reportedReasoning = immutable(segment.reportedReasoning))
         }))
-})
 
 private fun <T> immutable(values: List<T>): List<T> =
     if (values is ColdHistoryList<*>) values else Collections.unmodifiableList(ArrayList(values))

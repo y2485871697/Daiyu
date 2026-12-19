@@ -170,9 +170,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
             send?.reads?.incrementAndGet()
             send?.sample()
             val budget = SendHistoryBudget(cancelled)
-            val originals = ContextHistoryRows(db, id, send = send, sendBudget = budget).all()
+            val decoded = ContextHistoryRows(db, id, send = send, sendBudget = budget).all()
             budget.checkSpace()
             send?.enter(SendStep.FREEZE)
+            // Share the same deeply immutable rows with physical video verification
+            // and the runner when there is no archive. A changed tail is frozen separately.
+            val originals = if (includeRevision) freezeContextMessages(decoded) else decoded
             captureOriginals(originals)
             budget.checkSpace()
             send?.enter(SendStep.REVISION)
@@ -257,8 +260,10 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     private fun videoTokens(messages: List<Message>,
         retained: List<Message> = messages): Map<String, Long> {
-        val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
-        return DaiyuCompaction.videoTokens(MessageHistory.expand(messages).flatMap { it.inlineVideoInputs() }.filter { it.owner.messageId in owners })
+        val logical = MessageHistory.expand(retained)
+        val owners = logical.asSequence().filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
+        val all = if (retained === messages) logical else MessageHistory.expand(messages)
+        return DaiyuCompaction.videoTokens(all.flatMap { it.inlineVideoInputs() }.filter { it.owner.messageId in owners })
     }
 
     internal fun videoInputs(id: ConversationId): List<app.daiyu.android.model.videos.MessageVideoInput> =

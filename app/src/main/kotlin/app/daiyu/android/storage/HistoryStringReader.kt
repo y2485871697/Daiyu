@@ -121,8 +121,9 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     }
 
     // A write may already own an immutable long string. Compare the decoded
-    // input in place, without materializing a second UTF-16 buffer. Consume
-    // only ordinary characters. Leave quotes, escapes and controls untouched.
+    // input in place, without materializing a second UTF-16 buffer. For sends,
+    // consume the same simple escapes as collect(), but only after they match.
+    // Leave Unicode escapes, controls and malformed sequences to Gson.
     // A mismatch must give the parser exactly the matched prefix, not a hint
     // suffix, even when the very next character is a backslash or EOF.
     private fun tryPlain(hint: String, text: StringBuilder): Boolean {
@@ -135,7 +136,13 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 n++
                 at++
             }
-            if (at != stop) break
+            if (at != stop) {
+                if (scratch.sendBudget == null || input[at] != '\\') break
+                if (at + 1 == end) extend()
+                if (at + 1 == end || simple(input[at + 1]) != hint[n]) break
+                at += 2
+                n++
+            }
         }
         if (n == hint.length && fill() && input[at] == '"') return true
         if (n > 0) {

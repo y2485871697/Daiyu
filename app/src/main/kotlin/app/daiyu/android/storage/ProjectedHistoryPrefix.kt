@@ -26,17 +26,24 @@ internal class ProjectedHistoryPrefix private constructor(
     // One weak vector, not three wrappers plus three arrays per row. Keep
     // both boundaries: moving a leaf between fields is never a match.
     private class Leaves(blocks: List<Any>, protocol: List<Any>, reasons: List<Any>) {
-        private val first = blocks.size
-        private val second = first + protocol.size
-        private val old = Array(second + reasons.size) { i ->
+        // A final ColdHistoryList owns its immutable contents, but each get()
+        // can create a fresh block. Witness the actual sealed list once instead
+        // of its transient decoded objects. No other List has this privilege.
+        private fun slots(items: List<Any>) = if (items is ColdHistoryList<*>) 1 else items.size
+        private fun token(items: List<Any>, index: Int): Any =
+            if (items is ColdHistoryList<*>) items else items[index]
+        private val first = slots(blocks)
+        private val second = first + slots(protocol)
+        private val old = Array(second + slots(reasons)) { i ->
             WeakReference(when {
-                i < first -> blocks[i]
-                i < second -> protocol[i - first]
-                else -> reasons[i - second]
+                i < first -> token(blocks, i)
+                i < second -> token(protocol, i - first)
+                else -> token(reasons, i - second)
             })
         }
         val charge: Int get() = 64 * old.size
         private fun same(items: List<Any>, start: Int, end: Int): Boolean {
+            if (items is ColdHistoryList<*>) return end - start == 1 && old[start].get() === items
             if (items.size != end - start) return false
             for (i in start until end) if ((old[i].get() ?: return false) !== items[i - start]) return false
             return true
@@ -217,6 +224,9 @@ internal class ProjectedHistoryPrefix private constructor(
         rows.indices.all { rows[it].matches(history[it]) }
 
     companion object {
+        private fun <T> stableLeaves(values: List<T>): List<T> =
+            if (values is ColdHistoryList<*>) values else values.toList()
+
         // Snapshot before encoding: never treat a collection reference as immutable.
         fun freezeEntire(rows: List<Message>): Pair<List<Message>, ProjectedHistoryPrefix>? {
             if (rows.size > 512) return null
@@ -229,12 +239,12 @@ internal class ProjectedHistoryPrefix private constructor(
                 if (!eligible(row.blocks, row.protocolItems, row.reportedReasoning.size) ||
                     row.reportedReasoning.any { it.activeSinceNanos != null } || row.historySegments.size > 1024) return null
                 val originals = row.historySegments.toList()
-                val snapshot = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
-                    reportedReasoning = row.reportedReasoning.toList(), historySegments = originals.map { part ->
+                val snapshot = row.copy(blocks = stableLeaves(row.blocks), protocolItems = stableLeaves(row.protocolItems),
+                    reportedReasoning = stableLeaves(row.reportedReasoning), historySegments = originals.map { part ->
                         if (!eligible(part.blocks, part.protocolItems, part.reportedReasoning.size) ||
                             part.reportedReasoning.any { it.activeSinceNanos != null }) return null
-                        part.copy(blocks = part.blocks.toList(), protocolItems = part.protocolItems.toList(),
-                            reportedReasoning = part.reportedReasoning.toList())
+                        part.copy(blocks = stableLeaves(part.blocks), protocolItems = stableLeaves(part.protocolItems),
+                            reportedReasoning = stableLeaves(part.reportedReasoning))
                     })
                 val witness = Witness(row, snapshot, originals)
                 charge += witness.charge

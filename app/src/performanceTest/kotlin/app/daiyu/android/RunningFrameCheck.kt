@@ -31,6 +31,47 @@ internal object RunningFrameCheck {
         tight.clear(); pool.clear()
     }
 
+    private fun verifyFrozenPrefix(cp: RunCheckpoint, writer: CheckpointJsonWriter) {
+        val original = cp.history.single()
+        val text = (original.blocks.single() as MessageBlock.Text).text
+        val source = mutableListOf<MessageBlock>(MessageBlock.Text("item", text))
+        val segment = MessageHistorySegment(original.id, original.role, source)
+        val mutable = mutableListOf(original.copy(blocks = source, historySegments = listOf(segment)))
+        val frozen = app.daiyu.android.context.freezeContextMessages(java.util.Collections.unmodifiableList(mutable))
+        mutable.clear()
+        source.clear()
+        check(frozen.single().blocks == original.blocks && frozen.single().historySegments.single().blocks == original.blocks)
+        check(physicalVideoHistoryCopy(frozen) === frozen)
+        val packed = app.daiyu.android.storage.RetainedHistory().add(frozen.single())
+        check(packed == frozen.single() && packed.blocks is app.daiyu.android.storage.ColdHistoryList<*>)
+        val mixed = mutableListOf("tail")
+        val history = listOf(packed.copy(protocolItems = mixed))
+        val input = cp.copy(history = history)
+        val first = checkNotNull(RunningHistoryFrame.prepare(input, "p", null, writer))
+        val next = input.copy(revision = 2L)
+        check(first.frame.matches(next, "p"))
+        check(RunningHistoryFrame.prepare(next, "p", first.frame, writer)?.frame === first.frame)
+        mixed[0] = "changed"
+        check(!first.frame.matches(next, "p"))
+        check(!first.frame.matches(next.copy(history = listOf(packed)), "p"))
+
+        // Escaped payloads straddle the reader's 8192-char slab. A late mismatch
+        // must keep the matched prefix, not silently reuse the old token.
+        val escaped = "x".repeat(8190) + "\n\"\\/\t".repeat(16000)
+        val scratch = app.daiyu.android.storage.HistoryStringReader.Scratch(hint = escaped,
+            sendBudget = app.daiyu.android.storage.SendHistoryBudget({ false }))
+        fun roundTrip(value: String): String {
+            val encoded = app.daiyu.android.storage.MessageHistoryCodec.encode(listOf(
+                segment.copy(blocks = listOf(MessageBlock.Text("item", value)))))
+            val decoded = app.daiyu.android.storage.MessageHistoryCodec.read(encoded.toString().reader(), null, scratch)
+            return (decoded.single().blocks.single() as MessageBlock.Text).text
+        }
+        check(roundTrip(escaped) === escaped)
+        for (value in listOf(escaped.dropLast(1) + "\n", escaped + "!", escaped.dropLast(1))) {
+            check(roundTrip(value) == value)
+        }
+    }
+
     fun verify() {
         val db = SQLiteDatabase.create(null)
         try {
@@ -44,6 +85,7 @@ internal object RunningFrameCheck {
             val old = owner.copy(id = MessageId("past"), runId = RunId("past"), status = RunStatus.COMPLETED, blocks = blocks)
             val cp = RunCheckpoint(owner, listOf(old), ExecutionPhase.STREAMING, owner = "writer", revision = 1L)
             verifyMixedProofs(cp)
+            verifyFrozenPrefix(cp, writer)
             for (logical in listOf(false, true)) {
                 val input = if (logical) cp.copy(logicalTail = true, history = listOf(old, old)) else cp
                 val write = checkNotNull(RunningHistoryFrame.prepare(input, "p", null, writer))

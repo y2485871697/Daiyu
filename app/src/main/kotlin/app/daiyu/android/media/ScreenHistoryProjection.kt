@@ -15,19 +15,24 @@ internal object ScreenHistoryProjection {
     }
 
     fun messages(history: List<Message>): List<Message> {
-        val parsed = mutableMapOf<Pair<String, String>, String?>()
         return history.map { message ->
+            // A result may include megabytes of pixels. Never keep earlier owners'
+            // inflated outputs as map keys while projecting later rows.
+            val parsed = mutableMapOf<Pair<String, String>, String?>()
             val receipts = mutableMapOf<Pair<String, String>, String>()
-            for (block in (message.blocks + message.historySegments.flatMap { it.blocks }).filterIsInstance<MessageBlock.Tool>()) {
-                val output = block.result ?: continue
-                if (block.invocation.name != "screen" || !output.contains("\"data_base64\"")) continue
+            fun inspect(block: MessageBlock) {
+                if (block !is MessageBlock.Tool || block.invocation.name != "screen") return
+                val output = block.result ?: return
+                if (!output.contains("\"data_base64\"")) return
                 val metadata = parsed.getOrPut(block.invocation.arguments to output) {
                     NativeScreenImage.parse("screen", block.invocation.arguments, output)?.metadata?.let {
                         JSONObject(it).put("image_omitted", "consumed_screen").toString()
                     }
-                } ?: continue
+                } ?: return
                 receipts[block.invocation.id.value to output] = metadata
             }
+            message.blocks.forEach(::inspect)
+            for (segment in message.historySegments) segment.blocks.forEach(::inspect)
             if (receipts.isEmpty()) return@map message
             val rows = mutableMapOf<String, String>()
             fun protocol(items: List<String>) = items.map { raw -> rows.getOrPut(raw) {

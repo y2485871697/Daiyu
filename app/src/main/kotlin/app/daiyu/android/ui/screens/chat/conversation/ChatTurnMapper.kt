@@ -11,6 +11,13 @@ import java.util.IdentityHashMap
 
 /** No clock or Android APIs. Timestamp formatting and optional presentation reuse belong to the caller. */
 object ChatTurnMapper {
+    // Scoped to a single synchronous publication. Physical owners still supply
+    // database identities; cards and turns share one validated logical order.
+    internal class Publication(val messages: List<Message>, validateFlat: Boolean = true) {
+        val hasSegments = messages.any { it.historySegments.isNotEmpty() }
+        val history = if (hasSegments || validateFlat) MessageHistory.expand(messages) else messages
+    }
+
     fun map(
         messages: List<Message>,
         confirmedToolError: (Message, MessageBlock.Tool) -> Boolean? = { _, _ -> null },
@@ -24,11 +31,27 @@ object ChatTurnMapper {
         messageVideos: (Message) -> List<MessageVideoUi> = { emptyList() },
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect> = emptyList(),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
+    ): List<ChatTurnUi> =
+        map(Publication(messages, validateFlat = false), confirmedToolError, toolState, dedicatedTool,
+            toolReceipt, timestamp, boundariesAfter, assistantIdentity, presentations, messageVideos, reconnects, childTaskNames)
+
+    internal fun map(
+        publication: Publication,
+        confirmedToolError: (Message, MessageBlock.Tool) -> Boolean? = { _, _ -> null },
+        toolState: (Message, MessageBlock.Tool) -> WorkStepState? = { _, _ -> null },
+        dedicatedTool: (Message, MessageBlock.Tool) -> String? = { _, _ -> null },
+        toolReceipt: (Message, MessageBlock.Tool) -> ToolReceiptUi? = { _, _ -> null },
+        timestamp: (Message) -> String = { "" },
+        boundariesAfter: Set<String> = emptySet(),
+        assistantIdentity: (Message, String) -> app.daiyu.android.assistants.AssistantReplyIdentity? = { _, _ -> null },
+        presentations: ToolPresentationCache? = null,
+        messageVideos: (Message) -> List<MessageVideoUi> = { emptyList() },
+        reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect> = emptyList(),
+        childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
     ): List<ChatTurnUi> {
-        // The host can pass either persisted owners or already-expanded history. Expansion
-        // retains the segment's message id (especially supplemental user image ownership).
-        val hasSegments = messages.any { it.historySegments.isNotEmpty() }
-        val history = if (hasSegments) MessageHistory.expand(messages) else messages
+        val messages = publication.messages
+        val hasSegments = publication.hasSegments
+        val history = publication.history
         presentations?.retain(history)
         // Invocation ids are only unique within one provider response in practice. A restored
         // reply can contain several history segments with the same id, so an id-only map lets
@@ -63,9 +86,11 @@ object ChatTurnMapper {
             toolReceipt(original, block)?.state ?: toolState(original, block)
         }
         val activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi? = { message, block -> toolReceipt(source(message, block), block) }
-        val databaseOwners = if (!hasSegments) emptyMap() else messages.flatMap { owner -> owner.historySegments.map { segment ->
-            TurnOwner(owner.conversationId.value, owner.runId.value, segment.messageId.value) to owner.id.value
-        } }.toMap()
+        val databaseOwners = if (!hasSegments) emptyMap() else buildMap<TurnOwner, String> {
+            for (owner in messages) for (segment in owner.historySegments) {
+                put(TurnOwner(owner.conversationId.value, owner.runId.value, segment.messageId.value), owner.id.value)
+            }
+        }
         return mapRows(history.map { renderMessage(it, sourcePositions) }, databaseOwners,
             errors,
             states,
@@ -103,7 +128,7 @@ object ChatTurnMapper {
             else listOf(RenderMessage(row.id, row.conversationId, row.runId, row.role, row.blocks, row.status,
                 row.error, row.createdAt, emptyList(), coordinateBlocks = row.coordinateBlocks))
         }
-        presentations?.retainBlocks(history.flatMap { it.blocks })
+        presentations?.retainBlocks(history.asSequence().flatMap { it.blocks.asSequence() })
         fun receipt(message: RenderMessage, block: MessageBlock.Tool) = toolReceipt(
             WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)
         return mapRows(history, owners, { _, _ -> null }, { message, block -> receipt(message, block)?.state },

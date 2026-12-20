@@ -24,6 +24,48 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun firstFrameMeasuresOnceAndPreservesExactBytesAndProofs() {
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val cp = checkpoint().copy(context = null, usage = emptyList(), usageRequests = emptyList())
+        val row = cp.message.copy(id = MessageId("old"), runId = RunId("past"), status = RunStatus.COMPLETED,
+            blocks = listOf(MessageBlock.Text("text", "界🌊</\n\"".repeat(32000))))
+        for (logical in listOf(false, true)) {
+            val history = if (logical) listOf(row, row) else listOf(row)
+            val input = cp.copy(history = history, logicalTail = logical)
+            val expected = org.json.JSONArray().apply {
+                history.forEach { put(app.daiyu.android.context.ArchiveCodec.checkpointArray(listOf(it)).getJSONObject(0)) }
+            }
+            val bytes = CheckpointJsonWriter().writeJsonUtf8(expected, RunCheckpointCodec.MAX_BYTES)
+            val before = writer.measuredLargeStrings
+            val first = checkNotNull(RunningHistoryFrame.prepare(input, "p", null, writer))
+            assertEquals(history.size.toLong(), writer.measuredLargeStrings - before)
+            assertEquals(bytes.size, first.frame.size)
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            assertEquals((if (logical) "logical:" else "physical:") + digest, first.frame.key)
+            assertArrayEquals(RunCheckpointCodec.linked(input, writer, first.frame), first.hot)
+            val next = input.copy(revision = 2)
+            assertTrue(first.frame.matches(next, "p"))
+            assertFalse(first.frame.matches(next, "other"))
+            assertFalse(first.frame.matches(next.copy(history = emptyList()), "p"))
+            assertFalse(first.frame.matches(next.copy(owner = "other"), "p"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RunningHistoryFrame.prepare(cp.copy(history = listOf(row, row)), "p", null, writer)
+        }
+    }
+
+    @Test fun frameWindowIsInclusiveAndNeverReusesAnEarlierMeasurement() {
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val rows = org.json.JSONArray().put("界")
+        val original = writer.writeJsonUtf8(rows, 100)
+        val n = original.size
+        assertNull(writer.writeFrameUtf8(rows, 1 until n))
+        assertNull(writer.writeFrameUtf8(rows, (n + 1)..100))
+        assertArrayEquals(original, writer.writeFrameUtf8(rows, n..n))
+        rows.put("more")
+        assertNull(writer.writeFrameUtf8(rows, n..n))
+    }
+
     @Test fun extremeHistoryLeasesReleaseAfterReadFailureAndInterruptedWait() {
         val leases = app.daiyu.android.context.ContextService.Companion.HistoryLeases()
         val active = java.util.concurrent.CountDownLatch(3)

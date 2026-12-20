@@ -36,13 +36,19 @@ internal object RetainedToolOutcomes {
     internal fun sources(messages: List<Message>, display: app.daiyu.android.storage.MessageDisplayWindow? = null): List<Source> =
         display?.rows?.mapNotNull { (_, row) ->
             if (row.role != Message.ASSISTANT_ROLE) return@mapNotNull null
-            val blocks = if (row.segments.isEmpty()) row.blocks else row.segments
-                .filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
-            val tools = blocks.filterIsInstance<MessageBlock.Tool>()
+            val tools = if (row.segments.isEmpty()) row.blocks.filterIsInstance<MessageBlock.Tool>()
+                else buildList<MessageBlock.Tool> {
+                    for (segment in row.segments) if (segment.role == Message.ASSISTANT_ROLE)
+                        for (block in segment.blocks) if (block is MessageBlock.Tool) add(block)
+                }
             if (tools.isEmpty()) null else Source(row.conversationId.value, row.runId.value, row.id.value, row.status, tools)
-        } ?: messages.filter { it.role == Message.ASSISTANT_ROLE }
-        .mapNotNull { message ->
-            val tools = sourceBlocks(message).filterIsInstance<MessageBlock.Tool>()
+        } ?: messages.mapNotNull { message ->
+            if (message.role != Message.ASSISTANT_ROLE) return@mapNotNull null
+            val tools = if (message.historySegments.isEmpty()) message.blocks.filterIsInstance<MessageBlock.Tool>()
+                else buildList<MessageBlock.Tool> {
+                    for (segment in message.historySegments) if (segment.role == Message.ASSISTANT_ROLE)
+                        for (block in segment.blocks) if (block is MessageBlock.Tool) add(block)
+                }
             if (tools.isEmpty()) null else Source(message.conversationId.value, message.runId.value, message.id.value, message.status, tools)
         }
 
@@ -74,14 +80,13 @@ internal object RetainedToolOutcomes {
 
     internal fun outcomes(message: Message, tools: List<ToolRecord>): Map<Result, ToolDisposition> {
         val projected = sourceBlocks(message)
-        val visibleUnreturned = projected.filterIsInstance<MessageBlock.Tool>()
-            .filter { it.result == null }.toSet()
+        val projectedTools = projected.filterIsInstance<MessageBlock.Tool>()
+        val visibleUnreturned = projectedTools.filterTo(HashSet()) { it.result == null }
         val physical = message.blocks.filter {
             it !is MessageBlock.Tool || it.result != null || it in visibleUnreturned
         }
         val tailStart = projected.size - physical.size
         if (tailStart < 0 || projected.subList(tailStart, projected.size) != physical) return emptyMap()
-        val projectedTools = projected.filterIsInstance<MessageBlock.Tool>()
         val physicalOffset = projected.take(tailStart).count { it is MessageBlock.Tool }
         val ledger = tools.associateBy { it.invocation.id }
         val occurrences = projectedTools.groupingBy { it.invocation.id }.eachCount()

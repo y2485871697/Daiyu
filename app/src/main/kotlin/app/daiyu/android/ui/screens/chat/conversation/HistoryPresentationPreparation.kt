@@ -34,9 +34,11 @@ internal fun prepareHistoryPresentations(
     presentations: ToolPresentationCache = ToolPresentationCache(),
     checkActive: () -> Unit = {},
 ): ToolPresentationCache {
-    val blocks = display?.rows?.flatMap { (_, row) ->
-        if (row.segments.isEmpty()) row.blocks else row.segments.flatMap { it.blocks }
-    } ?: MessageHistory.expand(messages).flatMap { it.blocks }
+    // Replay the same ordered sources, not a flattened copy of every block.
+    val blocks = display?.rows?.asSequence()?.flatMap { (_, row) ->
+        if (row.segments.isEmpty()) row.blocks.asSequence()
+        else row.segments.asSequence().flatMap { it.blocks.asSequence() }
+    } ?: MessageHistory.expand(messages).asSequence().flatMap { it.blocks.asSequence() }
     presentations.scope(conversation)
     presentations.retainBlocks(blocks)
     blocks.forEach { block ->

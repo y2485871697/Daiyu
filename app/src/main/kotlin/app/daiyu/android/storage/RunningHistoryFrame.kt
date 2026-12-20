@@ -111,13 +111,12 @@ internal class RunningHistoryFrame private constructor(
             }
             if (next.revision != 1L || next.history.isEmpty()) return null
             val (stable, proof) = ProjectedHistoryPrefix.freezeEntire(next.history) ?: return null
-            val rows = RunCheckpointCodec.historyArray(next.copy(history = stable))
-            val size = writer.measureUtf8(rows, RunCheckpointCodec.MAX_BYTES)
-            if (size !in MIN..MAX) return null
-            val data = writer.writeJsonUtf8(rows, size)
-            val token = (if (next.logicalTail) "logical:" else "physical:") + digest(data)
-            val frame = RunningHistoryFrame(RuntimeCheckpointStamp.of(next, process), next.logicalTail, proof, token, size)
-            return RunCheckpointCodec.linked(next, writer, frame)?.let { Write(frame, it, data) }
+            val link = RunCheckpointCodec.initialLinked(next.copy(history = stable), writer, MIN..MAX) { data ->
+                (if (next.logicalTail) "logical:" else "physical:") + digest(data)
+            } ?: return null
+            val frame = RunningHistoryFrame(RuntimeCheckpointStamp.of(next, process), next.logicalTail, proof,
+                link.key, link.data.size)
+            return Write(frame, link.hot, link.data)
         }
 
         fun read(db: SQLiteDatabase, id: String, key: String, logical: Boolean, limit: Int): Decoded {

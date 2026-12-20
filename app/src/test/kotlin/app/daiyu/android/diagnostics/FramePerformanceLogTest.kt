@@ -973,6 +973,28 @@ class FramePerformanceLogTest {
     private fun memoryFrame(start: Long, duration: Long = 40_000_000L) =
         PerformanceFrame(start, duration, 16_666_667L, 60.0, LongArray(9), 0, false)
 
+    @Test fun nativeGaugeIsOptionalThrottledAndNeverAnArtDelta() {
+        var now = 2_000_000_000L
+        var calls = 0
+        val evidence = FrameMemoryEvidence(FrameWorkHistory(), read = { 5L }, clock = { now },
+            nativeAllocated = { if (++calls == 1) 1234L else error("unavailable") })
+        fun sample(): JSONObject {
+            val frame = memoryFrame(now - 60_000_000L)
+            evidence.observe(1, 1, "chat", frame)
+            return checkNotNull(frame.memoryEvidence)
+        }
+        val first = sample()
+        assertEquals(1234L, first.getLong("native_heap_allocated_bytes"))
+        assertEquals(now, first.getLong("native_sample_ns"))
+        evidence.observe(1, 1, "chat", memoryFrame(now - 60_000_000L))
+        assertEquals(1, calls)
+        now += 250_000_000L
+        val next = sample()
+        assertEquals(2, calls)
+        assertFalse(next.has("native_heap_allocated_bytes"))
+        assertFalse(next.getJSONObject("process_delta").has("native_heap_allocated_bytes"))
+    }
+
     @Test fun frameMemorySamplesBracketTheFrameAndOnlyEmitMonotonicProcessCounters() {
         val history = FrameWorkHistory()
         history.start(7, 1_020_000_000L, RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, 4096, 3)!!.end = 1_060_000_000L

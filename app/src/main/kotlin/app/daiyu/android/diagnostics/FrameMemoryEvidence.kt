@@ -59,6 +59,7 @@ internal class FrameMemoryEvidence(
     private val history: FrameWorkHistory,
     private val read: (String) -> Long? = { Debug.getRuntimeStat(it)?.toLongOrNull() },
     private val clock: () -> Long = System::nanoTime,
+    private val nativeAllocated: () -> Long = Debug::getNativeHeapAllocatedSize,
 ) {
     private val counters = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
         "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
@@ -97,6 +98,10 @@ internal class FrameMemoryEvidence(
             .put("observed_overlaps_count_sized_sum_open", history.overlapping(runtimeEpoch, from, until))
         val heap = Runtime.getRuntime()
         info.put("heap_used_bytes", heap.totalMemory() - heap.freeMemory()).put("heap_max_bytes", heap.maxMemory())
+        // Allocator gauge, not PSS, graphics or a per-frame cost. Only sample on
+        // the metrics worker for reported stalls, separately from the ART window.
+        val native = try { nativeAllocated() } catch (_: RuntimeException) { -1L }
+        if (native >= 0) info.put("native_heap_allocated_bytes", native).put("native_sample_ns", clock())
         if (prior != null && beforeEnd <= from && now >= until && sampleEnd - before in 1L..1_000_000_000L) {
             info.put("since_ns", before).put("since_sample_end_ns", beforeEnd)
             val delta = JSONObject()

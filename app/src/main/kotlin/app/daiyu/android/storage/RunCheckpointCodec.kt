@@ -37,11 +37,25 @@ internal object RunCheckpointCodec {
         return writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)
     }
 
-    internal fun historyArray(value: RunCheckpoint): JSONArray = buildRoot(value, null).getJSONArray("history")
+    internal class InitialLink(val key: String, val data: ByteArray, val hot: ByteArray)
 
-    internal fun linked(value: RunCheckpoint, writer: CheckpointJsonWriter, frame: RunningHistoryFrame): ByteArray? {
-        val limit = MAX_BYTES - RECOVERY_RESERVE - frame.size
-        val root = buildRoot(value.copy(history = emptyList()), null).put("history", frame.key)
+    // Build and validate the frozen checkpoint exactly once. Replace the array in
+    // its original field position before packing, so the hot scan never sees rows.
+    internal fun initialLinked(value: RunCheckpoint, writer: CheckpointJsonWriter, window: IntRange,
+        keyFor: (ByteArray) -> String): InitialLink? {
+        val root = buildRoot(value, null)
+        val data = writer.writeFrameUtf8(root.getJSONArray("history"), window) ?: return null
+        val key = keyFor(data)
+        val hot = encodeLink(root, writer, key, data.size) ?: return null
+        return InitialLink(key, data, hot)
+    }
+
+    internal fun linked(value: RunCheckpoint, writer: CheckpointJsonWriter, frame: RunningHistoryFrame): ByteArray? =
+        encodeLink(buildRoot(value.copy(history = emptyList()), null), writer, frame.key, frame.size)
+
+    private fun encodeLink(root: JSONObject, writer: CheckpointJsonWriter, key: String, size: Int): ByteArray? {
+        val limit = MAX_BYTES - RECOVERY_RESERVE - size
+        root.put("history", key)
         return try { writer.writeLinkedUtf8(root, limit) }
         catch (_: CheckpointJsonWriter.ByteLimitExceeded) { null } // ordinary full-size checks still apply
     }

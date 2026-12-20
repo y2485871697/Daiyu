@@ -3,6 +3,17 @@ from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
 class ReceiptSnapshotContract(unittest.TestCase):
+    def test_one_receipt_and_one_segment_projection_per_publication(self):
+        host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
+        publish = host.split('private fun publishChat(rowsChanged:', 1)[1].split('private fun requestScroll', 1)[0]
+        self.assertEqual(1, publish.count('currentToolReceiptKey()'))
+        self.assertIn('prepareToolReceipts(currentReceipts)', publish)
+        self.assertIn('checkNotNull(publication).history', publish)
+        self.assertIn('ChatTurnMapper.map(publication ?:', publish)
+        self.assertNotIn('MessageHistory.expand(shown', publish)
+        self.assertIn('val retainedReceipts = if (displayWindow != null) null', publish)
+        self.assertIn('val retainedDisplayReceipts = if (displayWindow == null) null', publish)
+
     def test_all_payload_queries_share_a_transaction_and_outer_ownership_is_preserved(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/SQLiteRuntimeStore.kt').read_text()
         read = text.split('private fun read(db: SQLiteDatabase, messageId: String): Stored?', 1)[1].split('private val leases', 1)[0]
@@ -68,7 +79,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertIn('toolReceiptSnapshot?.displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)', publish)
         self.assertIn('retainedReceipts?.invoke(message, block)', publish)
         self.assertIn('if (receiptsReady) questionCards =', publish)
-        prepare = text.split('private fun prepareToolReceipts()', 1)[1].split('private fun publishChat()', 1)[0]
+        prepare = text.split('private fun prepareToolReceipts(key: ToolReceiptKey)', 1)[1].split('private fun publishChat()', 1)[0]
         self.assertIn('withContext(Dispatchers.IO)', prepare)
         self.assertIn('!key.canDisplayFor(currentToolReceiptKey())', prepare)
         self.assertIn('!key.canDisplayFor(currentToolReceiptKey())) publishChat()', prepare)
@@ -96,7 +107,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertIn('toolReceiptKey?.canDisplayFor(key) == true', host)
         self.assertNotIn('adoptPreparedToolReceipts', host)
         self.assertIn('RetainedToolOutcomes.Snapshot.read(controller.database, rows, display)', host)
-        worker = host.split('private fun prepareToolReceipts(): Boolean', 1)[1].split('private fun completeToolReceipts(', 1)[0]
+        worker = host.split('private fun prepareToolReceipts(key: ToolReceiptKey): Boolean', 1)[1].split('private fun completeToolReceipts(', 1)[0]
         for fragment in ('val rows = shown.map { it.second }', 'val display = displayWindow', 'val read = toolReceiptReader',
                          'toolReceiptRead?.cancel()', 'toolReceiptRequested?.canDisplayFor(key) == true',
                          'withContext(Dispatchers.IO)', 'read(rows, display)', 'completeToolReceipts(request, key, snapshot)',

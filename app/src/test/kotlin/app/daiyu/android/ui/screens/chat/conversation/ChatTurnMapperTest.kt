@@ -576,6 +576,25 @@ class ChatTurnMapperTest {
             turn.workflowContent().steps.map { it.workflowKey(0) })
     }
 
+    @Test fun publicationSharesExpandedRowsWithoutLosingOwnersOrToolOccurrences() {
+        val first = tool("same", "first")
+        val second = tool("same", "second")
+        val owner = message().copy(historySegments = listOf(
+            MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(first)),
+            MessageHistorySegment(MessageId("supplement"), Message.USER_ROLE, listOf(text("q", "question"))),
+            MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(second)),
+        ))
+        val publication = ChatTurnMapper.Publication(listOf(owner))
+        assertEquals(listOf("assistant", "supplement", "assistant"), publication.history.map { it.id.value })
+        val tools = RetainedToolOutcomes.sources(publication.messages).single().tools
+        assertSame(first, tools[0]); assertSame(second, tools[1])
+        val seen = mutableListOf<Message>()
+        val turns = ChatTurnMapper.map(publication, toolReceipt = { source, _ -> seen.add(source); null })
+        assertTrue(seen.any { it === publication.history.first() })
+        assertTrue(seen.any { it === publication.history.last() })
+        assertEquals(ChatTurnMapper.map(listOf(owner)).map { it.listKey }, turns.map { it.listKey })
+    }
+
     @Test fun receiptStateRemainsBoundWhenRepeatedToolIdsCrossHistorySegments() {
         val owner = message().copy(historySegments = listOf(
             MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(tool("same", "first"))),

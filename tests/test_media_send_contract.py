@@ -101,6 +101,17 @@ class MediaSendContract(unittest.TestCase):
         self.assertIn("loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)", ui)
         self.assertIn("loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)", ui)
 
+    def test_display_window_retires_old_gallery_and_equal_key_cannot_clear_new_request(self):
+        source = (SRC / "MainActivity.kt").read_text()
+        retire = source.split("private fun retireMessageMedia()", 1)[1].split("private fun prepareMessageMedia()", 1)[0]
+        for field in ("messageMediaRead", "messageMediaRequested", "messageMediaRequestedLoader",
+                      "messageMediaKey", "messageMediaPreparedLoader", "messageMediaSnapshot"):
+            self.assertLess(retire.index(field + " = null"), retire.index("previous?.cancel()"))
+        prepare = source.split("private fun prepareMessageMedia()", 1)[1].split("private var toolPresentations", 1)[0]
+        self.assertLess(prepare.index("retireMessageMedia()"), prepare.index("val key = currentMessageMediaKey()"))
+        self.assertLess(prepare.index("messageMediaRead = task"), prepare.index("task.start()"))
+        self.assertIn("messageMediaRequested === key", prepare.split("finally {", 1)[1])
+
     def test_retained_media_display_is_scoped_and_refresh_requires_exact_key_and_lease(self):
         source = (SRC / "MainActivity.kt").read_text()
         prepare = source.split("private fun prepareMessageMedia()", 1)[1].split("private var toolPresentations", 1)[0]
@@ -114,7 +125,7 @@ class MediaSendContract(unittest.TestCase):
             "messageMediaKey?.data != key.data)\n"
             "            messageMediaSnapshot = null", prepare)
         admission = prepare.split("val snapshot = try", 1)[1].split("if (snapshot != null) messageMediaSnapshot = snapshot", 1)[0]
-        for guard in ("!activityUsable()", "currentMessageMediaKey() != key", "messageMediaRequested != key",
+        for guard in ("!activityUsable()", "currentMessageMediaKey() != key", "messageMediaRequested !== key", "displayWindow != null",
                       "if (imageHost.historyLoader !== loader) return@launch"):
             self.assertIn(guard, admission)
         self.assertIn("return@launch", admission)

@@ -181,6 +181,15 @@ internal class CheckpointJsonWriter(
 
     fun writeJsonUtf8(root: Any, maxBytes: Int): ByteArray = encodeUtf8(root, maxBytes, running = false)
 
+    // Keep the mutable tree and the measured size within one synchronous operation.
+    // Never allocate an out-of-window frame or lend it a retired hot buffer.
+    internal fun writeFrameUtf8(rows: JSONArray, window: IntRange): ByteArray? {
+        resetOutput()
+        val size = measureUtf8(rows, RunCheckpointCodec.MAX_BYTES)
+        if (size !in window) return null
+        return writeMeasuredUtf8(rows, size, size, running = false, runningColumn = false)
+    }
+
     // Running assistant columns are JSON arrays, never checkpoint envelopes. Do not reorder
     // their elements or keys. Bound each column independently so later fields stay in place.
     fun writeRunningColumnUtf8(root: JSONArray, maxBytes: Int): ByteArray =
@@ -487,7 +496,7 @@ internal class CheckpointJsonWriter(
         }
         fun string(source: String) {
             token("\"")
-            val key = if (source.length >= minCacheChars && pressure?.paused != true) FragmentKey(source) else null
+            val key = if (maxEntries > 0 && source.length >= minCacheChars && pressure?.paused != true) FragmentKey(source) else null
             val cached = key?.let { utf8Strings[it] }
             if (cached != null) {
                 if (exact && !cached.lossless) throw UnequalUtf8()
@@ -629,7 +638,7 @@ internal class CheckpointJsonWriter(
 
     private fun stringByteCount(source: String): Int {
         val large = source.length >= minCacheChars
-        val key = if (large && pressure?.paused != true) FragmentKey(source) else null
+        val key = if (maxEntries > 0 && large && pressure?.paused != true) FragmentKey(source) else null
         if (key != null) {
             utf8Strings[key]?.let { return it.bytes + 2 }
             utf8Lengths[key]?.let { return it }

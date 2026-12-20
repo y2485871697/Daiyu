@@ -8829,6 +8829,8 @@ class MainActivity : ComponentActivity() {
         val range = selections[conversation?.id]
         selectionStart = (range?.first ?: draft.length).coerceIn(0, draft.length)
         selectionEnd = (range?.second ?: draft.length).coerceIn(0, draft.length)
+        if (prepared?.display != null || messageMediaKey?.conversation != conversation?.id ||
+            messageMediaRequested?.let { it.conversation != conversation?.id } == true) retireMessageMedia()
         displayWindow = prepared?.display
         clearHistoryIndex(prepared?.indexedHistory)
         historyWindowReady = conversation == null || prepared != null
@@ -9572,31 +9574,53 @@ class MainActivity : ComponentActivity() {
     private var messageMediaRequestedLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null
     private fun currentMessageMediaKey() = MessageMediaKey(selected?.id, controller.dataRevision, editorGeneration, messageMediaCommitRevision, shown.map { it.second.id })
 
+    // Display windows own their gallery. Detach the previous request before
+    // cancellation so a late completion cannot clear a new, equal-key visit.
+    private fun retireMessageMedia() {
+        val previous = messageMediaRead
+        messageMediaRead = null
+        messageMediaRequested = null; messageMediaRequestedLoader = null
+        messageMediaKey = null; messageMediaPreparedLoader = null
+        messageMediaSnapshot = null
+        previous?.cancel()
+    }
+
     /** SQLite/asset reads occur in this host IO projection, never during composition. */
     private fun prepareMessageMedia() {
-        if (!controller.ready || displayWindow != null) return
+        if (displayWindow != null) {
+            if (messageMediaRead != null || messageMediaKey != null || messageMediaRequested != null) retireMessageMedia()
+            return
+        }
+        if (!controller.ready) return
         val key = currentMessageMediaKey()
         val loader = imageHost.historyLoader
         if (messageMediaKey == key && messageMediaPreparedLoader === loader ||
             messageMediaRead?.isActive == true && messageMediaRequested == key && messageMediaRequestedLoader === loader) return
-        messageMediaRead?.cancel()
+        val previous = messageMediaRead
+        messageMediaRead = null
         messageMediaRequested = key
         messageMediaRequestedLoader = loader
+        previous?.cancel()
         // An editor-only change does not revoke this conversation's already verified display.
         // Dataset changes and other conversations still discard old grants; an accepted append does not.
         if (messageMediaSnapshot?.conversation != key.conversation || messageMediaKey?.data != key.data)
             messageMediaSnapshot = null
         val id = key.conversation
         val owners = key.owners.mapTo(hashSetOf()) { it.value }
-        if (id == null) { messageMediaKey = key; messageMediaPreparedLoader = loader; return }
-        messageMediaRead = lifecycleScope.launch {
+        if (id == null) {
+            messageMediaRequested = null; messageMediaRequestedLoader = null
+            messageMediaKey = key; messageMediaPreparedLoader = loader
+            return
+        }
+        val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val context = kotlinx.coroutines.currentCoroutineContext()
             try {
                 val snapshot = try {
                     withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.messageMediaProjection(id, owners) { !context.isActive } } }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                   catch (_: Exception) { null } // Damaged/missing witnesses never become grants.
-                if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key) return@launch
+                if (!activityUsable() || displayWindow != null || messageMediaRequested !== key ||
+                    currentMessageMediaKey() != key) return@launch
                 if (imageHost.historyLoader !== loader) return@launch
                 messageMediaKey = key
                 messageMediaPreparedLoader = loader
@@ -9604,12 +9628,14 @@ class MainActivity : ComponentActivity() {
                 if (snapshot != null) messageMediaSnapshot = snapshot
                 publishChat()
             } finally {
-                if (messageMediaRequested == key && messageMediaRequestedLoader === loader) {
+                if (messageMediaRequested === key && messageMediaRequestedLoader === loader) {
                     messageMediaRead = null; messageMediaRequested = null; messageMediaRequestedLoader = null
                     if (activityUsable() && (currentMessageMediaKey() != key || imageHost.historyLoader !== loader)) publishChat()
                 }
             }
         }
+        messageMediaRead = task
+        task.start()
     }
 
     private var toolPresentations = app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache()
@@ -9638,8 +9664,7 @@ class MainActivity : ComponentActivity() {
         toolReceiptKey = key?.takeIf { matches }
     }
 
-    private fun prepareToolReceipts(): Boolean {
-        val key = currentToolReceiptKey()
+    private fun prepareToolReceipts(key: ToolReceiptKey): Boolean {
         if (toolReceiptKey?.canDisplayFor(key) == true) return true
         if (key.sources.isEmpty()) {
             toolReceiptRead?.cancel(); toolReceiptRead = null; toolReceiptRequested = null; toolReceiptRequest = null
@@ -9857,21 +9882,26 @@ class MainActivity : ComponentActivity() {
                     editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
             } ?: pendingMedia?.takeIf { it.appendTo == null }?.preview ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
-            val receiptsReady = prepareToolReceipts()
+            val currentReceipts = currentToolReceiptKey()
+            val receiptsReady = prepareToolReceipts(currentReceipts)
             prepareMessageMedia()
+            val publication = if (displayWindow == null && receiptsReady)
+                ChatTurnMapper.Publication(shown.map { it.second }) else null
             if (receiptsReady) questionCards = buildMap {
                 fun collect(conversation: ConversationId, run: RunId, message: MessageId, role: String,
                     blocks: List<MessageBlock>) {
+                    if (blocks.none { it is MessageBlock.Tool }) return
                     val owner = WorkStepOwnerUi(conversation.value, run.value, message.value)
                     val evidence = toolReceiptSnapshot?.questionEvidence(conversation.value, run.value, message.value)
-                    blocks.filterIsInstance<MessageBlock.Tool>().forEach { block ->
+                    for (block in blocks) {
+                        if (block !is MessageBlock.Tool) continue
                         controller.questionProjection(conversation, run, message, role, block.invocation, evidence)?.let { question ->
                             put(owner to block.invocation, question.confirmed(questionCards[owner to block.invocation]))
                         }
                     }
                 }
                 val display = displayWindow
-                if (display == null) MessageHistory.expand(shown.map { it.second }).forEach { message ->
+                if (display == null) checkNotNull(publication).history.forEach { message ->
                     collect(message.conversationId, message.runId, message.id, message.role, message.blocks)
                 } else display.rows.forEach { (_, row) ->
                     if (row.segments.isEmpty()) collect(row.conversationId, row.runId, row.id, row.role, row.blocks)
@@ -9884,11 +9914,10 @@ class MainActivity : ComponentActivity() {
                 else questionCards.mapValues { (_, question) -> question.readOnly() }
             val reconnects = visibleTimeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
             val oldReconnects = chatState.timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-            val currentReceipts = currentToolReceiptKey()
             val committedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.committedReader(
                 controller.activeFor(selected?.id)?.let(controller::committedToolReceipts),
                 currentReceipts.sources)
-            val retainedReceipts = toolReceiptKey?.let { loaded ->
+            val retainedReceipts = if (displayWindow != null) null else toolReceiptKey?.let { loaded ->
                 toolReceiptSnapshot?.displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)
             }
             fun displayLiveOwner(owner: WorkStepOwnerUi) = controller.activeForKey(owner.conversationId)?.takeIf {
@@ -9902,12 +9931,12 @@ class MainActivity : ComponentActivity() {
                         liveState = live?.let(controller::runState), stopping = live?.let(controller::runStopping) == true)
                 }
             }
-            val retainedDisplayReceipts = toolReceiptKey?.let { loaded ->
+            val retainedDisplayReceipts = if (displayWindow == null) null else toolReceiptKey?.let { loaded ->
                 toolReceiptSnapshot?.displayRowReader(loaded, currentReceipts,
                     liveState = { owner -> displayLiveOwner(owner)?.let(controller::runState) },
                     stopping = { owner -> displayLiveOwner(owner)?.let(controller::runStopping) == true })
             }
-            val displayReceiptSources = currentReceipts.sources.associateBy {
+            val displayReceiptSources = if (displayWindow == null) emptyMap() else currentReceipts.sources.associateBy {
                 WorkStepOwnerUi(it.conversation, it.run, it.message)
             }
             val visibleDisplayReceipts = { owner: WorkStepOwnerUi, block: MessageBlock.Tool ->
@@ -9957,7 +9986,7 @@ class MainActivity : ComponentActivity() {
                     toolReceipt = visibleDisplayReceipts, presentations = toolPresentations,
                     dedicatedTool = { owner, block -> questionCards[owner to block.invocation]?.identity?.storageKey },
                     timestamp = { time -> MessageTimestampFormatter.timestamp(time, appearance.messageTimestampsEnabled) },
-                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) } ?: ChatTurnMapper.map(shown.map { it.second },
+                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) } ?: ChatTurnMapper.map(publication ?: ChatTurnMapper.Publication(shown.map { it.second }, validateFlat = false),
                     messageVideos = { message -> messageMediaSnapshot?.videos(message).orEmpty() },
                     reconnects = reconnects, boundariesAfter = workflowBoundaries, assistantIdentity = { _, owner -> replyIdentities[owner] }, dedicatedTool = { message, block ->
                     val owner = WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value)

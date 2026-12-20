@@ -12,7 +12,7 @@ class ToolReceiptPauseContract(unittest.TestCase):
         self.assertIn('displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)', visible)
         self.assertIn('retainedReceipts?.invoke(message, block)', visible)
         self.assertIn('if (receiptsReady && block.result != null) null else', visible)
-        prepare = host.split('private fun prepareToolReceipts()', 1)[1].split('private fun publishChat()', 1)[0]
+        prepare = host.split('private fun prepareToolReceipts(key: ToolReceiptKey)', 1)[1].split('private fun publishChat()', 1)[0]
         for fence in ('toolReceiptRead?.cancel()', 'withContext(Dispatchers.IO)',
                       'toolReceiptRequest !== request', 'toolReceiptRequested != key', '!key.canDisplayFor(currentToolReceiptKey())'):
             self.assertIn(fence, prepare)
@@ -23,7 +23,7 @@ class ToolReceiptPauseContract(unittest.TestCase):
 
     def test_fast_failed_io_cannot_publish_before_its_job_is_registered(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
-        prepare = host.split('private fun prepareToolReceipts()', 1)[1].split('private fun completeToolReceipts(', 1)[0]
+        prepare = host.split('private fun prepareToolReceipts(key: ToolReceiptKey)', 1)[1].split('private fun completeToolReceipts(', 1)[0]
         self.assertIn('val task = lifecycleScope.launch(start = CoroutineStart.LAZY)', prepare)
         self.assertLess(prepare.index('toolReceiptRead = task'), prepare.index('task.start()'))
         self.assertIn('toolReceiptRead?.isActive == true', prepare)

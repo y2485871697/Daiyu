@@ -62,16 +62,16 @@ class ToolPresentationCache internal constructor(
     internal fun retain(messages: List<Message>) {
         // Mounted rows already own these projections. Do not let the smaller off-window
         // LRU evict them in scan order and reparse every result on each streaming update.
-        retainBlocks(messages.flatMap { it.blocks })
+        retainBlocks(messages.asSequence().flatMap { it.blocks.asSequence() })
     }
 
-    internal fun retainBlocks(blocks: List<MessageBlock>) {
+    internal fun retainBlocks(blocks: Sequence<MessageBlock>) {
         val sources = IdentityHashMap<MessageBlock.Tool, Boolean>()
         blocks.forEach { block -> if (block is MessageBlock.Tool) sources[block] = true }
         mounted.keys.retainAll(sources.keys)
         sources.keys.forEach { if (!mounted.containsKey(it)) mounted[it] = null }
         if (entries.isEmpty()) return
-        val retained = sources.keys.map(::key).toHashSet()
+        val retained = sources.keys.mapTo(HashSet(), ::key)
         val existing = entries.entries.iterator()
         while (existing.hasNext()) {
             val entry = existing.next()

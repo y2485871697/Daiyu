@@ -16,13 +16,17 @@ class ReceiptSnapshotContract(unittest.TestCase):
 
     def test_all_payload_queries_share_a_transaction_and_outer_ownership_is_preserved(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/SQLiteRuntimeStore.kt').read_text()
-        read = text.split('private fun read(db: SQLiteDatabase, messageId: String): Stored?', 1)[1].split('private val leases', 1)[0]
+        read = text.split('private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored?', 1)[1].split('private val leases', 1)[0]
         self.assertIn('val ownTransaction = !db.inTransaction()', read)
         self.assertIn('db.beginTransactionReadOnly()', read)
         self.assertIn('else db.beginTransactionNonExclusive()', read)
         self.assertLess(read.index('val raw = try'), read.index('SQLiteText.read('))
         self.assertLess(read.index('SQLiteText.read('), read.index('if (ownTransaction) db.endTransaction()'))
-        self.assertLess(read.index('db.endTransaction()'), read.index('RunCheckpointCodec.decodeWithRecovery(payload)'))
+        sequence = ['SQLiteText.read(', 'RunCheckpointCodec.decodeWithRecovery(payload)',
+                    'RunningHistoryFrame.read(db, messageId, key, logical, limit)', 'metadata to decoded',
+                    'if (ownTransaction) db.endTransaction()', 'val (metadata, decoded) = raw']
+        indexes = [read.index(item) for item in sequence]
+        self.assertEqual(indexes, sorted(indexes))
         self.assertIn('检查点元数据不匹配', read)
     def test_missing_receipt_does_not_invent_a_live_execution(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()

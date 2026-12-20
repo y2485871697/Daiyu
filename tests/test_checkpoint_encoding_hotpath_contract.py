@@ -25,7 +25,7 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         database = (APP / 'storage/ConversationDatabase.kt').read_text()
         self.assertIn('decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks"))', database)
         self.assertIn('decodeReuse.read(columns, ::decodeColumns, ::validateRead)', database)
-        self.assertIn('if (stable) checkpointBuffers?.takeRetired(size + padding) else null',
+        self.assertIn('if (stable || shortLink) checkpointBuffers?.takeRetired(size + padding) else null',
                       (APP / 'storage/CheckpointJsonWriter.kt').read_text())
 
     def test_message_row_append_wal_with_unchanged_protocol_and_history(self):
@@ -224,7 +224,14 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         self.assertIn('private var part = first', reader)
         self.assertIn('part = load(consumed)', reader)
         self.assertIn('(consumed + 1).toString()', reader)
-        self.assertIn('if (length <= CHUNK_BYTES) return decoder.decode(java.nio.ByteBuffer.wrap(first)).toString()', reader)
+        single = reader.split('if (length <= CHUNK_BYTES) {', 1)[1].split('return chunkReader', 1)[0]
+        self.assertIn('if (length >= 64 * 1024) decodeSingleBlob(first, checkCancelled)', single)
+        self.assertIn('.decode(java.nio.ByteBuffer.wrap(first)).toString()', single)
+        self.assertIn('checkCancelled()', single)
+        bounded = reader.split('private fun decodeSingleBlob(', 1)[1].split('internal fun decodeChunks', 1)[0]
+        self.assertIn('decoder.decode(input, output, end == bytes.size)', bounded)
+        self.assertIn('onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)', bounded)
+        self.assertIn('onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)', bounded)
         self.assertIn('CodingErrorAction.REPORT', reader)
         self.assertNotIn('getString(', reader)
         self.assertIn('java.io.InputStreamReader(source, decoder)', reader)

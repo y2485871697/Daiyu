@@ -97,7 +97,7 @@ class ToolReceiptPauseContract(unittest.TestCase):
         self.assertIn('if (evidence == null && owner !in deliveries) continue', read)
         self.assertIn('put(owner, evidence?.outcomes.orEmpty())', read)
         projection = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/CheckpointDisplayEvidence.kt').read_text()
-        self.assertIn('RetainedToolOutcomes.outcomes(m, checkpoint.tools)', projection)
+        self.assertIn('RetainedToolOutcomes.outcomes(checkpoint.message, checkpoint.tools)', projection)
         reader = source.split('fun committedReader(', 1)[1].split('internal class Snapshot', 1)[0]
         self.assertIn('val committed = outcomes(message, receipts.tools)', reader)
 

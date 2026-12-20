@@ -5,6 +5,7 @@ import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Stage
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.model.generation.MediaSearchResults.Candidate
 import app.daiyu.android.storage.ModelSettings
@@ -20,6 +21,24 @@ import org.junit.Test
 
 /** Script only the untrusted network and protocol receipts. Stop at local request assembly. */
 class MediaResearchTest {
+    @Test fun onlyInitialInMemoryMainDocumentCanPassThrough() {
+        fun load(gate: InitialMemoryDocument) = gate.take(true,"GET","data",false,false)
+        val once = InitialMemoryDocument()
+        assertTrue(load(once))
+        assertFalse(load(once))
+        for (scheme in listOf("file","https","http","content","javascript","blob",null)) {
+            val gate = InitialMemoryDocument()
+            assertFalse(gate.take(true,"GET",scheme,false,false))
+            assertFalse(load(gate))
+        }
+        for (which in 0..4) {
+            val gate = InitialMemoryDocument()
+            if (which == 4) gate.close()
+            assertFalse(gate.take(which != 0, if (which == 1) "POST" else "GET", "data", which == 2, which == 3))
+            assertFalse(load(gate))
+        }
+    }
+
     @Test fun frameCountsAreNotReceipts() {
         val tr = app.daiyu.android.model.LookupSearchTrace()
         val call = JSONObject().put("type","web_search_call").put("id","never-save-this")
@@ -36,6 +55,41 @@ class MediaResearchTest {
         assertFalse(data.toString().contains("never-save") || data.toString().contains("example.org"))
         assertEquals(0,tr.completed); assertEquals(0,tr.citationLinks)
     }
+    @Test fun tierSpellingIsOnlyAHintNotAnApproval() {
+        assertEquals(mapOf("720p" to "720P", "1.5K" to "1.5k"),
+            MediaCapabilityRules.tierSpellings("720P, 1.5k. 960p 4K frame1080P x.240P 3Kp"))
+        assertTrue(MediaCapabilityRules.tierSpellings("720p 720P 2K 2k").isEmpty())
+        for (video in listOf(true,false)) for (image in listOf(true,false)) {
+            exercise(video,image,issue="spelling")
+            for (bad in listOf("badDisplay","badWire","extraKey")) {
+                val failure = runCatching { exercise(video,image,issue=bad) }.exceptionOrNull()
+                assertTrue(bad, failure is MediaLookupFailure && failure.code == Code.LOOKUP_OPTIONS)
+            }
+        }
+    }
+
+    @Test fun noPaidTurnWhenAllReadsAreExhaustedWithoutEvidence() = runBlocking {
+        val t = MediaTarget("unknown-one", "relay.example.org", "responses", true, false, "check")
+        val web = object : MediaResearchWeb {
+            override suspend fun search(t: MediaTarget,query: String,progress: () -> Unit): List<Candidate> = error("unexpected search")
+            override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
+                assertTrue(visit(url))
+                return MediaReading(url,"Read our other documents for the operation.",emptyList())
+            }
+        }
+        val seeds = (0..8).map { Candidate("https://lab-example.org/refs/$it".toHttpUrl(),"reference") }
+        var turns = 0
+        val agent = MediaResearchAgent(t,web,{},{false},{})
+        val err = runCatching {
+            agent.run(seeds) { _,_ ->
+                check(turns < 8)
+                JSONObject().put("action","read_page").put("id",turns++)
+            }
+        }.exceptionOrNull()
+        assertTrue(err is MediaLookupFailure && err.code == Code.LOOKUP_LIMIT)
+        assertEquals(8,turns)
+    }
+
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
@@ -213,6 +267,7 @@ class MediaResearchTest {
                                     sample("high",if (swapped) 23 else 11) + "\n" + sample("low",if (swapped) 11 else 23)
                             }
                             "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(1250) + request
+                            "spelling", "badWire", "badDisplay" -> request.replace("1440p = high","1440P").replace("1440p","1440P")
                             "route" -> request.replace("/v1/","/other/")
                             "version" -> request.replace("1.5","15")
                             "hidden" -> request.replace("1440p","<span hidden>1440p</span>")
@@ -228,7 +283,8 @@ class MediaResearchTest {
                 return MediaReading(url,text,refs.results())
             }
         }
-        val high = if (issue == "invented") "2160p" else "1440p"
+        val high = when (issue) { "invented" -> "2160p"; "badDisplay" -> "1440P"; else -> "1440p" }
+        val highCode = when (issue) { "spelling", "badDisplay" -> "1440P"; "badWire" -> "1440p"; else -> "high" }
         fun axes(res: List<String>, times: List<Int>) = JSONObject().put("ratios",JSONArray().put("7:5"))
             .put("resolutions",JSONArray(res)).also { if (video) it.put("durations",JSONArray(times)) }
         fun field(path: String,type: String = "string") = JSONObject().put("path",path).put("type",type)
@@ -236,10 +292,11 @@ class MediaResearchTest {
         val proof = JSONObject().put("model",0).put("ratio",1).put("resolution",1).put("allow",1)
         if (video) { fields.put("duration",field(seconds,"integer")); proof.put("duration",1) }
         val binding = JSONObject().put("model",model).put("input",mode).put("fields",fields)
-            .put("tiers",JSONObject().put(high,"high").put("960p","low"))
+            .put("tiers",JSONObject().put(high,highCode).put("960p","low"))
         val groups = JSONArray().put(axes(listOf(high),if (issue == "combo") listOf(11,23) else listOf(11)))
             .put(axes(listOf("960p"),listOf(23)))
         val capability = JSONObject().put("binding",binding).put("parameters",axes(listOf(high,"960p"),listOf(11,23))).put("allow",groups)
+        if (issue == "extraKey") capability.put("model",model)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
         val docId = if (issue == "missing") 2 else 1
         if (issue == "directory") proof.put("model",docId)
@@ -253,11 +310,18 @@ class MediaResearchTest {
         try {
             val result = runBlocking {
                 MediaCapabilityLookup.query(reader,model,target.host,video,image,target.protocol,cacheKey=target.cacheKey,
-                    research=web, createPort={ snapshot,_ -> object : ModelPort {
+                    research=web, createPort={ snapshot,prompt -> object : ModelPort {
                         override fun open(history: List<Message>): ModelSession = error("unexpected transport")
                         override fun open(history: List<Message>,definitions: List<ToolDefinition>): ModelSession {
                             val input = (history.single().blocks.single() as MessageBlock.Text).text
                             assertFalse(target.host in input || reader.apiKey in input || settings.apiKey in input)
+                            if (issue == "spelling") {
+                                assertEquals(video, "\"duration\":0" in prompt)
+                                if (turns >= 3) {
+                                    val doc = JSONObject(input).getJSONArray("documents").getJSONObject(0)
+                                    assertEquals("1440P",doc.getJSONObject("tierSpellings").getString("1440p"))
+                                }
+                            }
                             if (issue == "directory" && turns >= 1) {
                                 val data = JSONObject(input)
                                 assertFalse(input.contains("NOT_EVIDENCE"))
@@ -326,7 +390,7 @@ class MediaResearchTest {
             if (image) parts.put(JSONObject().put("type","input_image"))
             val body = JSONObject().put("model",model).put("input",JSONArray().put(JSONObject().put("role","user").put("content",parts)))
             permit.apply(settings,body)
-            assertEquals("7:5",body.getJSONObject("area$random").get("frame")); assertEquals("high",body.get(level))
+            assertEquals("7:5",body.getJSONObject("area$random").get("frame")); assertEquals(highCode,body.get(level))
             if (video) assertEquals(11,body.getJSONObject("clip").get("t$random")) else assertFalse(body.has("clip"))
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {

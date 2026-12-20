@@ -14,13 +14,17 @@ on:
         description: 公开生成型号（勿填密钥）
         type: string
         required: true
+      reader:
+        description: 实网必须指定本次授权的公开文本查询模型 ID，非生成型号，勿填密钥
+        type: string
+        default: ''
       route:
         description: renderer 仅运行无密钥内存文档检查；paired 为逐例普通、原生各两次独立查参（不以回退冒充原生）
         type: choice
         options: [chat, native, paired, renderer]
         default: chat
       extra_cases:
-        description: 仅 paired，至多6个额外公开用例，格式 t2v:型号,i2i:型号，严禁填密钥
+        description: 仅 paired（两轮）或 native（单轮），至多6个额外公开用例，格式 t2v:型号,i2i:型号，严禁填密钥
         type: string
         default: ''
       live:
@@ -34,9 +38,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
-    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha && (inputs.route != 'renderer' || !inputs.live)
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha && (!inputs.live || (inputs.route != 'renderer' && inputs.reader != ''))
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ inputs.route == 'paired' && 120 || 45 }}
+    timeout-minutes: ${{ (inputs.route == 'paired' || inputs.extra_cases != '') && 120 || 45 }}
     env:
       SKIP_JDK_VERSION_CHECK: 'true'
     steps:
@@ -78,7 +82,8 @@ jobs:
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - name: 无网络、无密钥核对隔离渲染正文和本地脚本
-        if: inputs.route == 'renderer'
+        # Run offline before injecting any temporary credential, also for live trials.
+        if: inputs.route == 'renderer' || inputs.live
         run: |
           set -euo pipefail
           adb shell am instrument -w -r -e class 'app.daiyu.android.model.generation.CloudResearch#documentFrame' app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/frame.txt"
@@ -90,6 +95,7 @@ jobs:
           RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
           LIVE: ${{ inputs.live }}
           ROUTE: ${{ inputs.route }}
+          READER: ${{ inputs.reader }}
           MODE: ${{ inputs.operation }}
           TARGET: ${{ inputs.target }}
           EXTRA_CASES: ${{ inputs.extra_cases }}

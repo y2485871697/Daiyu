@@ -3,6 +3,7 @@ package app.daiyu.android.model.generation
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import app.daiyu.android.domain.*
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.*
 import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.storage.ModelSettings
@@ -33,6 +34,19 @@ class CloudResearch {
         fun structure(row: JSONObject?) = mask(row,"evidence","capability","parameters","binding","allow","defaults","source")
         val cap = obj.optJSONObject("capability")
         val proof = obj.optJSONObject("evidence")
+        // Never print a provider value, even if an invalid tier contains arbitrary text.
+        val list = cap?.optJSONObject("parameters")?.optJSONArray("resolutions")
+        if (list != null) {
+            var caseOnly = 0
+            var other = 0
+            for (i in 0 until minOf(list.length(),120)) {
+                val v = list.opt(i) as? String
+                if (v == null || v.length > 24) other++
+                else if (v.matches(Regex("""[1-9][0-9]?(?:\.[0-9])?k|[1-9][0-9]{1,4}P"""))) caseOnly++
+                else if (!v.matches(Regex("""[1-9][0-9]?(?:\.[0-9])?K|[1-9][0-9]{1,4}p|[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"""))) other++
+            }
+            record("res_count=${list.length()};res_case=$caseOnly;res_other=$other")
+        }
         val roles = arrayOf("model","ratio","resolution","duration","size","allow")
         record("strict=true;outer=${structure(obj)};inner=${structure(cap)};roles=${mask(proof,*roles)};" +
             "fields=${mask(cap?.optJSONObject("binding")?.optJSONObject("fields"),*roles)};groups=${cap?.optJSONArray("allow")?.length()}")
@@ -42,21 +56,20 @@ class CloudResearch {
     @Test fun documentFrame() {
         val browser = MediaDocumentBrowser(instrumentation.targetContext)
         val top = AtomicInteger()
-        val data = AtomicInteger()
-        val same = AtomicInteger()
         val scripts = AtomicInteger()
         val marker = java.util.UUID.randomUUID().toString()
         val attempt = LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT)
-        val html = """<main>Document $marker ${"visible text ".repeat(36)}</main>
-            <script>document.querySelector('main').append(' inside')</script>
+        val html = """<main>Document $marker ${"visible text ".repeat(36)}<span hidden>invisible</span></main>
+            <script>document.querySelector('main').append(' inside');
+                if (window.WebSocket === undefined && window.RTCPeerConnection === undefined &&
+                    location.protocol === 'https:' && location.hostname.endsWith('.invalid'))
+                    document.querySelector('main').append(' isolated');</script>
             <script src="/fixture.js"></script>"""
         val text = runBlocking {
             kotlinx.coroutines.withTimeoutOrNull(23000L) {
                 browser.render("https://document.invalid/check".toHttpUrl(),html,attempt) { req,origin ->
                     if (req.isForMainFrame) {
                         top.incrementAndGet()
-                        if (req.url.scheme == "data") data.incrementAndGet()
-                        if (req.url.toString() == "https://$origin/check") same.incrementAndGet()
                         null
                     } else if (req.method == "GET" && req.url.toString() == "https://$origin/fixture.js") {
                         scripts.incrementAndGet()
@@ -66,14 +79,17 @@ class CloudResearch {
                 }
             }
         }.orEmpty()
-        val ok = marker in text && "inside" in text && "external" in text && scripts.get() == 1
-        record("frame=${top.get()};data=${data.get()};same=${same.get()};assets=${scripts.get()};" +
+        val ok = marker in text && "inside" in text && "external" in text && scripts.get() == 1 &&
+            top.get() == 0 && "isolated" in text && "invisible" !in text
+        record("main_as_asset=${top.get()};isolated=${"isolated" in text};hidden=${"invisible" in text};assets=${scripts.get()};" +
             "length=${text.length};html=${marker in text};inline=${"inside" in text};external=${"external" in text};ok=$ok")
         check(ok) { "The isolated document or its local script did not load" }
     }
 
     @Test fun lookup() {
         val args = InstrumentationRegistry.getArguments()
+        val readerId = requireNotNull(args.getString("readerId"))
+        require(readerId.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._/-]{0,80}")) && !readerId.startsWith("sk-",true))
         val targetId = requireNotNull(args.getString("targetId"))
         val mode = requireNotNull(args.getString("operation"))
         val live = args.getString("live") == "yes"
@@ -96,8 +112,12 @@ class CloudResearch {
                 }
             } else "https://relay.example.org/v1" to "not-authorized-for-model"
             val (base,key) = auth
-            if (live) require(MessageDigest.getInstance("SHA-256").digest(base.toByteArray()).joinToString("") { "%02x".format(it) } == "bb2a8caaefcfecc27f93b906225cd2cde8d541db67ab9091d10a15826804b4ae")
-            val reader = ModelSettings(base,"deepseek-v4.1-flash",key,false,
+            if (live) {
+                val allowed = MessageDigest.getInstance("SHA-256").digest(base.toByteArray()).joinToString("") { "%02x".format(it) } == "bb2a8caaefcfecc27f93b906225cd2cde8d541db67ab9091d10a15826804b4ae"
+                record("authorized_base=$allowed")
+                require(allowed)
+            }
+            val reader = ModelSettings(base,readerId,key,false,
                 protocol=if (native) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS,
                 requestOptions=ProviderRequestOptions(openAiWebSearchEnabled=native, preferNativeSearch=native))
             val output = ModelSettings(base,targetId,"no-generation-credential",false,
@@ -107,6 +127,18 @@ class CloudResearch {
             var attempts: LookupBrowserTrace? = null
             val web = object : MediaResearchWeb {
                 override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<MediaSearchResults.Candidate> {
+                    // A native trial must not borrow results from an ordinary index, even if it
+                    // has already read a native seed. Stop before that GET, with the actual reason.
+                    if (native) {
+                        val reason = nativeTrace?.fallback
+                        record("native_stop=${reason?.name ?: "PUBLIC_SEARCH"}")
+                        throw MediaLookupFailure("Independent native search evidence required", when (reason) {
+                            LookupSearchTrace.Fallback.NO_EVENT -> Code.LOOKUP_NO_EVENT
+                            LookupSearchTrace.Fallback.NO_COMPLETION -> Code.LOOKUP_NO_COMPLETION
+                            LookupSearchTrace.Fallback.NO_CITATION -> Code.LOOKUP_NO_CITATION
+                            else -> Code.LOOKUP_SOURCE
+                        })
+                    }
                     publicSearch = true
                     attempts = currentCoroutineContext()[LookupBrowserTrace]
                     return browser.search(t,query,progress).also { rows ->
@@ -176,6 +208,7 @@ class CloudResearch {
                                                     sink(event)
                                                 }
                                             } catch (e: ModelRequestException) {
+                                                record("output_limit=${e.diagnostic?.confirmedOutputLimit == true}")
                                                 record("model=${e.failure.name};http=${e.diagnostic?.httpStatus}")
                                                 throw e
                                             }
@@ -201,7 +234,7 @@ class CloudResearch {
                 permit.apply(output,body)
                 check(body.length() > 2 && runCatching { permit.apply(output,body) }.isFailure)
                 record("assembled=true;generation_posts=0")
-                check(!native || (seeded && readBeforePublicSearch))
+                check(!native || (seeded && readBeforePublicSearch && !publicSearch))
                 done = true
             } finally {
                 nativeTrace?.let { tr ->

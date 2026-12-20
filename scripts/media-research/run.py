@@ -6,9 +6,12 @@ mode = os.environ['MODE']
 route = os.environ['ROUTE']
 target = os.environ['TARGET']
 live = os.environ['LIVE'] == 'true'
+reader = os.environ.get('READER', '') if live else 'offline'
+if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,80}',reader) or reader.lower().startswith('sk-'):
+    raise SystemExit('Specify an authorized public reader ID')
 paired = route == 'paired'
 extra = os.environ.get('EXTRA_CASES','').strip()
-if route not in ('native','chat','paired') or (not live and route != 'chat') or (extra and not paired):
+if route not in ('native','chat','paired') or (not live and route != 'chat') or (extra and route not in ('native','paired')):
     raise SystemExit('Invalid route')
 cases = [(mode,target)]
 if extra:
@@ -37,7 +40,7 @@ def lookup(mode, target, route):
                     conn.sendall((secret.strip()+'\n').encode())
             threading.Thread(target=deliver,daemon=True).start()
         result=adb('shell','am','instrument','-w','-r','-e','class','app.daiyu.android.model.generation.CloudResearch#lookup',
-            '-e','route',route,'-e','operation',mode,'-e','targetId',target,'-e','live','yes' if live else 'no',
+            '-e','route',route,'-e','readerId',reader,'-e','operation',mode,'-e','targetId',target,'-e','live','yes' if live else 'no',
             'app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner').decode(errors='replace')
         status=[]
         for line in result.splitlines():
@@ -52,11 +55,13 @@ def lookup(mode, target, route):
     # lost instrumentation or access/rate errors, rather than retrying a paid request.
     if not any(re.fullmatch(r'requests=\d+;complete=(true|false)',s) for s in status):
         raise SystemExit('No instrumented result; batch stopped')
+    if live and ('authorized_base=true' not in status or 'requests=0;complete=false' in status):
+        raise SystemExit('Unverified configuration; batch stopped')
     if any(re.search(r'^model=.*;http=(401|402|403|429)$',s) for s in status):
         raise SystemExit('Access or rate limit; batch stopped')
     return 'OK (1 test)' in result and any(s.endswith(';complete=true') for s in status)
 
-# Predeclare both rounds independently of results. Never rerun a failed trial.
+# Predeclare all cases and rounds independently of results. Never rerun a failed trial.
 plan = [(trial,i,op,name,path) for trial in range(1,3 if paired else 2)
         for i,(op,name) in enumerate(cases,1)
         for path in (('chat','native') if paired else (route,))]

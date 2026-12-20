@@ -28,6 +28,20 @@ internal data class MediaCapabilityRules(
         private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?K|[1-9][0-9]{1,4}p")
         private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
 
+        // Casing guidance only. Never normalize submitted values or silently infer a publisher code.
+        private val spelling = Regex("""(?<![a-zA-Z0-9_.+-])([1-9][0-9]{0,4}(?:\.[0-9])?)([pPKk])(?![a-zA-Z0-9_+-]|\.[a-zA-Z0-9])""")
+        fun tierSpellings(text: String): Map<String,String> {
+            val codes = linkedMapOf<String, String>()
+            val ambiguous = mutableSetOf<String>()
+            for (hit in spelling.findAll(text)) {
+                val display = hit.groupValues[1] + if (hit.groupValues[2].equals("p",true)) "p" else "K"
+                if (!tier.matches(display)) continue
+                if (codes.size >= 32 && display !in codes) return emptyMap()
+                if (codes.getOrPut(display) { hit.value } != hit.value) ambiguous.add(display)
+            }
+            return codes.filter { (key,value) -> key != value && key !in ambiguous }
+        }
+
         private fun JSONObject.only(vararg fields: String) {
             require(keys().asSequence().all { it in fields })
         }

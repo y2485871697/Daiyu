@@ -34,7 +34,7 @@ internal class MediaResearchAgent(
     private val searches = mapOf(
         "reference" to "${t.model} $operation official API documentation request parameters",
         "overview" to "${t.model} official developer documentation",
-        "limits" to "${t.model} $operation API constraints examples",
+        "limits" to "\"${t.model}\" $operation API request parameters constraints examples",
         "local" to "${t.model} $mode 官方 API 接口文档 参数限制",
     )
     private fun safe(s: String) = !secret(s) && !s.contains(t.host,true)
@@ -102,7 +102,12 @@ internal class MediaResearchAgent(
             if (text.length > remaining) continue
             included.add(id)
             navigation.getJSONObject(id).put("completeText",complete || pages.getValue(id).text.length <= 5200)
-            docs.put(JSONObject().put("id",id).put("offset",if (complete) 0 else key.second).put("text",text))
+            val document = JSONObject().put("id",id).put("offset",if (complete) 0 else key.second).put("text",text)
+            // An orthography hint, never evidence. Only derive it from the current visible slice.
+            // The submitted mapping must still pass the original value and combination checks.
+            val spellings = MediaCapabilityRules.tierSpellings(text)
+            if (spellings.isNotEmpty()) document.put("tierSpellings",JSONObject(spellings))
+            docs.put(document)
             remaining -= text.length
         }
         data.put("evidenceIds",JSONArray(included.toList()))
@@ -118,6 +123,10 @@ internal class MediaResearchAgent(
         var spent = 0
         repeat(16) {
             currentCoroutineContext().ensureActive()
+            // Searching, listing, or finding cannot turn navigation-only rows into evidence.
+            // Do not start a paid turn after the last possible document failed qualification.
+            if (readAttempts >= 8 && qualified.isEmpty())
+                throw MediaLookupFailure("已用完读页次数，没有可核实该型号和输入方式的正文",Code.LOOKUP_LIMIT)
             val input = context(note,it,stale)
             spent += input.length + prompt.length
             if (input.length > 56000 || spent > 400000) limit()
@@ -210,11 +219,14 @@ internal class MediaResearchAgent(
         {"action":"list_links","id":0} 仅列 links>0 且 listed=false 的已读页同站链接。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
         {"action":"find_in_page","id":0,"text":"请求正文关键词"} 仅查 completeText=false 的页，找未展示的命中段。短页已读完。
         actionsLeft 含本轮。连续三轮无新资料即停止。资料够就立即提交；stale>=2 时不要重复查阅，提交能核实的结果或换未读资料。
-        {"action":"submit_capability","evidence":{"model":0,"ratio":1,"resolution":1,"allow":1},"capability":{...}}
-        提交的最外层只能有 action、evidence、capability（工具调用不含 action）。parameters、binding 和可选 allow、defaults 均放在 capability 内。
+        提交动作名 submit_capability。最外层只能有 action、evidence、capability（工具调用不含 action）。
+        capability 仅含 parameters、binding 和可选 allow、defaults；禁止在此另加型号、输入、说明、来源、字段或映射。
+        evidence 结构示意（按实际字段增删、编号换成实际值）：${if (t.video) """{"model":0,"ratio":0,"resolution":0,"duration":0,"allow":0}""" else """{"model":0,"ratio":0,"resolution":0,"allow":0}"""}
+        evidence 不能用原始字段路径作键。无 allow 时不写对应证据。使用 size 代替比例和分辨率时，证据键也改为 size。
+        所有 resolutions 与 defaults.resolution 必须用大写 K、小写 p 或小写 x 的纯尺寸，不可加单位、空格或档位标签。原文大小写不同也要在 binding.tiers 完整保留每档原值（展示→原值）。tierSpellings 仅提示正文中出现的写法，不能当作可选值或搭配依据。
         只根据 documents 正文提交。所有证据编号都必须来自 evidenceIds，同一页能核实多项时重复该编号，不得引用仅供导航的页。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
         各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
-        允许组需有同一行的搭配依据、同一个完整请求 JSON（可跨行，型号、输入方式、各字段类型和值均一致），或明确独立组合说明。有完整请求示例时至少保留该实例的单值组，但不要扩大成任意搭配。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
+        提交 allow 前逐组检查所有组合，枚举值同时出现不等于任意组合。允许组需有同一行的搭配依据、同一个完整请求 JSON（可跨行，型号、输入方式、各字段类型和值均一致），或明确独立组合说明。有完整请求示例时至少保留该实例的单值组，但不要扩大成任意搭配。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
     """.trimIndent() + "\n" + MediaCapabilityLookup.parameterRules(t.video,t.hasImage) + "\n" + MediaDiscovery.bindingRules(t)
 
     companion object {

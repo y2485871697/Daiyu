@@ -46,6 +46,16 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONTokener
 
+/** Per-WebView, consumed by the first intercepted request even if it is rejected.
+ * Only the app's synchronous loadDataWithBaseURL bootstrap can precede all page code.
+ * Never let a navigation, redirect or a subresource use WebView's default handler. */
+internal class InitialMemoryDocument {
+    private val pending = AtomicBoolean(true)
+    fun take(main: Boolean, method: String, scheme: String?, redirect: Boolean, gesture: Boolean) =
+        pending.getAndSet(false) && main && method == "GET" && scheme == "data" && !redirect && !gesture
+    fun close() { pending.set(false) }
+}
+
 /** Call after lookupInput's settings/secret check. Neither the results nor the selected text
  * are trusted instructions. The caller must establish publisher and model identity. */
 internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
@@ -333,16 +343,30 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
                 view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 view.setDownloadListener { _, _, _, _, _ -> }
                 var ready = false
+                val initial = InitialMemoryDocument()
                 view.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                        val asset = runCatching { loadAsset(request, origin) }
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        initial.close()
+                        return true
+                    }
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                        // Chromium can intercept the initial in-memory data: load, even with an HTTPS base.
+                        // Only that load uses the built-in data reader. No network requests pass through.
+                        if (initial.take(request.isForMainFrame, request.method, request.url.scheme,
+                                request.isRedirect, request.hasGesture())) return null
+                        val asset = if (request.isForMainFrame) {
+                            attempt?.rejectAsset(AssetReject.REQUEST)
+                            null
+                        } else runCatching { loadAsset(request, origin) }
                             .onFailure { attempt?.rejectAsset(AssetReject.ERROR) }.getOrNull()
                         attempt?.asset(asset != null)
                         if (asset != null) return asset
                         return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())
                     }
-                    override fun onPageFinished(view: WebView, url: String?) { ready = true }
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        initial.close()
+                        ready = true
+                    }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         attempt?.stage = Stage.RENDERER_GONE
                         gone = true

@@ -55,11 +55,16 @@ private fun receiptAppearance(receipt: String): DirectMediaAppearance = key(rece
     val stamp by produceState(initialValue = DirectMediaReceipts.cached(receipt)) {
         if (value == null) value = DirectMediaReceipts.await(context, receipt)
     }
-    val version = stamp ?: return@key ordinaryMedia
-    if (version <= mounted) return@key historicalMedia
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(progress) { progress.animateTo(1f, tween(350, easing = LinearEasing)) }
-    DirectMediaAppearance(true, progress.value)
+    val version = stamp
+    when {
+        version == null -> ordinaryMedia
+        version <= mounted -> historicalMedia
+        else -> {
+            val progress = remember { Animatable(0f) }
+            LaunchedEffect(progress) { progress.animateTo(1f, tween(350, easing = LinearEasing)) }
+            DirectMediaAppearance(true, progress.value)
+        }
+    }
 }
 
 @Composable

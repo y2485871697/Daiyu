@@ -15,9 +15,9 @@ on:
         type: string
         required: true
       route:
-        description: paired 为逐例普通、原生各两次独立查参（不以回退冒充原生）
+        description: renderer 仅运行无密钥内存文档检查；paired 为逐例普通、原生各两次独立查参（不以回退冒充原生）
         type: choice
-        options: [chat, native, paired]
+        options: [chat, native, paired, renderer]
         default: chat
       extra_cases:
         description: 仅 paired，至多6个额外公开用例，格式 t2v:型号,i2i:型号，严禁填密钥
@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
-    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha && (inputs.route != 'renderer' || !inputs.live)
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ inputs.route == 'paired' && 120 || 45 }}
     env:
@@ -77,7 +77,15 @@ jobs:
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") = 1 ]]; do sleep 3; done'
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: 无网络、无密钥核对隔离渲染正文和本地脚本
+        if: inputs.route == 'renderer'
+        run: |
+          set -euo pipefail
+          adb shell am instrument -w -r -e class 'app.daiyu.android.model.generation.CloudResearch#documentFrame' app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/frame.txt"
+          grep -Fq 'OK (1 test)' "$RUNNER_TEMP/frame.txt"
+          grep -Fq ';ok=true' "$RUNNER_TEMP/frame.txt"
       - name: 按预定用例独立查参，不补跑
+        if: inputs.route != 'renderer'
         env:
           RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
           LIVE: ${{ inputs.live }}

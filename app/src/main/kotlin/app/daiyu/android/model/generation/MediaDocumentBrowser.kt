@@ -158,7 +158,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
                                 MediaDocumentText.markdown(it.bytes)
                             }
                         }) {
-                            val rendered = render(network, url, html, attempt)
+                            val rendered = render(url, html, attempt, network::asset)
                             // HTTP succeeded but the JS shell had no readable body. Keep links for navigation only.
                             if (rendered == null && references != null && attempt?.snapshot in setOf(Snapshot.SHORT, Snapshot.EMPTY)) ""
                             else rendered
@@ -296,7 +296,8 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
-    private suspend fun render(network: PublicReads, url: HttpUrl, html: String, attempt: Attempt?): String? =
+    internal suspend fun render(url: HttpUrl, html: String, attempt: Attempt?,
+        loadAsset: (WebResourceRequest, String) -> WebResourceResponse?): String? =
         withContext(Dispatchers.Main.immediate) {
             // Never give untrusted HTML an actual site's origin, even on older single-profile WebViews.
             val name = "doc-${UUID.randomUUID()}"
@@ -335,7 +336,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                        val asset = runCatching { network.asset(request, origin) }
+                        val asset = runCatching { loadAsset(request, origin) }
                             .onFailure { attempt?.rejectAsset(AssetReject.ERROR) }.getOrNull()
                         attempt?.asset(asset != null)
                         if (asset != null) return asset

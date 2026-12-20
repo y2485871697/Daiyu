@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
@@ -35,6 +36,40 @@ class CloudResearch {
         val roles = arrayOf("model","ratio","resolution","duration","size","allow")
         record("strict=true;outer=${structure(obj)};inner=${structure(cap)};roles=${mask(proof,*roles)};" +
             "fields=${mask(cap?.optJSONObject("binding")?.optJSONObject("fields"),*roles)};groups=${cap?.optJSONArray("allow")?.length()}")
+    }
+
+    // In-memory comparison only. No network client, provider connection, device settings or key.
+    @Test fun documentFrame() {
+        val browser = MediaDocumentBrowser(instrumentation.targetContext)
+        val top = AtomicInteger()
+        val data = AtomicInteger()
+        val same = AtomicInteger()
+        val scripts = AtomicInteger()
+        val marker = java.util.UUID.randomUUID().toString()
+        val attempt = LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT)
+        val html = """<main>Document $marker ${"visible text ".repeat(36)}</main>
+            <script>document.querySelector('main').append(' inside')</script>
+            <script src="/fixture.js"></script>"""
+        val text = runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(23000L) {
+                browser.render("https://document.invalid/check".toHttpUrl(),html,attempt) { req,origin ->
+                    if (req.isForMainFrame) {
+                        top.incrementAndGet()
+                        if (req.url.scheme == "data") data.incrementAndGet()
+                        if (req.url.toString() == "https://$origin/check") same.incrementAndGet()
+                        null
+                    } else if (req.method == "GET" && req.url.toString() == "https://$origin/fixture.js") {
+                        scripts.incrementAndGet()
+                        android.webkit.WebResourceResponse("application/javascript","UTF-8",
+                            "document.querySelector('main').append(' external')".byteInputStream())
+                    } else null
+                }
+            }
+        }.orEmpty()
+        val ok = marker in text && "inside" in text && "external" in text && scripts.get() == 1
+        record("frame=${top.get()};data=${data.get()};same=${same.get()};assets=${scripts.get()};" +
+            "length=${text.length};html=${marker in text};inline=${"inside" in text};external=${"external" in text};ok=$ok")
+        check(ok) { "The isolated document or its local script did not load" }
     }
 
     @Test fun lookup() {

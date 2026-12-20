@@ -85,15 +85,19 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             if (text.length !in 100..24000 || !MediaDiscovery.allowed(url, t) || sensitive(url)) reject()
             val marker = if (t.video) (if (t.hasImage) imageVideo else textVideo)
                 else if (t.hasImage) imageEdit else textImage
-            val stop = Regex("""(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:responses?(?: (?:body|parameters|examples?|schema))?|returns|响应(?:体|参数|示例)?|返回参数)[ \t]*[:：]?[ \t]*$""")
-            val section = text.take(stop.find(text)?.range?.first ?: text.length)
+            val clean = cleanBody(text, sensitive)
             val name = printedName(t) ?: reject()
-            val omitted = Regex("""(?i)authorization|\bbearer\s+|api[_-]?key|set-cookie|access[_-]?token|password""")
-            val clean = section.lineSequence().filterNot { omitted.containsMatchIn(it) || sensitive(it) }
-                .joinToString("\n").replace(Regex("""https?://[^\s"']+"""), "").replace("×", "x").trim()
             if (clean.length < 100 || !name.containsMatchIn(clean) || sensitive(clean) || clean.contains(t.host,true) ||
                 unrelated.containsMatchIn(clean.take(256)) || !supportsMode(marker, clean)) reject()
             return MediaPublicGuide(url, clean)
+        }
+
+        fun cleanBody(text: String, sensitive: (String) -> Boolean): String {
+            val stop = Regex("""(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:outputs?|输出|responses?(?: (?:body|parameters|examples?|schema))?|returns|响应(?:体|参数|示例)?|返回参数)[ \t]*[:：]?[ \t]*$""")
+            val section = text.take(stop.find(text)?.range?.first ?: text.length)
+            val omitted = Regex("""(?i)authorization|\bbearer\s+|api[_-]?key|set-cookie|access[_-]?token|password""")
+            return section.lineSequence().filterNot { omitted.containsMatchIn(it) || sensitive(it) }
+                .joinToString("\n").replace(Regex("""https?://[^\s"']+"""), "").replace("×", "x").trim()
         }
 
         // Only for an already selected page. Preserve object membership before the DOM

@@ -16,11 +16,11 @@ import org.json.JSONObject
 
 /** Never cache a send permit. A fresh visit revalidates the last choice with its current connection. */
 private object RecentMediaDocuments {
-    data class Entry(val caps: MediaCapabilities, val shape: PublisherShape, val saved: Long = System.nanoTime())
+    data class Entry(val caps: MediaCapabilities, val shape: PublisherShape, val provenance: Map<String,String>, val saved: Long = System.nanoTime())
     private val entries = android.util.LruCache<String, Entry>(12)
-    fun get(key: String) = entries.get(key)?.takeIf { System.nanoTime() - it.saved in 0L..900_000_000_000L }
-    fun store(key: String, data: MediaCapabilities, shape: PublisherShape) {
-        entries.put(key, Entry(data, shape))
+    fun get(key: String) = entries.get(key)?.takeIf { System.nanoTime() - it.saved in 0L..86_400_000_000_000L }
+    fun store(key: String, data: MediaCapabilities, shape: PublisherShape, provenance: Map<String,String>) {
+        if (!data.viewOnly) entries.put(key, Entry(data, shape, provenance))
     }
 }
 
@@ -36,7 +36,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     private val browser = MediaDocumentBrowser(context)
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
     // Old caches could contain relay documentation without a source decision.
-    private val key = "document-v3:${target.cacheKey}"
+    private val key = "research-v4:${target.cacheKey}"
     val picker = MediaLookupPicker()
     val table get() = picker.catalog?.providerGroups?.isEmpty() == true
     val agent get() = picker.catalog?.selectedModel
@@ -163,7 +163,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
                     check(settings.model == lookup.apiModelId)
                     MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
                         lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey,
-                        browse = browser::load)
+                        research = browser)
                 }
                 ensureActive()
                 acceptDocument(evidence)
@@ -180,8 +180,9 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     private fun acceptDocument(evidence: MediaLookupEvidence) {
         require(scope.isActive && (evidence.byCitation != evidence.document) && evidence.publisher != null)
         val data = requireNotNull(evidence.resolve(target, true))
+        if (data.viewOnly && caps?.viewOnly == false) throw MediaLookupFailure("未核实新组合，已保留上次可用参数")
         publisher = evidence.publisher
-        RecentMediaDocuments.store(key, data, evidence.publisher)
+        RecentMediaDocuments.store(key, data, evidence.publisher, evidence.provenance)
         // Retain a selection only if the new table still describes that exact combination.
         val last = (if (caps == null) prior else choice)?.takeIf { it in data }
         prefs.edit().putString("last:$key", last?.encode()?.toString()).apply()

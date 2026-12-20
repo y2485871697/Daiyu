@@ -48,8 +48,40 @@ import org.json.JSONTokener
 
 /** Call after lookupInput's settings/secret check. Neither the results nor the selected text
  * are trusted instructions. The caller must establish publisher and model identity. */
-internal class MediaDocumentBrowser(context: Context) {
+internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
     private val app = context.applicationContext
+
+    override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<MediaSearchResults.Candidate> {
+        require(!SECRET.containsMatchIn(query) && !query.contains(t.host, true))
+        val trace = currentCoroutineContext()[LookupBrowserTrace]
+        return MediaPageChoice.order(t, MediaSearchResults.find(t, query, trace) { url, rss, original ->
+            val attempt = original ?: trace?.researchAttempt(when {
+                rss -> Page.BING_RSS
+                url.queryParameter("q") != null && url.encodedPath == "/search" -> Page.BING
+                else -> Page.DUCK
+            })
+            try {
+                page(url, t, true, progress, attempt, rss)?.second ?: failedRead(attempt)
+            } finally { if (original == null) attempt?.finish() }
+        })
+    }
+
+    private fun failedRead(attempt: Attempt?): Nothing {
+        if (attempt?.timedOut == true || attempt?.stage == Stage.TIMEOUT)
+            throw MediaLookupFailure("读取公开资料超时，已停止", Code.LOOKUP_TIMEOUT)
+        if (attempt != null && attempt.status in 300..599) fail("读取公开资料失败（HTTP ${attempt.status}）")
+        fail("公开资料请求或页面读取失败，已停止")
+    }
+
+    override suspend fun read(t: MediaTarget, url: HttpUrl, visit: (HttpUrl) -> Boolean, progress: () -> Unit): MediaReading {
+        require(MediaSearchResults.document(url, t) && visit(url))
+        val attempt = currentCoroutineContext()[LookupBrowserTrace]?.researchAttempt(Page.DOCUMENT) ?: Attempt(Page.DOCUMENT)
+        val references = MediaReferences(t)
+        try {
+            val result = page(url, t, false, progress, attempt, references = references, visit = visit) ?: failedRead(attempt)
+            return MediaReading(result.first, result.second, references.results())
+        } finally { attempt.finish() }
+    }
 
     suspend fun load(
         t: MediaTarget,
@@ -90,7 +122,8 @@ internal class MediaDocumentBrowser(context: Context) {
     private fun fail(message: String): Nothing = throw MediaLookupFailure(message, Code.LOOKUP_DOCUMENT)
 
     private suspend fun page(start: HttpUrl, t: MediaTarget, searching: Boolean, progress: () -> Unit,
-        attempt: Attempt?, rss: Boolean = false): Pair<HttpUrl, String>? {
+        attempt: Attempt?, rss: Boolean = false, references: MediaReferences? = null,
+        visit: (HttpUrl) -> Boolean = { true }): Pair<HttpUrl, String>? {
         // Distinguish a page deadline from a completed null result without changing cancellation.
         var completed = false
         val result = withTimeoutOrNull(if (searching) 14_000L else 25_000L) {
@@ -105,7 +138,7 @@ internal class MediaDocumentBrowser(context: Context) {
                     while (reply.location != null) {
                         if (searching || ++hops > 4) return@withContext null
                         val next = url.resolve(requireNotNull(reply.location)) ?: return@withContext null
-                        if (next.host != start.host || !MediaSearchResults.document(next, t))
+                        if (next.host != start.host || !MediaSearchResults.document(next, t) || !visit(next))
                             return@withContext null
                         url = next
                         reply = network.main(url, document = true) ?: return@withContext null
@@ -119,6 +152,7 @@ internal class MediaDocumentBrowser(context: Context) {
                     if (reply.markdown) {
                         attempt?.stage = Stage.MARKDOWN
                         attempt?.body = LookupBrowserTrace.Body.MARKDOWN
+                        references?.markdown(url, reply.bytes)
                         val text = MediaDocumentText.markdown(reply.bytes) ?: return@withContext null
                         attempt?.stage = Stage.DONE
                         return@withContext url to text
@@ -131,11 +165,18 @@ internal class MediaDocumentBrowser(context: Context) {
                                 html.contains("sw-Card Algo") || html.contains("id=\"web\"")
                         }
                         if (searching) MediaSearchHtml.rows(html)
-                        else MediaPageBody.read(t, url, html, attempt, alternate = { link ->
+                        else MediaPageBody.read(t, url, html, attempt, references, alternate = alternate@{ link ->
+                            if (!visit(link)) return@alternate null
                             network.main(link, document = true, alternate = true)?.takeIf { it.markdown }?.let {
+                                references?.markdown(link, it.bytes)
                                 MediaDocumentText.markdown(it.bytes)
                             }
-                        }) { render(network, url, html, attempt) }
+                        }) {
+                            val rendered = render(network, url, html, attempt)
+                            // HTTP succeeded but the JS shell had no readable body. Keep links for navigation only.
+                            if (rendered == null && references != null && attempt?.snapshot in setOf(Snapshot.SHORT, Snapshot.EMPTY)) ""
+                            else rendered
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

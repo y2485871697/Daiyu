@@ -5,6 +5,14 @@ import junit.framework.TestCase
 /** Same randomized fixtures as the JVM suite, using Android JSON, URI and HTML handling.
  * No network, user settings or real generation request. */
 class MediaLookupFlowDeviceTest : TestCase() {
+    fun testResearchAgent() {
+        MediaResearchTest().apply {
+            fourModesWithoutNative()
+            nativeCitationsOnlySeedNavigation()
+            rejectUnprovedActionsAndStopOnce()
+        }
+    }
+
     fun testFourModesFromSearchCardToSingleUseRequest() {
         MediaPublicFlowTest().documentSelectionThroughSingleUsePlacementInAllFourModes()
     }

@@ -9,7 +9,7 @@ import kotlin.coroutines.CoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One lookup, one attempt per search kind and at most one selected document. No addresses, model,
+/** One lookup, bounded attempt history including multi-page research. No addresses, model,
  * headers, error messages, search results or page text in the diagnostic record. */
 internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LookupBrowserTrace>
@@ -58,7 +58,13 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     var supplementalCandidates: Int? = null
     private val pages = linkedMapOf<Page, Attempt>()
     fun start(page: Page): Attempt? = if (page in pages) null else Attempt(page).also { pages[page] = it }
+    private val research = mutableListOf<Attempt>()
+    fun researchAttempt(page: Page) = Attempt(page).also {
+        if (research.size == 24) research.removeAt(0)
+        research.add(it)
+    }
     fun appendTo(out: JSONObject) {
+        if (research.isNotEmpty()) out.put("research_pages", JSONArray().also { rows -> research.forEach { rows.put(it.json()) } })
         supplementalCandidates?.let { out.put("supplemental_candidates", it) }
         inputMode?.let { out.put("lookup_input_mode", it) }
         indexStage?.let { out.put("index_stage", it.name) }

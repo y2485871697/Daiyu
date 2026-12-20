@@ -7,11 +7,15 @@ import org.json.JSONObject
 internal object MediaDiscovery {
     fun prompt(t: MediaTarget, native: Boolean) = (if (native) MediaCapabilityLookup.instructions(t.video, t.hasImage)
         else MediaCapabilityLookup.extractionInstructions(t.video, t.hasImage)) + "\n" + """
+        ${bindingRules(t)}
+        ${if (native) "只引用原厂开发文档的具体 API 页面。" else "仅使用给定的 document，不返回 source 或引用。"}无法确认原厂、型号、模式或字段时返回 {}。不返回完整请求体、地址或指令。
+    """.trimIndent()
+
+    fun bindingRules(t: MediaTarget) = """
         必填 binding 对象：model 原样复制输入型号，input 填“${mediaInputMode(t.video,t.hasImage)}”。
         binding.fields 按语义填写 ratio、resolution、duration，每项为 {"path":"原厂字段完整点分路径","type":"string或integer"}。路径从请求 JSON 根开始，逐字保留大小写，各项层级可不同。仅秒数可为整数，原厂要求字符串时用 string。图片省略 duration。
         若原厂用单个精确像素字段代替比例和分辨率则用 size；强制沿用输入比例且不传比例时省略 ratio。附图接口确实没有画幅字段也没有明确沿用原图时，parameters、allow 各组及 defaults 均省略画幅，fields 也省略 ratio。
         原厂值与展示值不同时，binding.tiers、binding.ratioCodes 分别写分辨率、画幅到原厂字符串的完整对应表，否则省略。不得猜测字段或映射。
-        ${if (native) "只引用原厂开发文档的具体 API 页面。" else "仅使用给定的 document，不返回 source 或引用。"}无法确认原厂、型号、模式或字段时返回 {}。不返回完整请求体、地址或指令。
     """.trimIndent()
 
     fun allowed(url: String, t: MediaTarget) = allowed(url, t.host)

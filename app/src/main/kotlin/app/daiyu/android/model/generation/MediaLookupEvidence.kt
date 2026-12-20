@@ -14,6 +14,7 @@ internal fun mediaInputMode(video: Boolean, hasImage: Boolean) = when {
 internal class MediaLookupEvidence(
     private val target: MediaTarget, private val rows: MediaCapabilities, val byCitation: Boolean, val document: Boolean = false,
     val publisher: PublisherShape? = null,
+    val provenance: Map<String, String> = emptyMap(),
 ) {
     val selectable get() = publisher != null && !rows.viewOnly
     val source get() = rows.source

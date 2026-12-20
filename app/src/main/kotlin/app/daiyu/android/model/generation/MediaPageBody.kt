@@ -18,7 +18,11 @@ internal object MediaPageBody {
         "[hidden],[inert],[aria-hidden=true],[role=navigation],[role=menu],[role=dialog]"
 
     suspend fun read(t: MediaTarget, url: HttpUrl, html: String, trace: Attempt?,
-        alternate: suspend (HttpUrl) -> String?, render: suspend () -> String?): String? {
+        alternate: suspend (HttpUrl) -> String?, render: suspend () -> String?): String? =
+        read(t, url, html, trace, null, alternate, render)
+
+    suspend fun read(t: MediaTarget, url: HttpUrl, html: String, trace: Attempt?,
+        references: MediaReferences?, alternate: suspend (HttpUrl) -> String?, render: suspend () -> String?): String? {
         val context = currentCoroutineContext()
         context.ensureActive()
         if (!MediaSearchResults.document(url, t) || html.length > 4 * 1024 * 1024 || html.count { it == '<' } > 60_000) return null
@@ -29,6 +33,11 @@ internal object MediaPageBody {
         }
         val doc = Parser.htmlParser().setMaxDepth(128).parseInput(html, "")
         context.ensureActive()
+        if (references != null) {
+            doc.select("script,style,template,noscript,iframe,svg,form,[hidden],[inert],[aria-hidden=true]").remove()
+            for (el in doc.select("[style]")) if (hidden.containsMatchIn(el.attr("style"))) el.remove()
+            references.html(url, doc)
+        }
         doc.select(OMIT).remove()
         for (el in doc.select("[style]")) if (hidden.containsMatchIn(el.attr("style"))) el.remove()
         val main = doc.select("main,[role=main]")
@@ -77,6 +86,11 @@ internal object MediaPageBody {
                 }
             }
             trace?.staticRead = result
+            // A visible overview or partial reference is useful navigation, not yet evidence.
+            if (references != null && text.length in 100..24000) {
+                trace?.body = Body.STATIC
+                return text
+            }
         } else trace?.staticRead = if (root == null) StaticRead.NO_SINGLE_ROOT else StaticRead.NESTED
         context.ensureActive()
         // Only an explicit publisher-declared representation of this exact path; ignore <base>,
@@ -95,7 +109,7 @@ internal object MediaPageBody {
             trace?.alternateRead = AlternateRead.READING
             val content = alternate(md)
             context.ensureActive()
-            checked(content)?.let { trace?.alternateRead = AlternateRead.ACCEPTED; return it }
+            (checked(content) ?: content?.takeIf { references != null })?.let { trace?.alternateRead = AlternateRead.ACCEPTED; return it }
             trace?.alternateRead = if (content == null) AlternateRead.UNREADABLE else AlternateRead.REJECTED
         } else trace?.alternateRead = AlternateRead.NO_UNIQUE_LINK
         trace?.body = Body.RENDER

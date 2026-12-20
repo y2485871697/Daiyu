@@ -25,8 +25,9 @@ diagnostic_motion_start() {
       [[ $value =~ ^1(\.0+)?$ ]]
     done
     motion_path=/data/misc/perfetto-traces/daiyu-motion.perfetto-trace
-    adb_stage motion-config 10 push "$SCRIPT_DIR/diagnostics/motion-timeline.pbtxt" /data/local/tmp/motion.pbtxt
-    adb_stage motion-start 30 shell perfetto --background-wait --txt -c /data/local/tmp/motion.pbtxt -o "$motion_path" > smoke/motion-start.txt
+    # Feed the config on stdin: perfetto's SELinux domain cannot traverse shell_data_file.
+    adb_stage motion-start 30 shell -T perfetto --background-wait --txt -c - -o "$motion_path" \
+      < "$SCRIPT_DIR/diagnostics/motion-timeline.pbtxt" > smoke/motion-start.txt
     motion_pid=$(tr -d '\r' < smoke/motion-start.txt | grep -E '^[0-9]+$' | tail -1)
     adb_stage motion-ready 10 shell kill -0 "$motion_pid"
   fi

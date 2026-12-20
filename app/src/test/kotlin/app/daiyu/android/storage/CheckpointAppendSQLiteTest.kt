@@ -15,6 +15,11 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class CheckpointAppendSQLiteTest {
     @Test fun priorProofIsRetiredOnlyOnExactMatchAndRollbackKeepsDurableVersion() {
+        verifyStorage(linked = true)
+        verifyStorage(linked = false)
+    }
+
+    private fun verifyStorage(linked: Boolean) {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("conversations.db")
         val database = ConversationDatabase(context)
@@ -27,8 +32,13 @@ class CheckpointAppendSQLiteTest {
                 listOf(MessageBlock.Text("question", "question")), RunStatus.COMPLETED, createdAt = 12L)
             val reply = user.copy(id = MessageId("answer"), role = "assistant", blocks = emptyList(), status = RunStatus.RUNNING)
             database.send(user, reply)
-            val history = List(3) { i -> user.copy(id = MessageId("history-$i"),
+            // Original fixture qualifies for a separate immutable history. Exercise the
+            // full-payload fallback too, just beyond the 512-row witness ceiling.
+            val large = List(3) { i -> user.copy(id = MessageId("history-$i"),
                 runId = RunId("history-run-$i"), blocks = listOf(MessageBlock.Text("text-$i", "$i:" + "x".repeat(2_900_000)))) } + user
+            val history = if (linked) large else List(509) { i ->
+                user.copy(id = MessageId("older-$i"), runId = RunId("older-run-$i"))
+            } + large
             fun next(n: Int): RunCheckpoint {
                 val blocks = listOf(MessageBlock.Text("body", "正文🙂".repeat(n)))
                 val part = MessageHistorySegment(reply.id, "assistant", blocks, createdAt = reply.createdAt)
@@ -39,6 +49,21 @@ class CheckpointAppendSQLiteTest {
             val cache = field.get(runtime) as RuntimeCheckpointReuse
             runtime.commitCheckpoint(next(1))
             val old = cache.expectedPayload("answer")
+            fun frameBytes() = db.compileStatement(
+                "SELECT coalesce(sum(length(payload)),0) FROM runtime_history_frames WHERE message_id='answer'"
+            ).use { it.simpleQueryForLong() }
+            if (linked) {
+                val size = frameBytes()
+                assertTrue(size > 8 * 1024 * 1024)
+                assertTrue(old.size in 1 until 256 * 1024)
+                assertEquals(next(1), SQLiteRuntimeStore.readCheckpointSnapshot(db, "answer"))
+                runtime.commitCheckpoint(next(2))
+                assertEquals(size, frameBytes())
+                assertTrue(cache.expectedPayload("answer").size in 1 until 256 * 1024)
+                assertEquals(next(2), SQLiteRuntimeStore.readCheckpointSnapshot(db, "answer"))
+                return
+            }
+            assertEquals(0L, frameBytes())
             check(old.size > 8 * 1024 * 1024)
             runtime.commitCheckpoint(next(2))
             assertSame(old, cache.expectedPayload("answer"))

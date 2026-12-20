@@ -88,6 +88,29 @@ class ResponsesMediaInputTest {
             return ("""data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[$read$answer]}}""" + "\n\n").byteInputStream()
         }
     }
+    /** Consume the controller's real, still-live media plan through the synthetic Files/Responses pair. */
+    internal fun verifyControllerSend(settings: app.daiyu.android.storage.ModelSettings, history: List<Message>,
+                                     plan: DirectMediaPlan, original: ByteArray) {
+        video = original
+        val model = ResponsesModel(settings, { Wire(it) }, null,
+            sessionContext = SessionGatewayContext(history.single().conversationId, directMedia = plan))
+        model.open(history).next(emptyList()) { }
+        assertEquals(1, uploads)
+        val raw = checkNotNull(uploadBytes)
+        val header = String(raw, 0, minOf(1024, raw.size), Charsets.ISO_8859_1)
+        val start = header.indexOf("video/mp4\r\n\r\n") + "video/mp4\r\n\r\n".length
+        assertTrue(start > 100)
+        assertArrayEquals(original, raw.copyOfRange(start, start + original.size))
+        val body = bodies.single()
+        assertTrue(body.getJSONArray("tools").toString().contains("video_read"))
+        val parts = body.getJSONArray("input").getJSONObject(0).getJSONArray("content")
+        val ref = parts.getJSONObject(parts.length() - 1)
+        assertEquals("input_video_reference", ref.getString("type"))
+        assertEquals("file-abc", ref.getString("file_id"))
+        assertEquals("server", ref.getString("execution"))
+        assertFalse(body.toString().contains("视频没有直接上传"))
+        assertTrue(deleted.await(5, TimeUnit.SECONDS))
+    }
     private fun runSend(row: Message = audioRow) {
         val plan = checkNotNull(DirectMediaPlan.capture(config, row, {
             opens++

@@ -1,0 +1,88 @@
+"""Check only the fixed diagnostic vocabulary. Never include raw output in errors."""
+import re
+
+
+def verified(status, junit_ok, live, native):
+    markers = [s for s in status if s.startswith('requests=')]
+    if len(markers) != 1 or markers[0] != status[-1]:
+        raise SystemExit('Missing or conflicting instrumentation receipt; batch stopped')
+    marker = re.fullmatch(r'requests=([0-9]{1,2});complete=(true|false)', markers[0])
+    if not marker or int(marker[1]) > (17 if native else 16):
+        raise SystemExit('Invalid instrumentation receipt; batch stopped')
+    complete = marker[2] == 'true'
+    if not live:
+        return junit_ok and complete
+    if status.count('authorized_base=true') != 1 or int(marker[1]) == 0:
+        raise SystemExit('Unverified configuration; batch stopped')
+    # Model access, quota and interrupted streams can lack an HTTP status. A final
+    # Android counter means instrumentation returned, not that the model replied.
+    if any(s.startswith(('model=', 'output_limit=', 'native_stop=NO_COMPLETION')) for s in status):
+        raise SystemExit('Query refusal or incomplete model result; batch stopped')
+    failures = [s.split(';', 1)[0] for s in status if s.startswith('failure=')]
+    if complete != junit_ok or (complete and failures):
+        raise SystemExit('Conflicting test result; batch stopped')
+    if not complete:
+        if len(failures) != 1 or failures[0] not in {
+            'failure=LOOKUP_DOCUMENT', 'failure=LOOKUP_SOURCE', 'failure=LOOKUP_OPTIONS',
+            'failure=LOOKUP_LIMIT', 'failure=LOOKUP_JSON', 'failure=LOOKUP_NO_CITATION',
+            'failure=LOOKUP_NO_EVENT',
+        }:
+            raise SystemExit('Missing or incomplete query result; batch stopped')
+        return False
+    def once(pattern):
+        return sum(bool(re.fullmatch(pattern, s)) for s in status) == 1
+    fixed = [s.partition('=')[2] for s in status if s.startswith('fixed_choices=')]
+    if fixed:
+        if not (len(fixed) == 1 and re.fullmatch('[1-9][0-9]{0,2}', fixed[0]) and
+                once('proof=2;ratios=0;resolutions='+fixed[0]+';durations=0;groups=0;selectable=true') and
+                once('assembly_match=true;assembly_fields=1')):
+            raise SystemExit('Missing fixed-size receipt; batch stopped')
+    elif not once(r'proof=[1-9]\d*;ratios=\d+;resolutions=[1-9]\d*;durations=\d+;groups=[1-9]\d*;selectable=true'):
+        raise SystemExit('Missing choices receipt; batch stopped')
+    if native:
+        if not (once('public_search=false') and once('search_tool=true;required=true;sources=true') and
+                once(r'seeded=true;count=[1-9]\d*') and
+                once(r'events=[1-9]\d*;citations=[1-9]\d*;fallback=null;read_seed=true;check=[A-Za-z_]+')):
+            raise SystemExit('Missing native search receipt; batch stopped')
+    elif not once('public_search=true') or any(s.startswith(('native_event=', 'seeded=', 'search_tool=')) for s in status):
+        raise SystemExit('Missing independent document search receipt; batch stopped')
+    if status.count('assembled=true;generation_posts=0') != 1 or sum(
+            bool(re.fullmatch(r'assembly_match=true;assembly_fields=[1-3]', s)) for s in status) != 1:
+        raise SystemExit('Missing assembly receipt; batch stopped')
+    return True
+
+
+if __name__ == '__main__':
+    # Run before any credential is injected, including in the renderer-only workflow.
+    start = ['authorized_base=true']
+    end = ['requests=3;complete=false']
+    proof = ['proof=4;ratios=1;resolutions=2;durations=0;groups=2;selectable=true']
+    direct = ['public_search=true']
+    search = ['public_search=false', 'search_tool=true;required=true;sources=true', 'seeded=true;count=2',
+              'events=3;citations=2;fallback=null;read_seed=true;check=null']
+    assembly = ['assembly_match=true;assembly_fields=2', 'assembled=true;generation_posts=0', 'requests=3;complete=true']
+    miss = start + ['failure=LOOKUP_OPTIONS;type=MediaLookupFailure'] + end
+    for native in (False, True):
+        route = search if native else direct
+        ok = start + route + proof + assembly
+        assert verified(ok, True, True, native)
+        pixels = start + route + ['proof=2;ratios=0;resolutions=2;durations=0;groups=0;selectable=true',
+                                  'fixed_choices=2', 'assembly_match=true;assembly_fields=1'] + assembly[1:]
+        assert verified(pixels, True, True, native)
+        assert not verified(miss, False, True, native)
+        for rows, junit in [(start,False), (miss + end,False), (end,False), (ok,False), (ok[:-3] + ok[-2:],True),
+                            (pixels[:-4] + pixels[-3:],True), (pixels[:-3] + assembly,True),
+                            (start + proof + assembly,True), (start + route + assembly,True),
+                            (start + (direct if native else search) + proof + assembly,True),
+                            (miss,True), (ok + ['requests=1;complete=true'],True),
+                            (start + ['failure=LOOKUP_RECEIPT'] + end,False),
+                            (start + ['native_stop=NO_COMPLETION'] + miss[1:],False)] + [
+                                (start + ['model=' + code] + miss[1:],False) for code in (
+                                    'RATE_LIMIT;http=null', 'AUTHENTICATION;http=401', 'REQUEST;http=402',
+                                    'PERMISSION;http=403', 'RATE_LIMIT;http=429', 'INCOMPLETE;http=null')]:
+            try:
+                verified(rows, junit, True, native)
+            except SystemExit:
+                continue
+            raise AssertionError('Missing stop')
+    print('research receipt guard: passed')

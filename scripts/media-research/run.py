@@ -1,5 +1,6 @@
 """Single-use runner. No credential in command arguments, device storage or reports."""
 import os, re, socket, subprocess, threading
+from receipt import verified
 
 secret = os.environ.pop('RESEARCH_AUTH', '').strip()
 mode = os.environ['MODE']
@@ -51,15 +52,7 @@ def lookup(mode, target, route):
                     print('research:',entry)
     if live:
         adb('reverse','--remove','tcp:31827')
-    # Only accept the instrumented test's own completion marker. Stop the batch on
-    # lost instrumentation or access/rate errors, rather than retrying a paid request.
-    if not any(re.fullmatch(r'requests=\d+;complete=(true|false)',s) for s in status):
-        raise SystemExit('No instrumented result; batch stopped')
-    if live and ('authorized_base=true' not in status or 'requests=0;complete=false' in status):
-        raise SystemExit('Unverified configuration; batch stopped')
-    if any(re.search(r'^model=.*;http=(401|402|403|429)$',s) for s in status):
-        raise SystemExit('Access or rate limit; batch stopped')
-    return 'OK (1 test)' in result and any(s.endswith(';complete=true') for s in status)
+    return verified(status, 'OK (1 test)' in result, live, route == 'native')
 
 # Predeclare all cases and rounds independently of results. Never rerun a failed trial.
 plan = [(trial,i,op,name,path) for trial in range(1,3 if paired else 2)

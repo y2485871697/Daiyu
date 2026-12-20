@@ -25,6 +25,8 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private val docs = Regex("(?i)documentation|developers?|API reference|official API|开发者|接口文档|官方文档|API 文档")
         private val unrelated = Regex("(?i)tutorial|aggregator|unofficial|compatible with|third.party|proxy|教程|聚合|中转|非官方|第三方")
         private fun exact(word: String) = Regex("(?<![a-zA-Z0-9_.-])${Regex.escape(word)}(?![a-zA-Z0-9_.-])")
+        // Digits in a ratio, a version, a tier, or another unit are not seconds.
+        internal fun secondsToken(n: Int) = Regex("""(?i)(?<![\w.+:-])$n(?![\w:+-]|\.\d|\s*(?:fps|frames?|px|ms|minutes?|milliseconds?)\b)""")
         private fun fail(why: String): Nothing = throw MediaLookupFailure("$why，未调用查询模型", Code.LOOKUP_DOCUMENT)
 
         fun relevant(t: MediaTarget, description: String): Boolean {
@@ -361,49 +363,93 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         return examples
     }
 
-    fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget) {
+    private fun fieldLines(field: PublisherField): List<String> =
+        exact(field.path).findAll(excerpt).take(32).map { hit ->
+            val rest = excerpt.substring(hit.range.last+1, minOf(excerpt.length,hit.range.last+4097))
+            val first = rest.substringBefore('\n')
+            // Only an adjacent, explicitly labelled range can belong to a typed declaration.
+            val desc = rest.substringAfter('\n', "").trimStart().substringBefore('\n')
+            if (first.trimStart().matches(Regex("""(?i)integer\s*(?:\((?:optional|required|可选|必填)\))?\s*""")) &&
+                Regex("""(?i)^(?:范围|range\b|within\b)""").containsMatchIn(desc) && !desc.contains('`'))
+                "$first $desc" else first
+        }.toList()
+
+    private fun exampleValues(field: PublisherField, t: MediaTarget, strictModel: Boolean): List<Any> {
+        val parts = field.path.split('.')
+        return requestExamples().mapNotNull { obj ->
+            if ((strictModel || obj.has("model")) && obj.opt("model") != t.model) return@mapNotNull null
+            var node: JSONObject? = obj
+            for (key in parts.dropLast(1)) node = node?.optJSONObject(key)
+            val value = node?.opt(parts.last())
+            if (field.type == "integer") value as? Int else value as? String
+        }
+    }
+
+    internal fun provesFixedSizes(t: MediaTarget, field: PublisherField, values: List<String>): Boolean {
+        val samples = exampleValues(field,t,strictModel=true).filterIsInstance<String>().toSet()
+        val label = Regex("""(?i)^(?:allowed(?: values| sizes)?|valid (?:values|sizes)|one of|enum|supported sizes|standard sizes|可选值|枚举|支持的尺寸|标准尺寸)\s*[:：=]?\s*""")
+        val header = Regex("""(?i)^\s*[|:` ()*-]*(?:(?:optional|required)\s+)?(?:string\b|字符串)[|:` ()*-]*\s*""")
+        val literal = Regex("""[1-9][0-9]{1,4}x[1-9][0-9]{1,4}""")
+        val listed = mutableSetOf<String>()
+        for (hit in exact(field.path).findAll(excerpt).take(32)) {
+            val start = hit.range.last + 1
+            val suffix = excerpt.substring(start,minOf(start+4096,excerpt.length))
+            val first = suffix.substringBefore('\n')
+            val type = header.find(first) ?: continue
+            val tail = first.drop(type.value.length).trim()
+            val next = tail.ifEmpty { suffix.substringAfter('\n',"").substringBefore('\n').trim() }
+            val marker = label.find(next) ?: continue
+            val list = next.drop(marker.value.length).trim().trimEnd('.','。','|').trim()
+            // Only a literal list. No free prose, min/max bounds, exceptions or foreign fields.
+            val words = list.trim('[',']').split(Regex("""\s*[,，、|]\s*""")).map { it.trim(' ','`','"','\'') }
+            if (words.size in 1..120 && words.all(literal::matches)) listed.addAll(words)
+        }
+        return values.isNotEmpty() && values.all { it in listed || it in samples }
+    }
+
+    // A range is a property of a field on one page, not of the concatenated references.
+    // A quoted example key must be checked by traversing its JSON object, never by looking
+    // for a matching digit elsewhere on the page or on the same serialized line.
+    private fun checkDuration(t: MediaTarget, field: PublisherField, durations: List<Int>, research: Boolean) {
+        val samples = exampleValues(field,t,research)
+        val declared = fieldLines(field).filter { line ->
+            Regex("""(?i)^\s*[|:` ()-]*\s*(?:integer\b|string\b|int\b|整数|字符串)""").containsMatchIn(line)
+        }
+        // A single-document extraction may use an explicit list beside a typed request
+        // example. The multi-page agent instead requires the cited field or exact example.
+        val labelled = if (research || samples.isEmpty()) emptyList() else excerpt.lineSequence().filter {
+            Regex("""(?i)^\s*(?:supported durations?|支持的时长)\s*[:：]""").containsMatchIn(it)
+        }.toList()
+        val range = Regex("""(?i)(?<![\w.+:-])(\d{1,3})\s*(?:-|–|~|至|to)\s*(\d{1,3})(?![\w:+-]|\.\d)""")
+        val interval = Regex("""(?i)(?:范围|\brange\b|\bwithin\b)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
+        val unsafe = Regex("""(?i)\b(?:except|not|unsupported|excluding|step|increments?|multiples?|only even|only odd|frames?|fps|ms|milliseconds?|minutes?)\b|不支持|除外|不可|步长|倍数|偶数|奇数|毫秒|分钟""")
+        val rows = (declared + labelled).filterNot(unsafe::containsMatchIn)
+        val spans = if (field.type != "integer") emptyList() else rows.flatMap { row ->
+            (range.findAll(row) + interval.findAll(row)).map { it.groupValues[1].toInt()..it.groupValues[2].toInt() }.toList()
+        }
+        val missing = durations.firstOrNull { n ->
+            val expected: Any = if (field.type == "integer") n else n.toString()
+            val seconds = secondsToken(n)
+            expected !in samples && spans.none { n in it } && rows.none { seconds.containsMatchIn(it) }
+        } ?: return
+        val gap = when {
+            exact(missing.toString()).containsMatchIn(excerpt) -> MediaLookupFailure.DurationGap.OUTSIDE_FIELD
+            spans.isNotEmpty() -> MediaLookupFailure.DurationGap.RANGE_MISS
+            else -> MediaLookupFailure.DurationGap.VALUE_ABSENT
+        }
+        throw MediaLookupFailure("原厂文档未能核实全部所选时长，未采用参数", Code.LOOKUP_OPTIONS, gap)
+    }
+
+    fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget,
+        durationPage: MediaPublicGuide? = null) {
         fun present(word: String) = exact(word).containsMatchIn(excerpt)
-        val examples = requestExamples()
         for ((role, field) in shape.fields) {
-            val parts = field.path.split('.')
-            val example = examples.any { obj ->
-                var node: JSONObject? = obj
-                for (key in parts.dropLast(1)) node = node?.optJSONObject(key)
-                val value = node?.opt(parts.last())
-                if (field.type == "integer") value is Int else value is String
-            }
-            require(present(field.path) || example)
-            val lines = exact(field.path).findAll(excerpt).take(32).map { hit ->
-                val rest = excerpt.drop(hit.range.last+1).take(4096)
-                val first = rest.substringBefore('\n')
-                // In typed HTML the declaration and its description are sibling paragraphs.
-                val desc = rest.substringAfter('\n', "").trimStart().substringBefore('\n')
-                if (first.trimStart().startsWith("integer ", true) &&
-                    Regex("""(?i)范围|range|within""").containsMatchIn(desc) && !desc.contains('`') &&
-                    !Regex("""(?i)^[a-z][\w.-]*\s+(?:string|integer|object|array)\b""").containsMatchIn(desc))
-                    "$first $desc" else first
-            }.toList()
+            val page = if (role == "duration" && durationPage != null) durationPage else this
+            require(exact(field.path).containsMatchIn(page.excerpt) || page.exampleValues(field,t,durationPage != null && role == "duration").isNotEmpty())
+            val lines = fieldLines(field)
             val types = lines.mapNotNull { Regex("""(?i)^\s*[|:` ()-]*\s*(integer|string|int\b|整数|字符串)""").find(it)?.groupValues?.get(1)?.lowercase() }
             require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
-            if (role == "duration") {
-                val range = Regex("""(?i)\b(\d{1,3})\s*(?:-|–|~|至|to)\s*(\d{1,3})\b""")
-                val interval = Regex("""(?i)(?:范围|range|within)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
-                val missing = caps.parameters.durations.firstOrNull { n ->
-                    !(lines.any { text -> exact(n.toString()).containsMatchIn(text) ||
-                        (range.findAll(text) + interval.findAll(text)).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } ||
-                        example && present(n.toString()))
-                }
-                if (missing != null) {
-                    // Diagnose only after rejection. Neither a number elsewhere nor a range near
-                    // another field can convert a miss into evidence.
-                    val gap = when {
-                        present(missing.toString()) -> MediaLookupFailure.DurationGap.OUTSIDE_FIELD
-                        lines.any { range.containsMatchIn(it) || interval.containsMatchIn(it) } -> MediaLookupFailure.DurationGap.RANGE_MISS
-                        else -> MediaLookupFailure.DurationGap.VALUE_ABSENT
-                    }
-                    throw MediaLookupFailure("原厂文档未能核实全部所选时长，未采用参数", Code.LOOKUP_OPTIONS, gap)
-                }
-            }
+            if (role == "duration") page.checkDuration(t,field,caps.parameters.durations,durationPage != null)
         }
         val axes = caps.parameters
         fun documented(value: String, code: String?) = if (code != null && value.equals(code, true)) present(code)

@@ -159,6 +159,29 @@ class MediaResearchTest {
         }
         exercise(false,true,native=true,issue="uncited")
     }
+    @Test fun singlePixelFieldIsAtomicNotAnInventedRatioAxis() {
+        for (native in listOf(false,true)) for (image in listOf(false,true)) {
+            for (good in listOf("pixelsListed", "pixelsSample")) exercise(false,image,native,good)
+            for (issue in listOf("pixelsBounds", "pixelsOther", "pixelsCrossModel", "pixelsWrongRatio")) {
+                val failed = runCatching { exercise(false,image,native,issue) }.exceptionOrNull()
+                assertTrue(issue, failed is MediaLookupFailure && failed.code == Code.LOOKUP_OPTIONS)
+            }
+        }
+    }
+
+    @Test fun durationEvidenceUsesItsOwnPageAndFieldInBothRoutes() {
+        for (native in listOf(false,true)) for (image in listOf(false,true)) {
+            // Neither selected value occurs verbatim on the interval page. There is a separate
+            // explicit combination statement. The same interval without it must not suffice.
+            for (good in listOf("interval","siblingInterval")) exercise(true,image,native,good)
+            for (issue in listOf("intervalOnly","bracketEnum","stepRange","neighbourRange",
+                    "borrowedRange","extraNumber","wrongExample","wrongScalar","ratioNumber","frameNumber")) {
+                val failed = runCatching { exercise(true,image,native,issue) }.exceptionOrNull()
+                assertTrue(issue, failed is MediaLookupFailure && failed.code == Code.LOOKUP_OPTIONS)
+            }
+        }
+    }
+
     @Test fun durationGapsRemainRejectionsInBothRoutes() {
         for (native in listOf(false,true)) for (image in listOf(false,true)) {
             for (gap in MediaLookupFailure.DurationGap.entries) {
@@ -245,7 +268,8 @@ class MediaResearchTest {
         val level = "surface$random"
         val seconds = "clip.t$random"
         val header = "Official developer API reference for $model · $mode\nPOST /v1/create/$random\n"
-        val overview = if (issue == "directory") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page."
+        val overview = if (issue == "directory") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
+            (if (issue == "borrowedRange") "\n$seconds integer: range [10, 24]" else "")
         val request = header + "Request parameters\n$frame string: 7:5\n$level string: 1440p = high; 960p = low\n" +
             (if (video) "$seconds integer: 11, 23\n" else "") + "Supported combinations:\n7:5 | 1440p | 11\n7:5 | 960p | 23"
         val reads = mutableListOf<HttpUrl>()
@@ -287,6 +311,35 @@ class MediaResearchTest {
                     else {
                         assertEquals(detail,url)
                         val body = when (issue) {
+                            "pixelsListed", "pixelsWrongRatio" -> header + "Request parameters\n$frame string: allowed sizes: `1232x768`, `960x960`"
+                            "pixelsBounds" -> header + "Request parameters\n$frame string: min 960x960 max 1232x768"
+                            "pixelsOther" -> header + "Request parameters\n$frame string: enum 960x960\n$level string: enum 1232x768"
+                            "pixelsSample", "pixelsCrossModel" -> {
+                                fun sample(size: String, name: String) = JSONObject().put("model",name)
+                                    .put("area$random",JSONObject().put("frame",size)).toString()
+                                header + "Request parameters\n" + sample("960x960",model) + "\n" +
+                                    sample("1232x768",if (issue == "pixelsSample") model else "$model-alt")
+                            }
+                            "interval", "siblingInterval", "intervalOnly", "bracketEnum", "stepRange", "neighbourRange" -> {
+                                val declaration = when (issue) {
+                                    "siblingInterval" -> "integer (optional)\nRange [10, 24]"
+                                    "neighbourRange" -> "integer (optional)\ncapacity integer: range [10, 24]"
+                                    "bracketEnum" -> "integer: options [10, 24]"
+                                    "stepRange" -> "integer: range [10, 24] step 2"
+                                    else -> "integer: range [10, 24]"
+                                }
+                                request.substringBefore("Supported combinations:").replace("integer: 11, 23",declaration) +
+                                    if (issue == "intervalOnly") "" else "Any combination is supported."
+                            }
+                            "ratioNumber" -> request.replace("960p | 23","960p | 23:9")
+                            "frameNumber" -> request.replace("960p | 23","960p | 23 fps")
+                            "borrowedRange" -> request.replace("11, 23","11")
+                            "extraNumber", "wrongExample", "wrongScalar" -> {
+                                val n: Any = when (issue) { "wrongExample" -> 23; "wrongScalar" -> "23"; else -> 11 }
+                                val obj = JSONObject().put("model",if (issue == "wrongExample") "$model-alt" else model)
+                                    .put("clip",JSONObject().put("t$random",n)).put("capacity",23)
+                                request.replace("11, 23","11") + "\n$obj"
+                            }
                             "multiline", "splitExamples" -> {
                                 fun sample(value: String, n: Int): String {
                                     val json = JSONObject().put("model",model).put(level,value)
@@ -331,13 +384,27 @@ class MediaResearchTest {
         val groups = JSONArray().put(axes(listOf(high),if (issue == "combo") listOf(11,23) else listOf(11)))
             .put(axes(listOf("960p"),listOf(23)))
         val capability = JSONObject().put("binding",binding).put("parameters",axes(listOf(high,"960p"),listOf(11,23))).put("allow",groups)
+        val pixels = issue.startsWith("pixels")
+        if (pixels) {
+            proof.remove("ratio"); proof.remove("resolution"); proof.remove("allow"); proof.put("size",1)
+            fields.remove("ratio"); fields.remove("resolution"); fields.put("size",field(frame))
+            binding.remove("tiers")
+            val values = JSONObject().put("resolutions",JSONArray(listOf("1232x768","960x960")))
+            capability.put("parameters",values).remove("allow")
+            if (issue == "pixelsWrongRatio") {
+                values.put("ratios",JSONArray().put("1:1"))
+                capability.put("allow",JSONArray().put(JSONObject().put("resolutions",JSONArray().put("1232x768"))
+                    .put("ratios",JSONArray().put("1:1")).put("size","1232x768")))
+                proof.put("allow",1)
+            }
+        }
         if (issue == "extraKey") capability.put("model",model)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
         val docId = if (issue == "missing") 2 else 1
         if (issue == "directory") proof.put("model",docId)
         if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
         val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
-            action("find_in_page",docId).put("text",level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
+            action("find_in_page",docId).put("text",if (pixels) "1232x768" else level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
         if (issue == "missing") {
             actions.add(2,action("read_page",1))
             actions.add(3,action("read_page",1)) // a repeated ID must not fetch it again
@@ -388,6 +455,7 @@ class MediaResearchTest {
                                 assertTrue("完整型号" in prompt && "原生正文引用" in prompt)
                             } else {
                                 assertEquals(video, "evidence.duration" in prompt)
+                                if (pixels) assertTrue("binding.fields 只填 size" in prompt)
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)
                                 assertEquals(hasSeed, data.has("nativeRemaining"))
@@ -434,13 +502,21 @@ class MediaResearchTest {
             val caps = requireNotNull(result.resolve(target,true))
             assertFalse("2160p" in caps.parameters.resolutions)
             if (video) assertNull(caps.choice("7:5",high,23))
-            val option = requireNotNull(caps.choice("7:5",high,if (video) 11 else null))
+            val option = if (pixels) {
+                assertTrue(caps.fixedSizeOnly && caps.parameters.ratios.isEmpty())
+                assertEquals(0,caps.groupCount)
+                assertNull(caps.choice("1:1","1232x768",null))
+                assertNull(caps.choice(null,"768x1232",null))
+                assertNotNull(caps.choice(null,"960x960",null))
+                requireNotNull(caps.choice(null,"1232x768",null))
+            } else requireNotNull(caps.choice("7:5",high,if (video) 11 else null))
             val permit = MediaWirePlan.resolve(target,option,settings,result.publisher).newSend(settings)
             val parts = JSONArray().put(JSONObject().put("text",option.instruction))
             if (image) parts.put(JSONObject().put("type","input_image"))
             val body = JSONObject().put("model",model).put("input",JSONArray().put(JSONObject().put("role","user").put("content",parts)))
             permit.apply(settings,body)
-            assertEquals("7:5",body.getJSONObject("area$random").get("frame")); assertEquals(highCode,body.get(level))
+            assertEquals(if (pixels) "1232x768" else "7:5",body.getJSONObject("area$random").get("frame"))
+            if (pixels) { assertFalse(body.has(level)); assertEquals(3,body.length()) } else assertEquals(highCode,body.get(level))
             if (video) assertEquals(11,body.getJSONObject("clip").get("t$random")) else assertFalse(body.has("clip"))
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {

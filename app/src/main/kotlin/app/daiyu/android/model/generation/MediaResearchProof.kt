@@ -20,14 +20,15 @@ internal object MediaResearchProof {
         val guide = MediaPublicGuide.rendered(t, primary.url.toString(), primary.text, secret)
         val routes = selected.map { page -> operation.findAll(page.text).map { it.groupValues[1] }.toSet() }
         require(routes.flatten().distinct().size <= 1)
-        for (page in selected) {
+        val guides = selected.associate { page ->
             require(page.url.host == primary.url.host)
             require(page.text.isNotBlank())
             require(name.containsMatchIn(page.text))
             // A shared host or a hyperlink alone does not prove matching model, mode or API.
-            MediaPublicGuide.rendered(t, page.url.toString(), page.text, secret)
+            val doc = MediaPublicGuide.rendered(t, page.url.toString(), page.text, secret)
             if (page != primary) require(routes.all { it.size == 1 } ||
                 primary.links.any { it.url == page.url } || page.links.any { it.url == primary.url })
+            page.url to doc
         }
         val root = action.getJSONObject("capability")
         require(!root.has("source") && root.has("parameters"))
@@ -40,7 +41,8 @@ internal object MediaResearchProof {
         require(ids.keys == required)
         val all = selected.joinToString("\n") { it.text }
         require(all.length <= 24000)
-        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t)
+        val durationPage = if (t.video) guides.getValue(pages.getValue(ids.getValue("duration")).url) else null
+        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t,durationPage)
         val versions = selected.associate { page ->
             val digest = MessageDigest.getInstance("SHA-256").digest(page.text.toByteArray())
             page.url to (page.url.toString() + "#" + digest.joinToString("") { "%02x".format(it) })
@@ -61,14 +63,17 @@ internal object MediaResearchProof {
             val type = if (field.type == "integer") Regex("(?i)\\b(?:int|integer)\\b|整数") else Regex("(?i)\\bstring\\b|字符串")
             require(example || lines.any { type.containsMatchIn(it) })
             require(values.all { token(it).containsMatchIn(body) })
-            if (role == "duration") require(rules.parameters.durations.all { n ->
-                token("$n").containsMatchIn(body) || lines.any { line -> inRange(n, line) }
-            })
+            if (role == "size" && caps.fixedSizeOnly) {
+                // A single wire scalar is already one complete choice. It needs its own
+                // field-scoped evidence, not a guessed second axis or arbitrary page digits.
+                val sizePage = guides.getValue(pages.getValue(ids.getValue(role)).url)
+                require(!t.video && shape.fields.size == 1 && field.type == "string")
+                require(sizePage.provesFixedSizes(t,field,values))
+            }
         }
         if (rules.allowed.isNotEmpty()) {
             val allowPage = pages.getValue(ids.getValue("allow"))
-            val examples = MediaPublicGuide.rendered(t,allowPage.url.toString(),allowPage.text,secret)
-                .requestExamples().filter { it.opt("model") == t.model }
+            val examples = guides.getValue(allowPage.url).requestExamples().filter { it.opt("model") == t.model }
             // All transmitted fields must exist with the exact types and values in ONE
             // complete object on the cited page, regardless of how the JSON is wrapped.
             fun together(ratio: String, res: String, seconds: Int?, size: String?): Boolean {
@@ -95,7 +100,7 @@ internal object MediaResearchProof {
             val inventory = rules.parameters
             val levels = inventory.resolutions.associateWith { token(shape.tiers[it] ?: it) }
             val ratios = inventory.ratios.associateWith { token(shape.ratioCodes[it] ?: it) }
-            val times = inventory.durations.associateWith { token("$it") }
+            val times = inventory.durations.associateWith { MediaPublicGuide.secondsToken(it) to token("$it") }
             // Keep membership together. Two rows for one tier must not imply their Cartesian product.
             var work = 0
             for (group in rules.allowed) {
@@ -114,9 +119,11 @@ internal object MediaResearchProof {
                         }
                         for (n in axes.durations) {
                             require(++work <= 24000)
-                            val number = times.getValue(n)
+                            val (number, deniedNumber) = times.getValue(n)
                             fun supports(row: String) = number.containsMatchIn(row) || inRange(n,row)
-                            require(blocked.none(::supports) && (freely || matches.any(::supports) || together(r,res,n,group.size)))
+                            // Never weaken a negative restriction because a positive row needs stricter tokens.
+                            require(blocked.none { deniedNumber.containsMatchIn(it) || inRange(n,it) } &&
+                                (freely || matches.any(::supports) || together(r,res,n,group.size)))
                         }
                     }
                 }

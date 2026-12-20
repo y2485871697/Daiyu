@@ -390,7 +390,14 @@ class CloudResearch {
                 val caps = requireNotNull(result.resolve(t,true))
                 val p = caps.parameters
                 record("proof=${result.provenance.size};ratios=${p.ratios.size};resolutions=${p.resolutions.size};durations=${p.durations.size};groups=${caps.groupCount};selectable=${result.selectable}")
-                check(posts.get() > 0 && result.selectable && result.provenance.isNotEmpty())
+                if (caps.fixedSizeOnly) {
+                    check(!video && p.ratios.isEmpty() && caps.groupCount == 0 &&
+                        result.publisher?.fields?.keys == setOf("size") && result.provenance.keys == setOf("model","size"))
+                    check(p.resolutions.all { caps.choice(null,it,null)?.size == it })
+                    record("fixed_choices=${p.resolutions.size}")
+                }
+                if (!result.selectable) throw MediaLookupFailure("No verified choices",Code.LOOKUP_OPTIONS)
+                check(posts.get() > 0 && result.provenance.isNotEmpty())
                 val choice = p.resolutions.firstNotNullOf { res ->
                     val ratio = p.ratios.firstOrNull { caps.available(it,res,null) }
                     val seconds = p.durations.firstOrNull { caps.available(ratio,res,it) }
@@ -401,6 +408,7 @@ class CloudResearch {
                 check(!native || (seeded && readBeforePublicSearch && !publicSearch))
                 done = true
             } finally {
+                record("public_search=$publicSearch")
                 nativeTrace?.let { tr ->
                     val wire = tr.json()
                     record(listOf("wire_frames","wire_search_events","wire_call_frames","wire_terminal_calls",

@@ -31,7 +31,12 @@ class CloudResearch {
         require(mode in setOf("t2v","i2v","t2i","i2i"))
         val video = mode.endsWith("v")
         val image = mode.startsWith("i")
+        val native = args.getString("route") == "native"
         val posts = AtomicInteger()
+        var nativeTrace: LookupSearchTrace? = null
+        var seeded = false
+        var readBeforePublicSearch = false
+        var publicSearch = false
         var done = false
         try {
             val auth = if (live) Socket("127.0.0.1", 31827).use { sock ->
@@ -44,8 +49,8 @@ class CloudResearch {
             val (base,key) = auth
             if (live) require(MessageDigest.getInstance("SHA-256").digest(base.toByteArray()).joinToString("") { "%02x".format(it) } == "bb2a8caaefcfecc27f93b906225cd2cde8d541db67ab9091d10a15826804b4ae")
             val reader = ModelSettings(base,"deepseek-v4.1-flash",key,false,
-                protocol=ProviderProtocol.CHAT_COMPLETIONS,
-                requestOptions=ProviderRequestOptions(openAiWebSearchEnabled=false, preferNativeSearch=false))
+                protocol=if (native) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS,
+                requestOptions=ProviderRequestOptions(openAiWebSearchEnabled=native, preferNativeSearch=native))
             val output = ModelSettings(base,targetId,"no-generation-credential",false,
                 generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
             val t = requireNotNull(MediaTarget.from("isolated",output,image))
@@ -53,18 +58,21 @@ class CloudResearch {
             var attempts: LookupBrowserTrace? = null
             val web = object : MediaResearchWeb {
                 override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<MediaSearchResults.Candidate> {
+                    publicSearch = true
                     attempts = currentCoroutineContext()[LookupBrowserTrace]
                     return browser.search(t,query,progress).also { rows ->
                         record("candidates=${rows.size};relevant=${rows.count { MediaPublicGuide.relevant(t,it.description) }}")
                     }
                 }
                 override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
+                    attempts = currentCoroutineContext()[LookupBrowserTrace]
                     return browser.read(t,url,visit,progress).also { p ->
+                        if (native && !publicSearch && p.text.isNotBlank()) readBeforePublicSearch = true
                         record("page_chars=${p.text.length};links=${p.links.size};named=${MediaPublicGuide.printedName(t)?.containsMatchIn(p.text)}")
                     }
                 }
             }
-            record("native=false;mode=$mode;live=$live")
+            record("native=$native;mode=$mode;live=$live")
             try {
                 if (!live) {
                     val trace = LookupBrowserTrace()
@@ -77,19 +85,34 @@ class CloudResearch {
                     MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,
                         research=web,createPort={ snapshot,prompt ->
                             val config = snapshot.asModelSettings()
-                            check(!config.requestOptions.nativeSearchRequested && config.requestEndpoint() == "$base/chat/completions")
+                            val discovery = config.requestOptions.nativeSearchRequested
+                            check(config.requestEndpoint() == if (native) "$base/responses" else "$base/chat/completions")
+                            if (discovery) {
+                                check(native && posts.get()==0 && nativeTrace==null)
+                                nativeTrace = requireNotNull(config.requestOptions.lookupTrace)
+                            }
                             val transport = ModelFactory.create(snapshot,prompt)
                             object : ModelPort by transport {
                                 override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
-                                    check(definitions.isEmpty())
+                                    if (native && !discovery) check(definitions == MediaResearchAgent.tools)
+                                    else check(definitions.isEmpty())
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
+                                    if (native && !discovery && posts.get() == 1) {
+                                        val tr = requireNotNull(nativeTrace)
+                                        val n = JSONObject(text).getJSONArray("navigation").length()
+                                        seeded = tr.completed > 0 && tr.citationLinks > 0 && tr.fallback == null && !publicSearch && n > 0
+                                        record("seeded=$seeded;count=$n")
+                                        check(seeded) // Do not pay for a fallback as a substitute for the native test.
+                                    }
                                     val session = transport.open(history,definitions)
                                     return object : ModelSession by session {
                                         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                                             try {
-                                                check(posts.incrementAndGet() <= 16)
+                                                check(posts.incrementAndGet() <= (if (native) 17 else 16))
                                                 session.next(outputs) { event ->
+                                                    if (event is ModelEvent.NativeSearch) record("native_event=${event.phase.name}")
+                                                    if (event is ModelEvent.ToolReady) record("tool=${MediaResearchAgent.tools.indexOfFirst { it.name == event.invocation.name }}")
                                                     if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
                                                     if (event is ModelEvent.TextFinal) {
                                                         val action = runCatching { JSONObject(event.text).optString("action") }.getOrNull()
@@ -124,8 +147,12 @@ class CloudResearch {
                 permit.apply(output,body)
                 check(body.length() > 2 && runCatching { permit.apply(output,body) }.isFailure)
                 record("assembled=true;generation_posts=0")
+                check(!native || (seeded && readBeforePublicSearch))
                 done = true
             } finally {
+                nativeTrace?.let { tr ->
+                    record("events=${tr.completed};citations=${tr.citationLinks};fallback=${tr.fallback?.name};read_seed=$readBeforePublicSearch;check=${tr.check?.name}")
+                }
                 attempts?.let { trace ->
                     val data = JSONObject().also(trace::appendTo)
                     for (group in listOf("browser_pages","research_pages")) {

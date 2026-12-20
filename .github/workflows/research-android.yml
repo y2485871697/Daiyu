@@ -1,5 +1,5 @@
-name: 关闭原生搜索的 Android 查参实测
-run-name: research-${{ inputs.operation }}-${{ inputs.expected_sha }}
+name: Android 双路径查参实测
+run-name: research-${{ inputs.route }}-${{ inputs.operation }}-${{ inputs.expected_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,8 +14,13 @@ on:
         description: 公开生成型号（勿填密钥）
         type: string
         required: true
+      route:
+        description: chat 为普通查阅；native 为原生引用后查阅，不以回退结果冒充
+        type: choice
+        options: [chat, native]
+        default: chat
       live:
-        description: 手动授权本次查参（最多 16 次文本请求，不生成媒体）
+        description: 手动授权本次查参（最多 16 轮文本查阅，原生另加一次搜索，不生成媒体）
         type: boolean
         default: false
 permissions:
@@ -68,10 +73,11 @@ jobs:
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") = 1 ]]; do sleep 3; done'
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: 关闭原生搜索，仅执行一次指定查参
+      - name: 仅执行一次指定路径查参
         env:
           RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
           LIVE: ${{ inputs.live }}
+          ROUTE: ${{ inputs.route }}
           MODE: ${{ inputs.operation }}
           TARGET: ${{ inputs.target }}
         run: |

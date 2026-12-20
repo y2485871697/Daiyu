@@ -36,7 +36,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         cancelled()
         // Receipt reuse is a local mutable memo. Do not share counters across readers.
         val receipts = entry.proofs.compactCopy(row.historySegments.single()) ?: return null
-        MessageHistoryCodec.validate(row, receipts)
+        validateReceipt(row, receipts)
         cancelled()
         RuntimeDiagnostics.checkpointPressure?.historyWindow?.receiptHits?.incrementAndGet()
         return row
@@ -249,6 +249,49 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         var size = 0
     }
     companion object {
+        // Only the immutable, single assistant tool produced by packed() has no
+        // image/video or user supplement. The ownership pass needs its call,
+        // not a copy of the result. Never return this view to a caller or writer.
+        private fun structure(row: Message): Message {
+            if (row.role != Message.ASSISTANT_ROLE || row.status != RunStatus.COMPLETED || row.error != null) return row
+            val outer = row.blocks as? SharedReceiptProtocol.ToolList ?: return row
+            val part = row.historySegments.singleOrNull() ?: return row
+            val inner = part.blocks as? SharedReceiptProtocol.ToolList ?: return row
+            if (part.role != Message.ASSISTANT_ROLE || part.messageId != row.id ||
+                part.protocolItems !is SharedReceiptProtocol || row.protocolItems !is SharedReceiptProtocol ||
+                outer.invocationOnly() !== inner.invocationOnly() || outer.bodyUnits != inner.bodyUnits ||
+                inner.bodyUnits > 4 * 1024 * 1024 / 3 || inner.invocationOnly().invocation.arguments.length > 4096) return row
+            val calls = listOf(inner.invocationOnly())
+            return row.copy(blocks = calls, historySegments = listOf(part.copy(blocks = calls)))
+        }
+
+        internal fun validateReceipt(row: Message, receipts: ScreenHistoryReceiptReuse) {
+            val view = structure(row)
+            if (view !== row) {
+                // Owner rechecks the three identities, time, role, tool IDs and
+                // reasoning, even on a hit. One tool and two protocol items fit
+                // the codec counts. Arguments and result fit at 3 bytes/unit;
+                // provesSecond checks BOTH protocol sizes and the original pair.
+                MessageHistory.validateOwner(view)
+                if (receipts.provesSecond(row.historySegments.single())) return
+            }
+            MessageHistoryCodec.validate(row, receipts)
+        }
+
+        internal fun validateOwners(rows: List<Message>) {
+            // Validate the entire order together, including claims from other
+            // rows. Do not change any user row or any supplement comparison.
+            var views: ArrayList<Message>? = null
+            rows.forEachIndexed { index, row ->
+                val view = structure(row)
+                if (view !== row) {
+                    val target = views ?: ArrayList(rows).also { views = it }
+                    target[index] = view
+                }
+            }
+            MessageHistory.validate(views ?: rows)
+        }
+
         private const val COMPARE_RECEIPT = "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
             "AND CAST(blocks AS BLOB)=? AND error IS NULL AND CAST(protocol AS BLOB)=? " +
             "AND CAST(history_segments AS BLOB)=?)"

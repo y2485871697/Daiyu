@@ -1,6 +1,8 @@
 package app.daiyu.android.storage
 
 import app.daiyu.android.context.CheckpointPreservation
+import app.daiyu.android.context.HistoryReceiptEvidence
+import app.daiyu.android.context.SharedReceiptProtocol
 import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.withCheckpointMonitor
 import org.json.JSONObject
@@ -93,6 +95,32 @@ class RuntimeCheckpointReuseTest {
             val all = java.util.concurrent.CyclicBarrier(3)
             List(3) { workers.submit { leases.snapshot { all.await(5, seconds) } } }.forEach { it.get(8, seconds) }
         } finally { finish.countDown(); workers.shutdownNow() }
+    }
+
+    @Test fun compactReceiptChecksOriginalProofAndAllOwnerRelationships() {
+        val result = "x".repeat(1_100_000)
+        val block = MessageBlock.Tool(ToolInvocation(ToolCallId("tool"), "screen", "{}"), result)
+        val items = listOf("call", "{\"output\":\"$result\"}")
+        val part = MessageHistorySegment(MessageId("m"), "assistant", listOf(block), items, createdAt = 4L)
+        val original = checkpoint().message.copy(status = RunStatus.COMPLETED, blocks = part.blocks,
+            protocolItems = items, historySegments = listOf(part), createdAt = 4L)
+        val compact = SharedReceiptProtocol.compact(original)
+        val row = checkNotNull((compact.protocolItems as SharedReceiptProtocol).packed(compact, PackedSqlBytes.Encoder()))
+        val proof = ScreenHistoryReceiptReuse()
+        assertTrue(proof.validate(items, part.blocks, 1) { true })
+        val receipt = checkNotNull(proof.compactCopy(row.historySegments.single()))
+        HistoryReceiptEvidence.validateReceipt(row, receipt)
+        assertEquals(1L, receipt.hits)
+        HistoryReceiptEvidence.validateOwners(listOf(row))
+        assertEquals(original, row)
+        assertTrue(runCatching { HistoryReceiptEvidence.validateReceipt(row.copy(createdAt = 5L), receipt) }.isFailure)
+        assertTrue(runCatching { HistoryReceiptEvidence.validateOwners(listOf(row, row)) }.isFailure)
+        val claimant = row.copy(id = MessageId("other"), blocks = emptyList(), protocolItems = emptyList(),
+            historySegments = listOf(MessageHistorySegment(row.id, "user", emptyList())))
+        assertTrue(runCatching { HistoryReceiptEvidence.validateOwners(listOf(claimant, row)) }.isFailure)
+        val other = checkNotNull((compact.protocolItems as SharedReceiptProtocol).packed(compact, PackedSqlBytes.Encoder()))
+        assertFalse(receipt.provesSecond(other.historySegments.single()))
+        assertEquals(1L, receipt.hits)
     }
 
     @Test fun receiptPrefixNeverCapturesLongerColumnOrAliasesLoan() {

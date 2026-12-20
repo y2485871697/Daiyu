@@ -109,8 +109,12 @@ internal class ContextHistoryRows(
                     evidence?.retain(compact, receipt) ?: compact
                 }
             } else message
-        }.also { signal?.throwIfCanceled(); MessageHistory.validate(it); signal?.throwIfCanceled() }
-            .also { rows -> if (rows.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+        }.also {
+            signal?.throwIfCanceled()
+            if (evidence != null && frozen == null) HistoryReceiptEvidence.validateOwners(it)
+            else MessageHistory.validate(it)
+            signal?.throwIfCanceled()
+        }.also { rows -> if (rows.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.HISTORY, rows, rows.size.toLong()) }
     }
 

@@ -33,8 +33,9 @@ class AssistantNavigationContractTest(unittest.TestCase):
     def test_outside_dismiss_is_separate_from_system_back(self):
         self.assertIn('onOutsideDismiss: () -> Unit = onDismiss', self.preview)
         self.assertRegex(self.preview,
-            r'Dialog\(onDismissRequest = \{\s*'
-            r'if \(dismissEnabled\) motion\?\.requestDismiss\(BottomSheetDismissSource\.System\) \?: onDismiss\(\)')
+            r'val requestDismiss: \(\) -> Unit = \{\s*'
+            r'if \(dismissEnabled\) motion\?\.requestDismiss\(BottomSheetDismissSource\.System\) \?: onDismiss\(\)\s*'
+            r'\}\s*PreviewWindowDialog\(onDismissRequest = requestDismiss,')
         self.assertRegex(self.preview,
             r'onClick = \{\s*'
             r'if \(dismissEnabled\) motion\?\.requestDismiss\(BottomSheetDismissSource\.Outside\) \?: onOutsideDismiss\(\)')

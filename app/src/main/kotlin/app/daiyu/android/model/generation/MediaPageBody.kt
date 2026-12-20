@@ -67,6 +67,7 @@ internal object MediaPageBody {
         val path = url.encodedPath.trimEnd('/')
         val md = doc.head().select("link[rel=alternate][type=text/markdown][href]").mapNotNull { link ->
             val ref = link.attr("href").trim()
+            if (ref.split('/').any { it == ".." || it == "." } || ref.any { it.isWhitespace() || it.isISOControl() }) return@mapNotNull null
             if ('?' in ref || '#' in ref || '@' in ref || '\\' in ref || '%' in ref) return@mapNotNull null
             url.resolve(ref)?.takeIf { it.host == url.host && it != url &&
                 it.encodedPath in setOf("$path.md", "$path.markdown", path.removeSuffix(".html") + ".md") &&

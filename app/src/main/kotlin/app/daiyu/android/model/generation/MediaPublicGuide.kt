@@ -38,10 +38,23 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
 
         fun printedName(target: MediaTarget): Regex? {
             val name = target.model.substringAfterLast('/')
-            val parts = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
-            if (parts.isEmpty()) return null
-            val printed = parts.joinToString("""[ ._-]{0,3}""")
-            return Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""")
+            // A typographic space can replace a word separator, never a decimal point.
+            // Preserve symbols and adjacent numeric components: 1.5, 15 and 1-5 are distinct.
+            if (name.none { it.isLetterOrDigit() }) return null
+            val printed = buildString {
+                for ((i, c) in name.withIndex()) {
+                    val left = name.getOrNull(i - 1)
+                    val right = name.getOrNull(i + 1)
+                    if (c in "-_" && left?.isLetterOrDigit() == true && right?.isLetterOrDigit() == true &&
+                        !(left.isDigit() && right.isDigit())) {
+                        append("[ _-]{1,3}")
+                    } else {
+                        if (left != null && (left.isLetter() && c.isDigit() || left.isDigit() && c.isLetter())) append("[ _-]{0,3}")
+                        append(Regex.escape(c.toString()))
+                    }
+                }
+            }
+            return Regex("""(?i)(?<![a-z0-9_.+@-])$printed(?![a-z0-9_+@-]|\.[a-z0-9])""")
         }
 
         // Inspect only the bounded search labels. These observations are not document evidence.
@@ -72,14 +85,14 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             if (text.length !in 100..24000 || !MediaDiscovery.allowed(url, t) || sensitive(url)) reject()
             val marker = if (t.video) (if (t.hasImage) imageVideo else textVideo)
                 else if (t.hasImage) imageEdit else textImage
-            val stop = Regex("""(?im)^\s*(?:response (?:body|parameters|example)|响应(?:体|参数|示例)|返回参数)\s*[:：]?\s*$""")
+            val stop = Regex("""(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:responses?(?: (?:body|parameters|examples?|schema))?|returns|响应(?:体|参数|示例)?|返回参数)[ \t]*[:：]?[ \t]*$""")
             val section = text.take(stop.find(text)?.range?.first ?: text.length)
             val name = printedName(t) ?: reject()
             val omitted = Regex("""(?i)authorization|\bbearer\s+|api[_-]?key|set-cookie|access[_-]?token|password""")
             val clean = section.lineSequence().filterNot { omitted.containsMatchIn(it) || sensitive(it) }
                 .joinToString("\n").replace(Regex("""https?://[^\s"']+"""), "").replace("×", "x").trim()
             if (clean.length < 100 || !name.containsMatchIn(clean) || sensitive(clean) || clean.contains(t.host,true) ||
-                unrelated.containsMatchIn(clean.take(256)) || !marker.containsMatchIn(clean)) reject()
+                unrelated.containsMatchIn(clean.take(256)) || !supportsMode(marker, clean)) reject()
             return MediaPublicGuide(url, clean)
         }
 
@@ -117,6 +130,15 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private val textImage = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)image|文生图|(?:create|generate) images?(?! edit)|images?\\W{1,8}generat(?:e|ion)s?")
         private val textVideo = Regex("(?i)text(?:[-_ ]?to[-_ ]?|2)video|文生视频|(?:create|generate) videos?|videos?\\W{1,8}generat(?:e|ion)s?")
         private val imageVideo = Regex("(?i)image(?:[-_ ]?to[-_ ]?|2)video|图生视频")
+        private fun supportsMode(marker: Regex, text: String): Boolean {
+            if (!marker.containsMatchIn(text)) return false
+            val conditioned = when (marker) {
+                textVideo -> imageVideo
+                textImage -> imageEdit
+                else -> return true
+            }
+            return !conditioned.containsMatchIn(text) || fromText.findAll(text).any { marker.containsMatchIn(it.value) }
+        }
         private val generation = Regex(listOf(imageEdit,textImage,textVideo,imageVideo).joinToString("|") { "(?:${it.pattern})" })
 
         suspend fun identify(model: String, host: String, http: GenerationHttp, sensitive: (String) -> Boolean): Boolean? {
@@ -291,9 +313,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 .replace(Regex("[ \\t]+")," ").trim()
             // A generic heading such as Video generation is not proof of text input
             // when the page only documents an image-conditioned operation.
-            if ((marker == textVideo && imageVideo.containsMatchIn(plain) ||
-                    marker == textImage && imageEdit.containsMatchIn(plain)) &&
-                !fromText.findAll(plain).any { marker.containsMatchIn(it.value) }) return null
+            if (!supportsMode(marker, plain)) return null
             val heading = MediaGuideLinks.section.find(plain)
             if (heading != null) {
                 val head = plain.take(heading.range.first)

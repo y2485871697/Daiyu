@@ -11,7 +11,7 @@ import org.junit.Test
 
 class MediaPageReadTest {
     private val suffix = UUID.randomUUID().toString().take(8)
-    private val id = "prism$suffix-5.7"
+    private val id = "prism${suffix}v-5.7"
     private val t = MediaTarget(id, "relay.domain.org", "chat", true, false, "")
     private val url = "https://manuals.p$suffix.org/r$suffix".toHttpUrl()
     private val page = "<h1>$id text to video API reference</h1><p>Request parameters</p>" +
@@ -53,6 +53,24 @@ class MediaPageReadTest {
         }
     }
 
+    @Test fun versionAndInputMustMatchTheRequestNotTheResponse() {
+        fun read(value: String) = MediaLookupDocument.rendered(t, url.toString(), value) { false }.excerpt
+        val request = text.replace("text to video", "Video generation: text-to-video")
+        assertEquals(request, read("$request\n## Response\nNO_RESPONSE"))
+        assertTrue(read(request.replace("-5.7", " 5.7")).contains(" 5.7"))
+        for (other in listOf("-57", "-5-7", "-5.70", "-5.7.1", "-5.7+extra")) {
+            assertThrows(MediaLookupFailure::class.java) { read(request.replace("-5.7", other)) }
+        }
+        for (video in listOf(false, true)) {
+            val target = t.copy(video = video)
+            val mode = if (video) "Video generation: image-to-video" else "Image generation: image editing"
+            val onlyImage = text.replace("text to video", mode) + "\n### Response body\n" + mediaInputMode(video,false)
+            assertThrows(MediaLookupFailure::class.java) {
+                MediaLookupDocument.rendered(target, url.toString(), onlyImage) { false }
+            }
+        }
+    }
+
     private fun shell(ref: String) = "<head><base href='https://other.domain.org/'>" +
         "<link rel='alternate' type='text/markdown' href='$ref'></head><main>${"x".repeat(96)}</main>"
 
@@ -63,7 +81,7 @@ class MediaPageReadTest {
             count++; assertEquals("$url.md",it.toString()); text
         }) { error("render") })
         assertEquals(1,count)
-        for (ref in listOf("https://else.org${url.encodedPath}.md","/unrelated.md","$url.md?key=1","$url.md#foo",
+        for (ref in listOf("https://else.org${url.encodedPath}.md","/unrelated.md", "/other/..${url.encodedPath}.md","$url.md?key=1","$url.md#foo",
                 "http://${url.host}${url.encodedPath}.md","https://${url.host}:9443${url.encodedPath}.md")) {
             assertNull(MediaPageBody.read(t,url,shell(ref),null,{error("unexpected read")}) { null })
         }

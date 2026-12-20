@@ -18,7 +18,7 @@ class MediaPublicFlowTest {
         val query = ModelSettings("https://text.domain.org/v1", "query-only", "offline-fixture", false,
             protocol = ProviderProtocol.CHAT_COMPLETIONS,
             requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = false))
-        for (video in listOf(false, true)) for (image in listOf(false, true)) {
+        for (video in listOf(false, true)) for (image in listOf(false, true)) for (html in listOf(false, true)) {
             val suffix = UUID.randomUUID().toString().take(8)
             val id = "lumen$suffix-4.7"
             val origin = "https://manuals.p$suffix.org/spec-$suffix"
@@ -51,12 +51,23 @@ class MediaPublicFlowTest {
                     assertEquals(target, current)
                     val pages = MediaSearchResults.discover(current, "fixture", null) { url, _, _ ->
                         if (url.queryParameter("p") == null) "[]" else
-                            MediaSearchHtml.rows("""<div class="sw-Card Algo"><section><a href="$origin">
+                            MediaSearchHtml.rows("""<div class="b_algo"><h2><a href="$origin/news">$id release notes</a></h2></div>
+                                <div class="sw-Card Algo"><section><a href="$origin">
                                 <h3><b>$id</b> $mode API reference</h3><p>Request options</p>
                                 </a></section></div>""")
                     }
-                    val selected = pages[choose(pages.map { it.description })]
-                    selected.url.toString() to requireNotNull(MediaDocumentText.markdown(docs.toByteArray()))
+                    val sorted = MediaPageChoice.order(current, pages)
+                    assertEquals(2, sorted.size)
+                    val selected = sorted[choose(sorted.map { it.description })]
+                    assertEquals(origin, selected.url.toString())
+                    val source = if (html) "<article><pre>$docs</pre><h2>Response</h2>NO_RESPONSE</article>"
+                        else "<head><link rel='alternate' type='text/markdown' href='$origin.md'></head><main>Loading</main>"
+                    val excerpt = requireNotNull(MediaPageBody.read(current, selected.url, source, null, { link ->
+                        check(!html && link.toString() == "$origin.md")
+                        MediaDocumentText.markdown(docs.toByteArray())
+                    }) { error("unexpected WebView") })
+                    assertFalse("NO_RESPONSE" in excerpt)
+                    origin to excerpt
                 }, createPort = { _, _ -> ModelPort {
                     object : ModelSession {
                         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {

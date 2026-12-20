@@ -49,6 +49,7 @@ jobs:
             --tests app.daiyu.android.domain.ModelHistoryTest \
             --tests app.daiyu.android.domain.ChatRunnerRequestRetryTest \
             :app:testDebugUnitTest --tests app.daiyu.android.model.SessionTranscriptTest \
+            --tests app.daiyu.android.model.PreparedRequestBodyTest \
             --tests app.daiyu.android.MessageMediaPreviewBridgeTest \
             --tests app.daiyu.android.MarkdownParserTest \
             --tests app.daiyu.android.model.ProviderRequestOptionsValidationTest \
@@ -69,7 +70,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
               root = ET.parse(path).getroot()
               name = root.get('name').split('.')[-1]

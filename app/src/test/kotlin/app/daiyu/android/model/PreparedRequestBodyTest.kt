@@ -10,6 +10,34 @@ import java.util.Base64
 class PreparedRequestBodyTest {
     private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it.toInt() and 255) }
+    @Test fun longFieldsMatchPlatformQuotingAtEveryKindOfChunkBoundary() {
+        for (boundary in listOf("😀", "</", "\\\"", "\n\t", "\u0000中", "\u2028\u2029", "\uD800!", "!\uDC00")) {
+            val key = "x".repeat(8191) + boundary
+            val text = "a".repeat(8191) + boundary + "base64," + "正文😀</a>\r\n\"\\".repeat(3000)
+            val request = JSONObject().put(key, text)
+            val expected = ("{" + JSONObject.quote(key) + ":" + JSONObject.quote(text) + "}").toByteArray()
+            PreparedRequestBody.prepare(request, emptyList()) { false }.use { body ->
+                assertEquals(expected.size, body.size)
+                assertEquals(hash(expected), body.sha256)
+                repeat(2) {
+                    val sent = ByteArrayOutputStream()
+                    body.writeTo(sent) { false }
+                    assertArrayEquals(expected, sent.toByteArray())
+                }
+            }
+        }
+    }
+
+    @Test fun cancellationInsideLongTextRemovesPartialSpool() {
+        val before = pendingSpools()
+        var checks = 0
+        val request = JSONObject().put("text", "中文".repeat(128 * 1024))
+        assertThrows(InterruptedException::class.java) {
+            PreparedRequestBody.prepare(request, emptyList()) { ++checks >= 16 }.close()
+        }
+        assertEquals(before, pendingSpools())
+    }
+
     @Test fun base64TailsCrossChunksAndUnicodeRemainExactAndRepeatable() {
         for (size in listOf(1, 2, 3, 49151, 49152, 49153, 65537)) {
             val original = ByteArray(size) { (it * 17).toByte() }

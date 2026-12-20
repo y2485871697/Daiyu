@@ -38,7 +38,7 @@ internal object SQLiteText {
 
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         cancellationSignal: CancellationSignal?, read: (java.io.Reader) -> T): T? =
-        readStream(db, table, column, key, id, 0, cancellationSignal, read)?.value
+        readStream(db, table, column, key, id, 0, cancellationSignal, read = read)?.value
 
     /** Same transactional snapshot, UTF-8 size budget and chunk boundary as withReader. */
     fun <T> withUtf8Bytes(db: SQLiteDatabase, table: String, column: String, key: String, id: String,

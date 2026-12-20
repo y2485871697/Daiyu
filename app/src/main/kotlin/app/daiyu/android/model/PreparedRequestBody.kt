@@ -114,7 +114,7 @@ internal class PreparedRequestBody private constructor(
                                 text("{")
                                 node.keys().asSequence().forEachIndexed { index, key ->
                                     if (index > 0) text(",")
-                                    text(JSONObject.quote(key)); text(":")
+                                    writeQuotedField(key, output); text(":")
                                     val typed = when (node.optString("type")) {
                                         "input_image" -> key == "image_url"
                                         "input_audio" -> key == "audio_url"
@@ -139,9 +139,9 @@ internal class PreparedRequestBody private constructor(
                             }
                             is String -> {
                                 // Data URLs contain a MIME prefix; the marker itself is opaque.
-                                val token = node.substringAfter("base64,", node)
+                                val token = if (mediaField && tokens.isNotEmpty()) node.substringAfter("base64,", node) else node
                                 val attachment = if (mediaField) tokens[token] else null
-                                if (attachment == null) text(JSONObject.quote(node))
+                                if (attachment == null) writeQuotedField(node, output)
                                 else {
                                     require(used.add(token)) { "Duplicate attachment placeholder" }
                                     text("\"")
@@ -169,6 +169,28 @@ internal class PreparedRequestBody private constructor(
                 }
             }
         }
+    }
+}
+
+// Bound scratch space per field even when many runners are freezing long histories.
+// Keep the platform encoder (including its slash policy); omit only interior quote
+// bytes. Never split a UTF-16 pair or the context-sensitive </ escape.
+private const val QUOTE_CHARS = 8192
+private fun writeQuotedField(value: String, output: OutputStream) {
+    if (value.length <= QUOTE_CHARS) {
+        output.write(JSONObject.quote(value).toByteArray(Charsets.UTF_8))
+        return
+    }
+    var start = 0
+    while (start < value.length) {
+        var end = start + minOf(QUOTE_CHARS, value.length - start)
+        if (end < value.length && (Character.isSurrogatePair(value[end - 1], value[end]) ||
+                value[end - 1] == '<' && value[end] == '/')) end--
+        val bytes = JSONObject.quote(value.substring(start, end)).toByteArray(Charsets.UTF_8)
+        val offset = if (start == 0) 0 else 1
+        val limit = if (end == value.length) bytes.size else bytes.size - 1
+        output.write(bytes, offset, limit - offset)
+        start = end
     }
 }
 

@@ -215,7 +215,10 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertNotIn('resolver.read(', capture)
         self.assertNotIn('MessageImageResolver', source)
         controller = (SRC / 'ChatController.kt').read_text()
-        self.assertIn('ControllerMessageMedia(database, videoAttachments.store).capture(conversation, owners, cancelled)', controller)
+        projection = controller.split('internal fun messageMediaProjection(', 1)[1].split('internal fun openMessageVideoOriginal(', 1)[0]
+        self.assertIn('val media = ControllerMessageMedia(database, videoAttachments.store)', projection)
+        self.assertIn('if (probe == null) media.capture(conversation, owners, cancelled)', projection)
+        self.assertIn('media.capture(conversation, owners, cancelled)', projection.split('VisitProbe.Work.GALLERY)', 1)[1])
         viewer = (SRC / 'ChatMediaPreviewBridge.kt').read_text()
         image_entry = viewer.split('is MessageContentUi.Image -> {', 1)[1].split('is MessageContentUi.Video', 1)[0]
         self.assertNotIn('snapshot', image_entry)

@@ -344,6 +344,18 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             val bindings = events.filter { it.optString("event") == "archive_prose_bind" }
             val fixed = bindings.associateBy { it.getLong("owner") }
             assertTrue("No fixed archive prose binding", fixed.isNotEmpty())
+            assertEquals("Each remount needs its own draw owner", bindings.size, fixed.size)
+            assertTrue("First layout did not use published prose", bindings.any { !it.getBoolean("from_page") })
+            assertTrue("Lookahead did not bind prose", bindings.any { it.getBoolean("from_page") })
+            assertTrue("Direction reversal did not remount any same physical row",
+                bindings.groupBy { it.getInt("row") }.any { it.value.size > 1 })
+            assertFalse("Plain published rows still created a live reveal", events.any {
+                it.optString("event") == "reply_reveal_source"
+            })
+            val mounts = events.filter { it.optString("event") == "archive_render_mount" }
+            assertTrue(mounts.isNotEmpty() && mounts.all { it.getLong("lookup_ns") in 1L..it.getLong("at_ns") })
+            assertTrue("Missing positive placement", events.any { it.optString("event") == "archive_prose_placed" &&
+                it.getLong("owner") in fixed && it.getInt("width") > 0 && it.getInt("height") > 0 })
             assertTrue(bindings.all { it.getInt("leaves") == 2 && it.getInt("row") in 0 until count })
             // A prefetched composition need not paint. Require real paint from the mounted set,
             // and check every observed fixed draw, not just the first row or a matching string.
@@ -353,6 +365,11 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             })
             val draws = observed.filter { it.optString("event") == "reply_text_draw" }
             assertTrue("No native glyph receipt for fixed prose", draws.any { it.optBoolean("has_painted_glyph") })
+            val painted = draws.filter { it.optBoolean("has_painted_glyph") }.map { fixed.getValue(it.getLong("owner")) }
+            assertTrue("Cold and paged mounts must both draw", painted.any { !it.getBoolean("from_page") } &&
+                painted.any { it.getBoolean("from_page") })
+            assertTrue("A reverse remount must draw under an independent owner", painted.groupBy { it.getInt("row") }
+                .values.any { rows -> rows.map { it.getLong("owner") }.distinct().size >= 2 })
             for (draw in draws) {
                 val length = fixed.getValue(draw.getLong("owner")).getInt("display_chars")
                 assertFalse(draw.getBoolean("feedback_bound"))

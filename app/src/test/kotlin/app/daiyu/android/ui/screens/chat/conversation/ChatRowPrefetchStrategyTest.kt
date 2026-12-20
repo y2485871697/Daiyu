@@ -474,6 +474,36 @@ class ChatRowPrefetchStrategyTest {
         assertTrue(ink !== second.inkFor(id, false))
     }
 
+    @Test fun firstLayoutUsesOnlyItsPhysicalRowAndAlreadyResolvedOrdinaryBlocks() {
+        val turn = ChatTurnUi.Assistant("cold", finalText = "**same**\n\nbody")
+        val content = IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 2048L)
+        val owner = PreparedHistoryMarkdown(content.turns) {}
+        val row = checkNotNull(UnplannedArchiveRow.at(content, owner, 7))
+        val section = turn.workflowContent()
+        val inputs = section.bodyTypingSources()
+        val projection = checkNotNull(owner.projection(inputs.map { it.text }, emptyList()))
+        val fixed = checkNotNull(row.prose(owner, turn, section, inputs, projection))
+        assertTrue(fixed.blocks === projection.blocksAt(0))
+        assertEquals(listOf(4, 8), fixed.ends)
+        val a = fixed.bind(52L)
+        val b = fixed.bind(53L)
+        val id = inputs.single().id
+        assertTrue(a.visibility(id).value == 8 && b.visibility(id).value == 8)
+        assertTrue(a.inkFor(id, false) !== b.inkFor(id, false))
+        assertNull(a.inkFor(id, false).onGlyphDrawn)
+        assertFalse(b.inkFor(id, false).hasPaintedGlyph)
+        assertNull(row.prose(owner, turn.copy(), section, inputs, projection))
+        assertNull(row.prose(PreparedHistoryMarkdown(content.turns) {}, turn, section, inputs, projection))
+        assertNull(row.prose(owner, turn, section.copy(pending = section.body), inputs, projection))
+        assertNull(row.prose(owner, turn, section, listOf(inputs.single().copy(id = "different")), projection))
+        val equalCopy = MarkdownProjection(projection.sources, mapOf(turn.finalText to fixed.blocks.toList()), defaultMarkdownParser)
+        assertNull(row.prose(owner, turn, section, inputs, equalCopy))
+        assertNull(UnplannedArchiveRow.at(content, null, 7))
+        assertNull(UnplannedArchiveRow.at(content.copy(turns = listOf(turn, turn.copy())), owner, 7))
+        assertNull(UnplannedArchiveRow.at(content.copy(turns = listOf(turn.copy(isStreaming = true))), owner, 7))
+        assertNull(UnplannedArchiveRow.at(content.copy(turns = listOf(turn.copy(stopRequested = true))), owner, 7))
+    }
+
     @Test fun fixedArchiveDeclinesLiveInterruptedStructuredAndAmbiguousBodies() {
         val row = ChatTurnUi.Assistant("old", finalText = "static")
         assertTrue(singleBody(row)?.prose != null)

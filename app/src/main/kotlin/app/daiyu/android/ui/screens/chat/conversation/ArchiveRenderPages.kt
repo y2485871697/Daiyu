@@ -137,10 +137,7 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             markdown.projection(inputs.map { it.text }, windows)?.let { projection ->
                 // One bounded, immutable set of offsets per physical row. Never cache a
                 // Compose State, measured paragraph, cursor or receipt on a demand ticket.
-                val prose = if (singleTurn && sections.size == 1 && section.pending.isEmpty() &&
-                    section.work == null && section.steps.isEmpty() && turn.reconnectSource == null &&
-                    section.leading.isEmpty() && section.body.singleOrNull() is MessageContentUi.Text &&
-                    !turn.workflowPrefixSealed && !turn.stopRequested && turn.status == app.daiyu.android.domain.RunStatus.COMPLETED)
+                val prose = if (singleTurn && sections.size == 1 && section.isSingleArchiveProse(turn))
                     ArchiveProse.prepare(inputs, projection) else null
                 Body(inputs, projection, prose)
             }
@@ -263,8 +260,9 @@ internal class ArchiveRenderPages {
     private var latencyNs = 16_000_000L
     fun lookup(index: Int) = demand.lookup(index)
 
-    fun reportMount(index: Int, hit: Boolean) {
-        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "row" to index, "plan_hit" to hit)
+    fun reportMount(index: Int, hit: Boolean, lookupNs: Long) {
+        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "row" to index,
+            "plan_hit" to hit, "lookup_ns" to lookupNs)
     }
 
     private fun recordLatency(duration: Long) {

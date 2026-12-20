@@ -160,7 +160,18 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn("val visible = reveal.limit(partId)\n    SideEffect { reveal.applied(partId, visible) }", renderer)
 
     def test_full_sources_still_project_once_not_per_frame(self):
-        self.assertIn("val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)", self.chat)
+        section = self.chat.split('private fun AssistantTurnSection(', 1)[1].split('private fun AssistantTextContent(', 1)[0]
+        projection = 'rememberReplyBodyProjection(bodySources, streamingPart != null)'
+        self.assertEqual(1, section.count('rememberReplyBodyProjection('))
+        self.assertIn('val projection = preparedBody?.projection ?: ' + projection, section)
+        self.assertLess(section.index(projection), section.index('rememberMarkdownReveal(bodySources,'))
+        gate = section.split('val preparedBody = if (', 1)[1].split(') archiveBody else null', 1)[0]
+        for token in ('archiveBody != null && settledHistory && streamingPart == null',
+                      'ordered.leading === sourceWorkflow.leading', 'ordered.body === sourceWorkflow.body',
+                      'LocalMarkdownParser.current === defaultMarkdownParser'):
+            self.assertIn(token, gate)
+        self.assertIn('val sources = preparedBody?.projection?.sources ?: remember(bodySources)', section)
+        self.assertIn('val sourceWindows = preparedBody?.projection?.windows ?: remember(bodySources)', section)
         self.assertIn("rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,", self.chat)
         self.assertIn("onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,", self.chat)
         self.assertIn("live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty())", self.chat)
@@ -193,6 +204,27 @@ class MarkdownTypingContract(unittest.TestCase):
             for forbidden in ["MarkdownParser.parse", "MarkdownText.render(", "substring(0,", "Thread.sleep", "delay("]:
                 self.assertNotIn(forbidden, source)
         self.assertIn("while (shown < end)", self.typing)
+
+    def test_only_complete_fixed_mounts_skip_the_live_clock_and_feedback(self):
+        section = self.chat.split('private fun AssistantTurnSection(', 1)[1].split('private fun AssistantTextContent(', 1)[0]
+        gate = section.split('val fixedProse = if (', 1)[1].split(') archiveProse else null', 1)[0]
+        for token in ('showSettledHistory && generationComplete', 'reasoningReady && !observedLive',
+                      '!requireWorkflowClose', '!turn.isStreaming', '!turn.stopRequested', '!turn.workflowPrefixSealed',
+                      'turn.status == RunStatus.COMPLETED', 'visualScope?.historicalBaseline == true',
+                      'initialBaseline == bodySources', 'visualScope.reopenedBody(turn.listKey).isEmpty()',
+                      'LocalReplyPlayback.current == null', '!LocalReplyCursorDetached.current',
+                      'LocalStreamingTextClearance.current == null'):
+            self.assertIn(token, gate)
+        branch = section.split('if (fixedProse != null) remember(', 1)[1].split('} else rememberMarkdownReveal(', 1)[0]
+        self.assertIn('fixedProse.bind(ChatGeometryTrace.newId())', branch)
+        binding = (BASE / 'ArchiveProse.kt').read_text().split('fun bind(owner:', 1)[1].split('companion object', 1)[0]
+        for token in ('MarkdownTypingState(', 'withFrameNanos', 'rememberMarkdownReveal(', 'onDocumentAdvance',
+                      'ReplyCharacterTicks(', 'publication.presented(', '.baselineDraw(', 'publication.drawn('):
+            self.assertNotIn(token, binding + branch)
+        ink = (BASE / 'MarkdownInk.kt').read_text().split('internal fun rememberPartInk(', 1)[1]
+        fixed = ink.index('if (reveal.archiveProse != null) return remember(reveal, id)')
+        for token in ('MarkdownTextBoundaries(', 'ReplyCharacterTicks(', 'android.os.Handler(', 'setTypingPending('):
+            self.assertLess(fixed, ink.index(token))
 
     def test_mount_baseline_and_part_identity_are_not_text_guesses(self):
         for token in [

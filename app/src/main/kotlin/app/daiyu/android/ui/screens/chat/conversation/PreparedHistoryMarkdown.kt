@@ -71,6 +71,10 @@ internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, sharing: Archive
         blocks = multiple?.associateWith(::resolve) ?: first?.let { mapOf(it to resolve(it)) }.orEmpty()
     }
 
+    // Confirm the provenance of an already resolved, ordinary projection. A cache
+    // hit with equal text but another AST does not prove a physical row binding.
+    fun ownsOrdinaryBlocks(text: String, ast: List<MarkdownBlock>?) = ast != null && blocks[text] === ast
+
     // markdownBlocksDisplayText emits a replacement slot for empty structures.
     // Only borrow a non-empty literal leaf; preserve the full traversal otherwise.
     private fun display(ast: List<MarkdownBlock>): String {

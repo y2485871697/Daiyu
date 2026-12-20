@@ -61,10 +61,16 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             else HC.HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, request.serial, target.toLong())
     }
     val requester = if (request != null && target >= 0) remember { BringIntoViewRequester() } else null
+    val probing = pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active
+    // The effect runs after composition. Preserve the actual lookup time separately.
+    val lookupNs = if (probing) remember(history, index, pages) { System.nanoTime() } else 0L
     val plan = remember(history, index, pages) { pages?.lookup(index) }
-    if (pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
-        LaunchedEffect(pages, index) { pages.reportMount(index, plan != null) }
+    if (pages != null && probing) {
+        LaunchedEffect(history, pages, index) { pages.reportMount(index, plan != null, lookupNs) }
     }
+    val unplanned = if (plan == null) remember(history, index) {
+        UnplannedArchiveRow.at(content, markdown, index)
+    } else null
     val parts = plan?.parts ?: remember(history, index) {
         val events = content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()
         if (events.isEmpty()) emptyMap() else reconnectPartsForTurns(content.turns, events)
@@ -95,6 +101,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides markdown, LocalArchivePlan provides plan,
+                            LocalUnplannedArchiveRow provides unplanned,
                             LocalReplySegments provides replySegments,
                             LocalArchiveTurnCount provides (if (replySegments != null && markdown != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {

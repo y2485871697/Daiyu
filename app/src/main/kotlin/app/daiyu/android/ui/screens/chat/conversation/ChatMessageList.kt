@@ -4138,6 +4138,8 @@ private fun AssistantTurnContent(
                             showActions = showActions && last,
                             onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                             archiveBody = LocalArchivePlan.current?.body(LocalPreparedHistoryMarkdown.current, turn, index, section),
+                            unplannedRow = if (index == 0 && last && section === sourceWorkflow && workflowContent == null)
+                                LocalUnplannedArchiveRow.current else null,
                             actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                             sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
                             // A saved interrupted turn can mount twice (indexed prefix, then full row).
@@ -4195,6 +4197,7 @@ private fun AssistantTurnSection(
     onContentReady: (Boolean) -> Unit = {},
     sourceWorkflow: AssistantWorkflowContent,
     archiveBody: ArchiveRenderPlan.Body?,
+    unplannedRow: UnplannedArchiveRow?,
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
     onTerminalDrawn: (Boolean) -> Unit = {},
@@ -4289,14 +4292,25 @@ private fun AssistantTurnSection(
     val initialBaseline = if (turn.workflowPrefixSealed) bodySources else remember(turn.listKey, visualScope, revealResetEpoch) {
         visualScope?.bodyBaseline(turn.listKey, bodySources)
     }
-    // Fixed and live mounts must not inherit one another's motion or receipts. The
-    // plan has already proved the original owner / reply / section by identity.
-    val fixedProse = if (preparedBody?.prose != null && showSettledHistory && generationComplete &&
+    // No speculative ticket is required for an exact, already published first-screen
+    // body. Reuse the fallback's projection and the same offsets the renderer needs.
+    // Do not create a plan on the UI thread, or turn a plan/section mismatch into a hit.
+    val archiveProse = preparedBody?.prose ?: if (unplannedRow != null && archiveBody == null &&
+        showSettledHistory && streamingPart == null && projection != null &&
+        ordered.leading === sourceWorkflow.leading && ordered.body === sourceWorkflow.body &&
+        LocalMarkdownParser.current === defaultMarkdownParser) {
+        val owner = LocalPreparedHistoryMarkdown.current
+        remember(unplannedRow, owner, ReplySnapshotKey(turn), WorkflowSnapshotKey(sourceWorkflow), projection) {
+            unplannedRow.prose(owner, turn, sourceWorkflow, bodySources, projection)
+        }
+    } else null
+    // Fixed and live mounts never inherit one another's motion or receipts.
+    val fixedProse = if (archiveProse != null && showSettledHistory && generationComplete &&
         reasoningReady && !observedLive && !requireWorkflowClose && !turn.isStreaming &&
         !turn.stopRequested && !turn.workflowPrefixSealed && turn.status == RunStatus.COMPLETED &&
         visualScope?.historicalBaseline == true && initialBaseline == bodySources &&
         visualScope.reopenedBody(turn.listKey).isEmpty() && LocalReplyPlayback.current == null &&
-        !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) preparedBody.prose else null
+        !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) archiveProse else null
     val reveal = key(turn.workflowPrefixSealed) {
         if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
             fixedProse.bind(ChatGeometryTrace.newId())
@@ -4308,9 +4322,10 @@ private fun AssistantTurnSection(
             streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())
     }
     if (ChatGeometryTrace.active && fixedProse != null) {
-        val row = LocalArchivePlan.current?.diagnosticRow
+        val row = LocalArchivePlan.current?.diagnosticRow ?: unplannedRow?.row
         DisposableEffect(reveal) {
             ChatGeometryTrace.sample("archive_prose_bind", "row" to row, "owner" to reveal.diagnosticOwner,
+                "from_page" to (preparedBody != null),
                 "leaves" to fixedProse.ends.size, "display_chars" to fixedProse.ends.last())
             onDispose { }
         }
@@ -4671,7 +4686,22 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             val key = remember(traceRow, text.itemId) { "body:${traceRow.length}:$traceRow:${text.itemId}" }
             modifier.replayContentPaint(key, 4) { minOf(displayed.length, currentReveal.value.limit(text.itemId)) }
         } else modifier
-        val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else sampled.drawWithContent {
+        val measured = if (ChatGeometryTrace.active && currentReveal.value.archiveProse != null) {
+            val owner = currentReveal.value.diagnosticOwner
+            val placement = remember(owner) {
+                var placed = false
+                Modifier.onPlaced { coordinates ->
+                    val size = coordinates.size
+                    if (!placed && size.width > 0 && size.height > 0) {
+                        placed = true
+                        ChatGeometryTrace.sample("archive_prose_placed", "owner" to owner,
+                            "width" to size.width, "height" to size.height)
+                    }
+                }
+            }
+            sampled.then(placement)
+        } else sampled
+        val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else measured.drawWithContent {
             drawContent()
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {

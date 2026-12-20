@@ -20,7 +20,10 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         self.assertIn('ordered.copy(work = work, steps = steps, plainNarration = narration)', content)
         renderer = (chat_dir / 'ChatMessageList.kt').read_text().split('private fun AssistantTextContent(', 1)[1]
         self.assertLess(renderer.index('MessageContent(ordered.leading,'), renderer.index('AssistantWorkflow(it, ordered.steps,'))
-        self.assertIn('(ordered.leading + ordered.body).filterIsInstance', (chat_dir / 'ChatMessageList.kt').read_text())
+        self.assertIn('remember(ordered.leading, ordered.body) { ordered.bodyTypingSources() }', (chat_dir / 'ChatMessageList.kt').read_text())
+        collector = (chat_dir / 'ArchiveRenderPages.kt').read_text().split('fun AssistantWorkflowContent.bodyTypingSources()', 1)[1].split('\n}', 1)[0]
+        self.assertLess(collector.index('for (item in leading)'), collector.index('for (item in body)'))
+        self.assertEqual(2, collector.count('if (item is MessageContentUi.Text)'))
         reconnect = (chat_dir / 'ReconnectParts.kt').read_text()
         self.assertIn('source.content.assistantContentRoles(running)', reconnect)
         self.assertIn('ReconnectContent(windowed, roles[index])', reconnect)

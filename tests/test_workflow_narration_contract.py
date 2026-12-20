@@ -15,10 +15,16 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('AssistantContentRole.PENDING -> pending += item', workflow)
         self.assertIn('pending = body, leading = leadingContent', workflow)
         self.assertIn('requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible)', chat)
-        self.assertIn('(ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
+        pages = (BASE / 'ArchiveRenderPages.kt').read_text()
+        collector = pages.split('fun AssistantWorkflowContent.bodyTypingSources()', 1)[1].split('\n}', 1)[0]
+        self.assertEqual(2, collector.count('if (item is MessageContentUi.Text) add(MarkdownTypingSource(item.itemId, item.text, item.markdownWindow))'))
+        self.assertLess(collector.index('for (item in leading)'), collector.index('for (item in body)'))
+        self.assertNotIn('pending', collector)
+        self.assertNotIn('steps', collector)
+        self.assertIn('val inputs = section.bodyTypingSources()', pages)
         self.assertIn('steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
-        body_sources = chat.split('val bodySources = remember(ordered.leading, ordered.body)', 1)[1].split('val sources =', 1)[0]
-        self.assertNotIn('ordered.pending', body_sources)
+        body_sources = chat.split('val bodySources = ', 1)[1].split('val sources =', 1)[0].strip()
+        self.assertEqual('preparedBody?.inputs ?: remember(ordered.leading, ordered.body) { ordered.bodyTypingSources() }', body_sources)
         self.assertIn('if (ordered.body.isNotEmpty() && bodyVisible)', chat)
         diagnostic = chat.split('"reply_body_state"', 1)[1].split('val hasDisplayBody', 1)[0]
         self.assertIn('"pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length }', diagnostic)

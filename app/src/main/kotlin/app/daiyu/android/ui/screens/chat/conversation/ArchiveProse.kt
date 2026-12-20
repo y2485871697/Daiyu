@@ -1,7 +1,46 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.MarkdownBlock
+
+/** A first layout (or a direction change) can reach an already published body
+ * without a page ticket. This mount-local proof is not a cached or queued plan.
+ * The normal projection lookup still runs; never parse or fetch another row here. */
+internal class UnplannedArchiveRow private constructor(
+    private val markdown: PreparedHistoryMarkdown,
+    private val turn: ChatTurnUi.Assistant,
+    val row: Int,
+) {
+    fun prose(owner: PreparedHistoryMarkdown?, reply: ChatTurnUi.Assistant,
+        section: AssistantWorkflowContent, inputs: List<MarkdownTypingSource>, projection: MarkdownProjection): ArchiveProse? {
+        if (owner !== markdown || reply !== turn || !section.isSingleArchiveProse(turn)) return null
+        val item = section.body.single() as MessageContentUi.Text
+        val input = inputs.singleOrNull() ?: return null
+        if (item.itemId != input.id || item.text !== input.text || item.markdownWindow != null ||
+            !markdown.ownsOrdinaryBlocks(item.text, projection.blocksAt(0))) return null
+        return ArchiveProse.prepare(inputs, projection)
+    }
+
+    companion object {
+        fun at(content: IndexedChatHistory.Content, owner: PreparedHistoryMarkdown?, row: Int): UnplannedArchiveRow? {
+            if (owner == null || content.timeline.isNotEmpty()) return null
+            val turn = content.turns.singleOrNull() as? ChatTurnUi.Assistant ?: return null
+            if (!turn.completedArchiveProse()) return null
+            return UnplannedArchiveRow(owner, turn, row)
+        }
+    }
+}
+
+internal val LocalUnplannedArchiveRow = staticCompositionLocalOf<UnplannedArchiveRow?> { null }
+
+private fun ChatTurnUi.Assistant.completedArchiveProse() = !isStreaming && status == RunStatus.COMPLETED &&
+    !workflowPrefixSealed && !stopRequested && reconnectSource == null
+
+internal fun AssistantWorkflowContent.isSingleArchiveProse(turn: ChatTurnUi.Assistant) =
+    turn.completedArchiveProse() && sections.isEmpty() && pending.isEmpty() && work == null &&
+        steps.isEmpty() && leading.isEmpty() && body.singleOrNull() is MessageContentUi.Text
 
 /** Text coordinates only, not layout geometry. Width, fonts, selection and paint remain
  * owned by the mounted native leaves. No mutable state is shared across lazy remounts. */

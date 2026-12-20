@@ -370,7 +370,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             // Only an adjacent, explicitly labelled range can belong to a typed declaration.
             val desc = rest.substringAfter('\n', "").trimStart().substringBefore('\n')
             if (first.trimStart().matches(Regex("""(?i)integer\s*(?:\((?:optional|required|可选|必填)\))?\s*""")) &&
-                Regex("""(?i)^(?:范围|range\b|within\b)""").containsMatchIn(desc) && !desc.contains('`'))
+                Regex("""(?i)^(?:范围|range\b|(?:use\s+an\s+integer\s+)?within\b)""").containsMatchIn(desc) && !desc.contains('`'))
                 "$first $desc" else first
         }.toList()
 
@@ -412,7 +412,11 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
     // for a matching digit elsewhere on the page or on the same serialized line.
     private fun checkDuration(t: MediaTarget, field: PublisherField, durations: List<Int>, research: Boolean) {
         val samples = exampleValues(field,t,research)
+        // A direct legacy guide can end the exact path with a single literal. Only that
+        // scalar belongs to the field. The research route still needs typed evidence.
+        val literal = Regex("""\s+[1-9][0-9]{0,2}\s*""")
         val declared = fieldLines(field).filter { line ->
+            (!research && literal.matches(line)) ||
             Regex("""(?i)^\s*[|:` ()-]*\s*(?:integer\b|string\b|int\b|整数|字符串)""").containsMatchIn(line)
         }
         // A single-document extraction may use an explicit list beside a typed request

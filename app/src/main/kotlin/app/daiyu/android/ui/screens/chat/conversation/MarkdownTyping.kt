@@ -39,6 +39,7 @@ internal class MarkdownReveal(
     private val requestedSources: Map<String, MarkdownTypingSource> = emptyMap(),
     private val inkBaseline: Map<String, Int>? = null,
     private val reopenedInk: Map<String, Int> = emptyMap(),
+    internal val archiveProse: ArchiveProse? = null,
     val onDocumentAdvance: () -> Unit = {},
 ) {
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
@@ -52,7 +53,7 @@ internal class MarkdownReveal(
             if (renderIsBehindInk(id, previous)) previous
             else previous.forSource(part.source, start, stopped,
                 exactRewriteEnd = part.length.takeIf { requestedSources[id] == part.source })
-        } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
+        } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source, archiveProse)
         if (!stopped && restored > 0) ink.restorePrefix(restored)
         publication.inks[id] = ink
         return ink

@@ -4289,13 +4289,31 @@ private fun AssistantTurnSection(
     val initialBaseline = if (turn.workflowPrefixSealed) bodySources else remember(turn.listKey, visualScope, revealResetEpoch) {
         visualScope?.bodyBaseline(turn.listKey, bodySources)
     }
+    // Fixed and live mounts must not inherit one another's motion or receipts. The
+    // plan has already proved the original owner / reply / section by identity.
+    val fixedProse = if (preparedBody?.prose != null && showSettledHistory && generationComplete &&
+        reasoningReady && !observedLive && !requireWorkflowClose && !turn.isStreaming &&
+        !turn.stopRequested && !turn.workflowPrefixSealed && turn.status == RunStatus.COMPLETED &&
+        visualScope?.historicalBaseline == true && initialBaseline == bodySources &&
+        visualScope.reopenedBody(turn.listKey).isEmpty() && LocalReplyPlayback.current == null &&
+        !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) preparedBody.prose else null
     val reveal = key(turn.workflowPrefixSealed) {
-        rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
+        if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
+            fixedProse.bind(ChatGeometryTrace.newId())
+        } else rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
             terminal = generationComplete, resetEpoch = revealResetEpoch,
             onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
             live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
             initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
             streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())
+    }
+    if (ChatGeometryTrace.active && fixedProse != null) {
+        val row = LocalArchivePlan.current?.diagnosticRow
+        DisposableEffect(reveal) {
+            ChatGeometryTrace.sample("archive_prose_bind", "row" to row, "owner" to reveal.diagnosticOwner,
+                "leaves" to fixedProse.ends.size, "display_chars" to fixedProse.ends.last())
+            onDispose { }
+        }
     }
     SideEffect { if (canReleaseWithoutWorkflow && ordered.body.isNotEmpty()) answerReleased = true }
     SideEffect {

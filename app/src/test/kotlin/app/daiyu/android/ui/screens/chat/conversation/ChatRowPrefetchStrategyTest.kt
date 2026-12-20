@@ -418,6 +418,81 @@ class ChatRowPrefetchStrategyTest {
         assertNull(plan.workflow(live))
     }
 
+    private fun singleBody(turn: ChatTurnUi.Assistant): ArchiveRenderPlan.Body? {
+        val row = IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 2048L)
+        val md = PreparedHistoryMarkdown(row.turns) {}
+        val plan = ArchiveRenderPlan(row, md)
+        val workflow = plan.workflow(turn) ?: return null
+        val section = plan.sections(turn, workflow)?.singleOrNull() ?: return null
+        return plan.body(md, turn, 0, section)
+    }
+
+    @Test fun fixedArchiveUsesDisplayCoordinatesButNeverBorrowsInkOrPaintReceipts() {
+        val turn = ChatTurnUi.Assistant("old", finalText = "# **Title**\n\nA 👩🏽‍💻 and `code`\n\nlast")
+        val body = checkNotNull(singleBody(turn))
+        val fixed = checkNotNull(body.prose)
+        val source = body.inputs.single()
+        val display = body.projection.displayTextAt(0)
+        assertTrue(fixed.blocks === body.projection.blocksAt(0))
+        assertTrue(display != source.text)
+        assertEquals(markdownLeafEnds(fixed.blocks), fixed.ends)
+        assertEquals(fixed.blocks.size, fixed.slots.size)
+        fixed.slots.forEachIndexed { i, (block, start, length) ->
+            assertTrue(block === fixed.blocks[i])
+            assertEquals(markdownBlockLength(block), length)
+            assertEquals(fixed.ends[i], start + length)
+        }
+        val first = fixed.bind(11L)
+        val second = fixed.bind(12L)
+        val id = source.id
+        assertEquals(display.length, first.limit(id))
+        assertTrue(first.ready(id, source.text))
+        assertFalse(first.ready(id, source.text + "!"))
+        first.publication.active = true
+        assertFalse(first.settled)
+        val ink = first.inkFor(id, stopped = false)
+        assertTrue(ink.staticBaseline(display.length, null))
+        assertTrue(first.bodyInkComplete())
+        assertFalse(ink.hasPaintedGlyph)
+        assertFalse(second.bodyInkComplete())
+        val pending = Any()
+        first.publication.setPending(pending, true)
+        first.presented(id)
+        assertFalse(first.settled)
+        first.drawn(id)
+        assertFalse(first.wasDrawn(id, source.text, null))
+        first.publication.setPending(pending, false)
+        assertTrue(first.settled)
+        assertFalse(first.wasDrawn(id, source.text, null))
+        ink.baselineDraw(0, fixed.ends.first())
+        assertTrue(ink.hasPaintedGlyph)
+        assertNull(ink.onGlyphDrawn)
+        first.drawn(id)
+        assertTrue(first.wasDrawn(id, source.text, null))
+        assertFalse(second.wasDrawn(id, source.text, null))
+        assertFalse(second.inkFor(id, false).hasPaintedGlyph)
+        assertTrue(ink !== second.inkFor(id, false))
+    }
+
+    @Test fun fixedArchiveDeclinesLiveInterruptedStructuredAndAmbiguousBodies() {
+        val row = ChatTurnUi.Assistant("old", finalText = "static")
+        assertTrue(singleBody(row)?.prose != null)
+        assertNull(singleBody(row.copy(isStreaming = true))?.prose)
+        assertNull(singleBody(row.copy(stopRequested = true))?.prose)
+        assertNull(singleBody(row.copy(status = app.daiyu.android.domain.RunStatus.INTERRUPTED))?.prose)
+        assertNull(singleBody(row.copy(finalText = "> quoted"))?.prose)
+        assertNull(singleBody(row.copy(finalText = "```\ncode\n```"))?.prose)
+        val many = checkNotNull(singleBody(row.copy(finalText = (1..17).joinToString("\n\n"))))
+        assertNull(many.prose)
+        assertEquals(17, many.projection.blocksAt(0)?.size)
+        val body = checkNotNull(singleBody(row))
+        val source = body.inputs.single()
+        assertNull(ArchiveProse.prepare(listOf(source, source), body.projection))
+        assertNull(ArchiveProse.prepare(listOf(source.copy(text = String(source.text.toCharArray()))), body.projection))
+        assertNull(ArchiveProse.prepare(body.inputs, MarkdownProjection(body.projection.sources,
+            body.projection.blocks, { emptyList() })))
+    }
+
     @Test fun preparedBodyBindsTypingIdsToExactSectionEvenWithEqualProse() {
         val turn = ChatTurnUi.Assistant("reply", content = listOf(
             MessageContentUi.Tool(WorkStepUi("t1", "t1", "")), MessageContentUi.Text("a", "same"),
@@ -431,6 +506,7 @@ class ChatRowPrefetchStrategyTest {
             val body = checkNotNull(plan.body(prepared, turn, index, section))
             assertEquals(listOf(if (index == 0) "a" else "b"), body.inputs.map { it.id })
             assertEquals(listOf("same"), body.projection.sources)
+            assertNull(body.prose)
             assertTrue(body === plan.body(prepared, turn, index, section))
             assertNull(plan.body(prepared, turn, 1 - index, section))
             assertNull(plan.body(prepared, turn, index, section.copy()))

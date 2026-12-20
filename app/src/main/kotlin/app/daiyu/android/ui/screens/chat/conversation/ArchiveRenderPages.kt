@@ -113,7 +113,10 @@ internal fun AssistantWorkflowContent.bodyTypingSources(): List<MarkdownTypingSo
 }
 
 // Every reference is scoped to this publication. Never reuse a tool partition by message ID.
-internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private val markdown: PreparedHistoryMarkdown?) {
+internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private val markdown: PreparedHistoryMarkdown?,
+    // Physical position for geometry only. It is not an identity or a lookup key.
+    val diagnosticRow: Int = -1,
+) {
     val parts = content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>().let { events ->
         if (events.isEmpty()) emptyMap() else reconnectPartsForTurns(content.turns, events)
     }
@@ -121,7 +124,7 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
         content.turns, content.timeline, parts.values.flatMapTo(hashSetOf()) { it.placedIds })
     // A physical row may bundle multiple replies, including equal copies. Do not use
     // data-class equality (or an ID) as a substitute for the publication identity.
-    private class Reply(val turn: ChatTurnUi.Assistant, markdown: PreparedHistoryMarkdown?) {
+    private class Reply(val turn: ChatTurnUi.Assistant, markdown: PreparedHistoryMarkdown?, singleTurn: Boolean) {
         val ordered = turn.workflowContent()
         val sections = ordered.presentationSections()
         // Mirror the section boundary used by AssistantSection. Do not concatenate
@@ -131,7 +134,16 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             val inputs = section.bodyTypingSources()
             if (inputs.isEmpty()) return@map null
             val windows = if (inputs.any { it.window != null }) inputs.map { it.window } else emptyList()
-            markdown.projection(inputs.map { it.text }, windows)?.let { Body(inputs, it) }
+            markdown.projection(inputs.map { it.text }, windows)?.let { projection ->
+                // One bounded, immutable set of offsets per physical row. Never cache a
+                // Compose State, measured paragraph, cursor or receipt on a demand ticket.
+                val prose = if (singleTurn && sections.size == 1 && section.pending.isEmpty() &&
+                    section.work == null && section.steps.isEmpty() && turn.reconnectSource == null &&
+                    section.leading.isEmpty() && section.body.singleOrNull() is MessageContentUi.Text &&
+                    !turn.workflowPrefixSealed && !turn.stopRequested && turn.status == app.daiyu.android.domain.RunStatus.COMPLETED)
+                    ArchiveProse.prepare(inputs, projection) else null
+                Body(inputs, projection, prose)
+            }
         }
         // The footer belongs to the original reply, not a section or a merged alias.
         val footer = buildList<MarkdownTypingSource> {
@@ -143,11 +155,11 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             append(ordered.pending)
         }
     }
-    class Body(val inputs: List<MarkdownTypingSource>, val projection: MarkdownProjection)
+    class Body(val inputs: List<MarkdownTypingSource>, val projection: MarkdownProjection, val prose: ArchiveProse?)
     private val replies = content.turns.mapNotNull { turn ->
         if (turn is ChatTurnUi.Assistant && !turn.isStreaming &&
             turn.status != app.daiyu.android.domain.RunStatus.RUNNING && parts[turn.listKey]?.parts.isNullOrEmpty())
-            Reply(turn, markdown) else null
+            Reply(turn, markdown, content.turns.size == 1) else null
     }
     fun workflow(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.ordered
     fun sections(turn: ChatTurnUi.Assistant, source: AssistantWorkflowContent) =
@@ -277,7 +289,7 @@ internal class ArchiveRenderPages {
                     val ticket = demand.next() ?: break
                     val index = ticket.index
                     val plan = withContext(Dispatchers.Default) {
-                        ArchiveRenderPlan(checkNotNull(history.content(index)), history.markdown(index))
+                        ArchiveRenderPlan(checkNotNull(history.content(index)), history.markdown(index), diagnosticRow = index)
                     }
                     val elapsed = System.nanoTime() - ticket.requestedNs
                     if (!demand.publish(ticket, plan)) {

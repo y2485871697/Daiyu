@@ -297,7 +297,10 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
         val samples = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe {
-            if (it.optString("event").startsWith("archive_")) samples.add(it.toString())
+            val event = it.optString("event")
+            if (event.startsWith("archive_") ||
+                (event == "reply_text_draw" || event == "reply_reveal_source") && it.optString("lane") == "body")
+                samples.add(it.toString())
         }
         try {
             mainThread { activity.setContent {
@@ -337,6 +340,26 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             assertEquals(count, reads.get())
             assertTrue(samples.any { it.contains("archive_scroll_delta") })
             assertTrue(samples.any { it.contains("archive_render_page") })
+            val events = samples.map { org.json.JSONObject(it) }
+            val bindings = events.filter { it.optString("event") == "archive_prose_bind" }
+            val fixed = bindings.associateBy { it.getLong("owner") }
+            assertTrue("No fixed archive prose binding", fixed.isNotEmpty())
+            assertTrue(bindings.all { it.getInt("leaves") == 2 && it.getInt("row") in 0 until count })
+            // A prefetched composition need not paint. Require real paint from the mounted set,
+            // and check every observed fixed draw, not just the first row or a matching string.
+            val observed = events.filter { it.optLong("owner", -1L) in fixed }
+            assertFalse("A fixed owner entered the typing lane", observed.any {
+                it.optString("event") == "reply_reveal_source"
+            })
+            val draws = observed.filter { it.optString("event") == "reply_text_draw" }
+            assertTrue("No native glyph receipt for fixed prose", draws.any { it.optBoolean("has_painted_glyph") })
+            for (draw in draws) {
+                val length = fixed.getValue(draw.getLong("owner")).getInt("display_chars")
+                assertFalse(draw.getBoolean("feedback_bound"))
+                assertEquals(length, draw.getInt("visible_chars"))
+                assertEquals(length, draw.getInt("ink_baseline_chars"))
+                assertEquals(length, draw.getInt("ink_cursor_chars"))
+            }
             assertTrue("No direct archive body binding", samples.any {
                 it.contains("archive_body_bind") && org.json.JSONObject(it).optBoolean("direct")
             })

@@ -277,7 +277,8 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     } }
     val admitted = visibility ?: rememberUpdatedState(visibleCharacters)
     val ink = LocalMarkdownInk.current
-    val leafEnds = remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
+    val fixed = ink?.archiveProse?.takeIf { it.blocks === blocks }
+    val leafEnds = fixed?.ends ?: remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
     val restored = ink != null && ink === LocalRestoredBodyInk.current && ink.baselineEnd == leafEnds.lastOrNull()
     SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
@@ -798,13 +799,8 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     inlineWidth: Int? = null,
     selection: State<Boolean>? = null,
 ) {
-    val slots = remember(blocks) {
-        var offset = 0
-        blocks.map { block ->
-            val length = markdownBlockLength(block)
-            Triple(block, offset, length).also { offset += length }
-        }
-    }
+    val fixed = LocalMarkdownInk.current?.archiveProse?.takeIf { it.blocks === blocks && it.slots.isNotEmpty() }
+    val slots = fixed?.slots ?: rememberMarkdownBlockSlots(blocks)
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
         if (selection != null && (block is MarkdownBlock.Paragraph || block is MarkdownBlock.Heading)) {
@@ -813,6 +809,18 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
             }
         } else MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
     }
+}
+
+@Composable
+private fun rememberMarkdownBlockSlots(blocks: List<MarkdownBlock>): List<Triple<MarkdownBlock, Int, Int>> {
+    val slots = remember(blocks) {
+        var offset = 0
+        blocks.map { block ->
+            val length = markdownBlockLength(block)
+            Triple(block, offset, length).also { offset += length }
+        }
+    }
+    return slots
 }
 
 @Composable

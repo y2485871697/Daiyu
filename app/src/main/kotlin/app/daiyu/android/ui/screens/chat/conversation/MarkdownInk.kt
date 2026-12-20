@@ -15,7 +15,8 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.text.TextLayoutResult
 
 /** Position is a fractional UTF-16 offset for drawing; the clock spends graphemes, not code units. */
-internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null) {
+internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null,
+    val archiveProse: ArchiveProse? = null) {
     fun forSource(next: MarkdownTypingSource, baseline: Int, stopped: Boolean, exactRewriteEnd: Int? = null): MarkdownInk {
         if (stopped) return this
         val previous = source
@@ -279,6 +280,10 @@ internal val LocalInkOffset = staticCompositionLocalOf { -1 }
 @Composable
 internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedback: Boolean = false): MarkdownInk? {
     if (!reveal.inkEnabled) return null
+    // A fixed archive mount starts at the last glyph. It never advances, so no
+    // frame loop, feedback handler or live pending owner is needed. Keep the
+    // same MarkdownInk and native draw callbacks, including baselineDraw.
+    if (reveal.archiveProse != null) return remember(reveal, id) { reveal.inkFor(id, stopped = false) }
     val text = reveal.displayText(id)
     val bounds = remember(text) { MarkdownTextBoundaries(text) }
     val currentText by rememberUpdatedState(text)

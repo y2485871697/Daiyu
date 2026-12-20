@@ -73,13 +73,14 @@ internal class GenerationPublicNetworkHttp : GenerationHttp {
                 cancellation.throwIfCancelled()
                 if (response.code !in 200..299) return GenerationHttpResponse(response.code, byteArrayOf())
                 val content = requireNotNull(response.body)
-                require(content.contentLength() <= request.maxResponseBytes)
+                if (content.contentLength() > request.maxResponseBytes) throw PublicReadRejected(PublicReadFailure.SIZE)
                 // No transparent decompression and no unbounded bytes()/string() call.
-                require(response.header("Content-Encoding").let { it == null || it.equals("identity", true) })
+                if (response.header("Content-Encoding").let { it != null && !it.equals("identity", true) })
+                    throw PublicReadRejected(PublicReadFailure.ENCODING)
                 val bytes = readBounded(content.byteStream(), request.maxResponseBytes, cancellation)
                 cancellation.throwIfCancelled()
                 val mime = response.header("Content-Type").orEmpty()
-                require(mime.length <= 256)
+                if (mime.length > 256) throw PublicReadRejected(PublicReadFailure.MIME)
                 return GenerationHttpResponse(response.code, bytes, mime)
             } finally {
                 // No reuse is needed; abort before close so rejected/oversize bodies cannot drain.
@@ -91,7 +92,7 @@ internal class GenerationPublicNetworkHttp : GenerationHttp {
             if (failure is GenerationHttpStatusException)
                 return GenerationHttpResponse(failure.statusCode, byteArrayOf())
             // OkHttp/DNS exceptions may contain signed URLs or addresses; never retain the cause.
-            throw IOException("generation_secure_transport_failed")
+            throw PublicReadRejected(PublicReadFailure.classify(failure))
         } finally {
             try { execution.finish() } finally { pool?.evictAll() }
         }
@@ -112,7 +113,8 @@ internal class GenerationPublicNetworkHttp : GenerationHttp {
                     val remaining = limit - output.size()
                     val count = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
                     if (count < 0) break
-                    require(count in 1..remaining)
+                    if (count > remaining) throw PublicReadRejected(PublicReadFailure.SIZE)
+                    require(count > 0)
                     output.write(buffer, 0, count)
                 }
                 cancellation.throwIfCancelled()
@@ -190,6 +192,24 @@ internal class GenerationDownloadNetworkBinding private constructor(
                 transport.downloadAuthorization.allows(owner, url) &&
                     (additional == null || runCatching { additional.allows(owner, url) }.getOrDefault(false))
             }, transport)
+    }
+}
+
+/** Keep only a bounded category across the transport boundary, never the original exception. */
+internal class PublicReadRejected(val category: PublicReadFailure) : IOException("generation_secure_transport_failed")
+
+internal enum class PublicReadFailure {
+    DNS_OR_POLICY, CONNECT, TIMEOUT, TLS, SIZE, ENCODING, MIME, POLICY, IO;
+    companion object {
+        fun classify(error: Exception): PublicReadFailure = when (error) {
+            is PublicReadRejected -> error.category
+            is UnknownHostException -> DNS_OR_POLICY
+            is java.net.ConnectException, is java.net.NoRouteToHostException -> CONNECT
+            is java.io.InterruptedIOException -> TIMEOUT
+            is javax.net.ssl.SSLException -> TLS
+            is IllegalArgumentException, is SecurityException -> POLICY
+            else -> IO
+        }
     }
 }
 

@@ -3,6 +3,9 @@ package app.daiyu.android.model.generation
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.IndexStage
+import app.daiyu.android.model.LookupBrowserTrace.ReadTarget
+import app.daiyu.android.model.LookupBrowserTrace.ReadReject
+import app.daiyu.android.PublicReadFailure
 import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.ProviderProtocol
@@ -55,6 +58,13 @@ internal class MediaLookupDocument private constructor(
 
         internal suspend fun read(http: GenerationHttp, url: String, limit: Int, kind: String,
             search: Boolean = false, guide: Boolean = false): String {
+            val trace = currentCoroutineContext()[LookupBrowserTrace]?.takeIf { it.indexStage != null }
+            val target = when {
+                search -> ReadTarget.SEARCH
+                url.substringAfter("://").substringAfter('/', "") == "llms.txt" -> ReadTarget.ROOT_INDEX
+                url.endsWith("/llms.txt") -> ReadTarget.CHILD_INDEX
+                else -> ReadTarget.DOCUMENT
+            }
             val response = suspendCancellableCoroutine<GenerationHttpResponse> { continuation ->
                 val cancel = GenerationCancellation()
                 continuation.invokeOnCancellation { cancel.cancel() }
@@ -66,27 +76,41 @@ internal class MediaLookupDocument private constructor(
                             guide -> "text/html, text/markdown, text/plain"
                             else -> "text/markdown, text/plain"
                         }), null, limit), cancel))
-                } catch (_: Exception) {
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    continuation.resumeWithException(cancelled)
+                } catch (error: Exception) {
+                    if (continuation.isActive && error !is GenerationCancelledException)
+                        trace?.readFailed(target, ReadReject.TRANSPORT, network = PublicReadFailure.classify(error))
                     continuation.resumeWithException(MediaLookupFailure("无法读取原厂${kind}，未调用查询模型", Code.LOOKUP_DOCUMENT))
                 }
             }
-            if (response.statusCode != 200) throw MediaLookupFailure(
-                "原厂${kind}请求失败（HTTP ${response.statusCode}），未调用查询模型", Code.LOOKUP_DOCUMENT)
-            return try {
-                val mime = response.mimeType.substringBefore(';').trim().lowercase()
-                require(when {
-                    search -> mime in setOf("application/rss+xml", "application/xml", "text/xml")
-                    guide -> mime in setOf("text/html", "text/markdown", "text/plain")
-                    else -> mime in setOf("text/markdown", "text/plain")
-                })
-                val bytes = response.bytes
-                require(bytes.size in 1..limit)
-                val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().replace("\r\n", "\n")
-                require('\u0000' !in text && (search || guide || !text.trimStart().startsWith('<')))
-                text
-            } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            val status = response.statusCode
+            if (status != 200) {
+                trace?.readFailed(target, if (status in 300..399) ReadReject.REDIRECT else ReadReject.HTTP, status)
+                throw MediaLookupFailure("原厂${kind}请求失败（HTTP $status），未调用查询模型", Code.LOOKUP_DOCUMENT)
+            }
+            fun reject(reason: ReadReject): Nothing {
+                trace?.readFailed(target, reason, status)
                 throw MediaLookupFailure("原厂${kind}格式或大小不符合要求，未调用查询模型", Code.LOOKUP_DOCUMENT)
             }
+            val mime = response.mimeType.substringBefore(';').trim().lowercase()
+            val accepted = when {
+                search -> mime in setOf("application/rss+xml", "application/xml", "text/xml")
+                guide -> mime in setOf("text/html", "text/markdown", "text/plain")
+                else -> mime in setOf("text/markdown", "text/plain")
+            }
+            if (!accepted) reject(ReadReject.MIME)
+            val bytes = response.bytes
+            if (bytes.isEmpty()) reject(ReadReject.EMPTY)
+            if (bytes.size > limit) reject(ReadReject.SIZE)
+            val text = try {
+                Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().replace("\r\n", "\n")
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                reject(ReadReject.TEXT)
+            }
+            if ('\u0000' in text || !search && !guide && text.trimStart().startsWith('<')) reject(ReadReject.TEXT)
+            return text
         }
     }
 

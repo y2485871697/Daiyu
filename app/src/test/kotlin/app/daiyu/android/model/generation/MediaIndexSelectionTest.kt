@@ -1,6 +1,9 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.GenerationPublicNetworkHttp
+import app.daiyu.android.PublicReadFailure
+import app.daiyu.android.PublicReadRejected
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
@@ -198,5 +201,66 @@ class MediaIndexSelectionTest {
             assertEquals(1,out.getJSONObject("index_counts").getInt(if (failed) "read_failed" else "no_links"))
             for (text in listOf(brand,"private-title", "https",id)) assertFalse(text in out.toString())
         }
+    }
+
+    @Test fun indexReadFailuresAreTypedWithoutRawPayloadsOrReplays() {
+        val cases = listOf<Pair<String, () -> GenerationHttpResponse>>(
+            "REDIRECT" to { GenerationHttpResponse(302,byteArrayOf()) },
+            "HTTP" to { GenerationHttpResponse(404,byteArrayOf()) },
+            "MIME" to { GenerationHttpResponse(200,"hidden-page".toByteArray(),"hidden-mime") },
+            "EMPTY" to { GenerationHttpResponse(200,byteArrayOf(),"text/plain") },
+            "SIZE" to { GenerationHttpResponse(200,ByteArray(17),"text/markdown") },
+            "TEXT" to { GenerationHttpResponse(200,byteArrayOf(-1),"text/plain") },
+            "TEXT" to { GenerationHttpResponse(200,byteArrayOf(0),"text/plain") },
+            "TRANSPORT" to { throw java.net.UnknownHostException("hidden-host") },
+        )
+        val trace = LookupBrowserTrace().also { it.indexStage = LookupBrowserTrace.IndexStage.INDEX }
+        var attempts = 0
+        for ((index,case) in cases.withIndex()) {
+            val url = listOf("$site/llms.txt","$site$mount/llms.txt",doc,"$site/search?q=hidden-query")[index % 4]
+            val http = GenerationHttp { req ->
+                attempts++
+                assertEquals("GET",req.method); assertNull(req.body)
+                case.second()
+            }
+            assertThrows(MediaLookupFailure::class.java) {
+                runBlocking(trace) { MediaLookupDocument.read(http,url,16,"索引",search=index%4==3,guide=index%4!=3) }
+            }
+        }
+        assertEquals(cases.size,attempts)
+        val out = JSONObject().also(trace::appendTo)
+        val failures = out.getJSONArray("index_read_failures")
+        assertEquals(cases.size,failures.length())
+        for ((i,case) in cases.withIndex()) {
+            val row = failures.getJSONObject(i)
+            assertEquals(case.first,row.getString("reason"))
+            assertEquals(listOf("ROOT_INDEX","CHILD_INDEX","DOCUMENT","SEARCH")[i%4],row.getString("target"))
+        }
+        assertEquals(302, failures.getJSONObject(0).getInt("http"))
+        assertEquals(404, failures.getJSONObject(1).getInt("http"))
+        assertEquals("DNS_OR_POLICY", failures.getJSONObject(7).getString("network"))
+        for (text in listOf(brand,mount,"hidden-","https",id)) assertFalse(text in out.toString())
+    }
+
+    @Test fun transportRetainsOnlyCategoryAndCancellationDoesNotBecomeReadFailure() {
+        val trace = LookupBrowserTrace().also { it.indexStage = LookupBrowserTrace.IndexStage.INDEX }
+        val failures = listOf(java.net.SocketTimeoutException("hidden") to PublicReadFailure.TIMEOUT,
+            javax.net.ssl.SSLException("hidden") to PublicReadFailure.TLS,
+            java.net.ConnectException("hidden") to PublicReadFailure.CONNECT,
+            java.io.IOException("hidden") to PublicReadFailure.IO)
+        for ((error,category) in failures) {
+            val safe = PublicReadRejected(PublicReadFailure.classify(error))
+            assertNull(safe.cause); assertFalse("hidden" in safe.toString())
+            assertEquals(category,PublicReadFailure.classify(safe))
+        }
+        val error = assertThrows(PublicReadRejected::class.java) {
+            GenerationPublicNetworkHttp.readBounded(ByteArray(10).inputStream(),4,GenerationCancellation())
+        }
+        assertEquals(PublicReadFailure.SIZE, error.category)
+        assertThrows(CancellationException::class.java) {
+            runBlocking(trace) { MediaLookupDocument.read(GenerationHttp { throw CancellationException() },
+                "$site/llms.txt",64,"索引",guide=true) }
+        }
+        assertFalse(JSONObject().also(trace::appendTo).has("index_read_failures"))
     }
 }

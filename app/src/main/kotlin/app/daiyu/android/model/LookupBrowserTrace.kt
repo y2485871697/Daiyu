@@ -23,6 +23,18 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class IndexEvent { READ_FAILED, NO_LINKS, FILTERED, QUEUED, PAGE_REJECTED }
     private val indexEvents = IntArray(IndexEvent.entries.size)
     fun indexEvent(event: IndexEvent) { indexEvents[event.ordinal]++ }
+    enum class ReadTarget { SEARCH, ROOT_INDEX, CHILD_INDEX, DOCUMENT }
+    enum class ReadReject { HTTP, REDIRECT, EMPTY, TEXT, MIME, SIZE, TRANSPORT }
+    private val readFailures = JSONArray()
+    fun readFailed(target: ReadTarget, reason: ReadReject, status: Int? = null,
+        network: app.daiyu.android.PublicReadFailure? = null) {
+        // At most one search and nine public reads; do not accept any free-form strings.
+        if (readFailures.length() >= 10) return
+        readFailures.put(JSONObject().put("target", target.name).put("reason", reason.name).also { detail ->
+            status?.takeIf { it in 100..599 }?.let { detail.put("http", it) }
+            network?.let { detail.put("network", it.name) }
+        })
+    }
     private var choice: Choice? = null
     fun noteChoice(reply: JSONObject, size: Int) {
         val index = reply.opt("index") as? Int
@@ -41,6 +53,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         if (indexEvents.any { it > 0 }) out.put("index_counts", JSONObject().also { counts ->
             for (event in IndexEvent.entries) counts.put(event.name.lowercase(), indexEvents[event.ordinal])
         })
+        if (readFailures.length() > 0) out.put("index_read_failures", readFailures)
         choice?.let { out.put("browser_choice", it.name) }
         if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.forEach { rows.put(it.json()) } })
     }

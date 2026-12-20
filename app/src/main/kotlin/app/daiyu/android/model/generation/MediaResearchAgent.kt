@@ -73,10 +73,16 @@ internal class MediaResearchAgent(
             start = prior.last + 2 - key.length
         }
     }
-    private fun context(note: String, round: Int, stale: Int): String {
+    private fun context(note: String, round: Int, stale: Int, nativeCount: Int): String {
         val data = JSONObject().put("model",t.model).put("mode",mode).put("last",note)
             .put("actionsLeft",16-round).put("readsLeft",8-readAttempts).put("stale",stale)
             .put("searched",JSONArray(searched.toList())).put("listed",JSONArray(listed.toList()))
+        // The initial IDs are append-only. Neither listed links nor public search results
+        // can become original citations, even when a document redirects to a different path.
+        if (nativeCount > 0) data.put("nativeRemaining", JSONArray((0 until nativeCount).filter { id ->
+            val url = candidates[id].url
+            url !in visited && url.host !in blocked
+        }))
         val navigation = JSONArray()
         candidates.forEachIndexed { id,c ->
             val row = JSONObject().put("id",id)
@@ -115,8 +121,13 @@ internal class MediaResearchAgent(
     }
 
     suspend fun run(seeds: List<Candidate>, ask: suspend (String,String) -> JSONObject): MediaLookupEvidence {
-        val prompt = instructions()
         add(seeds)
+        val nativeCount = candidates.size
+        val prompt = if (nativeCount == 0) instructions() else """
+            原生搜索已经完成。nativeRemaining 仅列仍可读的原生引用编号，不是证据。
+            首先 read_page 读取其中最有用的原厂文档。优先看原生引用和已读原厂页的同站链接。
+            search_web 会切换到普通检索；只在没有可继续核实的原厂资料、确实需要新来源时才补搜。
+        """.trimIndent() + "\n" + instructions()
         if (candidates.isEmpty()) search("reference")
         var note = "发现候选，不是证据"
         var stale = 0
@@ -127,7 +138,7 @@ internal class MediaResearchAgent(
             // Do not start a paid turn after the last possible document failed qualification.
             if (readAttempts >= 8 && qualified.isEmpty())
                 throw MediaLookupFailure("已用完读页次数，没有可核实该型号和输入方式的正文",Code.LOOKUP_LIMIT)
-            val input = context(note,it,stale)
+            val input = context(note,it,stale,nativeCount)
             spent += input.length + prompt.length
             if (input.length > 56000 || spent > 400000) limit()
             val action = ask(prompt,input)

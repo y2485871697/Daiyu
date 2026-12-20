@@ -52,6 +52,40 @@ class CloudResearch {
             "fields=${mask(cap?.optJSONObject("binding")?.optJSONObject("fields"),*roles)};groups=${cap?.optJSONArray("allow")?.length()}")
     }
 
+    // Count URL shapes in the final protocol rows only, without recording their contents.
+    // These are diagnostic buckets; only the production lookup can admit a seed.
+    private fun citationShapes(rows: List<String>, target: MediaTarget) {
+        var query = 0
+        var home = 0
+        var unsafe = 0
+        var blocked = 0
+        var publicPath = 0
+        for (raw in rows.take(128)) {
+            val item = MessagesRequest.jsonObject(raw,24,true)
+            if (item.opt("type") != "message") continue
+            val parts = item.optJSONArray("content") ?: continue
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.opt("type") != "output_text") continue
+                val notes = part.optJSONArray("annotations") ?: continue
+                for (j in 0 until notes.length()) {
+                    val note = notes.optJSONObject(j) ?: continue
+                    if (note.opt("type") != "url_citation") continue
+                    val url = note.opt("url") as? String ?: continue
+                    val uri = runCatching { java.net.URI(url) }.getOrNull()
+                    when {
+                        uri?.rawQuery != null -> query++
+                        uri?.rawPath?.trim('/') == "" -> home++
+                        !runCatching { MediaCapabilityLookup.safeSource(url) }.getOrDefault(false) -> unsafe++
+                        !runCatching { MediaSearchResults.document(url.toHttpUrl().newBuilder().fragment(null).build(),target) }.getOrDefault(false) -> blocked++
+                        else -> publicPath++
+                    }
+                }
+            }
+        }
+        record("cite_query=$query;cite_home=$home;cite_unsafe=$unsafe;cite_blocked=$blocked;cite_path=$publicPath")
+    }
+
     // In-memory comparison only. No network client, provider connection, device settings or key.
     @Test fun documentFrame() {
         val browser = MediaDocumentBrowser(instrumentation.targetContext)
@@ -206,6 +240,9 @@ class CloudResearch {
                                                         if (code == 4 || code < 0) shape(event.text)
                                                     }
                                                     sink(event)
+                                                    if (discovery && event is ModelEvent.ProtocolOutput) {
+                                                        runCatching { citationShapes(event.items,t) }.onFailure { record("cite_unclassified=true") }
+                                                    }
                                                 }
                                             } catch (e: ModelRequestException) {
                                                 record("output_limit=${e.diagnostic?.confirmedOutputLimit == true}")

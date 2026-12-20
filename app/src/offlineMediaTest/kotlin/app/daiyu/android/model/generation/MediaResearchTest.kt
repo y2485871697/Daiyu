@@ -153,7 +153,10 @@ class MediaResearchTest {
         }
     }
     @Test fun nativeCitationsOnlySeedNavigation() {
-        exercise(true,false,native=true)
+        for (video in listOf(true,false)) for (image in listOf(true,false)) {
+            exercise(video,image,native=true)
+            exercise(video,image,native=true,issue="queryCitation")
+        }
         exercise(false,true,native=true,issue="uncited")
     }
     @Test fun rejectUnprovedActionsAndStopOnce() {
@@ -365,11 +368,24 @@ class MediaResearchTest {
                             }
                             val seed = snapshot.requestOptions.nativeSearchRequested
                             assertEquals(if (native && !seed) 5 else 0,definitions.size)
+                            if (seed) {
+                                assertTrue("不要改写链接" in prompt)
+                            } else {
+                                val hasSeed = native && issue !in setOf("uncited","queryCitation")
+                                val data = JSONObject(input)
+                                assertEquals(hasSeed, data.has("nativeRemaining"))
+                                if (hasSeed) {
+                                    assertTrue("首先 read_page" in prompt)
+                                    assertEquals(if (turns == 0) "[0]" else "[]",data.getJSONArray("nativeRemaining").toString())
+                                    if (turns == 0) assertEquals(0,data.getJSONArray("evidenceIds").length())
+                                }
+                            }
                             return object : ModelSession {
                                 override fun cancel() = Unit
                                 override fun next(outputs: List<ToolOutput>,sink: (ModelEvent) -> Unit) {
                                     if (seed) {
-                                        val cite = JSONObject().put("type","url_citation").put("url",entry.toString())
+                                        val cited = entry.toString() + if (issue == "queryCitation") "?variant=other" else ""
+                                        val cite = JSONObject().put("type","url_citation").put("url",cited)
                                         val text = JSONObject().put("type","output_text").put("text","2160p")
                                         if (issue != "uncited") text.put("annotations",JSONArray().put(cite))
                                         val msg = JSONObject().put("type","message").put("content",JSONArray().put(text))
@@ -395,7 +411,7 @@ class MediaResearchTest {
                         }
                     } })
             }
-            assertEquals(if (native && issue != "uncited") 0 else 1,searches)
+            assertEquals(if (native && issue !in setOf("uncited","queryCitation")) 0 else 1,searches)
             assertEquals(actions.size,turns); assertEquals(if (issue == "missing") listOf(entry,missing,detail) else listOf(entry,detail),reads)
             assertEquals(proof.length(),result.provenance.size)
             val caps = requireNotNull(result.resolve(target,true))

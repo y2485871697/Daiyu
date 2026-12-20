@@ -57,9 +57,10 @@ internal object SQLiteText {
 
     internal data class Streamed<T>(val value: T, val witness: ByteArray?)
     internal fun <T> readStream(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        witnessLimit: Long, cancellationSignal: CancellationSignal? = null, read: (java.io.Reader) -> T): Streamed<T>? {
+        witnessLimit: Long, cancellationSignal: CancellationSignal? = null,
+        maxBytes: Long = 64L * 1024 * 1024, read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
-        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, cancellationSignal) ?: return null
+        val (length, first) = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
         val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
         witness?.let { first.copyInto(it) }
         fun decode(): T = run {
@@ -218,6 +219,15 @@ internal object SQLiteText {
             checkCancelled()
             result.toString()
         }
+    }
+
+    // Avoid an 8 KiB stream buffer for tiny records. Larger cursor blobs are
+    // borrowed only for the duration of the parse; the original bytes remain intact.
+    internal fun <T> readBoundUtf8(bytes: ByteArray, read: (java.io.Reader) -> T): T {
+        if (bytes.size <= 4096) return decodeBoundUtf8(bytes).reader().use(read)
+        return chunkReader(bytes.size.toLong(), bytes, {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }) { error("Expected a single cursor blob") }.use(read)
     }
 
     private fun chunkReader(length: Long, first: ByteArray, checkCancelled: () -> Unit,

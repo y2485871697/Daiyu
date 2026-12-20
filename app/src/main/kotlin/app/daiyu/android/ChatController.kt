@@ -122,7 +122,10 @@ class ChatApplication:Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         app.daiyu.android.ui.screens.chat.conversation.trimMarkdownCaches()
-        if (::controller.isInitialized) controller.database.trimChatCaches()
+        if (::controller.isInitialized) {
+            controller.trimScreenshotPreviews()
+            controller.database.trimChatCaches()
+        }
     }
     override fun onCreate() {
         super.onCreate()
@@ -3758,6 +3761,9 @@ class ChatController internal constructor(private val application:Application,
     }
 
     private val toolScreenshotPreviews = ToolScreenshotPreviewCache()
+
+    // Drop only the LRU's references, not displayed bitmaps or the original receipt.
+    internal fun trimScreenshotPreviews() = toolScreenshotPreviews.clear()
 
     internal fun cachedToolScreenshot(owner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi,
         callId: String): ToolScreenshotPreviewCache.Preview? = synchronized(this) {

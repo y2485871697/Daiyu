@@ -2,9 +2,13 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.timeline.ChatTimelineEntry
 import com.google.gson.GsonBuilder
-import com.google.gson.JsonDeserializer
-import com.google.gson.JsonObject
-import com.google.gson.JsonSerializer
+import com.google.gson.Gson
+import com.google.gson.TypeAdapter
+import com.google.gson.TypeAdapterFactory
+import com.google.gson.reflect.TypeToken
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonWriter
+import java.io.Reader
 
 /** Versioned private display cache; subtype tags are a closed list, never JVM class names from disk. */
 internal object PreparedHistoryCodec {
@@ -20,17 +24,42 @@ internal object PreparedHistoryCodec {
         .create()
 
     private inline fun <reified T : Any> GsonBuilder.sealedTypes(vararg types: Class<out T>): GsonBuilder =
-        registerTypeAdapter(T::class.java, JsonSerializer<T> { value, _, context ->
-            val type = types.indexOfFirst { it == value.javaClass }
-            require(type >= 0)
-            JsonObject().apply { addProperty("t", type); add("v", context.serialize(value, types[type])) }
-        }).registerTypeAdapter(T::class.java, JsonDeserializer<T> { json, _, context ->
-            val envelope = json.asJsonObject
-            context.deserialize<T>(envelope.get("v"), types[envelope.get("t").asInt])
-        })
+        registerTypeAdapterFactory(Envelope(T::class.java, types))
+
+    // VERSION 2 writers always emit t before v. An unknown or malformed envelope is a
+    // cache miss; never instantiate a type named by the payload. Delegate directly to
+    // the concrete adapter, so nested blocks do not build and reparse a JsonElement tree.
+    private class Envelope<T : Any>(val base: Class<T>, val types: Array<out Class<out T>>) : TypeAdapterFactory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <R> create(gson: Gson, type: TypeToken<R>): TypeAdapter<R>? {
+            if (type.rawType != base) return null
+            val adapters = types.map { gson.getAdapter(it) }
+            return object : TypeAdapter<T>() {
+                override fun read(input: JsonReader): T {
+                    input.beginObject()
+                    require(input.nextName() == "t")
+                    val tag = input.nextInt()
+                    require(tag in adapters.indices && input.nextName() == "v")
+                    val item = checkNotNull(adapters[tag].read(input))
+                    input.endObject()
+                    return item
+                }
+
+                override fun write(output: JsonWriter, value: T) {
+                    val tag = types.indexOfFirst { it == value.javaClass }
+                    require(tag >= 0)
+                    output.beginObject().name("t").value(tag.toLong()).name("v")
+                    // Only the exact runtime class chosen above can reach this writer.
+                    (adapters[tag] as TypeAdapter<T>).write(output, value)
+                    output.endObject()
+                }
+            }.nullSafe() as TypeAdapter<R>
+        }
+    }
 
     fun encode(item: IndexedChatHistory.Content): String = gson.toJson(item)
-    fun decode(payload: String): IndexedChatHistory.Content =
+    fun decode(payload: String): IndexedChatHistory.Content = decode(payload.reader())
+    fun decode(payload: Reader): IndexedChatHistory.Content =
         checkNotNull(gson.fromJson(payload, IndexedChatHistory.Content::class.java)).also {
             require(it.turns.isNotEmpty() && it.bytes > 0)
         }

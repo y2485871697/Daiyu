@@ -26,13 +26,20 @@ internal class ControllerMessageMediaSnapshot internal constructor(
     // MessageHistory.expandWithSources keeps the history owner, not the standalone
     // supplement. Apply the same rule after joining the indexed prefix and live tail.
     // Only an exact same-run pair is a mirror; other conflicts still fail singleOrNull.
+    // Reuse the grouping for gallery lookups. Never let a last-wins map turn an
+    // ambiguous video reference into permission to open an original.
+    private val byVideo = HashMap<MessageVideoUi, MessageMediaVideoBinding>()
     private val bindings = bindings.groupBy { it.video }.flatMap { (video, matches) ->
         val owner = video.expectedOwner
         if (matches.size == 2 && matches[0].runId == matches[1].runId &&
             owner.conversationId == conversation.value && owner == video.reference.owner) {
             val history = matches.singleOrNull { it.physicalMessageId != owner.messageId }
-            if (history != null) return@flatMap listOf(history)
+            if (history != null) {
+                byVideo[video] = history
+                return@flatMap listOf(history)
+            }
         }
+        matches.singleOrNull()?.let { byVideo[video] = it }
         matches
     }
     private val images = images.toSet()
@@ -44,9 +51,10 @@ internal class ControllerMessageMediaSnapshot internal constructor(
             MessageVideoOwner(message.conversationId.value, message.id.value)
     }.map { it.video }
     fun withBindings(additions: List<MessageMediaVideoBinding>) =
-        ControllerMessageMediaSnapshot(conversation, (bindings + additions).distinct(), images)
+        if (additions.isEmpty() && byVideo.size == bindings.size) this
+        else ControllerMessageMediaSnapshot(conversation, (bindings + additions).distinct(), images)
     fun binding(video: MessageVideoUi): MessageMediaVideoBinding? =
-        bindings.singleOrNull { it.video == video }
+        byVideo[video]
 }
 
 /** No writes, import, provider grant, generation identity or private path escapes this adapter. */

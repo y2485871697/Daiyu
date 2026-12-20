@@ -39,7 +39,7 @@ jobs:
         id: contracts
         continue-on-error: true
         run: |
-          PYTHONPATH=tests python3 -B -m unittest -v test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract
+          PYTHONPATH=tests python3 -B -m unittest -v test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract test_media_presentation_handoff_contract test_gui_temporary_screenshot_cleanup_contract
       - name: 运行器、协议、检查点及历史窗口定向单测
         run: |
           ./gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
@@ -49,6 +49,7 @@ jobs:
             --tests app.daiyu.android.domain.ModelHistoryTest \
             --tests app.daiyu.android.domain.ChatRunnerRequestRetryTest \
             :app:testDebugUnitTest --tests app.daiyu.android.model.SessionTranscriptTest \
+            --tests app.daiyu.android.MessageMediaPreviewBridgeTest \
             --tests app.daiyu.android.MarkdownParserTest \
             --tests app.daiyu.android.model.ProviderRequestOptionsValidationTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownProjectionCacheTest \
@@ -68,7 +69,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
               root = ET.parse(path).getroot()
               name = root.get('name').split('.')[-1]

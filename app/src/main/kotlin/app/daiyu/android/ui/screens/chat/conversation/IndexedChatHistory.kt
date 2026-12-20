@@ -7,12 +7,14 @@ import app.daiyu.android.storage.DisplayReceipts
 import app.daiyu.android.timeline.ChatTimelineEntry
 
 /** The published prefix is complete. Scrolling never starts a history read or evicts a row. */
-class IndexedChatHistory internal constructor(
+class IndexedChatHistory private constructor(
     internal val index: ChatHistoryIndex,
     private val prepared: List<Content>,
     private val markdown: List<PreparedHistoryMarkdown?>,
     internal val media: ImageChatHost.QueuedThumbnails?,
     internal val preview: Boolean,
+    private val gallery: Gallery,
+    private val galleryStart: Int = 0,
     internal val displayReceipts: DisplayReceipts? = null,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
@@ -23,9 +25,11 @@ class IndexedChatHistory internal constructor(
     // already prepared rows, layouts and media. The host always retains the complete archive.
     internal fun visibleSuffix(skip: Int): IndexedChatHistory {
         if (skip == 0) return this
+        val detail = loadToolDetail
         return IndexedChatHistory(ChatHistoryIndex(index.conversation, index.rows.subList(skip, index.rows.size)),
-            prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), media, preview) { position, key ->
-            loadToolDetail(skip + position, key)
+            prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), media, preview,
+            gallery, galleryStart + skip) { position, key ->
+            detail(skip + position, key)
         }
     }
 
@@ -50,12 +54,55 @@ class IndexedChatHistory internal constructor(
     }
 
     internal fun content(position: Int): Content? = prepared.getOrNull(position)
-    internal fun mediaTurns(prefix: Int): List<ChatTurnUi> = prepared.asSequence().take(prefix)
-        .flatMap { it.turns.asSequence() }.filter { turn ->
-            val media = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
-            media.any { it.isInlineMedia() }
-        }.toList()
-    internal fun mediaBindings(prefix: Int): List<MessageMediaVideoBinding> = prepared.asSequence().take(prefix).flatMap { it.videos }.toList()
+    // Built once on the preparation worker. A streaming update needs neither a scan
+    // of text-only rows nor a new list of every video. Positions are physical rows:
+    // never deduplicate segments, keys or mirrored bindings at this layer.
+    private class Sparse<T> {
+        private val values = ArrayList<T>()
+        private var positions = IntArray(0)
+        private val view = java.util.Collections.unmodifiableList(values)
+        fun add(row: Int, item: T) {
+            if (values.size == positions.size) positions = positions.copyOf(maxOf(4, positions.size * 2))
+            positions[values.size] = row
+            values.add(item)
+        }
+        private fun lowerBound(row: Int): Int {
+            var lo = 0
+            var hi = values.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (positions[mid] < row) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+        fun slice(start: Int, end: Int): List<T> {
+            val from = lowerBound(start)
+            val until = lowerBound(end)
+            if (from == until) return emptyList()
+            return if (from == 0 && until == values.size) view else view.subList(from, until)
+        }
+    }
+
+    private class Gallery(rows: List<Content>, checkActive: () -> Unit) {
+        val turns = Sparse<ChatTurnUi>()
+        val bindings = Sparse<MessageMediaVideoBinding>()
+        init {
+            rows.forEachIndexed { row, item ->
+                checkActive()
+                for (turn in item.turns) {
+                    val blocks = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
+                    if (blocks.any { it.isInlineMedia() }) turns.add(row, turn)
+                }
+                for (video in item.videos) bindings.add(row, video)
+            }
+        }
+    }
+    private fun galleryEnd(prefix: Int): Int {
+        require(prefix >= 0)
+        return galleryStart + minOf(prefix, prepared.size)
+    }
+    internal fun mediaTurns(prefix: Int) = gallery.turns.slice(galleryStart, galleryEnd(prefix))
+    internal fun mediaBindings(prefix: Int) = gallery.bindings.slice(galleryStart, galleryEnd(prefix))
     internal fun findTurn(key: String): ChatTurnUi? = prepared.firstNotNullOfOrNull { item ->
         item.turns.firstOrNull { it.matchesKey(key) }
     }
@@ -114,13 +161,14 @@ class IndexedChatHistory internal constructor(
                 checkActive()
                 if (from > 0) {
                     val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))
-                    return IndexedChatHistory(slice, rows, markdown, media, preview = true) { position, key ->
+                    return IndexedChatHistory(slice, rows, markdown, media, preview = true, gallery = Gallery(rows, checkActive)) { position, key ->
                         detail(from + position, key)
                     }
                 }
-                return IndexedChatHistory(index, if (near == null) rows else rows + near.prepared,
+                val complete = if (near == null) rows else rows + near.prepared
+                return IndexedChatHistory(index, complete,
                     if (near == null) markdown else markdown + near.markdown, media, preview = false,
-                    displayReceipts = displayReceipts, loadToolDetail = detail)
+                    gallery = Gallery(complete, checkActive), displayReceipts = displayReceipts, loadToolDetail = detail)
             }
             if (start == 0) return batch(0, count, null)
             val near = batch(start, count, null)

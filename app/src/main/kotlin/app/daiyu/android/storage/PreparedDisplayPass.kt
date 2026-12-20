@@ -102,7 +102,7 @@ internal class PreparedDisplayPass(val index: ChatHistoryIndex, val variant: Str
             }
         }
         val bytes = PreparedChatDisplayStore.smallRecord(db, index, row, variant) ?: return null
-        val content = PreparedHistoryCodec.decode(SQLiteText.decodeBoundUtf8(bytes))
+        val content = SQLiteText.readBoundUtf8(bytes, PreparedHistoryCodec::decode)
         decoded++
         decodedBytes += bytes.size
         receipts.capture(row.seq, bytes) { encoder }

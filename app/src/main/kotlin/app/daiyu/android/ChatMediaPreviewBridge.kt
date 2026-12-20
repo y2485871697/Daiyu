@@ -52,12 +52,15 @@ internal class MessageMediaOriginals : Closeable {
 }
 
 /** Display order, not physical row order or image-only offsets, defines viewer navigation. */
-internal fun messageMediaSequence(turns: List<ChatTurnUi>): List<MessageContentUi> = turns.flatMap { turn ->
-    when (turn) {
-        is ChatTurnUi.User -> turn.content
-        is ChatTurnUi.Assistant -> turn.content
+internal fun messageMediaSequence(turns: List<ChatTurnUi>): List<MessageContentUi> = buildList {
+    for (turn in turns) {
+        val blocks = when (turn) {
+            is ChatTurnUi.User -> turn.content
+            is ChatTurnUi.Assistant -> turn.content
+        }
+        for (block in blocks) if (block is MessageContentUi.Image || block is MessageContentUi.Video) add(block)
     }
-}.filter { it is MessageContentUi.Image || it is MessageContentUi.Video }
+}
 
 internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLease?,
     snapshot: ControllerMessageMediaSnapshot?,

@@ -1455,7 +1455,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val held = System.nanoTime()
         try {
             pass.lastBeginUs = (held - waiting) / 1000
-            val cached = try { PreparedChatDisplayStore.read(db, row, variant)?.let(codec::decode) }
+            val cached = try { PreparedChatDisplayStore.read(db, row, variant, codec::decode) }
                 catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
                 catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
                 catch (_: Exception) { null }

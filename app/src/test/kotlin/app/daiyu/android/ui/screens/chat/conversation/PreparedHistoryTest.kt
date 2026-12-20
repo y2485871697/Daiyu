@@ -1,6 +1,10 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.media.video.MessageVideoOwner
+import app.daiyu.android.media.video.MessageVideoReference
+import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.TimelineAnchor
@@ -58,5 +62,59 @@ class PreparedHistoryTest {
         val parsed = PreparedHistoryMarkdown(restored) {}.projection(listOf(body.text), emptyList())
         assertNotNull(parsed?.blocksAt(0))
         assertEquals(step, listOf(full).archivedToolDetail(step.renderKey))
+    }
+
+    @Test fun mediaIndexPreservesPhysicalBoundariesDuplicatesAndNestedSuffixes() {
+        val owner = MessageVideoOwner("chat", "user")
+        val video = MessageVideoUi(owner, MessageVideoReference(owner,
+            "00000000-0000-0000-0000-000000000002", "video/mp4", 123, "b".repeat(64), 1000, 20, 10))
+        val blocks = listOf(MessageContentUi.Video(video))
+        val user = ChatTurnUi.User("user", "caption", content = blocks)
+        val reply = ChatTurnUi.Assistant("reply", content = blocks)
+        val binding = MessageMediaVideoBinding("user", "run", video)
+        val rows = List(14) { n ->
+            val item = content(n.toString())
+            if (n in listOf(1, 4, 9, 10, 13)) item.copy(turns = listOf(user, item.turns.single(), reply),
+                videos = listOf(binding, binding.copy(physicalMessageId = n.toString()))) else item
+        }
+        fun verify(history: IndexedChatHistory, start: Int) {
+            for (prefix in 0..(rows.size + 1)) {
+                val section = rows.drop(start).take(prefix)
+                assertEquals(section.flatMap { it.turns }.filter { it == user || it == reply }, history.mediaTurns(prefix))
+                assertEquals(section.flatMap { it.videos }, history.mediaBindings(prefix))
+            }
+        }
+        var preview = false
+        val history = IndexedChatHistory.prepare(index, rows.size, {}, load = { rows[it.id.toInt()] },
+            onPreview = { preview = true; verify(it, 10) }, detail = { _, _ -> error("unexpected detail read") })
+        assertTrue(preview)
+        verify(history, 0)
+        verify(history.visibleSuffix(2).visibleSuffix(2), 4)
+        assertSame(history.mediaTurns(14), history.mediaTurns(14))
+        assertSame(history.mediaBindings(14), history.mediaBindings(14))
+        assertThrows(UnsupportedOperationException::class.java) { (history.mediaTurns(14) as MutableList<*>).clear() }
+        verify(history, 0)
+    }
+
+    @Test fun streamReadsV2EnvelopesAndRejectsBadUtf8UnknownTagsAndTrailingData() {
+        val text = "正文🪶<&>\n".repeat(5400)
+        val item = content("id").copy(turns = listOf(ChatTurnUi.User("id", text)), copyText = mapOf("id" to text))
+        // Reference encoder from the v2 writer, independent of the streaming adapter.
+        val legacy = com.google.gson.GsonBuilder().registerTypeAdapter(ChatTurnUi::class.java,
+            com.google.gson.JsonSerializer<ChatTurnUi> { turn, _, ctx -> com.google.gson.JsonObject().apply {
+                addProperty("t", 0); add("v", ctx.serialize(turn, ChatTurnUi.User::class.java))
+            } }).create().toJson(item)
+        assertEquals(legacy, PreparedHistoryCodec.encode(item))
+        val blob = legacy.toByteArray()
+        val saved = blob.copyOf()
+        assertEquals(item, SQLiteText.readBoundUtf8(blob, PreparedHistoryCodec::decode))
+        assertArrayEquals(saved, blob)
+        assertThrows(Exception::class.java) { SQLiteText.readBoundUtf8(blob + 0x80.toByte(), PreparedHistoryCodec::decode) }
+        assertThrows(Exception::class.java) { PreparedHistoryCodec.decode(legacy + "{}") }
+        assertThrows(Exception::class.java) { PreparedHistoryCodec.decode(legacy.replaceFirst("\"t\":0", "\"t\":99")) }
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            Thread.currentThread().interrupt()
+            try { SQLiteText.readBoundUtf8(blob, PreparedHistoryCodec::decode) } finally { Thread.interrupted() }
+        }
     }
 }

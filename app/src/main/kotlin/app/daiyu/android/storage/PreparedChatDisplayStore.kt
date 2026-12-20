@@ -48,10 +48,19 @@ internal object PreparedChatDisplayStore {
         }
     }
 
-    fun read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String): String? {
-        val match = db.rawQuery("SELECT 1 FROM $TABLE WHERE message_id=? AND revision=? AND variant=?",
+    private fun present(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String): Boolean =
+        db.rawQuery("SELECT 1 FROM $TABLE WHERE message_id=? AND revision=? AND variant=?",
             arrayOf(row.id, row.revision.toString(), variant)).use { it.moveToFirst() }
-        return if (match) SQLiteText.read(db, TABLE, "payload", "message_id", row.id, MAX_CHARS.toLong() * 4) else null
+
+    // Used by the raw payload size probe outside a transaction, not the chat reader.
+    fun read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String): String? =
+        if (present(db, row, variant)) SQLiteText.read(db, TABLE, "payload", "message_id", row.id, MAX_CHARS.toLong() * 4) else null
+
+    fun <T> read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String, decode: (java.io.Reader) -> T): T? {
+        check(db.inTransaction())
+        if (!present(db, row, variant)) return null
+        return SQLiteText.readStream(db, TABLE, "payload", "message_id", row.id, witnessLimit = 0,
+            maxBytes = MAX_CHARS.toLong() * 4, read = decode)?.value
     }
 
     fun save(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String, payload: String) {

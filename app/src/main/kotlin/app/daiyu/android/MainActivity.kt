@@ -8259,8 +8259,8 @@ class MainActivity : ComponentActivity() {
                     // A failed archive read must not strand the pane on a two-row tail.
                     // The bounded display reader is independent of the prepared archive.
                     val missingArchive = indexedHistory == null && (firstWindow?.deferredRows ?: 0) > 0
-                    val smallArchive = indexedHistory?.takeUnless { it.preview }?.index
-                        ?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true
+                    val smallArchive = indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
+                        ?.rows?.size?.let { it <= 50 } == true
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
                         (missingArchive || smallArchive) && (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         // The complete archive fills the viewport. Only defer the optional

@@ -1,5 +1,7 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.domain.VideoUploadException
+import app.daiyu.android.domain.VideoUploadException.Field
 import app.daiyu.android.domain.ModelProviderDetail
 import app.daiyu.android.domain.ModelFailure
 import app.daiyu.android.domain.ModelRequestDiagnostic
@@ -35,6 +37,42 @@ internal object ProviderHttpFailure {
 
     class ParsedFailure(val exception: ModelRequestException, val unsupportedMedia: Boolean)
 
+    // Use the same bounded, cancellable diagnostic read, without interpreting a file error as a chat rejection.
+    fun videoUpload(connection: ModelHttpConnection, status: Int, cancelled: () -> Boolean,
+                    extraRedactions: Collection<String>): VideoUploadException {
+        var field: Field? = null
+        val result = from({ connection.errorStream }, connection::disconnect, status, cancelled, 1500, null,
+            connection::responseHeader, connection.diagnosticRedactions + extraRedactions,
+            uploadField = { field = it })
+        return VideoUploadException(status, result.exception.diagnostic?.providerDetail, field)
+    }
+
+    private fun uploadDetail(root: JSONObject, headerId: String?, secrets: Collection<String>,
+                             field: (Field?) -> Unit): ModelProviderDetail? {
+        val error = root.optJSONObject("error") ?: root
+        // Some validation responses use detail: [{loc: ["body", "purpose"], msg: ... , input: ...}].
+        // Never serialize the validation object, input, multipart contents or arbitrary field names.
+        val validation = error.optJSONArray("detail")?.optJSONObject(0)
+        val loc = validation?.optJSONArray("loc")
+        val path = loc?.let { (0 until it.length()).mapNotNull { i -> it.opt(i) as? String }
+            .dropWhile { it == "body" }.joinToString(".") }
+        field(when (scalar(error, "param") ?: scalar(error, "field") ?: path) {
+            "purpose" -> Field.PURPOSE
+            "file" -> Field.FILE
+            "expires_after" -> Field.EXPIRES
+            "expires_after.anchor", "expires_after[anchor]" -> Field.ANCHOR
+            "expires_after.seconds", "expires_after[seconds]" -> Field.SECONDS
+            else -> null
+        })
+        val message = scalar(error, "message") ?: scalar(error, "msg") ?: scalar(error, "error_description")
+            ?: scalar(error, "detail") ?: scalar(validation, "msg") ?: scalar(root, "error")
+        return ModelProviderDetail.sanitized(code = scalar(error, "code"),
+            type = scalar(error, "type") ?: scalar(validation, "type"),
+            message = message?.takeUnless { it.contains("Content-Disposition:", true) ||
+                it.contains("data:video/", true) || it.contains("--daiyu-") },
+            requestId = headerId ?: scalar(error, "request_id") ?: scalar(root, "request_id"), secrets = secrets)
+    }
+
     fun nativeInput(connection: ModelHttpConnection, status: Int, cancelled: () -> Boolean,
                     request: JSONObject, plan: DirectMediaPlan?, extraRedactions: Collection<String> = emptyList()): ParsedFailure =
         from({ connection.errorStream }, connection::disconnect, status, cancelled, 1500, request,
@@ -43,7 +81,7 @@ internal object ProviderHttpFailure {
     private fun from(errorStream: () -> java.io.InputStream?, disconnect: () -> Unit, status: Int,
                      cancelled: () -> Boolean, diagnosticTimeoutMillis: Long, request: JSONObject?,
                      responseHeader: (String) -> String?, redactions: Collection<String>,
-                     plan: DirectMediaPlan? = null): ParsedFailure {
+                     plan: DirectMediaPlan? = null, uploadField: ((Field?) -> Unit)? = null): ParsedFailure {
         var unsupportedMedia = false
         var failure = when (status) {
             401 -> ModelFailure.AUTHENTICATION
@@ -97,6 +135,10 @@ internal object ProviderHttpFailure {
                     checkCancelled(cancelled)
                     if (complete && count <= MAX_ERROR_BYTES && !expired.get()) {
                         val root = MessagesRequest.jsonObject(String(bytes, 0, count, Charsets.UTF_8), 16, rejectDuplicateKeys = true)
+                        if (uploadField != null) {
+                            detail = detail.copy(providerDetail = uploadDetail(root, headerId, secrets, uploadField))
+                            return@useProviderResource
+                        }
                         val error = root.optJSONObject("error") ?: root
                         // A conflict alone is not retryable; require an explicit lock timeout.
                         if (status == 409 && error.opt("code") == "lock_timeout" && error.isNull("param") &&

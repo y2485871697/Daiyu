@@ -1786,6 +1786,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     "压缩后请求仍超过模型上下文限制，已停止重试。请减少工具或附件，或改用更大上下文窗口。\n" + failure.detailedMessage else
                 if (failure is UnknownToolOutcomeException) "工具结果未知，任务已停止。请先查看执行记录" +
                     failure.codes.mapNotNull(::toolFailureDiagnostic).distinct().take(4).joinToString("、").let { if (it.isEmpty()) "" else "（原因：$it）" } else
+                if (failure is VideoUploadException) failure.detailedMessage else
                 if (failure is TransportReconnectDeadlineException) failure.detailedMessage else
                 if (failure is RepetitiveOutputException) "模型${failure.surface}高度重复，本次请求已中止" else if (failure is ModelRequestException) failure.detailedMessage else "请求失败，请检查模型设置或网络"
             // Close only ended, uncertain executions. This is a reported UNKNOWN, not a

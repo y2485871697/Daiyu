@@ -49,6 +49,8 @@ class ResponsesVideoRevisionTest {
     private var opens = 0
     private var uploads = 0
     private var uploadStatus = 200
+    private var errorBody: String? = null
+    private var receipt: String? = null
     private var corrupt = false
     private val deleted = CountDownLatch(1)
     private val requests = mutableListOf<JSONObject>()
@@ -83,7 +85,8 @@ class ResponsesVideoRevisionTest {
                 else -> error("unexpected route")
             }
         }
-        override fun getInputStream() = if (url.path.endsWith("/files"))
+        override fun getErrorStream() = errorBody?.byteInputStream()
+        override fun getInputStream() = receipt?.byteInputStream() ?: if (url.path.endsWith("/files"))
             """{"id":"file-synthetic","purpose":"user_data","bytes":${data.size}}""".byteInputStream()
         else ("""data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}]}}""" + "\n\n").byteInputStream()
     }
@@ -150,5 +153,47 @@ class ResponsesVideoRevisionTest {
         assertTrue(runCatching { send(revision(false)) }.isFailure)
         assertEquals(1, uploads); assertTrue(requests.isEmpty())
         assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_RATE_LIMIT in events)
+    }
+    private fun rejection(status: Int, body: String?): String {
+        uploadStatus = status
+        errorBody = body
+        val failure = runCatching { send(revision(false)) }.exceptionOrNull() as VideoUploadException
+        assertEquals(1, uploads); assertTrue(requests.isEmpty())
+        assertFalse(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED in events)
+        assertTrue(failure.detailedMessage.contains("视频上传失败"))
+        assertTrue(failure.detailedMessage.contains("HTTP $status"))
+        return failure.detailedMessage
+    }
+    @Test fun purposeRejectionKeepsOnlySanitizedDetails() {
+        val text = rejection(400, """{"error":{"message":"Unsupported purpose fixture https://hidden.invalid/path", "param":"purpose", "type":"validation_error","code":"bad_purpose"},"request_id":"req-video-1"}""")
+        for (part in listOf("Unsupported purpose", "涉及字段：purpose", "bad_purpose", "validation_error", "req-video-1"))
+            assertTrue(text, text.contains(part))
+        assertFalse(text.contains("fixture")); assertFalse(text.contains("hidden.invalid"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_400 in events)
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_PURPOSE in events)
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_PRESENT in events)
+    }
+    @Test fun nestedValidationDoesNotEchoInput() {
+        val text = rejection(422, """{"detail":[{"loc":["body","expires_after","seconds"],"type":"value_error","msg":"Not supported","input":"private-media"}]}""")
+        assertTrue(text.contains("expires_after[seconds]")); assertTrue(text.contains("Not supported"))
+        assertFalse(text.contains("private-media"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_422 in events)
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_EXPIRY in events)
+    }
+    @Test fun malformedBodyStillReportsStatus() {
+        val text = rejection(400, "<html>not-for-display</html>")
+        assertFalse(text.contains("not-for-display"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_UNAVAILABLE in events)
+    }
+    @Test fun oversizedErrorIsNotPartiallyExported() {
+        val text = rejection(503, """{"message":"not-for-display","extra":"${"a".repeat(17000)}"}""")
+        assertFalse(text.contains("not-for-display"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_SERVER_ERROR in events)
+    }
+    @Test fun invalidSuccessReceiptIsNotAChatNetworkFailure() {
+        receipt = """{"id":"bad-private-id"}"""
+        val text = rejection(200, null)
+        assertFalse(text.contains("bad-private-id")); assertTrue(text.contains("回执"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT_INVALID in events)
     }
 }

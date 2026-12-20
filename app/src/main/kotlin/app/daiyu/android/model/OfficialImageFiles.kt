@@ -3,6 +3,7 @@ package app.daiyu.android.model
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.domain.VideoUploadException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -113,6 +114,7 @@ internal class OfficialImageFiles(
             "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n" +
             "Content-Type: $mime\r\n\r\n").toByteArray(Charsets.UTF_8)
         val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        var received: Int? = null
         val connection = ModelHttpTransport.open(URL(filesUrl), connect, beforeConnect)
         try {
             onConnection(connection); active()
@@ -139,16 +141,32 @@ internal class OfficialImageFiles(
                 output.write(suffix)
             }
             val status = connection.responseCode { videoEvent?.invoke(DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_SENT) }
+            received = status.takeIf { it in 100..599 }
             videoEvent?.invoke(when (status) {
                 in 200..299 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT
                 401, 403 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_DENIED
                 413 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_TOO_LARGE
-                400, 422 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_INVALID
+                400 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_400
+                422 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_422
                 429 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_RATE_LIMIT
                 in 500..599 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_SERVER_ERROR
                 else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_ERROR
             })
             if (videoRegistry && status in setOf(404, 405, 415)) throw VideoFilesUnsupported()
+            if (videoRegistry && status !in 200..299) {
+                val failure = if (status in 300..599) ProviderHttpFailure.videoUpload(connection, status, cancelled,
+                    listOf(settings.apiKey, boundary, source.sha256)) else VideoUploadException(received)
+                active()
+                when (failure.field) {
+                    VideoUploadException.Field.FILE -> DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_FILE
+                    VideoUploadException.Field.PURPOSE -> DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_PURPOSE
+                    null -> null
+                    else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_EXPIRY
+                }?.let { videoEvent?.invoke(it) }
+                videoEvent?.invoke(if (failure.provider?.message != null) DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_PRESENT
+                    else DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_UNAVAILABLE)
+                throw failure
+            }
             require(status in 200..299) { "文件上传失败（HTTP $status）" }
             val response = connection.inputStream.use { input ->
                 val out = ByteArrayOutputStream(); val buffer = ByteArray(4096)
@@ -167,6 +185,14 @@ internal class OfficialImageFiles(
             }
             require(id.matches(Regex("file-[A-Za-z0-9_-]{1,200}"))) { "无效文件上传回执" }
             return id
+        } catch (failure: Exception) {
+            if (!videoRegistry || failure is VideoFilesUnsupported || failure is VideoUploadException ||
+                failure is InterruptedException || failure is java.util.concurrent.CancellationException ||
+                failure is DirectSourceUnavailable) throw failure
+            active()
+            videoEvent?.invoke(if (received == null) DiagnosticEvent.RESPONSES_VIDEO_FILES_TRANSPORT_FAILED
+                else DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT_INVALID)
+            throw VideoUploadException(received)
         } finally { onConnection(null); connection.disconnect() }
     }
 

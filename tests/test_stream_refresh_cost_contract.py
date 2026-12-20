@@ -11,10 +11,20 @@ class StreamRefreshCostContract(unittest.TestCase):
         self.assertLess(body.index("changedDispatchPending = true"), body.index("handler.postDelayed"))
         self.assertIn("}, 16L)", body)
         self.assertNotIn("Choreographer", body)
-        self.assertLess(body.index("changedDispatchPending = false"), body.index("dispatchChanged()"))
-        dispatch = text.split("private fun dispatchChanged()", 1)[1].split("private var changedDispatchPending", 1)[0]
+        # A queued handler still collects every owner, and a control change wins over a scoped batch.
+        self.assertIn("= enqueueChange(null)", body)
+        queued = body.index("if (changedDispatchPending) return")
+        self.assertLess(body.index("if (stream == null) globalChange = true"), queued)
+        self.assertLess(body.index("else if (!globalChange) changedStreams[stream] = ++streamVersion"), queued)
+        flush = body.split("handler.postDelayed", 1)[1]
+        deliver = flush.index("dispatchChanged(updates)")
+        for step in ("changedDispatchPending = false", "val batch = if (globalChange) null else changedStreams",
+                     "changedStreams = linkedMapOf()", "globalChange = false"):
+            self.assertLess(flush.index(step), deliver)
+        dispatch = text.split("private fun dispatchChanged(streams:", 1)[1].split("private var changedDispatchPending", 1)[0]
         self.assertIn("if(closed) emptyList()", dispatch)
-        self.assertIn("listeners[listener]===registration", dispatch)
+        guard = dispatch.index("if (closed || listeners[listener] !== registration) return@forEach")
+        self.assertLess(guard, dispatch.index("if (streams != null && scoped != null) scoped(streams) else listener()"))
 
     def test_live_owner_updates_before_history_gate(self):
         text = (SOURCE / "MainActivity.kt").read_text()

@@ -122,7 +122,7 @@ internal class PreparedRequestBody private constructor(
                                         "base64" -> key == "data" && node.optString("media_type").startsWith("image/")
                                         else -> (key == "url" && node.length() == 1) ||
                                             (key == "data" && node.length() == 2 &&
-                                                (node.optString("format") in setOf("wav", "mp3") ||
+                                                (node.optString("format") in DirectMediaRoute.audioFormats.values ||
                                                     node.optString("mimeType").let { it.startsWith("video/") || it.startsWith("audio/") }))
                                     }
                                     value(node.get(key), typed || (arkImage && node === request && key == "image"))

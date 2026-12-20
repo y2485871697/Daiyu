@@ -51,7 +51,7 @@ internal class OfficialImageFiles(
                 plan.record(DiagnosticEvent.RESPONSES_VIDEO_VERIFYING)
                 withVerifiedVideo(sources.getValue(token), ::active) { frozen ->
                     plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_STARTED)
-                    upload(frozen, "video/mp4", plan::record).also { newId ->
+                    upload(frozen, plan.videoMime(token), plan::record).also { newId ->
                         synchronized(files) { files[token] = newId }
                         plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
                     }
@@ -97,12 +97,24 @@ internal class OfficialImageFiles(
         return replaced
     }
 
+    // Only an explicit upload contract rejection may fall back. A bare 400/422 may be billing or auth.
+    private fun VideoUploadException.rejectsUpload(): Boolean {
+        if (status != 400 && status != 422) return false
+        val reason = provider?.message.orEmpty()
+        val field = """(?:purpose|expires_after|file (?:type|format|size)|video(?: file| format)?|mime type|media type)"""
+        val denied = """(?:unsupported|not supported|unknown|unrecognized|not allowed|too large|invalid|不支持|过大|超限)"""
+        return provider?.code in setOf("unsupported_file_type", "file_too_large", "invalid_purpose", "unsupported_media_type") ||
+            (uploadField != null && Regex(denied, RegexOption.IGNORE_CASE).matches(reason.trim().trimEnd('.'))) ||
+            Regex("""\b$denied[: '\"]+$field\b|\b$field (?:is )?$denied\b|不支持(?:上传)?视频|视频(?:格式不支持|过大)""",
+                RegexOption.IGNORE_CASE).containsMatchIn(reason)
+    }
+
     private fun upload(source: StreamingMedia, mime: String, videoEvent: ((DiagnosticEvent) -> Unit)? = null): String {
         active()
-        check(videoRegistry == (mime == "video/mp4"))
+        check(videoRegistry == (mime in DirectMediaRoute.videoExtensions))
         val purpose = if (videoRegistry) "user_data" else "vision"
         val filename = when (mime) {
-            "video/mp4" -> "video.mp4"
+            in DirectMediaRoute.videoExtensions -> "video.${DirectMediaRoute.videoExtensions.getValue(mime)}"
             "image/png" -> "image.png"
             "image/webp" -> "image.webp"
             else -> "image.jpg"
@@ -152,7 +164,7 @@ internal class OfficialImageFiles(
                 in 500..599 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_SERVER_ERROR
                 else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_ERROR
             })
-            if (videoRegistry && status in setOf(404, 405, 415)) throw VideoFilesUnsupported()
+            if (videoRegistry && status in setOf(404, 405, 413, 415)) throw VideoFilesUnsupported()
             if (videoRegistry && status !in 200..299) {
                 val failure = if (status in 300..599) ProviderHttpFailure.videoUpload(connection, status, cancelled,
                     listOf(settings.apiKey, boundary, source.sha256)) else VideoUploadException(received)
@@ -165,6 +177,7 @@ internal class OfficialImageFiles(
                 }?.let { videoEvent?.invoke(it) }
                 videoEvent?.invoke(if (failure.provider?.message != null) DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_PRESENT
                     else DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_UNAVAILABLE)
+                if (failure.rejectsUpload()) throw VideoFilesUnsupported()
                 throw failure
             }
             require(status in 200..299) { "文件上传失败（HTTP $status）" }

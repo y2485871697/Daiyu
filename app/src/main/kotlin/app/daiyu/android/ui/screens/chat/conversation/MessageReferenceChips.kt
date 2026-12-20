@@ -25,7 +25,7 @@ internal fun MessageReferenceChips(references: List<ComposerReferences.Reference
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         references.forEachIndexed { index, reference ->
             Row(Modifier.widthIn(max = 280.dp).testTag("message-reference:$index")
-                .mediaAttachmentBackground(canDirectFile(reference), shape = RoundedCornerShape(6.dp)),
+                .mediaAttachmentBackground(fileAppearance(reference), shape = RoundedCornerShape(6.dp)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(when (reference.kind) {

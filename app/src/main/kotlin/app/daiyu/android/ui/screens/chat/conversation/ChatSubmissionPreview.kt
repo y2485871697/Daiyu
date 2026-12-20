@@ -26,8 +26,6 @@ data class ChatDraftMediaTile(
     val video: Boolean,
     val cached: androidx.compose.ui.graphics.ImageBitmap?,
     val preview: ChatDraftMediaPreview? = null,
-    val videoMime: String? = null,
-    val videoBytes: Long? = null,
     val load: suspend () -> androidx.compose.ui.graphics.ImageBitmap?,
 )
 

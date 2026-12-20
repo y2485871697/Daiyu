@@ -101,6 +101,7 @@ class NativeCompletionModel internal constructor(
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 check(firstMedia)
                 retry.completed()
+                direct?.useReferences()
                 direct = null
                 transcript = initialRows(checkNotNull(fallbackHistory))
                 fallbackHistory = null
@@ -194,6 +195,7 @@ class NativeCompletionModel internal constructor(
             val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
             trace.observeVideo(sessionContext?.videoChatTrace)
             val deliver: (ModelEvent) -> Unit = { event ->
+                if (!cancelled.get()) direct?.observe(event)
                 trace.videoChat?.decoded(event)
                 if (progress != null) when (event) {
                     is ModelEvent.ReasoningDelta -> {
@@ -262,6 +264,7 @@ class NativeCompletionModel internal constructor(
                     checkCancelled(); pending = calls
                 }
                 checkCancelled()
+                direct?.confirm()
                 requestCompleted = true
             } catch (fallback: UseFileReferences) {
                 eventBuffer.discard()

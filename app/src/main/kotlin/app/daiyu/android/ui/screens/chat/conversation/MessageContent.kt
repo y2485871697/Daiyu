@@ -354,9 +354,12 @@ private fun MessageImageStatus(label: String, description: String, compact: Bool
 
 // A square cover can fill the tile, so tint the existing play background as well.
 @Composable
-private fun videoPlayBackground(direct: Boolean): Color = if (direct)
-    lerp(Color.Black, chatChromeColors().accent, .72f).copy(alpha = .78f)
-else Color.Black.copy(alpha = .45f)
+private fun videoPlayBackground(progress: Float = 0f): Color {
+    val ordinary = Color.Black.copy(alpha = .45f)
+    if (progress == 0f) return ordinary
+    val accent = lerp(Color.Black, chatChromeColors().accent, .72f).copy(alpha = .78f)
+    return lerp(ordinary, accent, progress)
+}
 
 @Composable
 internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier = Modifier,
@@ -364,9 +367,9 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
     val openPreview = LocalOpenChatMediaPreview.current
     val ownerMatches = video.expectedOwner == video.reference.owner
     val ready = ownerMatches && result is MessageImageLoadResult.Ready
-    val direct = ownerMatches && canDirectVideo(video.reference.mime, video.reference.bytes)
+    val appearance = videoAppearance(video)
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        .mediaAttachmentBackground(direct, MiuixTheme.colorScheme.surfaceVariant)
+        .mediaAttachmentBackground(appearance, MiuixTheme.colorScheme.surfaceVariant)
         .testTag("message-video:$number")
         .clickable(enabled = interactive && ownerMatches, role = Role.Button, onClickLabel = "播放视频") {
             if (interactive && ownerMatches) openPreview(messageVideoPreviewKey(video))
@@ -374,7 +377,7 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
         if (ready) Image((result as MessageImageLoadResult.Ready).bitmap, contentDescription = "消息视频缩略图 $number",
             modifier = Modifier.fillMaxSize().testTag("message-video-thumbnail:$number"), contentScale = ContentScale.Fit)
         if (ownerMatches && result !== MessageImageLoadResult.Unavailable) Icon(Icons.Filled.PlayArrow, contentDescription = "消息视频 $number，播放视频",
-            modifier = Modifier.size(44.dp).background(videoPlayBackground(direct), RoundedCornerShape(50))
+            modifier = Modifier.size(44.dp).background(videoPlayBackground(appearance.progress), RoundedCornerShape(50))
                 .padding(7.dp).testTag("message-video-play:$number"), tint = Color.White)
         else if (!ownerMatches || result === MessageImageLoadResult.Unavailable) {
             MessageImageStatus("视频封面不可用", "视频封面不可用", false)
@@ -442,9 +445,8 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
         val previewKey = tile.preview?.item?.key
         val openPreview = LocalOpenChatMediaPreview.current
         val available = previewKey != null && previewKey in LocalChatMediaPreviewKeys.current
-        val direct = tile.video && canDirectVideo(tile.videoMime, tile.videoBytes)
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
-            .mediaAttachmentBackground(direct, MiuixTheme.colorScheme.surfaceVariant)
+            .background(MiuixTheme.colorScheme.surfaceVariant)
             .testTag("pending-message-media:${index + 1}")
             .then(if (available && previewKey != null) Modifier.clickable(role = Role.Button,
                 onClickLabel = if (tile.video) "播放视频" else "查看原始媒体") { openPreview(previewKey) }
@@ -452,7 +454,7 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
             if (bitmap != null) {
                 Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                 if (tile.video) Icon(Icons.Filled.PlayArrow, null,
-                    Modifier.size(44.dp).background(videoPlayBackground(direct), RoundedCornerShape(50))
+                    Modifier.size(44.dp).background(videoPlayBackground(), RoundedCornerShape(50))
                         .padding(7.dp), tint = Color.White)
             }
         }

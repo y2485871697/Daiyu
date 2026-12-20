@@ -3878,16 +3878,21 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                 .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 5.dp, bottomStart = 16.dp))
                 .background(conversationColors().bubble)
                 .padding(horizontal = 12.dp, vertical = 9.dp)) {
-                if (turn.pending && turn.editMedia != null) {
-                    PendingEditMedia(turn.text, turn.editMedia, imageLoader)
-                } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
-                    PendingDraftMedia(turn.text, turn.draftMedia)
-                } else if (turn.content.isNotEmpty()) {
-                    MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,
-                        textBody = { text, modifier -> UserMessageText(text.text, modifier) })
-                } else {
-                    if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
-                    turn.attachmentLabel?.let { UserMessageText(it) }
+                val receiptKey = turn.listKey.takeUnless {
+                    turn.pending || turn.status == RunStatus.FAILED || actions.editingMessageKey == it
+                }
+                CompositionLocalProvider(LocalDirectMediaMessageKey provides receiptKey) {
+                    if (turn.pending && turn.editMedia != null) {
+                        PendingEditMedia(turn.text, turn.editMedia, imageLoader)
+                    } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
+                        PendingDraftMedia(turn.text, turn.draftMedia)
+                    } else if (turn.content.isNotEmpty()) {
+                        MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,
+                            textBody = { text, modifier -> UserMessageText(text.text, modifier) })
+                    } else {
+                        if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
+                        turn.attachmentLabel?.let { UserMessageText(it) }
+                    }
                 }
             }
             }

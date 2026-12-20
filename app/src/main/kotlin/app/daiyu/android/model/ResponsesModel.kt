@@ -144,6 +144,7 @@ class ResponsesModel internal constructor(
             var deliveryFailure: Exception? = null
             val deliver: (ModelEventBatch) -> ModelDeliveryAck = { batch ->
                 batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
+                if (!cancelled.get()) batch.events.forEach { direct?.observe(it) }
                 try { sink(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             }
             try {
@@ -326,6 +327,7 @@ class ResponsesModel internal constructor(
                 check(first)
                 direct?.record(fallback.reason)
                 retry.completed()
+                direct?.useReferences()
                 direct = null
                 transcript = initialInput(checkNotNull(fallbackHistory))
                 fallbackHistory = null
@@ -488,12 +490,14 @@ class ResponsesModel internal constructor(
             }, immediateReasoning = summaryRequest)
             var trace = ProviderRequestTrace()
             val deliver: (ModelEvent) -> Unit = { event ->
+                if (!cancelled.get()) direct?.observe(event)
                 trace.videoChat?.decoded(event)
                 voiceSearch?.received(event); eventBuffer.accept(event)
             }
             val deliverAcknowledged = acknowledgedSink?.let { target ->
                 { batch: ModelEventBatch ->
                     batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
+                    if (!cancelled.get()) batch.events.forEach { direct?.observe(it) }
                     try { target(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
                 }
             }
@@ -636,6 +640,8 @@ class ResponsesModel internal constructor(
                     voiceSearch?.completed()
                     checkCancelled()
                     acceptItems(items)
+                    originals?.confirm()
+                    if (videoPlan != null) sessionContext?.approvedVideoAccepted?.invoke()
                     completedPost = true
                     if (backgroundResume == null) deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
                     resumeAllowed = false

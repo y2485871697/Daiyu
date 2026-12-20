@@ -2,55 +2,46 @@ package app.daiyu.android.model
 
 import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.model.videos.OpenRouterVideoCapability
-import app.daiyu.android.model.videos.VideoRequestPolicy
 import app.daiyu.android.references.PromptReferences
 import app.daiyu.android.references.TerminalReference
 import app.daiyu.android.storage.ModelSettings
 
-/** No credentials or I/O. A tint represents input eligibility, never a delivery receipt. */
+/** Only wire and local storage constraints. Catalog declarations are not delivery evidence. */
 internal data class DirectMediaRoute private constructor(
-    val protocol: ProviderProtocol, private val audio: Boolean, private val video: Boolean,
-    internal val approvalOnly: Boolean = false,
+    val protocol: ProviderProtocol, private val video: Boolean,
 ) {
-    fun acceptsVideo(mime: String, bytes: Long): Boolean = video && bytes in 1..MAX_BYTES && when (protocol) {
-        ProviderProtocol.GEMINI -> mime in geminiVideo
-        ProviderProtocol.CHAT_COMPLETIONS -> mime in chatVideo
-        ProviderProtocol.RESPONSES -> mime == "video/mp4"
-        else -> false
-    }
+    fun acceptsVideo(mime: String, bytes: Long): Boolean = video && bytes in 1..MAX_BYTES && mime in videoExtensions
 
     fun acceptsFile(serialized: String) = file(serialized) != null
 
     fun file(serialized: String): SelectedMedia? {
-        if (approvalOnly || (!audio && !video)) return null
-        val selected = SelectedMedia.parse(serialized) ?: return null
-        return selected.takeIf {
-            if (it.mime.startsWith("video/")) acceptsVideo(it.mime, it.bytes)
-            else audio && it.mime in when (protocol) {
-                ProviderProtocol.GEMINI -> geminiAudio
-                ProviderProtocol.RESPONSES -> responsesAudio
-                else -> chatAudio
-            }
+        if (this == NONE) return null
+        return SelectedMedia.parse(serialized)?.takeIf {
+            it.mime in audioFormats || acceptsVideo(it.mime, it.bytes)
         }
     }
 
     companion object {
-        const val MAX_BYTES = 16L * 1024 * 1024
-        const val MAX_ITEMS = 4
-        val NONE = DirectMediaRoute(ProviderProtocol.UNKNOWN, false, false)
-        private val chatAudio = setOf("audio/mpeg", "audio/wav")
-        private val responsesAudio = chatAudio + setOf("audio/mp4", "audio/ogg", "audio/webm")
-        private val geminiAudio = chatAudio + setOf("audio/aac", "audio/ogg", "audio/flac", "audio/mp4", "audio/aiff", "audio/webm")
-        private val chatVideo = setOf("video/mp4", "video/webm", "video/quicktime")
-        private val geminiVideo = chatVideo + setOf("video/3gpp", "video/mpeg", "video/x-msvideo", "video/x-flv", "video/x-ms-wmv")
+        // Match local video storage. Inline data is additionally bounded after Base64 encoding.
+        const val MAX_BYTES = 256L * 1024 * 1024
+        const val MAX_TOTAL_BYTES = 512L * 1024 * 1024
+        const val MAX_ITEMS = 8
+        val NONE = DirectMediaRoute(ProviderProtocol.UNKNOWN, false)
+        val audioFormats = mapOf("audio/mpeg" to "mp3", "audio/wav" to "wav", "audio/mp4" to "m4a",
+            "audio/aac" to "aac", "audio/ogg" to "ogg", "audio/flac" to "flac", "audio/aiff" to "aiff",
+            "audio/webm" to "webm", "audio/opus" to "opus")
+        val videoExtensions = mapOf("video/mp4" to "mp4", "video/quicktime" to "mov", "video/webm" to "webm",
+            "video/3gpp" to "3gp", "video/mpeg" to "mpeg", "video/x-msvideo" to "avi", "video/x-flv" to "flv",
+            "video/x-ms-wmv" to "wmv", "video/x-matroska" to "mkv")
 
         fun canonicalMime(mime: String): String? = when (mime) {
             "audio/x-wav", "audio/wave" -> "audio/wav"
             "audio/mp3", "audio/x-mp3" -> "audio/mpeg"
             "audio/x-m4a", "audio/m4a" -> "audio/mp4"
             "audio/x-flac" -> "audio/flac"
+            "video/x-m4v" -> "video/mp4"
             "video/mov" -> "video/quicktime"
-            else -> mime.takeIf { it in geminiVideo || it in geminiAudio }
+            else -> mime.takeIf { it in videoExtensions || it in audioFormats }
         }
 
         private fun isRouter(endpoint: String) = java.net.URI(endpoint).host.equals(
@@ -69,26 +60,13 @@ internal data class DirectMediaRoute private constructor(
         fun from(settings: ModelSettings): DirectMediaRoute {
             if (settings.catalogOutput == CatalogOutput.IMAGE || settings.catalogOutput == CatalogOutput.VIDEO ||
                 settings.requestOptions.voiceTextOnly) return NONE
-            val declared = settings.catalogMediaInputs
+            val endpoint = runCatching { settings.requestEndpoint() }.getOrNull() ?: return NONE
+            if (!endpoint.startsWith("https://", true)) return NONE
             return when (settings.protocol) {
-                // generateContent has native inlineData even when ListModels omits modalities.
-                ProviderProtocol.GEMINI -> DirectMediaRoute(settings.protocol, declared?.audio ?: true, declared?.video ?: true)
-                ProviderProtocol.CHAT_COMPLETIONS -> if (declared == null) NONE else
-                    DirectMediaRoute(settings.protocol, declared.audio == true, declared.video == true)
-                ProviderProtocol.RESPONSES -> {
-                    // A missing input list is not a negative declaration. Only the interactive
-                    // API-key route can submit new originals. Never borrow another service's Files API.
-                    if (settings.oauth != null || settings.apiKey.isBlank()) return NONE
-                    val endpoint = runCatching { settings.requestEndpoint() }.getOrNull() ?: return NONE
-                    if (!endpoint.startsWith("https://", true)) return NONE
-                    if (isRouter(endpoint)) {
-                        // The existing extension still needs live evidence and a per-POST grant.
-                        if (declared?.video == true && endpoint == OpenRouterVideoCapability.ENDPOINT &&
-                            runCatching { VideoRequestPolicy.preflight(settings) }.isSuccess)
-                            DirectMediaRoute(settings.protocol, false, true, approvalOnly = true) else NONE
-                    } else DirectMediaRoute(settings.protocol, declared?.audio != false,
-                        declared?.video != false && filesEndpoint(settings) != null)
-                }
+                ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS -> DirectMediaRoute(settings.protocol, true)
+                // Router video still needs the separately approved plan, never a guessed Files URL.
+                ProviderProtocol.RESPONSES -> if (settings.oauth != null || settings.apiKey.isBlank()) NONE
+                    else DirectMediaRoute(settings.protocol, filesEndpoint(settings) != null)
                 else -> NONE
             }
         }
@@ -100,7 +78,7 @@ internal data class DirectMediaRoute private constructor(
 internal data class SelectedMedia(val path: String, val tag: String, val mime: String, val bytes: Long, val digest: String) {
     companion object {
         private const val MARK = "；媒体原件："
-        private val meta = Regex("([a-z0-9/-]+),([0-9]{1,8}),([0-9a-f]{64})")
+        private val meta = Regex("([a-z0-9/-]+),([0-9]{1,9}),([0-9a-f]{64})")
         private val hash = Regex("[0-9a-f]{64}")
         fun mark(reference: String, mime: String, bytes: Long, digest: String): String {
             val tag = reference.lastIndexOf(TerminalReference.MARK)

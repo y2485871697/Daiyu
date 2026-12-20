@@ -58,8 +58,12 @@ class DirectMediaInputTest {
         else "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").byteInputStream()
     }
     private fun send(protocol: ProviderProtocol, status: Int = 200, rejection: String = "unsupported input_audio"): List<JSONObject> {
-        val settings = config(protocol)
-        val plan = checkNotNull(DirectMediaPlan.capture(settings, user, { video.inputStream() }, { audio.inputStream() }))
+        val settings = config(protocol).copy(catalogMediaInputs = null)
+        var accepted = 0
+        val plan = checkNotNull(DirectMediaPlan.capture(settings, user, { video.inputStream() }, { audio.inputStream() },
+            onAccepted = { ids, files ->
+                assertEquals(setOf(ref.id), ids); assertEquals(setOf(audioRef(audio)), files); accepted++
+            }))
         assertNull(plan.forHistory(settings, listOf(user.copy(id = MessageId("other")))))
         val wires = mutableListOf<Wire>()
         val model = NativeCompletionModel(settings, { url -> Wire(url, protocol == ProviderProtocol.GEMINI,
@@ -68,6 +72,7 @@ class DirectMediaInputTest {
         model.open(listOf(user)).next(emptyList()) { event ->
             if (event is ModelEvent.ProtocolOutput) assertFalse(event.toString().contains("daiyu-media-"))
         }
+        assertEquals(if (status == 200) 1 else 0, accepted)
         return wires.map { JSONObject(it.sent.toString("UTF-8")) }
     }
     @Test fun testWorkspaceAudioReopensOnlyFromOriginalImport() {
@@ -152,8 +157,8 @@ class DirectMediaInputTest {
         assertTrue(route.acceptsFile(audioRef(audio)))
         assertFalse(route.acceptsFile("文件引用（未读取）：/storage/clip.mp3"))
         assertFalse(route.acceptsVideo("video/mp4", DirectMediaRoute.MAX_BYTES + 1))
-        assertFalse(DirectMediaRoute.from(settings.copy(catalogMediaInputs = null)).acceptsFile(audioRef(audio)))
+        assertTrue(DirectMediaRoute.from(settings.copy(catalogMediaInputs = null)).acceptsFile(audioRef(audio)))
         val muted = config(ProviderProtocol.GEMINI).copy(catalogMediaInputs = CatalogMediaInputs(false, false))
-        assertNull(DirectMediaPlan.capture(muted, user, { error("video") }, { error("audio") }))
+        assertNotNull(DirectMediaPlan.capture(muted, user, { error("video") }, { error("audio") }))
     }
 }

@@ -115,6 +115,7 @@ sealed interface ChatTurnUi {
         val editMedia: ChatEditPreviewMedia? = null,
         val attachmentLabel: String? = null,
         val draftMedia: List<ChatDraftMediaTile> = emptyList(),
+        val status: RunStatus = RunStatus.COMPLETED,
     ) : ChatTurnUi
 
     data class Assistant(

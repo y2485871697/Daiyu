@@ -49,6 +49,8 @@ class ResponsesVideoRevisionTest {
     private var opens = 0
     private var uploads = 0
     private var uploadStatus = 200
+    private var responseStatus = 200
+    private var confirmed = 0
     private var errorBody: String? = null
     private var receipt: String? = null
     private var corrupt = false
@@ -57,7 +59,10 @@ class ResponsesVideoRevisionTest {
     private fun capture(user: Message, revision: MessageRevision?) = DirectMediaPlan.capture(config, user, {
         assertEquals(clip, it); opens++
         (if (corrupt) ByteArray(data.size) else data).inputStream()
-    }, { error("must not reopen text references") }, { events.add(it) }, revision)
+    }, { error("must not reopen text references") }, { events.add(it) }, revision) { ids, files ->
+        assertEquals(setOf(clip.id), ids); assertTrue(files.isEmpty())
+        assertTrue(requests.isNotEmpty()); confirmed++
+    }
     private inner class Wire(url: URL) : HttpsURLConnection(url) {
         private val bytes = ByteArrayOutputStream()
         override fun connect() {}
@@ -80,7 +85,7 @@ class ResponsesVideoRevisionTest {
                     assertTrue(start > 100); assertArrayEquals(data, raw.copyOfRange(start, start + data.size))
                     uploadStatus
                 }
-                "/v1/responses" -> { assertEquals("POST", requestMethod); requests.add(JSONObject(bytes.toString("UTF-8"))); 200 }
+                "/v1/responses" -> { assertEquals("POST", requestMethod); requests.add(JSONObject(bytes.toString("UTF-8"))); if (requests.size == 1) responseStatus else 200 }
                 "/v1/files/file-synthetic" -> { assertEquals("DELETE", requestMethod); deleted.countDown(); 200 }
                 else -> error("unexpected route")
             }
@@ -103,6 +108,7 @@ class ResponsesVideoRevisionTest {
     }
     private fun assertSent(revision: MessageRevision?) {
         send(revision)
+        assertEquals(1, confirmed)
         assertEquals(1, opens); assertEquals(1, uploads)
         val input = requests.single().getJSONArray("input")
         val first = input.getJSONObject(0).toString()
@@ -164,21 +170,46 @@ class ResponsesVideoRevisionTest {
         assertTrue(failure.detailedMessage.contains("HTTP $status"))
         return failure.detailedMessage
     }
-    @Test fun purposeRejectionKeepsOnlySanitizedDetails() {
-        val text = rejection(400, """{"error":{"message":"Unsupported purpose fixture https://hidden.invalid/path", "param":"purpose", "type":"validation_error","code":"bad_purpose"},"request_id":"req-video-1"}""")
-        for (part in listOf("Unsupported purpose", "涉及字段：purpose", "bad_purpose", "validation_error", "req-video-1"))
+    private fun assertReferenceFallback(code: Int, reason: String) {
+        uploadStatus = code; errorBody = reason
+        send(revision(false))
+        assertEquals(1, uploads); assertEquals(0, confirmed)
+        assertTrue(requests.single().toString().contains("视频没有直接上传"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_UNSUPPORTED in events)
+    }
+    @Test fun purposeRejectionFallsBack() {
+        assertReferenceFallback(400, """{"error":{"message":"Unsupported purpose", "param":"purpose"}}""")
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_PURPOSE in events)
+    }
+    @Test fun nestedValidationFallsBack() {
+        assertReferenceFallback(422, """{"detail":[{"loc":["body","expires_after","seconds"],"msg":"Not supported"}]}""")
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_EXPIRY in events)
+    }
+    @Test fun oversizedUploadFallsBack() = assertReferenceFallback(413, "")
+    @Test fun uploadedButRejectedByModelDoesNotTint() {
+        responseStatus = 400; errorBody = """{"error":{"message":"Invalid value: 'input_video_reference'"}}"""
+        send(null)
+        assertEquals(1, uploads); assertEquals(2, requests.size); assertEquals(0, confirmed)
+        assertTrue(requests.last().toString().contains("视频没有直接上传"))
+        assertTrue(deleted.await(5, TimeUnit.SECONDS))
+    }
+    @Test fun modelPayloadLimitFallsBackOnlyOnce() {
+        responseStatus = 413; send(null)
+        assertEquals(1, uploads); assertEquals(2, requests.size); assertEquals(0, confirmed)
+        assertFalse(requests.last().toString().contains("video_read"))
+    }
+    @Test fun purposeDiagnosticStillRedactedForOtherErrors() {
+        val text = rejection(400, """{"error":{"message":"Check account fixture https://hidden.invalid/path", "param":"purpose", "type":"validation_error","code":"bad_account"},"request_id":"req-video-1"}""")
+        for (part in listOf("Check account", "涉及字段：purpose", "bad_account", "validation_error", "req-video-1"))
             assertTrue(text, text.contains(part))
         assertFalse(text.contains("fixture")); assertFalse(text.contains("hidden.invalid"))
         assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_400 in events)
-        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_PURPOSE in events)
         assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_PRESENT in events)
     }
     @Test fun nestedValidationDoesNotEchoInput() {
-        val text = rejection(422, """{"detail":[{"loc":["body","expires_after","seconds"],"type":"value_error","msg":"Not supported","input":"private-media"}]}""")
-        assertTrue(text.contains("expires_after[seconds]")); assertTrue(text.contains("Not supported"))
+        val text = rejection(422, """{"detail":[{"loc":["body","expires_after","seconds"],"type":"value_error","msg":"check account","input":"private-media"}]}""")
+        assertTrue(text.contains("expires_after[seconds]")); assertTrue(text.contains("check account"))
         assertFalse(text.contains("private-media"))
-        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_422 in events)
-        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_EXPIRY in events)
     }
     @Test fun malformedBodyStillReportsStatus() {
         val text = rejection(400, "<html>not-for-display</html>")

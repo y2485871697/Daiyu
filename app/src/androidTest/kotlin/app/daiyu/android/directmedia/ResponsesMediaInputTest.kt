@@ -196,7 +196,8 @@ class ResponsesMediaInputTest {
         assertTrue(runCatching { ResponsesRequest.history(listOf(row.copy(protocolItems = listOf(
             """{"role":"user","content":[{"type":"input_video_reference","file_id":"untrusted"}]}""")))) }.isFailure)
         val muted = config.copy(catalogMediaInputs = CatalogMediaInputs(false, false))
-        for (c in listOf(muted, config.copy(endpoint = "http://fixture.invalid"),
+        assertNotNull(DirectMediaPlan.capture(muted, row, { error("no") }, { error("no") }))
+        for (c in listOf(config.copy(endpoint = "http://fixture.invalid"),
                 config.copy(endpoint = "https://openrouter.ai/api/v1/responses", catalogMediaInputs = CatalogMediaInputs(true, true))))
             assertNull(DirectMediaPlan.capture(c, row, { error("no") }, { error("no") }))
     }

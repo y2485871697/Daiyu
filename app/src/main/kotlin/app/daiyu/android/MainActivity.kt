@@ -110,7 +110,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
-import app.daiyu.android.model.DirectMediaRoute
 import app.daiyu.android.model.LegacySearchDisplay
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.assistants.AssistantSkill
@@ -2723,13 +2722,6 @@ class MainActivity : ComponentActivity() {
     private var confirmedModelLabel by mutableStateOf("模型")
     private var confirmedReasoningModel by mutableStateOf("")
     private var confirmedGptSpeed by mutableStateOf<ChatGptSpeedSelection?>(null)
-    // The confirmed selection includes the conversation's catalog overrides, not the picker draft.
-    private val confirmedMediaRoute by derivedStateOf(structuralEqualityPolicy()) {
-        val editing = confirmedGptSpeed?.editing
-        if (editing == null || editing.credentialUnavailable || editing.requestOptionsUnavailable || editing.headersUnavailable)
-            DirectMediaRoute.NONE
-        else DirectMediaRoute.from(editing.settings)
-    }
     private var gptSpeedSaveOwner: ModelSettingsSaveOwner? = null
     private var contextModelRevision by mutableStateOf(0L)
     private var contextReceiptRevision by mutableStateOf(0L)
@@ -3031,7 +3023,6 @@ class MainActivity : ComponentActivity() {
                                                 else chatState.composer.supplementAvailable))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
                                 automaticCompression, automaticCompressionPending)
-                            val pageMediaRoute = confirmedMediaRoute
                             val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty(),
                                 active = routeActive && selectionReady && pageState.conversationKey == chatState.conversationKey)
@@ -3107,7 +3098,7 @@ class MainActivity : ComponentActivity() {
                                 onSidebarSwitchListDraw = reportSwitchListDraw,
                                 content = remember(
                                     chatPageState, ChatPageSnapshotKey(pageState), pageCompression, pageActions, pageGeneration, mediaParameters,
-                                    pageImageLoader, pageAssistant, pageUserMessageEntrance, pageMediaRoute,
+                                    pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 @Composable { presented, onReady ->
@@ -3126,7 +3117,6 @@ class MainActivity : ComponentActivity() {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val extrasMaxHeight = minOf(200.dp, maxHeight * 0.35f)
                                 Column(Modifier.fillMaxSize()) {
-                                    CompositionLocalProvider(LocalDirectMediaRoute provides pageMediaRoute) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
                                     DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters,
@@ -3233,7 +3223,6 @@ class MainActivity : ComponentActivity() {
                                                     modifier = Modifier.testTag("message-edit-unknown"))
                                             }
                                         } })
-                                    }
                                     }
                                     Column(Modifier.fillMaxWidth().heightIn(max = extrasMaxHeight)
                                         .verticalScroll(rememberScrollState()).testTag("chat-extra-actions")) {
@@ -9128,8 +9117,7 @@ class MainActivity : ComponentActivity() {
                 }, thumbnail = cached, load = { _, edge -> cached ?: decodeCover(edge.coerceIn(1, 1024)) },
                     open = { owner -> owner.openDraftVideoOriginal(source) })
             }
-            ChatDraftMediaTile(slot, video?.id, true, cached, preview,
-                videoMime = video?.mime, videoBytes = video?.bytes) { decodeCover(CHAT_INLINE_VIDEO_EDGE) }
+            ChatDraftMediaTile(slot, video?.id, true, cached, preview) { decodeCover(CHAT_INLINE_VIDEO_EDGE) }
         }
     }
 

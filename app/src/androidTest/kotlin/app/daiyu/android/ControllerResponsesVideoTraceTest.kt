@@ -171,11 +171,11 @@ class ControllerResponsesVideoTraceTest : InstrumentationTestCase() {
             return events.single()
         }
         assertTrue(DirectMediaRoute.from(settings).acceptsVideo("video/mp4", 819183))
-        assertEquals(DiagnosticEvent.RESPONSES_VIDEO_SIZE_LIMIT, reason(row(video("large", 19533309))))
+        assertTrue(DirectMediaRoute.from(settings).acceptsVideo("video/mp4", 19533309))
         assertEquals(DiagnosticEvent.RESPONSES_VIDEO_OWNER_MISMATCH, reason(small.copy(id = MessageId("other"))))
-        assertEquals(DiagnosticEvent.RESPONSES_VIDEO_COUNT_LIMIT, reason(small.copy(blocks = List(5) { small.blocks.last() })))
-        assertEquals(DiagnosticEvent.RESPONSES_VIDEO_CATALOG_DISABLED,
-            reason(small, settings.copy(catalogMediaInputs = CatalogMediaInputs(true, false))))
+        assertEquals(DiagnosticEvent.RESPONSES_VIDEO_COUNT_LIMIT, reason(small.copy(blocks = List(9) { small.blocks.last() })))
+        assertTrue(DirectMediaRoute.from(settings.copy(catalogMediaInputs = CatalogMediaInputs(true, false)))
+            .acceptsVideo("video/webm", 819183))
         assertEquals(DiagnosticEvent.RESPONSES_VIDEO_FILES_ROUTE,
             reason(small, settings.copy(responsesPath = "/custom")))
     }

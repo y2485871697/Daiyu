@@ -82,7 +82,7 @@ internal object ProviderHttpFailure {
                      cancelled: () -> Boolean, diagnosticTimeoutMillis: Long, request: JSONObject?,
                      responseHeader: (String) -> String?, redactions: Collection<String>,
                      plan: DirectMediaPlan? = null, uploadField: ((Field?) -> Unit)? = null): ParsedFailure {
-        var unsupportedMedia = false
+        var unsupportedMedia = plan != null && status in setOf(413, 415)
         var failure = when (status) {
             401 -> ModelFailure.AUTHENTICATION
             403 -> ModelFailure.PERMISSION
@@ -153,10 +153,13 @@ internal object ProviderHttpFailure {
                         // Classify the bounded response here; only the boolean and sanitized detail escape.
                         if (plan != null && (status == 400 || status == 422) && failure == ModelFailure.REQUEST &&
                             semantic.rejection in setOf(RequestRejection.UNSPECIFIED, RequestRejection.UNSUPPORTED_VALUE,
-                                RequestRejection.UNSUPPORTED_PARAMETER) && (semantic.field == null || semantic.field == RequestField.INPUT)) {
+                                RequestRejection.UNSUPPORTED_PARAMETER, RequestRejection.PAYLOAD_TOO_LARGE) &&
+                            (semantic.field == null || semantic.field == RequestField.INPUT ||
+                                semantic.field == RequestField.TOOLS && plan.responseVideos.isNotEmpty())) {
                             val message = scalar(error, "message") ?: scalar(error, "msg") ?:
                                 scalar(error, "error_description") ?: (root.opt("error") as? String)
-                            unsupportedMedia = message != null && message.length <= 4096 && plan.explicitlyRejected(message)
+                            unsupportedMedia = message != null && message.length <= 4096 && plan.explicitlyRejected(message) &&
+                                (semantic.field != RequestField.TOOLS || message.contains("video_read", true))
                         }
                         detail = semantic.copy(providerDetail = providerDetail(error,
                             headerId ?: scalar(error, "request_id") ?: scalar(root, "request_id"), secrets,

@@ -4971,13 +4971,17 @@ class ChatController internal constructor(private val application:Application,
             gui != null -> DiagnosticEvent.RESPONSES_MEDIA_GUI
             else -> null
         }
+        val submittedUser = user
         val directMedia = if (mediaBlock != null || (responsesMedia && nativeVideo != null)) null else
             app.daiyu.android.model.DirectMediaPlan.capture(requestConfig, user,
                 openVideo = { ref -> videoAttachments.store.openOriginal(ref.owner, ref) { !isRunUnfenced(assistant) } },
                 openFile = { ref ->
                     check(isRunUnfenced(assistant))
                     app.daiyu.android.attachments.OpenedFileStore(application).openSelected(ref, workspace.resolved.hostDirectory)
-                }, diagnostic = { event -> diagnostics?.recordAsync(event) }, revision = actionRevision)
+                }, diagnostic = { event -> diagnostics?.recordAsync(event) }, revision = actionRevision,
+                onAccepted = { videos, files ->
+                    app.daiyu.android.media.DirectMediaReceipts.record(application, submittedUser, videos, files)
+                })
         if (responsesMedia && directMedia == null && nativeVideo == null && user.blocks.any {
                 it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
             }) {
@@ -4986,6 +4990,16 @@ class ChatController internal constructor(private val application:Application,
         }
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
             directMedia = directMedia,
+            approvedVideoAccepted = if (nativeVideo == null) null else {
+                val ids = submittedUser.blocks.videoAssets().mapTo(mutableSetOf()) { it.id }
+                val once = java.util.concurrent.atomic.AtomicBoolean()
+                val notify: () -> Unit = {
+                    if (ids.isNotEmpty() && once.compareAndSet(false, true)) try {
+                        app.daiyu.android.media.DirectMediaReceipts.record(application, submittedUser, ids, emptySet())
+                    } catch (_: Exception) { /* presentation only */ }
+                }
+                notify
+            },
             videoChatTrace = mediaOutput?.takeIf { it.target.video }?.let {
                 RuntimeDiagnostics.beginVideoChat(requestProvider.protocol, it.target.hasImage, it.option)
             },

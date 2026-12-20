@@ -278,6 +278,7 @@ object ChatTurnMapper {
                     }
                     ChatTurnUi.User(
                         id = message.id.value,
+                        status = message.status,
                         text = (visible.blocks.singleOrNull() as? MessageBlock.Text)?.text
                             ?: visible.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text },
                         timestamp = timestamp(message),

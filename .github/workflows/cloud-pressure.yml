@@ -20,6 +20,10 @@ on:
         type: choice
         options: ['1', '3']
         default: '1'
+      paired_twenty:
+        description: 同一运行器顺序测量本提交与固定对照的 20 写者、20 读者（独立进程）
+        type: boolean
+        default: false
       baseline_run_id:
         description: 可选，同配置的既有云端性能巡检运行 ID
         type: string
@@ -34,7 +38,7 @@ jobs:
   pressure:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: ${{ inputs.paired_twenty && 85 || 50 }}
     env:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
@@ -182,17 +186,51 @@ jobs:
           text = checkpoint_soak(root.findtext('system-out',''), extended=True)
           with Path('cloud-pressure/report.md').open('a') as f: print(text, file=f)
           PY
+      # The comparison revision is repository-owned, not a dispatch argument or downloaded program.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.paired_twenty
+        with:
+          ref: 723060e9a163395a62e823c5011a1cff9d4f249d
+          persist-credentials: false
+          path: pressure-control
       - name: 20 会话极限负载，分开执行 5120 次保存和 36 轮长历史读取
+        env:
+          CONTROL: 723060e9a163395a62e823c5011a1cff9d4f249d
+          PAIRED: ${{ inputs.paired_twenty }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$PAIRED" == 'true' ]]; then
+            test ! -e "$RUNNER_TEMP/pressure-control"
+            mv pressure-control "$RUNNER_TEMP/pressure-control"
+          fi
           sed "/systemProperty 'daiyu.checkpoint.long'/a\      systemProperty 'daiyu.pressure.twenty', 'true'" "$RUNNER_TEMP/long.init.gradle" > "$RUNNER_TEMP/twenty.init.gradle"
-          for test in sustainedCheckpointDecodeControl contextFourRetainedConversationsUnderPressure; do
-            ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/twenty.init.gradle" \
-              :app:testDebugUnitTest --rerun --tests "app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.$test"
-            python3 -B - "$test" <<'PY'
-          import sys, xml.etree.ElementTree as ET
+          for revision in "$GITHUB_WORKSPACE" "$RUNNER_TEMP/pressure-control"; do
+            if [[ "$revision" != "$GITHUB_WORKSPACE" ]]; then
+              [[ "$PAIRED" == 'true' ]] || break
+              cd "$revision"
+              test "$(git rev-parse HEAD)" = "$CONTROL"
+              python3 -B -c 'import json; from scripts.diagnostics.cloud_pressure import SCHEMA, workload_id, environment; print(json.dumps(dict(schema=SCHEMA, workload_id=workload_id(), environment=environment())))' > "$RUNNER_TEMP/control-meta.json"
+              (cd "$GITHUB_WORKSPACE" && python3 -B - <<'PY'
+          import json, os
           from pathlib import Path
+          from scripts.diagnostics.cloud_pressure import require_same_workload
+          current = json.loads(Path('cloud-pressure/report.json').read_text())
+          control = json.loads((Path(os.environ['RUNNER_TEMP']) / 'control-meta.json').read_text())
+          require_same_workload(current, control)
+          assert current['source_sha'] == os.environ['GITHUB_SHA'] != os.environ['CONTROL']
+          PY
+              )
+              ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
+            fi
+            for test in sustainedCheckpointDecodeControl contextFourRetainedConversationsUnderPressure; do
+              ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/twenty.init.gradle" \
+              :app:testDebugUnitTest --rerun --tests "app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.$test"
+              PYTHONPATH="$GITHUB_WORKSPACE" python3 -B - "$test" "$(git rev-parse HEAD)" <<'PY'
+          import os, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+          # The same reporting implementation must read both independent test outputs.
+          sys.path.insert(0, os.environ['GITHUB_WORKSPACE'])
           from scripts.diagnostics.cloud_pressure import checkpoint_soak, twenty_reads
           [suite] = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')
           root = ET.parse(suite).getroot()
@@ -200,16 +238,29 @@ jobs:
           assert root.find('testcase').get('name') == sys.argv[1]
           out = root.findtext('system-out','')
           text = checkpoint_soak(out, extended=True, width=20) if sys.argv[1] == 'sustainedCheckpointDecodeControl' else twenty_reads(out)
-          with Path('cloud-pressure/report.md').open('a') as f: print(text, file=f)
+          current = sys.argv[2] == os.environ['GITHUB_SHA']
+          assert current or sys.argv[2] == os.environ['CONTROL']
+          report = 'report.md' if current else 'control.md'
+          with (Path(os.environ['GITHUB_WORKSPACE']) / 'cloud-pressure' / report).open('a') as f:
+              if not current and sys.argv[1] == 'sustainedCheckpointDecodeControl':
+                  print('同运行器独立对照 `'+sys.argv[2]+'`；新版本先运行。未复用测试结果；不是跨运行百分比或手机测量。', file=f)
+              print(text, file=f)
           PY
+            done
           done
+          cd "$GITHUB_WORKSPACE"
           cat cloud-pressure/report.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PAIRED" == 'true' ]]; then
+            test -s cloud-pressure/control.md
+            cat cloud-pressure/control.md >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cloud-pressure
           path: |
             cloud-pressure/report.json
             cloud-pressure/report.md
+            cloud-pressure/control.md
           if-no-files-found: error
   mixed:
     if: github.ref == 'refs/heads/main' && inputs.mixed_compile_run != ''

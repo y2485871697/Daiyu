@@ -325,11 +325,22 @@ def med(record, group, label, metric):
     return median(values)
 
 
+def require_same_workload(now, previous):
+    # Only fixed field names in diagnostics; never echo an artifact's values or keys.
+    mismatch = [k for k in ('schema', 'workload_id') if k not in now or now[k] != previous.get(k)]
+    left, right = now.get('environment'), previous.get('environment')
+    if not isinstance(left, dict) or not isinstance(right, dict) or not left or left != right:
+        keys = ('cpu', 'cores', 'image', 'arch', 'java')
+        changed = [k for k in keys if isinstance(left, dict) and isinstance(right, dict) and left.get(k) != right.get(k)]
+        mismatch.append('environment' + (':' + ','.join(changed) if changed else ''))
+    require(not mismatch, 'incompatible reference: ' + ';'.join(mismatch))
+
+
 def check_baseline(now, previous, expected_run):
     require(re.fullmatch('[1-9][0-9]{0,19}', expected_run) and previous['run_id'] == expected_run and
             re.fullmatch('[a-f0-9]{40}', previous['source_sha']) and previous['run_id'] != now['run_id'],
             'wrong reference run')
-    require(all(previous[k] == now[k] for k in ('schema', 'workload_id', 'environment')), 'incompatible reference')
+    require_same_workload(now, previous)
 
 
 def report(now, prior=None):

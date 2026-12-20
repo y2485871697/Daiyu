@@ -50,4 +50,47 @@ class PackedReceiptSpellingTest {
             assertArrayEquals(expected, target)
         }
     }
+
+    @Test fun adjacentValidatedLeavesKeepOnlyExactAliasesAndNeverLendProofs() {
+        val encoder = PackedSqlBytes.Encoder()
+        val result = "a".repeat(600_000) + "/"
+        val output = "{\"output\":\"$result\"}"
+        fun pack(id: String, prior: Message? = null, raw: String = output, text: String = result,
+            owner: String = "one"): Message {
+            val tool = MessageBlock.Tool(ToolInvocation(ToolCallId(id), "screen", "{}"), text)
+            val items = listOf("call-$id", raw)
+            val part = MessageHistorySegment(MessageId(id), "assistant", listOf(tool), items, createdAt = 4L)
+            val row = Message(part.messageId, ConversationId(owner), RunId("run-$id"), "assistant", part.blocks,
+                RunStatus.COMPLETED, protocolItems = items, historySegments = listOf(part), createdAt = 4L)
+            val compact = SharedReceiptProtocol.compact(row)
+            return checkNotNull((compact.protocolItems as SharedReceiptProtocol).packed(compact, encoder, prior)).also {
+                assertEquals(row, it)
+                assertEquals(raw, (it.protocolItems as SharedReceiptProtocol).reconstructed())
+            }
+        }
+        val first = pack("first")
+        val next = pack("next", first)
+        val original = first.protocolItems as SharedReceiptProtocol
+        val repeated = next.protocolItems as SharedReceiptProtocol
+        assertTrue(original.sharesPackedBody(repeated) && original.sharesPackedOutput(repeated))
+        assertNotSame(original, repeated)
+        assertNotSame(next.blocks, first.blocks)
+        assertNotSame(next.historySegments.single().protocolItems, repeated)
+        val receipt = ScreenHistoryReceiptReuse()
+        assertTrue(receipt.validate(first.protocolItems, first.blocks, 1) { true })
+        val rebound = checkNotNull(receipt.compactCopy(first.historySegments.single()))
+        assertFalse(rebound.provesSecond(next.historySegments.single()))
+        assertNull(receipt.compactCopy(next.historySegments.single()))
+        val escaped = pack("slash", next, output.replace("/", "\\/")).protocolItems as SharedReceiptProtocol
+        assertTrue(repeated.sharesPackedBody(escaped))
+        assertFalse(repeated.sharesPackedOutput(escaped))
+        val copied = pack("copy", next, String(output.toCharArray())).protocolItems as SharedReceiptProtocol
+        assertFalse(repeated.sharesPackedOutput(copied))
+        for (unrelated in listOf(pack("foreign", next, owner = "two"),
+            pack("distinct", next, text = String(result.toCharArray())),
+            pack("different", next, output.replaceFirst('a','b'), result.replaceFirst('a','b')))) {
+            val other = unrelated.protocolItems as SharedReceiptProtocol
+            assertFalse(repeated.sharesPackedBody(other) || repeated.sharesPackedOutput(other))
+        }
+    }
 }

@@ -175,7 +175,9 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         if (row.status != RunStatus.COMPLETED || row.error != null || !db.inTransaction()) return row
         if (pendingCost >= 4 * 1024 * 1024 || pending.size >= 48) return row
         val protocol = row.protocolItems as? SharedReceiptProtocol ?: return row
-        val value = protocol.packed(row, codec) ?: return row
+        // Offer just the most recently admitted immutable leaves of this read.
+        // Keep the existing per-row charge even if the physical bytes are shared.
+        val value = protocol.packed(row, codec, pending.lastOrNull()?.row) ?: return row
         val receipts = proof.compactCopy(value.historySegments.single()) ?: return row
         val id = row.id.value
         val lengths = db.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(protocol AS BLOB))," +

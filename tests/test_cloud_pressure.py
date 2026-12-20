@@ -158,6 +158,16 @@ class CloudPressureTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cp.check_baseline(data, data, '123')
 
+    def test_incompatibility_names_fields_without_disclosing_prior_values(self):
+        now = self.sample()
+        prior = dict(now, environment={'cpu': 'private', 'other': 'private'}, workload_id='private')
+        with self.assertRaisesRegex(ValueError, r'^incompatible reference: workload_id;environment:cpu$'):
+            cp.require_same_workload(now, prior)
+        for bad in [None, {}, 'one', {'cpu': 'one', 'extra': 'two'}]:
+            with self.assertRaisesRegex(ValueError, 'environment'):
+                cp.require_same_workload(now, dict(now, environment=bad))
+        cp.require_same_workload(now, copy.deepcopy(now))
+
     def test_history_profile_requires_three_complete_closed_numeric_rounds(self):
         rows = [f'HISTORY_PROBE round={n} rows=6 phase={key} bytes={n*1048576} ns={n*1000000}'
                 for key in cp.PROBES for n in (3, 1, 2)]

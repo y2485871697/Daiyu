@@ -39,6 +39,7 @@ internal class SharedReceiptProtocol private constructor(
             if (!ascii || head.any { it.code > 127 } || tail.any { it.code > 127 }) return null
             return HistoryReceiptEvidence.restoreAsciiOutput(packed, head, tail, escapes, length)
         }
+        @Synchronized fun holds(text: String) = current.get() === text
         @Synchronized fun value(): String = current.get() ?: HistoryReceiptEvidence.restoreBody(packed, ascii)
             .also { current = WeakReference(it) }
         companion object {
@@ -65,14 +66,25 @@ internal class SharedReceiptProtocol private constructor(
     internal fun originalIndexBytes(result: String): Int =
         if (result === output.original) 4 * (output.length - output.head.length - output.tail.length - result.length) else 0
     internal val charge get() = call.length * 2 + output.charge
-    internal fun packed(row: Message, encoder: PackedSqlBytes.Encoder): Message? {
+    internal fun sharesPackedBody(other: SharedReceiptProtocol) = output.body != null && output.body === other.output.body
+    internal fun sharesPackedOutput(other: SharedReceiptProtocol) = output.body != null && output === other.output
+
+    internal fun packed(row: Message, encoder: PackedSqlBytes.Encoder, preceding: Message? = null): Message? {
         val segment = row.historySegments.singleOrNull() ?: return null
         val tool = row.blocks.singleOrNull() as? MessageBlock.Tool ?: return null
         if (tool != segment.blocks.singleOrNull() || segment.reportedReasoning.isNotEmpty() ||
             row.reportedReasoning.isNotEmpty() || call.length > EDGE || tool.invocation.arguments.length > EDGE ||
             tool.result !== output.original || row.protocolItems !== this) return null
-        val body = Body.make(tool.result ?: return null, encoder) ?: return null
-        val spelling = output.packed(body)
+        // The ordered decoder may already have proved identical long Strings. Preserve
+        // *only* those leaf aliases across packing. No lookup by message/call id, hash,
+        // length or value. In particular a changed envelope cannot borrow a weak memo
+        // from another spelling of the same result. Once reclaimed, a miss is final.
+        val result = tool.result ?: return null
+        val prior = if (preceding != null && preceding.conversationId == row.conversationId)
+            (preceding.protocolItems as? SharedReceiptProtocol)?.output else null
+        val body = prior?.body?.takeIf { it.holds(result) } ?: Body.make(result, encoder) ?: return null
+        val spelling = if (prior != null && prior.body === body && prior.holds(output.text())) prior else output.packed(body)
+        // The call, invocation, lists and proof bindings always belong to this row.
         val view = SharedReceiptProtocol(call, spelling)
         val bare = tool.copy(result = null)
         return row.copy(blocks = ToolList(bare, body), protocolItems = view,
@@ -84,6 +96,7 @@ internal class SharedReceiptProtocol private constructor(
         val charge get() = (body?.charge ?: 0) + (head.length + tail.length) * 2 + escapes.size
         fun packed(value: Body) = Spelling(null, head, tail, escapes, text(), value)
         private var materialized = WeakReference(raw)
+        @Synchronized fun holds(text: String) = materialized.get() === text
         @Synchronized fun text(): String = materialized.get() ?: rebuild().also { materialized = WeakReference(it) }
         fun rebuild(): String {
             body?.asciiOutput(head, tail, escapes, length)?.let { return it }

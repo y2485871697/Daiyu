@@ -78,7 +78,8 @@ internal class ArchiveRowExtents {
 
 // Only the auxiliary projection is paged. Distance is measured in pixels, converted
 // using visible physical extents; the count and weight limits apply to speculation only.
-internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, val after: Int, val forward: Boolean) {
+internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, val after: Int, val forward: Boolean,
+    val moving: Boolean = false) {
     fun candidates(prefix: Int): List<Int> = buildList { visit(prefix) { add(it) } }
     inline fun visit(prefix: Int, emit: (Int) -> Unit) {
         for (distance in 1..maxOf(before, after)) {
@@ -99,7 +100,7 @@ internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, 
             fun count(px: Double) = ceil(px / typical).toInt().coerceIn(1, 32)
             val ahead = count(lead)
             val behind = count(maxOf(screen, lead / 2))
-            return ArchiveBand(first, last, if (forward) behind else ahead, if (forward) ahead else behind, forward)
+            return ArchiveBand(first, last, if (forward) behind else ahead, if (forward) ahead else behind, forward, moving = speed > 0f)
         }
     }
 }
@@ -117,9 +118,10 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
     // data-class equality (or an ID) as a substitute for the publication identity.
     private class Reply(val turn: ChatTurnUi.Assistant, markdown: PreparedHistoryMarkdown?) {
         val ordered = turn.workflowContent()
+        val sections = ordered.presentationSections()
         // Mirror the section boundary used by AssistantSection. Do not concatenate
         // prose across tool cards: that changes both the parser and selection inputs.
-        val bodies = if (markdown == null) emptyList() else ordered.presentationSections().mapNotNull { section ->
+        val bodies = if (markdown == null) emptyList() else sections.mapNotNull { section ->
             val texts = buildList<MessageContentUi.Text> {
                 for (item in section.leading) if (item is MessageContentUi.Text) add(item)
                 for (item in section.body) if (item is MessageContentUi.Text) add(item)
@@ -144,6 +146,8 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             Reply(turn, markdown) else null
     }
     fun workflow(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.ordered
+    fun sections(turn: ChatTurnUi.Assistant, source: AssistantWorkflowContent) =
+        replies.firstOrNull { it.turn === turn && it.ordered === source }?.sections
     fun footer(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.footer
     fun projection(owner: PreparedHistoryMarkdown, sources: List<String>, windows: List<app.daiyu.android.MarkdownSourceWindow?>): MarkdownProjection? {
         if (owner !== markdown) return null
@@ -186,27 +190,31 @@ internal class ArchiveDemand {
             order[size++] = ticket
         }
         for (i in size until oldSize) order[i] = null
-        val iterator = slots.values.iterator()
         // A completed plan used to be discarded on entering the viewport and
         // rebuilt immediately at the trailing edge. Carry only completed plans
         // through the viewport, out of the *remaining* slots and bytes. Never
         // queue a visible row, renew an expired ticket or displace lookahead.
         var spare = order.size - size
-        while (iterator.hasNext()) {
-            val ticket = iterator.next()
-            if (ticket.generation == generation) continue
-            val index = ticket.index
-            if (ticket.plan != null && index in band.first..band.last && index in 0 until prefix &&
-                spare > 0 && budget >= 4096L) {
-                val bytes = weight(index)
-                if (bytes in 0L..budget) {
-                    budget -= maxOf(4096L, bytes)
-                    spare--
-                    continue
-                }
-            }
-            iterator.remove()
+        fun retain(ticket: Ticket) {
+            if (ticket.generation == generation || ticket.plan == null || ticket.index !in 0 until prefix ||
+                spare == 0 || budget < 4096L) return
+            val bytes = weight(ticket.index)
+            if (bytes !in 0L..budget) return
+            budget -= maxOf(4096L, bytes)
+            spare--
+            ticket.generation = generation
         }
+        for (ticket in slots.values) if (ticket.index in band.first..band.last) retain(ticket)
+        // A velocity/extent change can oscillate the frontier by a few rows on
+        // successive frames. Give completed plans a narrow exit band only while
+        // moving. No new tickets, no extra queued work, never beyond 32 per side.
+        if (band.moving) for (extra in 1..4) {
+            if (spare == 0 || budget < 4096L) break
+            if (band.before + extra <= 32) slots[band.first - band.before - extra]?.let { retain(it) }
+            if (band.after + extra <= 32) slots[band.last + band.after + extra]?.let { retain(it) }
+        }
+        val iterator = slots.values.iterator()
+        while (iterator.hasNext()) if (iterator.next().generation != generation) iterator.remove()
     }
     fun next(): Ticket? {
         for (i in 0 until size) {

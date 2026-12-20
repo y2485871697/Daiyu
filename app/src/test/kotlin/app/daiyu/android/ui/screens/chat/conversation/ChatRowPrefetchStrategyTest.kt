@@ -311,6 +311,31 @@ class ChatRowPrefetchStrategyTest {
         assertNull(demand.next())
     }
 
+    @Test fun movingFrontierReusesOnlyFinishedPlansAndYieldsToNewDemand() {
+        val demand = ArchiveDemand()
+        val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
+        val wide = ArchiveBand(10, 11, 0, 6, true, moving = true)
+        val narrow = wide.copy(after = 1)
+        demand.update(wide, 30, 1L) { 0L }
+        repeat(5) { assertTrue(demand.publish(checkNotNull(demand.next()), plan)) }
+        val pending = checkNotNull(demand.next())
+        demand.update(narrow.copy(after = 2), 30, 2L) { 0L }
+        assertFalse(demand.publish(pending, plan))
+        assertNull(demand.next())
+        demand.update(wide, 30, 3L) { 0L }
+        assertEquals(17, demand.next()?.index)
+        assertTrue(demand.publish(checkNotNull(demand.next()), plan))
+        demand.update(narrow, 30, 4L) { 0L }
+        assertTrue(demand.lookup(16) === plan)
+        assertNull(demand.lookup(17))
+        demand.update(narrow.copy(before = 1, forward = false), 30, 5L) { if (it == 9) 2093056L else 0L }
+        assertEquals(9, demand.next()?.index)
+        assertTrue(demand.lookup(12) === plan)
+        assertNull(demand.lookup(13))
+        demand.update(narrow.copy(after = 0, moving = false), 30, 6L) { 0L }
+        assertNull(demand.lookup(12))
+    }
+
     @Test fun completedPlanCrossesViewportWithoutRebuildButPendingVisibleWorkExpires() {
         val demand = ArchiveDemand()
         val band = ArchiveBand(5, 7, 0, 2, true)
@@ -381,7 +406,12 @@ class ChatRowPrefetchStrategyTest {
         val prepared = PreparedHistoryMarkdown(row.turns) {}
         val plan = ArchiveRenderPlan(row, prepared)
         for (reply in listOf(a, b)) {
-            assertEquals(reply.workflowContent(), plan.workflow(reply))
+            val source = checkNotNull(plan.workflow(reply))
+            assertEquals(reply.workflowContent(), source)
+            assertEquals(source.presentationSections(), plan.sections(reply, source))
+            assertTrue(plan.sections(reply, source) === plan.sections(reply, source))
+            assertNull(plan.sections(reply, source.copy()))
+            assertNull(plan.sections(reply.copy(), source))
             assertNull(plan.workflow(reply.copy()))
             assertTrue(plan.projection(prepared, listOf(reply.finalText), emptyList()) != null)
         }

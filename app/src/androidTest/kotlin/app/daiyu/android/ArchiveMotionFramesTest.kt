@@ -175,7 +175,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     f.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION), f.getMetric(FrameMetrics.ANIMATION_DURATION),
                     f.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION), f.getMetric(FrameMetrics.DRAW_DURATION),
                     f.getMetric(FrameMetrics.SYNC_DURATION), f.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),
-                    f.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION), drops.toLong(), f.getMetric(FrameMetrics.FIRST_DRAW_FRAME)))
+                    f.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION), drops.toLong(), f.getMetric(FrameMetrics.FIRST_DRAW_FRAME),
+                    if (Build.VERSION.SDK_INT >= 36) f.getMetric(FrameMetrics.FRAME_TIMELINE_VSYNC_ID) else -1L,
+                    if (Build.VERSION.SDK_INT >= 31) f.getMetric(FrameMetrics.GPU_DURATION) else -1L))
             }
             var host: MainActivity? = null
             var attached = false
@@ -209,7 +211,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     worker.quitSafely(); worker.join(5000)
                     check(!worker.isAlive)
                     File(dir, "phases.csv").writeText("phase,start_ns,java_bytes,native_bytes\n" + phases.joinToString("\n"))
-                    File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first\n" +
+                    File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first,surface_token,gpu\n" +
                         frames.joinToString("\n") { it.joinToString(",") })
                 }
             }

@@ -4028,7 +4028,9 @@ private fun AssistantTurnContent(
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val sections = rememberWorkflowPartition(turn.listKey, revealResetEpoch, sourceWorkflow)
+    // Only the exact immutable archive partition can bypass live prefix tracking.
+    val sections = LocalArchivePlan.current?.sections(turn, sourceWorkflow)
+        ?: rememberWorkflowPartition(turn.listKey, revealResetEpoch, sourceWorkflow)
     val ready = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }

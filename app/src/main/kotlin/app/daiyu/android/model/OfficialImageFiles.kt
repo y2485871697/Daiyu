@@ -2,6 +2,7 @@ package app.daiyu.android.model
 
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -10,17 +11,54 @@ import java.net.URL
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
-/** Official Responses only. Compatible gateways and OAuth never inherit file-upload support.
- * One session owns the remote IDs; reuse across tool rounds, then delete on terminal/cancel. */
+/** Independent, session-local registries. Image uploads are still official-only. Hosted
+ * video uses only the configured Responses endpoint's HTTPS sibling and never OAuth. */
 internal class OfficialImageFiles(
     private val settings: ModelSettings,
     private val connect: ((URL) -> HttpsURLConnection)?,
     private val cancelled: () -> Boolean,
+    private val videoRegistry: Boolean = false,
+    private val beforeConnect: () -> Unit = {},
     private val onConnection: (ModelHttpConnection?) -> Unit,
 ) {
     private val files = linkedMapOf<String, String>()
+    private val filesUrl: String get() = if (videoRegistry) checkNotNull(DirectMediaRoute.filesEndpoint(settings)) else FILES
+
+    fun resolveVideos(request: JSONObject, plan: DirectMediaPlan) {
+        check(videoRegistry && plan.responseVideos.isNotEmpty())
+        val sources = plan.responseVideos.associateBy { it.token }
+        val input = request.getJSONArray("input")
+        val slots = linkedMapOf<String, JSONObject>()
+        for (i in 0 until input.length()) {
+            val row = input.optJSONObject(i) ?: continue
+            if (row.opt("role") != "user") continue
+            val parts = row.optJSONArray("content") ?: continue
+            for (j in 0 until parts.length()) {
+                val node = parts.optJSONObject(j) ?: continue
+                if (node.opt("type") != "input_video_reference") continue
+                val token = node.getString("file_id")
+                require(node.length() == 3 && node.opt("execution") == "server" && token in sources && slots.put(token, node) == null)
+            }
+        }
+        require(sources.keys == slots.keys && request.opt("model") == settings.model)
+        val tools = request.optJSONArray("tools") ?: JSONArray().also { request.put("tools", it) }
+        require((0 until tools.length()).none { tools.optJSONObject(it)?.opt("type") == "video_read" })
+        tools.put(JSONObject().put("type", "video_read").put("execution", "server"))
+        for ((token, node) in slots) {
+            active()
+            val id = synchronized(files) { files[token] } ?: withVerifiedVideo(sources.getValue(token), ::active) { frozen ->
+                upload(frozen, "video/mp4").also { newId ->
+                    synchronized(files) { files[token] = newId }
+                    plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
+                }
+            }
+            active()
+            node.put("file_id", id)
+        }
+    }
 
     fun resolve(request: JSONObject, images: FrozenMessageImagePlan?): Set<String> {
+        check(!videoRegistry)
         if (images == null || !supported(settings)) return emptySet()
         val sources = images.media.associateBy { it.token }
         val replaced = mutableSetOf<String>()
@@ -56,14 +94,22 @@ internal class OfficialImageFiles(
 
     private fun upload(source: StreamingMedia, mime: String): String {
         active()
+        check(videoRegistry == (mime == "video/mp4"))
+        val purpose = if (videoRegistry) "user_data" else "vision"
+        val filename = when (mime) {
+            "video/mp4" -> "video.mp4"
+            "image/png" -> "image.png"
+            "image/webp" -> "image.webp"
+            else -> "image.jpg"
+        }
         val boundary = "daiyu-${UUID.randomUUID()}"
-        val prefix = ("--$boundary\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nvision\r\n" +
+        val prefix = ("--$boundary\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\n$purpose\r\n" +
             "--$boundary\r\nContent-Disposition: form-data; name=\"expires_after[anchor]\"\r\n\r\ncreated_at\r\n" +
             "--$boundary\r\nContent-Disposition: form-data; name=\"expires_after[seconds]\"\r\n\r\n3600\r\n" +
-            "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image.${when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; else -> "jpg" }}\"\r\n" +
+            "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n" +
             "Content-Type: $mime\r\n\r\n").toByteArray(Charsets.UTF_8)
         val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-        val connection = ModelHttpTransport.open(URL(FILES), connect)
+        val connection = ModelHttpTransport.open(URL(filesUrl), connect, beforeConnect)
         try {
             onConnection(connection); active()
             configure(connection, "POST")
@@ -88,7 +134,9 @@ internal class OfficialImageFiles(
                 }
                 output.write(suffix)
             }
-            require(connection.responseCode() in 200..299) { "文件上传失败" }
+            val status = connection.responseCode()
+            if (videoRegistry && status in setOf(404, 405, 415)) throw VideoFilesUnsupported()
+            require(status in 200..299) { "文件上传失败（HTTP $status）" }
             val response = connection.inputStream.use { input ->
                 val out = ByteArrayOutputStream(); val buffer = ByteArray(4096)
                 while (true) {
@@ -99,7 +147,11 @@ internal class OfficialImageFiles(
                 }
                 JSONObject(out.toString("UTF-8"))
             }
-            val id = response.getString("id")
+            val id = response.opt("id") as? String ?: error("无效文件上传回执")
+            if (videoRegistry) {
+                require(!response.has("purpose") || response.opt("purpose") == "user_data")
+                require(!response.has("bytes") || response.optLong("bytes", -1) == source.bytes)
+            }
             require(id.matches(Regex("file-[A-Za-z0-9_-]{1,200}"))) { "无效文件上传回执" }
             return id
         } finally { onConnection(null); connection.disconnect() }
@@ -110,7 +162,7 @@ internal class OfficialImageFiles(
         val ids = synchronized(files) { files.values.toList().also { files.clear() } }
         ids.forEach { id ->
             try {
-                val connection = ModelHttpTransport.open(URL("$FILES/$id"), connect)
+                val connection = ModelHttpTransport.open(URL("$filesUrl/$id"), connect)
                 try { configure(connection, "DELETE"); connection.connectTimeout = 3000; connection.readTimeout = 3000; connection.responseCode() }
                 finally { connection.disconnect() }
             } catch (_: Exception) { /* The remote file may expire or require manual deletion. */ }
@@ -125,6 +177,7 @@ internal class OfficialImageFiles(
         connection.requestMethod = method
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 20_000; connection.readTimeout = 60_000
+        if (videoRegistry) settings.customHeaders.applyTo(connection)
         connection.setRequestProperty("Authorization", "Bearer ${settings.apiKey}")
     }
     private fun active() { if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedException() }

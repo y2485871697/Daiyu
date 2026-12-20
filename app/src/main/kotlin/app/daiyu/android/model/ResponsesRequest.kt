@@ -9,7 +9,9 @@ import org.json.JSONObject
 internal object ResponsesRequest {
     fun history(history: List<Message>, images: FrozenMessageImagePlan? = null,
                 videos: app.daiyu.android.model.videos.FrozenMessageVideoPlan? = null,
-                references: app.daiyu.android.references.MessageReferenceReader? = null): JSONArray {
+                references: app.daiyu.android.references.MessageReferenceReader? = null,
+                direct: DirectMediaPlan? = null): JSONArray {
+        require(direct == null || videos == null)
         val expanded = MessageHistory.expand(history)
         FrozenMessageImagePlan.rejectRawImages(expanded, ProviderProtocol.RESPONSES)
         val input = JSONArray()
@@ -17,6 +19,10 @@ internal object ResponsesRequest {
         expanded.forEachIndexed { messageIndex, message ->
             positions?.set(messageIndex, input.length())
             if (message.role == "user") {
+                if (direct?.matches(message) == true) {
+                    input.put(direct.project(message, messageIndex, images))
+                    return@forEachIndexed
+                }
                 val content = JSONArray()
                 message.blocks.forEachIndexed { blockIndex, block ->
                     when (block) {

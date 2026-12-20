@@ -4911,13 +4911,18 @@ class ChatController internal constructor(private val application:Application,
         replayHistoryObserver?.invoke(messageReferences, retainedVideoHistory.rows, runHistory)
         // Only the current explicitly submitted user can bind originals to a native input.
         // No authorization travels to summary, title, child or auxiliary model sessions.
-        val directMedia = if (sessionModel == null || mediaSend != null || voiceConversation || gui != null) null else
+        val responsesMedia = requestConfig.protocol == app.daiyu.android.model.ProviderProtocol.RESPONSES
+        val directMedia = if (sessionModel == null || mediaSend != null || voiceConversation || gui != null ||
+            (responsesMedia && (actionRevision != null || nativeVideo != null))) null else
             app.daiyu.android.model.DirectMediaPlan.capture(requestConfig, user,
                 openVideo = { ref -> videoAttachments.store.openOriginal(ref.owner, ref) { !isRunUnfenced(assistant) } },
                 openFile = { ref ->
                     check(isRunUnfenced(assistant))
                     app.daiyu.android.attachments.OpenedFileStore(application).openSelected(ref, workspace.resolved.hostDirectory)
-                })
+                }, diagnostic = { event -> diagnostics?.recordAsync(event) })
+        if (responsesMedia && directMedia == null && nativeVideo == null && user.blocks.any {
+                it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
+            }) diagnostics?.recordAsync(DiagnosticEvent.RESPONSES_MEDIA_REFERENCE_ONLY)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
             directMedia = directMedia,
             videoChatTrace = mediaOutput?.takeIf { it.target.video }?.let {

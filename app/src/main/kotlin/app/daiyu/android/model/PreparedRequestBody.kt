@@ -117,6 +117,7 @@ internal class PreparedRequestBody private constructor(
                                     text(JSONObject.quote(key)); text(":")
                                     val typed = when (node.optString("type")) {
                                         "input_image" -> key == "image_url"
+                                        "input_audio" -> key == "audio_url"
                                         "input_video" -> key == "video_url"
                                         "base64" -> key == "data" && node.optString("media_type").startsWith("image/")
                                         else -> (key == "url" && node.length() == 1) ||

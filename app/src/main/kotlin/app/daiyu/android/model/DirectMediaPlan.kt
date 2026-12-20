@@ -1,6 +1,7 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.Message
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageId
 import app.daiyu.android.media.video.MessageVideoReference
@@ -17,6 +18,7 @@ internal class DirectSourceUnavailable : Exception()
  * Re-opening a session may project this user again, not a different user or older files. */
 class DirectMediaPlan private constructor(
     private val endpoint: String,
+    private val diagnostic: (DiagnosticEvent) -> Unit,
     private val model: String,
     private val protocol: ProviderProtocol,
     private val conversation: String,
@@ -39,6 +41,10 @@ class DirectMediaPlan private constructor(
     private fun part(mime: String, stream: StreamingMedia): JSONObject = when {
         protocol == ProviderProtocol.GEMINI -> JSONObject().put("inlineData",
             JSONObject().put("mimeType", mime).put("data", stream.token))
+        protocol == ProviderProtocol.RESPONSES && mime.startsWith("video/") -> JSONObject()
+            .put("type", "input_video_reference").put("execution", "server").put("file_id", stream.token)
+        protocol == ProviderProtocol.RESPONSES -> JSONObject().put("type", "input_audio")
+            .put("audio_url", "data:$mime;base64,${stream.token}")
         mime.startsWith("video/") -> JSONObject().put("type", "video_url").put("video_url",
             JSONObject().put("url", "data:$mime;base64,${stream.token}"))
         else -> JSONObject().put("type", "input_audio").put("input_audio", JSONObject()
@@ -54,6 +60,7 @@ class DirectMediaPlan private constructor(
                 for ((ref, input) in files) text = text.replace(ref, "[随附原件：${input.first.path.substringAfterLast('/')}]")
                 if (text.isNotEmpty()) parts.put(JSONObject().put("text", text).apply {
                     if (protocol == ProviderProtocol.CHAT_COMPLETIONS) put("type", "text")
+                    if (protocol == ProviderProtocol.RESPONSES) put("type", "input_text")
                 })
             }
             is MessageBlock.Image -> parts.put(requireNotNull(images).block(index, position))
@@ -70,6 +77,8 @@ class DirectMediaPlan private constructor(
         val terms = buildList {
             if (videos.isNotEmpty() || files.values.any { it.first.mime.startsWith("video/") }) addAll(listOf("video_url", "input_video", "video"))
             if (files.values.any { it.first.mime.startsWith("audio/") }) addAll(listOf("input_audio", "audio"))
+            if (responseVideos.isNotEmpty()) addAll(listOf("input_video_reference", "video_read"))
+            if (protocol == ProviderProtocol.RESPONSES && inlineMedia.isNotEmpty()) add("audio_url")
             if (protocol == ProviderProtocol.GEMINI) addAll(listOf("inlinedata", "inline_data"))
         }.joinToString("|")
         // A mention of output audio/video, a quoted request or unrelated parameter is not a rejection of input.
@@ -81,11 +90,12 @@ class DirectMediaPlan private constructor(
 
     internal companion object {
         fun capture(settings: ModelSettings, user: Message, openVideo: (MessageVideoReference) -> InputStream,
-                    openFile: (SelectedMedia) -> InputStream): DirectMediaPlan? {
-            if (settings.protocol !in setOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS) ||
+                    openFile: (SelectedMedia) -> InputStream,
+                    diagnostic: (DiagnosticEvent) -> Unit = {}): DirectMediaPlan? {
+            if (settings.protocol !in setOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES) ||
                 user.role != Message.USER_ROLE || user.protocolItems.isNotEmpty()) return null
             val route = DirectMediaRoute.from(settings)
-            if (route == DirectMediaRoute.NONE) return null
+            if (route == DirectMediaRoute.NONE || route.approvalOnly) return null
             var budget = DirectMediaRoute.MAX_BYTES
             val videos = linkedMapOf<MessageVideoReference, StreamingMedia>()
             val refs = user.blocks.videoAssets()
@@ -123,7 +133,7 @@ class DirectMediaPlan private constructor(
                 }
             }
             if (videos.isEmpty() && files.isEmpty()) return null
-            return DirectMediaPlan(settings.requestEndpoint(), settings.model, settings.protocol,
+            return DirectMediaPlan(settings.requestEndpoint(), diagnostic, settings.model, settings.protocol,
                 user.conversationId.value, user.id, videos, files)
         }
     }

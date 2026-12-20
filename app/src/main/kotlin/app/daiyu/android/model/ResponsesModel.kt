@@ -3,6 +3,7 @@ package app.daiyu.android.model
 import app.daiyu.android.domain.delegation.ChildModelPostObservation
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.model.sessiongateway.SessionGateway
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
 import app.daiyu.android.model.videos.FrozenMessageVideoPlan
@@ -71,6 +72,8 @@ class ResponsesModel internal constructor(
              images: ModelImagePlan? = null): ModelSession =
         exposed(Session(settings, history, connect, definitions.toList(), imageInputSupported, images,
             assistantInstructions, videoInputCapability, videos, videoPostApprovalProvider, sessionContext, backgroundResume, oauthHeaders, oauthRefresh, summaryRequest, beforeConnect))
+
+    private class UseFileReferences(val reason: DiagnosticEvent) : Exception()
 
     private class Session(
         private val settings: ModelSettings,
@@ -238,12 +241,23 @@ class ResponsesModel internal constructor(
         private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
         private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.RESPONSES, capability, historySnapshot, images)
         private val videoPlan = videos?.also { it.validate(settings, videoCapability, historySnapshot) }
-        private var input = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan, references = sessionContext?.messageReferences)
-        private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
+        private var direct = if (summaryRequest || videoPlan != null || sessionContext?.mediaSend != null) null else
+            sessionContext?.directMedia?.let { plan ->
+                plan.forHistory(settings, historySnapshot).also {
+                    if (it == null) plan.record(DiagnosticEvent.RESPONSES_MEDIA_HISTORY_MISMATCH)
+                }
+            }
+        private fun initialInput() = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan,
+            references = sessionContext?.messageReferences, direct = direct)
+        private var input = initialInput()
+        private var quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
         init { tools = visibleTools(tools) }
+        private val videoFiles = OfficialImageFiles(settings, connect, cancelled::get, videoRegistry = true,
+            beforeConnect = beforeConnect) { connection = it }
+        private fun releaseFiles() { imageFiles.closeAsync(); videoFiles.closeAsync() }
         private val imageFiles = OfficialImageFiles(settings, connect, cancelled::get) { connection = it }
         private val ownItems = mutableListOf<String>()
         private var usable = true
@@ -291,6 +305,23 @@ class ResponsesModel internal constructor(
         }
         @Synchronized
         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+            val first = !started && outputs.isEmpty() && !retry.replaying && direct != null
+            try {
+                sendRound(outputs, sink, first)
+            } catch (fallback: UseFileReferences) {
+                checkCancelled()
+                check(first)
+                direct?.record(fallback.reason)
+                retry.completed()
+                direct = null
+                input = initialInput()
+                quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
+                started = false
+                usable = true
+                sendRound(outputs, sink, false)
+            }
+        }
+        private fun sendRound(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, firstMedia: Boolean) {
             checkCancelled()
             if (backgroundResume != null) check(acknowledgedSink != null) { "Background streaming requires an explicit checkpoint consumer" }
             decoder = ResponsesStream.State(bufferDeltas = true)
@@ -316,7 +347,7 @@ class ResponsesModel internal constructor(
             usable = false
             outputLimit = null; limitRows = null
             try {
-                advance(outputs, sink)
+                advance(outputs, firstMedia, sink)
                 while (limitRows != null) {
                     settings.requestOptions.requireAutomaticContinuationAllowed()
                     advance(emptyList()) { event -> sink(checkNotNull(outputLimit).map(event)) }
@@ -327,7 +358,7 @@ class ResponsesModel internal constructor(
                     authenticationRetry = failure is ModelRequestException && failure.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null,
                     encryptedReasoningRepair = !hadReasoningRepair && excludedReasoning.isNotEmpty() &&
                         (failure as? ModelRequestException)?.diagnostic?.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED)
-                if (!retry.available && !cursorAvailable) imageFiles.closeAsync()
+                if (!retry.available && !cursorAvailable) releaseFiles()
                 throw failure
             }
         }
@@ -343,7 +374,7 @@ class ResponsesModel internal constructor(
             limitRows = listOf(JSONObject().put("role", "assistant").put("content", text),
                 JSONObject().put("role", "user").put("content", RequestContinuation(text).instruction))
         }
-        private fun advance(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+        private fun advance(outputs: List<ToolOutput>, firstMedia: Boolean = false, sink: (ModelEvent) -> Unit) {
             outputs.forEach {
                 val item = JSONObject().put("type", "function_call_output").put("call_id", it.callId.value).put("output", it.output)
                 input.put(item); ownItems.add(item.toString())
@@ -410,11 +441,29 @@ class ResponsesModel internal constructor(
             val projectedRequest = ResponsesEncryptedReasoningRecovery.omit(
                 TerminalToolResultProjection.request(request, settings.protocol), excludedReasoning)
             val wireRequest = JSONObject(projectedRequest.toString())
-            if (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null) {
-                ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan, quoted = quotedStreams).use { }
+            val originals = direct
+            val inline = originals?.inlineMedia.orEmpty()
+            val requestBytes = try {
+                val hostedVideo = originals?.responseVideos?.isNotEmpty() == true
+                // Check the complete merged request and inline streams before any auxiliary POST.
+                if (hostedVideo || (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null)) {
+                    ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan,
+                        quoted = quotedStreams, direct = inline).use { }
+                }
+                if (hostedVideo) videoFiles.resolveVideos(wireRequest, checkNotNull(originals))
+                val uploaded = if (backgroundResume == null) imageFiles.resolve(wireRequest, imagePlan) else emptySet()
+                ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded,
+                    quoted = quotedStreams, direct = inline)
+            } catch (failure: Exception) {
+                checkCancelled()
+                if (firstMedia) when {
+                    failure is VideoFilesUnsupported -> throw UseFileReferences(DiagnosticEvent.RESPONSES_VIDEO_FILES_UNSUPPORTED)
+                    failure is DirectSourceUnavailable || (failure is app.daiyu.android.media.ImageAttachmentException &&
+                        failure.failure == app.daiyu.android.media.ImageAttachmentFailure.TOO_LARGE) ->
+                        throw UseFileReferences(DiagnosticEvent.RESPONSES_MEDIA_LOCAL_FALLBACK)
+                }
+                throw failure
             }
-            val uploaded = if (backgroundResume == null) imageFiles.resolve(wireRequest, imagePlan) else emptySet()
-            val requestBytes = ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded, quoted = quotedStreams)
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, wireRequest)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null
@@ -521,6 +570,10 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 val status = conn.responseCode {
                     screenInput.bodySent()
+                    if (firstMedia && originals != null) {
+                        if (inline.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
+                        if (originals.responseVideos.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_VIDEO_REFERENCED)
+                    }
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                     voiceSearch?.sent()
@@ -530,7 +583,10 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 if (status !in 200..299) {
                     retryAuthentication(status, authentication)
-                    val failure = ProviderHttpFailure.from(conn, status, cancelled::get, request = wireRequest, extraRedactions = requestRedactions)
+                    val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, wireRequest,
+                        if (firstMedia) originals else null, requestRedactions)
+                    if (rejection.unsupportedMedia) throw UseFileReferences(DiagnosticEvent.RESPONSES_MEDIA_REJECTED)
+                    val failure = rejection.exception
                     // A pre-stream POST rejection is the only eligible entry point. A capped-output
                     // follow-up is not the retained boundary, and a video POST is bound to exact history.
                     if (excludedReasoning.isEmpty() && outputLimit == null && videoPlan == null && !summaryRequest) {
@@ -571,6 +627,9 @@ class ResponsesModel internal constructor(
                     checkCancelled()
                 }
                 checkCancelled()
+            } catch (fallback: UseFileReferences) {
+                eventBuffer.discard()
+                throw fallback
             } catch (original: Exception) {
                 var failure = original
                 if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
@@ -599,7 +658,7 @@ class ResponsesModel internal constructor(
                 trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
                 requestBytes.close()
-                if (completedPost && pending.isEmpty()) imageFiles.closeAsync()
+                if (completedPost && pending.isEmpty()) releaseFiles()
                 post?.invalidate()
                 synchronized(postLock) {
                     if (pendingVideoPost === post) pendingVideoPost = null
@@ -620,7 +679,7 @@ class ResponsesModel internal constructor(
             post?.invalidate()
             wait?.cancel()
             try { current?.disconnect() } catch (_: Exception) {}
-            imageFiles.closeAsync()
+            releaseFiles()
         }
     }
 }

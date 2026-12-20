@@ -30,7 +30,7 @@ class DirectMediaAppearanceTest {
         var enabled by mutableStateOf(false)
         var dark by mutableStateOf(false)
         val refs = ComposerReferences(audioRef(byteArrayOf(1)) + "\n文件引用（未读取）：/storage/notes.txt").references
-        val route = DirectMediaRoute.from(config(ProviderProtocol.CHAT_COMPLETIONS))
+        val route = DirectMediaRoute.from(config(ProviderProtocol.RESPONSES).copy(catalogMediaInputs = null))
         ui.runOnUiThread { ui.activity.setContent {
             AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT), false) {
                 CompositionLocalProvider(LocalDirectMediaRoute provides if (enabled) route else DirectMediaRoute.NONE) {

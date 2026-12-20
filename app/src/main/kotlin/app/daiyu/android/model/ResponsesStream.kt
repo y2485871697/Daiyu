@@ -741,6 +741,10 @@ internal object ResponsesStream {
                     output=(0 until out.length()).mapNotNull {
                         if (it in excluded) return@mapNotNull null
                         val item = out.getJSONObject(it)
+                        // Server video reads belong only to this turn. Never journal provider
+                        // file handles, extracted frames or audio, nor run them as client tools.
+                        if (item.opt("type") in setOf("video_read_call", "video_read_call_output",
+                                "video_metadata_call", "video_metadata_call_output")) return@mapNotNull null
                         if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) return@mapNotNull null
                         app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
                         item.toString()

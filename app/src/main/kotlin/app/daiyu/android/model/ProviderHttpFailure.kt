@@ -36,9 +36,9 @@ internal object ProviderHttpFailure {
     class ParsedFailure(val exception: ModelRequestException, val unsupportedMedia: Boolean)
 
     fun nativeInput(connection: ModelHttpConnection, status: Int, cancelled: () -> Boolean,
-                    request: JSONObject, plan: DirectMediaPlan?): ParsedFailure =
+                    request: JSONObject, plan: DirectMediaPlan?, extraRedactions: Collection<String> = emptyList()): ParsedFailure =
         from({ connection.errorStream }, connection::disconnect, status, cancelled, 1500, request,
-            connection::responseHeader, connection.diagnosticRedactions, plan)
+            connection::responseHeader, connection.diagnosticRedactions + extraRedactions, plan)
 
     private fun from(errorStream: () -> java.io.InputStream?, disconnect: () -> Unit, status: Int,
                      cancelled: () -> Boolean, diagnosticTimeoutMillis: Long, request: JSONObject?,

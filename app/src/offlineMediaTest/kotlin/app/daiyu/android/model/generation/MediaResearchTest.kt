@@ -21,6 +21,23 @@ import org.junit.Test
 
 /** Script only the untrusted network and protocol receipts. Stop at local request assembly. */
 class MediaResearchTest {
+    @Test fun cleanupOnlyTargetsColdDocumentProfilesBeforeOpeningAny() {
+        val stale = "doc-${UUID.randomUUID()}"
+        val busy = "doc-${UUID.randomUUID()}"
+        val current = "doc-${UUID.randomUUID()}"
+        val deleted = mutableListOf<String>()
+        val sweep = RetiredDocumentProfiles()
+        sweep.sweep({ listOf("Default", "doc-personal", "work-$stale", "$stale-extra", busy, stale) }) {
+            if (it == busy) throw IllegalStateException()
+            deleted.add(it)
+        }
+        sweep.sweep({ listOf(current) }) { deleted.add(it) }
+        assertEquals(listOf(stale), deleted)
+        val failed = RetiredDocumentProfiles()
+        failed.sweep({ throw IllegalStateException() }) { fail() }
+        failed.sweep({ listOf(current) }) { fail() }
+    }
+
     @Test fun onlyInitialInMemoryMainDocumentCanPassThrough() {
         fun load(gate: InitialMemoryDocument) = gate.take(true,"GET","data",false,false)
         val once = InitialMemoryDocument()

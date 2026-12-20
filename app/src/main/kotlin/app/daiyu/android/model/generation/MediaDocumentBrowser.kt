@@ -46,6 +46,21 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONTokener
 
+/** Only ever invoked on the WebView main thread. A listing must not load the profiles.
+ * A failed sweep must not be restarted after the current process has created any of its own. */
+internal class RetiredDocumentProfiles {
+    private var started = false
+    private val owned = Regex("doc-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+    fun sweep(list: () -> List<String>, drop: (String) -> Unit) {
+        if (started) return
+        started = true
+        val old = try { list().toList() } catch (_: RuntimeException) { return }
+        for (name in old) if (owned.matches(name)) {
+            try { drop(name) } catch (_: RuntimeException) { /* Defer to another cold process. */ }
+        }
+    }
+}
+
 /** Per-WebView, consumed by the first intercepted request even if it is rejected.
  * Only the app's synchronous loadDataWithBaseURL bootstrap can precede all page code.
  * Never let a navigation, redirect or a subresource use WebView's default handler. */
@@ -315,13 +330,16 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
             val base = "https://$origin${url.encodedPath}"
             attempt?.stage = Stage.WEBVIEW
             val view = WebView(app)
-            var isolated = false
             var gone = false
             try {
                 attempt?.stage = Stage.PROFILE
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    // A profile loaded in this process may stay in use even after destroy().
+                    // Sweep only our retired document profiles, before this process loads its first one.
+                    retiredDocuments.sweep({ ProfileStore.getInstance().allProfileNames }) { old ->
+                        ProfileStore.getInstance().deleteProfile(old)
+                    }
                     WebViewCompat.setProfile(view, name)
-                    isolated = true
                 }
                 attempt?.stage = Stage.SETTINGS
                 view.settings.apply {
@@ -410,11 +428,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
                 last
             } finally {
                 if (!gone) runCatching { view.stopLoading() }
-                try { view.destroy() } finally {
-                    if (isolated && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                        runCatching { ProfileStore.getInstance().deleteProfile(name) }
-                    }
-                }
+                view.destroy()
             }
         }
 
@@ -427,6 +441,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
     }
 
     private companion object {
+        private val retiredDocuments = RetiredDocumentProfiles()
         const val AGENT = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
         val CHALLENGE = Regex("(?i)anomaly-modal|challenge-form|verify you are human|人机验证|安全验证|b_captcha")
         val SECRET = Regex("(?i)(?:^|[^a-z0-9])(?:sk-|AIza|bearer[+]|api[_-]?key:|access[_-]?token:)")

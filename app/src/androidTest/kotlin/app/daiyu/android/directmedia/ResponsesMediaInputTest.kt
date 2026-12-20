@@ -197,9 +197,33 @@ class ResponsesMediaInputTest {
             """{"role":"user","content":[{"type":"input_video_reference","file_id":"untrusted"}]}""")))) }.isFailure)
         val muted = config.copy(catalogMediaInputs = CatalogMediaInputs(false, false))
         assertNotNull(DirectMediaPlan.capture(muted, row, { error("no") }, { error("no") }))
-        for (c in listOf(config.copy(endpoint = "http://fixture.invalid"),
-                config.copy(endpoint = "https://openrouter.ai/api/v1/responses", catalogMediaInputs = CatalogMediaInputs(true, true))))
-            assertNull(DirectMediaPlan.capture(c, row, { error("no") }, { error("no") }))
+        assertNull(DirectMediaPlan.capture(config.copy(endpoint = "http://fixture.invalid"), row,
+            { error("no") }, { error("no") }))
+    }
+    @Test fun testRouterKeepsUnapprovedVideoAsReferenceAlongsideInlineAudio() {
+        val router = config.copy(endpoint = "https://openrouter.ai/api/v1/responses",
+            catalogMediaInputs = CatalogMediaInputs(true, true))
+        val row = withVideo()
+        val videoOnly = row.copy(blocks = row.blocks.filterIsInstance<MessageBlock.Video>())
+        assertNull(DirectMediaRoute.filesEndpoint(router))
+        assertNull(DirectMediaPlan.capture(router, videoOnly, { error("no") }, { error("no") }))
+
+        val receipts = mutableListOf<Pair<Set<String>, Set<String>>>()
+        val plan = checkNotNull(DirectMediaPlan.capture(router, row, { error("no video grant") },
+            { audio.inputStream() }, onAccepted = { ids, files -> receipts.add(ids to files) }))
+        assertTrue(plan.responseVideos.isEmpty())
+        assertEquals(1, plan.inlineMedia.size)
+        val ref = row.blocks.videoAssets().single()
+        val history = videoFileModelHistory(listOf(row), listOf(ControllerVideoFile(ref.owner, ref,
+            "/workspace/synthetic", "/host/synthetic")))
+        val parts = ResponsesRequest.history(history, direct = checkNotNull(plan.forHistory(router, history)))
+            .getJSONObject(0).getJSONArray("content")
+        assertEquals(listOf("input_text", "input_text", "input_audio"),
+            List(parts.length()) { parts.getJSONObject(it).getString("type") })
+        assertTrue(parts.getJSONObject(1).getString("text").contains("视频没有直接上传"))
+        assertTrue(receipts.isEmpty())
+        plan.confirm()
+        assertEquals(emptySet<String>() to setOf(audioRef(audio)), receipts.single())
     }
     @Test fun testToolRoundsReuseRemoteId() {
         returnTool = true; runSend(withVideo())

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.layout.NestedPrefetchScope
  * on the same thread as the visible Markdown, input and rendering. Data lookahead is independent. */
 @OptIn(ExperimentalFoundationApi::class)
 internal class ChatRowPrefetchStrategy : LazyListPrefetchStrategy {
+    val motion = ArchiveMotionSample()
     private var liveReply = false
     private var forward = false
     private var index = -1
@@ -37,6 +38,10 @@ internal class ChatRowPrefetchStrategy : LazyListPrefetchStrategy {
 
     override fun LazyListPrefetchScope.onScroll(delta: Float, layoutInfo: LazyListLayoutInfo) {
         if (liveReply || delta == 0f) return
+        motion.move(delta, System.nanoTime())
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active) trace.sample("archive_scroll_delta", "pixels" to delta,
+            "speed_px_s" to motion.pixelsPerSecond, "viewport_px" to layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)
         val nextForward = delta < 0f
         val next = adjacent(layoutInfo, nextForward)
         if (next != index || nextForward != forward) {

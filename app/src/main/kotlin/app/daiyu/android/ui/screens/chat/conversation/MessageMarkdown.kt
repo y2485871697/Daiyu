@@ -115,9 +115,11 @@ internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, st
     if (LocalMarkdownParser.current !== defaultMarkdownParser) {
         return rememberMarkdownProjection(sources.map { it.text }, windows = sources.map { it.window })
     }
-    val settled = if (streamingTail) sources.dropLast(1) else sources
+    val settled = remember(sources, streamingTail) { if (streamingTail) sources.dropLast(1) else sources }
     val tail = sources.lastOrNull()?.takeIf { streamingTail }
-    val prefix = rememberMarkdownProjection(settled.map { it.text }, windows = settled.map { it.window })
+    val prefixText = remember(settled) { settled.map { it.text } }
+    val prefixWindows = remember(settled) { settled.map { it.window } }
+    val prefix = rememberMarkdownProjection(prefixText, windows = prefixWindows)
     val active = rememberMarkdownProjection(listOfNotNull(tail?.text), streaming = tail != null,
         windows = listOfNotNull(tail?.window))
     val candidate = remember(prefix, active, tail, settled.size) {
@@ -153,7 +155,10 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     val parserIdentity = MarkdownParserIdentity(parser)
     val requestedWindows = windows.takeIf { it.any { window -> window != null } }.orEmpty()
     val archive = LocalPreparedHistoryMarkdown.current.takeIf { parser === defaultMarkdownParser }
-    val prepared = remember(archive, sources, requestedWindows) { archive?.projection(sources, requestedWindows) }
+    val plan = if (archive != null) LocalArchivePlan.current else null
+    val prepared = remember(archive, sources, requestedWindows, plan) {
+        archive?.let { plan?.projection(it, sources, requestedWindows) ?: it.projection(sources, requestedWindows) }
+    }
     if (prepared != null) return prepared
     val cached = remember(sources, requestedWindows, parserIdentity) {
         markdownProjectionCache.get(sources, parser, requestedWindows) ?: if (requestedWindows.isEmpty())

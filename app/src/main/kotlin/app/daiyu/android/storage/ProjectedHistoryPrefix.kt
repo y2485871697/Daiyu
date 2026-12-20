@@ -158,13 +158,14 @@ internal class ProjectedHistoryPrefix private constructor(
             // codec. Scalar fields come from the original immutable row/segment.
             val proof = ArrayList<Witness>(history.size)
             val stable = history.map { row ->
-                val source = row.copy(historySegments = row.historySegments.toList())
-                val snapshot = source.copy(blocks = source.blocks.toList(), protocolItems = source.protocolItems.toList(),
-                    reportedReasoning = source.reportedReasoning.toList(), historySegments = source.historySegments.map {
+                val originals = row.historySegments.toList()
+                val snapshot = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
+                    reportedReasoning = row.reportedReasoning.toList(),
+                    historySegments = if (originals.isEmpty()) emptyList() else originals.map {
                         it.copy(blocks = it.blocks.toList(), protocolItems = it.protocolItems.toList(),
                             reportedReasoning = it.reportedReasoning.toList())
                     })
-                proof.add(Witness(row, snapshot, source.historySegments))
+                proof.add(Witness(row, snapshot, originals))
                 snapshot
             }
             val out = encode(stable)

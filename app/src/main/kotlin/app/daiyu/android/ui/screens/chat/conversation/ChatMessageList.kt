@@ -2645,6 +2645,9 @@ private fun ChatMessageListContent(
                 app.daiyu.android.diagnostics.ChatRecoveryGeometry.Item(it.index, it.offset, it.size)
             }, reply = reply)
     }
+    val archivePages = rememberArchivePages(indexedHistory, indexedPrefixSize, listState, rowPrefetch.motion) {
+        presentationActive && pageActive && scrollResumed && !initialPositionPending && !currentRetainingRows && !liveReply
+    }
     LaunchedEffect(listState, imageLoader, pageActive, scrollResumed) {
         if (!pageActive || !scrollResumed) return@LaunchedEffect
         val loader = imageLoader ?: return@LaunchedEffect
@@ -3550,7 +3553,8 @@ private fun ChatMessageListContent(
                     val edge = if (index == 0) topEdge.firstRow(indexedHistory.index.rows[index].key) else Modifier
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
-                        if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge) {
+                        if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge,
+                        pages = archivePages) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)

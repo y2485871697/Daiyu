@@ -18,6 +18,21 @@ class PreparedHistoryTest {
     private fun content(id: String) = IndexedChatHistory.Content(listOf(ChatTurnUi.User(id, id)), emptyList(),
         mapOf(id to id), emptyList(), 1024)
 
+    @Test fun renderPagesRejectDifferentOwnersAndDifferentWindows() {
+        val reply = ChatTurnUi.Assistant("a", finalText = "Hello **world**")
+        val row = content("a").copy(turns = listOf(reply))
+        val prepared = PreparedHistoryMarkdown(row.turns) {}
+        val plan = ArchiveRenderPlan(row, prepared)
+        val sources = listOf(reply.finalText)
+        assertEquals(reply.workflowContent(), plan.workflow(reply))
+        assertNull(plan.workflow(reply.copy()))
+        assertNotNull(plan.projection(prepared, sources, emptyList()))
+        assertNull(plan.projection(PreparedHistoryMarkdown(row.turns) {}, sources, emptyList()))
+        assertNull(plan.projection(prepared, listOf("different"), emptyList()))
+        assertNull(plan.projection(prepared, sources, listOf(app.daiyu.android.MarkdownSourceWindow(reply.finalText, 0, 1))))
+        assertTrue(plan.parts.isEmpty() && plan.fallback.isEmpty())
+    }
+
     @Test fun archivePinsUseLazyKeysAndNeverHoldBundlesOrUnfinishedReplies() {
         val reply = ChatTurnUi.Assistant("message", listKey = "inner", finalText = "answer")
         val user = ChatTurnUi.User("user", "question")

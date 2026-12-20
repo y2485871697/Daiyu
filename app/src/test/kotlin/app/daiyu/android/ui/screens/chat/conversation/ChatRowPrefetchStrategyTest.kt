@@ -246,6 +246,35 @@ class ChatRowPrefetchStrategyTest {
         }
     }
 
+    @Test fun motionSamplesAggregateBurstsAndRestartAfterPauseOrReversal() {
+        val motion = ArchiveMotionSample()
+        motion.move(-10f, 1_000_000L)
+        motion.move(-10f, 2_000_000L)
+        motion.move(-90f, 11_000_000L)
+        assertTrue(motion.forward)
+        assertEquals(10000f, motion.pixelsPerSecond, .1f)
+        motion.move(10f, 13_000_000L)
+        assertFalse(motion.forward)
+        assertEquals(0f, motion.pixelsPerSecond, 0f)
+        motion.move(10f, 200_000_000L)
+        assertEquals(0f, motion.pixelsPerSecond, 0f)
+    }
+
+    @Test fun bandsUseViewportVelocityAndLatencyWithoutCrossingThePublishedPrefix() {
+        val fast = ArchiveBand.estimate(10, 13, 1000, 1000, 20000f, true, 100_000_000L)
+        assertEquals(16, fast.after)
+        assertEquals(8, fast.before)
+        assertEquals(listOf(14, 9, 15, 8), fast.candidates(16).take(4))
+        assertTrue(fast.candidates(16).all { it in 0..9 || it in 14..15 })
+        val slow = ArchiveBand.estimate(10, 13, 1000, 1000, 20000f, true, 5_000_000L)
+        assertEquals(4, slow.after)
+        val reverse = ArchiveBand.estimate(10, 13, 1000, 1000, 20000f, false, 100_000_000L)
+        assertEquals(9, reverse.candidates(200).first())
+        assertEquals(fast.after, reverse.before)
+        assertTrue(reverse.candidates(0).isEmpty())
+        assertEquals(1, ArchiveBand.estimate(2, 2, 20000, 1000, 1e6f, false, 500_000_000L).before)
+    }
+
     private inner class Probe {
         val scheduled = mutableListOf<Int>()
         val cancelled = mutableListOf<Int>()

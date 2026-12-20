@@ -272,6 +272,8 @@ internal class WorkflowSnapshotKey(private val source: AssistantWorkflowContent)
 /** Retain the unchanged workflow independently of an appended final answer. */
 @Composable
 internal fun rememberAssistantWorkflowContent(turn: ChatTurnUi.Assistant): AssistantWorkflowContent {
+    val prepared = LocalArchivePlan.current?.workflow(turn)
+    if (prepared != null) return prepared
     val snapshot = ReplySnapshotKey(turn)
     val ordered = remember(snapshot) { turn.workflowContent() }
     // An equal replacement need not become Compose's stored remember key. Without

@@ -37,7 +37,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
-    replySegments: ReplySegments?, modifier: Modifier = Modifier, onTargetPlaced: (Long) -> Unit) {
+    replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null, onTargetPlaced: (Long) -> Unit) {
     val content = checkNotNull(history.content(index))
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(imageLoader, history.media) {
@@ -60,10 +60,17 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             else HC.HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, request.serial, target.toLong())
     }
     val requester = remember { BringIntoViewRequester() }
-    val reconnects = remember(content) { content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>() }
-    val parts = remember(content) { reconnectPartsForTurns(content.turns, reconnects) }
-    val fallback = remember(content, parts) {
-        reconnectFallbackEntriesForTurns(content.turns, content.timeline, parts.values.flatMapTo(hashSetOf()) { it.placedIds })
+    val plan = remember(history, index, pages) { pages?.lookup(index) }
+    if (pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+        LaunchedEffect(pages, index) { pages.reportMount(plan != null) }
+    }
+    val parts = plan?.parts ?: remember(history, index) {
+        val events = content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()
+        if (events.isEmpty()) emptyMap() else reconnectPartsForTurns(content.turns, events)
+    }
+    val fallback = plan?.fallback ?: remember(history, index) {
+        if (content.timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(
+            content.turns, content.timeline, parts.values.flatMapTo(hashSetOf()) { it.placedIds })
     }
     LaunchedEffect(request?.serial, target) {
         if (request != null && target >= 0) {
@@ -86,7 +93,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                         CompositionLocalProvider(LocalScrollTextOrigin provides remember {
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
-                            LocalPreparedHistoryMarkdown provides history.markdown(index),
+                            LocalPreparedHistoryMarkdown provides history.markdown(index), LocalArchivePlan provides plan,
                             LocalReplySegments provides replySegments,
                             LocalArchiveTurnCount provides (if (replySegments != null && history.markdown(index) != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {

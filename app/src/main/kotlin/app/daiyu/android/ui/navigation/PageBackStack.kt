@@ -25,7 +25,17 @@ internal class PageBackStackRegistry {
     private fun attached(entry: Entry): Boolean = entry in entries && (entry.parent?.let {
         attached(it) && it.path == entry.parentPath
     } ?: true)
-    private val current get() = entries.filter { it.child && attached(it) }.maxByOrNull { it.path.size }
+    private val current: Entry?
+        get() {
+            // Preserve registration order for equal depths without building a candidate list.
+            var deepest: Entry? = null
+            for (index in entries.indices) {
+                val entry = entries[index]
+                if (!entry.child || !attached(entry)) continue
+                if (deepest == null || entry.path.size > deepest.path.size) deepest = entry
+            }
+            return deepest
+        }
     private fun key(root: Any, path: List<Any>): Any = if (path.isEmpty()) root else PageBackRouteKey(root, path)
     fun ancestorKeys(root: Any, fallback: Any?): Set<Any> {
         val path = current?.path.orEmpty()
@@ -46,7 +56,7 @@ internal val LocalPageBackStackPath = compositionLocalOf<PageBackStackPath?> { n
 @Composable
 internal fun PageBackStack(routeKey: Any?, backTargetKey: Any? = null, content: @Composable () -> Unit) {
     val parent = LocalPageBackStackPath.current
-    val active = LocalPageContentActive.current && parent != null
+    val active = parent != null && LocalPageContentActive.current
     val parentPath = parent?.path.orEmpty()
     val path = if (routeKey == null) parentPath else parentPath + routeKey
     val target = if (backTargetKey == null) parentPath else parentPath + backTargetKey

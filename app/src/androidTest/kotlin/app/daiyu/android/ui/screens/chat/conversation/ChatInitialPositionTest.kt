@@ -279,6 +279,70 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }, detail = { _, _ -> null })
     }
 
+    fun testArchiveFlingReversesWithoutReloadingPublishedBodies() {
+        val count = 160
+        val id = app.daiyu.android.domain.ConversationId("fling")
+        val reads = AtomicInteger()
+        val rows = List(count) { i -> app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "answer-$i",
+            "run-$i", "assistant", 0L, emptyList(), "archive-item-$i") }
+        val archive = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, rows), count, {},
+            load = { row ->
+                reads.incrementAndGet()
+                val turn = ChatTurnUi.Assistant(row.id, finalText = "Row **${row.seq}**\n\n" +
+                    "Read the full paragraph. ".repeat(1 + (row.seq % 5).toInt()) + "End ${row.seq}")
+                IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 2048L)
+            }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> null })
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/archive-fling").apply {
+            check(isDirectory || mkdirs())
+        }
+        val samples = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe {
+            if (it.optString("event").startsWith("archive_")) samples.add(it.toString())
+        }
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 420.dp)) {
+                        ChatMessageList(listOf(ChatTurnUi.User("recent", "Recent")), ChatScreenActions(),
+                            scrollRequest = ChatScrollRequest(1L), indexedHistory = archive, indexedPrefixSize = count)
+                    }
+                }
+            } }
+            val list = ui.onNodeWithTag("chat-messages", useUnmergedTree = true)
+            fun capture(label: String): Int {
+                ui.waitForIdle()
+                val read = list.fetchSemanticsNode().config[ChatListMeasurePosition]
+                val position = ui.runOnIdle { read() }
+                val bitmap = list.captureToImage().asAndroidBitmap()
+                java.io.File(dir, "$label.png").outputStream().use {
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+                return position.index
+            }
+            val start = capture("start")
+            fun fling(towardOlder: Boolean) {
+                list.performTouchInput {
+                    val from = androidx.compose.ui.geometry.Offset(center.x, height * .08f)
+                    val to = androidx.compose.ui.geometry.Offset(center.x, height * .92f)
+                    swipeWithVelocity(if (towardOlder) from else to, if (towardOlder) to else from,
+                        endVelocity = height * 12f, durationMillis = 72L)
+                }
+                ui.waitForIdle()
+            }
+            repeat(2) { fling(true) }
+            val older = capture("older")
+            fling(false)
+            val newer = capture("newer")
+            assertTrue("$start -> $older -> $newer", older < start && newer > older)
+            assertEquals(count, reads.get())
+            assertTrue(samples.any { it.contains("archive_scroll_delta") })
+            assertTrue(samples.any { it.contains("archive_render_page") })
+        } finally {
+            lease.close()
+            java.io.File(dir, "geometry.jsonl").writeText(samples.joinToString("\n"))
+        }
+    }
+
     fun testSidebarCompleteShortConversationStillStartsAtTop() {
         val frames = CopyOnWriteArrayList<String>()
         mainThread {

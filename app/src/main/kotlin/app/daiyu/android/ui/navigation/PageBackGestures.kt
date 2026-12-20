@@ -539,9 +539,12 @@ internal fun PageBackGestureHost(
         }
     }
     SideEffect {
+        // Resolve ancestors after nested entries publish, and only for actual cleanup.
+        val pop = departure?.takeIf { !departing && it.needsPopCleanup }
+        if (pop == null && !layers.needsTrim) return@SideEffect
         val ancestors = stack.ancestorKeys(routeKey, backTargetKey)
-        if (!departing && departure != null) layers.finishPop(departure, frame, target, ancestors)
-        layers.trim(frame, target, departure.takeIf { departing }, ancestors)
+        if (pop != null) layers.finishPop(pop, frame, target, ancestors)
+        if (layers.needsTrim) layers.trim(frame, target, departure.takeIf { departing }, ancestors)
     }
     val currentTarget by rememberUpdatedState(target)
     val state = remember(visualRouteKey, swipeDismissEnabled, predictiveBackEnabled, resumed, layers, visualBackTargetKey) {

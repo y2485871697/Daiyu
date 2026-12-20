@@ -57,9 +57,9 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         fun recorded(size: IntSize) {
             this.size = size
             generation++
-            // A live recording supersedes the inherited bitmap. Keep any active
-            // capture and the departure's own target until their owners finish.
-            if (inheritedImage != null && ready === inheritedImage && image == null) ready = null
+            // A live recording supersedes both inherited pixels and a cancelled gesture's
+            // last copy. Keep the generation for diagnostics; frozen owners are independent.
+            if (!frozen && ready != null) ready = null
             inheritedImage = null
         }
     }
@@ -69,6 +69,8 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         val motion: PageBackCompletionMotion? = null) {
         var targetImage: ImageBitmap? = targetImage
             private set
+        // The host remembers the departure even after both owners have been detached.
+        val needsPopCleanup get() = !forward && (targetImage != null || !frame.releaseRequested)
         fun detachTarget() { targetImage = null }
         var forwardSkipped by mutableStateOf(false)
         var returnSkipped by mutableStateOf(false)
@@ -430,9 +432,11 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         release(old)
     }
 
+    val needsTrim get() = frames.size > 8
+
     fun trim(current: Frame, target: Frame?, departure: Departure?, ancestors: Set<Any>) {
         val iterator = frames.entries.iterator()
-        while (frames.size > 8 && iterator.hasNext()) {
+        while (needsTrim && iterator.hasNext()) {
             val frame = iterator.next().value
             if (frame.key in ancestors || frame === current || frame.key == current.sourceKey ||
                 frame === target || frame === departure?.frame || frame.captures.any { it.isActive }) continue

@@ -48,6 +48,8 @@ COPIES = (
     ("THIRD_PARTY/community-icons/upstream/LICENSE.md", "community-icons/LICENSE.md"),
     ("THIRD_PARTY/community-icons/sources.json", "community-icons/sources.json"),
     ("THIRD_PARTY/sponsor-assets/sources.json", "sponsor-assets/sources.json"),
+    ("THIRD_PARTY/license-bundle/maven/jsoup-1.24.1/LICENSE", "maven/jsoup-1.24.1/LICENSE"),
+    ("THIRD_PARTY/license-bundle/maven/desugar_jdk_libs_nio-2.1.5/LICENSE", "maven/desugar_jdk_libs_nio-2.1.5/LICENSE"),
     (INDEX, "source-index.md"),
 ) + tuple(("THIRD_PARTY/sherpa-ncnn/" + name, "sherpa-ncnn/" + name) for name in (
     "LICENSE", "LICENSE-ncnn", "LICENSE-kaldi-native-fbank", "KISSFFT-COPYING",

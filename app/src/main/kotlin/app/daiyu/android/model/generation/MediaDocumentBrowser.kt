@@ -127,8 +127,8 @@ internal class MediaDocumentBrowser(context: Context) {
                             attempt.resultHint = html.contains("result__a") || html.contains("b_algo") ||
                                 html.contains("sw-Card Algo") || html.contains("id=\"web\"")
                         }
-                        val typed = if (searching) null else MediaPublicGuide.typedBody(t, url.toString(), html)
-                        typed ?: render(network, url, html, searching, attempt)
+                        if (searching) MediaSearchHtml.rows(html)
+                        else MediaPublicGuide.typedBody(t, url.toString(), html) ?: render(network, url, html, attempt)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -250,7 +250,7 @@ internal class MediaDocumentBrowser(context: Context) {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
-    private suspend fun render(network: PublicReads, url: HttpUrl, html: String, searching: Boolean, attempt: Attempt?): String? =
+    private suspend fun render(network: PublicReads, url: HttpUrl, html: String, attempt: Attempt?): String? =
         withContext(Dispatchers.Main.immediate) {
             // Never give untrusted HTML an actual site's origin, even on older single-profile WebViews.
             val name = "doc-${UUID.randomUUID()}"
@@ -281,7 +281,7 @@ internal class MediaDocumentBrowser(context: Context) {
                     setGeolocationEnabled(false)
                     javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(true) // No WebChromeClient: refuse new windows.
-                    javaScriptEnabled = true // DOM snapshots; search-page scripts forbidden by CSP.
+                    javaScriptEnabled = true // Selected documents only.
                 }
                 view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 view.setDownloadListener { _, _, _, _, _ -> }
@@ -289,11 +289,9 @@ internal class MediaDocumentBrowser(context: Context) {
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                        if (!searching) {
-                            val asset = runCatching { network.asset(request, origin) }.getOrNull()
-                            attempt?.asset(asset != null)
-                            if (asset != null) return asset
-                        }
+                        val asset = runCatching { network.asset(request, origin) }.getOrNull()
+                        attempt?.asset(asset != null)
+                        if (asset != null) return asset
                         return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())
                     }
                     override fun onPageFinished(view: WebView, url: String?) { ready = true }
@@ -306,19 +304,17 @@ internal class MediaDocumentBrowser(context: Context) {
                 view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY))
                 view.layout(0, 0, 1080, 1920)
-                val policy = if (searching) "script-src 'none'" else
-                    "script-src 'unsafe-inline' https://$origin; style-src 'unsafe-inline' https://$origin; connect-src https://$origin"
+                val policy = "script-src 'unsafe-inline' https://$origin; style-src 'unsafe-inline' https://$origin; connect-src https://$origin"
                 val prefix = """<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
                     <meta http-equiv="x-dns-prefetch-control" content="off">
                     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; $policy">"""
                 attempt?.stage = Stage.LOAD
-                view.loadDataWithBaseURL(base, prefix + (if (searching) "" else RESTRICT) + html, "text/html", "UTF-8", base)
+                view.loadDataWithBaseURL(base, prefix + RESTRICT + html, "text/html", "UTF-8", base)
                 var last: String? = null
                 var stable = 0
                 while (!ready && !gone) delay(100)
                 if (gone) return@withContext null
                 attempt?.stage = Stage.SNAPSHOT
-                if (searching) return@withContext view.evaluate(MediaSearchResults.RESULTS, attempt)
                 repeat(24) {
                     delay(350)
                     if (gone) return@withContext null

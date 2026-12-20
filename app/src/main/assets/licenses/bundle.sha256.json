@@ -93,6 +93,16 @@
       "sha256": "64bc8696af3f6c770521412b85d3a733fa44b2ef5b0f4bd739e0c4d02eca492a"
     },
     {
+      "path": "app/src/main/assets/licenses/maven/desugar_jdk_libs_nio-2.1.5/LICENSE",
+      "bytes": 19274,
+      "sha256": "4b9abebc4338048a7c2dc184e9f800deb349366bdf28eb23c2677a77b4c87726"
+    },
+    {
+      "path": "app/src/main/assets/licenses/maven/jsoup-1.24.1/LICENSE",
+      "bytes": 1102,
+      "sha256": "f5d724c5818010c61bff2e177f5b6452434bc054807522bf241940bca8b1d6b1"
+    },
+    {
       "path": "app/src/main/assets/licenses/neoplayer/LICENSE",
       "bytes": 11357,
       "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
@@ -164,8 +174,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/source-index.md",
-      "bytes": 6096,
-      "sha256": "5a2d66f82dd51c8cb9140e34f19a0733f2fc287050512924ea450bcc0c8fbe84"
+      "bytes": 6547,
+      "sha256": "47b71029024334423708b6251ce8808572b42570099bda97462f70928d7fc959"
     },
     {
       "path": "app/src/main/assets/licenses/sponsor-assets/sources.json",

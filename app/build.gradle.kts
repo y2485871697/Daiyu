@@ -106,6 +106,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -173,6 +174,9 @@ dependencies {
     // Bounded RFC6455 decoding + one-shot HTTPS; licenses/API26 evidence in docs/P32-voice-network.md.
     implementation("org.java-websocket:Java-WebSocket:1.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // jsoup Android support requires the NIO desugaring spec (https://jsoup.org/download).
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("org.jsoup:jsoup:1.24.1")
     // HTTP/1.1 framing for HTTP provider URLs only; no app-wide cleartext opt-in.
     implementation("org.apache.httpcomponents.core5:httpcore5:5.3.6")
     implementation("com.google.code.gson:gson:2.13.2") // Strict, JVM/Android archive streaming reader.

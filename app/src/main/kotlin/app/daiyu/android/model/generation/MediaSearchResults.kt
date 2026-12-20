@@ -226,49 +226,4 @@ internal object MediaSearchResults {
         }
         return allowed
     }
-
-    // Mobile results can wrap a heading in an anchor or omit h2/h3 entirely. Stay inside
-    // the organic card for the broader match; never enumerate arbitrary navigation links.
-    const val RESULTS = """(() => {
-        const out = [], seen = new Set();
-        const add = (a, box, heading) => {
-            if (!a || !box || out.length >= 32 || a.closest('.result--ad,.b_ad,.b_adTop,.b_adBottom,[data-ad],nav,footer')) return;
-            const href = (a.getAttribute('href') || '').trim();
-            if (!href || href.length > 4096 || seen.has(href) || /^(#|javascript:|data:)/i.test(href)) return;
-            const label = ((heading && heading.textContent) || a.textContent || '').trim() ||
-                a.getAttribute('aria-label') || a.getAttribute('title') || '';
-            if (!label.trim()) return;
-            const s = box.querySelector(':scope > a + div,.sw-Card__summary,.result__snippet,.b_caption p,.b_lineclamp2,.b_lineclamp3,p');
-            seen.add(href);
-            out.push([href, label.slice(0,220), s ? s.textContent.slice(0,400) : '']);
-        };
-        for (const box of document.querySelectorAll('.sw-Card.Algo')) {
-            const heading = box.querySelector('.sw-Card__titleMain,h2,h3,[role=heading]');
-            const a = heading && heading.closest('a[href]');
-            if (a && box.contains(a)) add(a, a, heading);
-            if (out.length >= 32) return out;
-        }
-        for (const a of document.querySelectorAll('#web > ol > li > a[href]:first-child')) {
-            add(a, a.parentElement, null);
-        }
-        for (const a of document.querySelectorAll('a.result__a,h2 a[href],h3 a[href]')) {
-            add(a, a.closest('.result,.b_algo,article,li') || a.parentElement, null);
-            if (out.length >= 32) return out;
-        }
-        for (const box of document.querySelectorAll('.b_algo,.result')) {
-            const heading = box.querySelector('h2,h3,[role=heading],.b_title,.tilk');
-            const link = heading && (heading.closest('a[href]') || heading.querySelector('a[href]'));
-            if (link) add(link, box, heading);
-            else {
-                const before = out.length;
-                for (const a of box.querySelectorAll('a[href]')) {
-                    if (a.closest('.b_attribution,.b_cache,.b_menu,.b_moreLink,.b_deep,.result__url')) continue;
-                    add(a, box, heading);
-                    if (out.length !== before) break;
-                }
-            }
-            if (out.length >= 32) break;
-        }
-        return out;
-    })()"""
 }

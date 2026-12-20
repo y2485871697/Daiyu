@@ -51,7 +51,9 @@ class MediaPublicFlowTest {
                     assertEquals(target, current)
                     val pages = MediaSearchResults.discover(current, "fixture", null) { url, _, _ ->
                         if (url.queryParameter("p") == null) "[]" else
-                            JSONArray().put(JSONArray(listOf(origin, "$id $mode API reference", "Request options"))).toString()
+                            MediaSearchHtml.rows("""<div class="sw-Card Algo"><section><a href="$origin">
+                                <h3><b>$id</b> $mode API reference</h3><p>Request options</p>
+                                </a></section></div>""")
                     }
                     val selected = pages[choose(pages.map { it.description })]
                     selected.url.toString() to requireNotNull(MediaDocumentText.markdown(docs.toByteArray()))

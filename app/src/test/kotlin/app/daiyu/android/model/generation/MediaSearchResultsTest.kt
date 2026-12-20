@@ -1,16 +1,12 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.model.LookupBrowserTrace
-import java.io.File
-import java.nio.file.Files
 import java.util.Base64
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class MediaSearchResultsTest {
@@ -156,15 +152,8 @@ class MediaSearchResultsTest {
         Unit
     }
 
-    // Exercise the exact WebView expression against offline markup on the Linux CI browser.
-    @Test fun chromeExtractsMobileCardsWithoutNavigationOrAds() {
-        val browser = File("/usr/bin/google-chrome")
-        assumeTrue("Headless Chrome required for DOM fixtures", browser.canExecute())
-        val dir = Files.createTempDirectory("media-dom").toFile()
-        try {
-            val page = File(dir, "cards.html")
-            val out = File(dir, "out")
-            page.writeText("""<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+    @Test fun extractsMobileCardsWithoutNavigationOrAds() = runBlocking {
+        val html = """<!doctype html><meta charset="utf-8">
                 <nav><h2><a href="$url/nav">ignore</a></h2></nav>
                 <div class="b_ad"><div class="b_algo"><a href="$url/ad"><h2>ignore</h2></a></div></div>
                 <li class="b_algo"><a href="$url/mobile"><h2>Nested title</h2></a><p>Request fields</p></li>
@@ -179,21 +168,31 @@ class MediaSearchResultsTest {
                 <div id="web"><ol><li><a href="$url/organic"><b>API</b> reference</a><div>Model fields</div></li>
                 <li data-ad><a href="$url/ad2">Sponsored</a></li></ol></div>
                 <div><a href="$url/nav2">navigation</a></div>
-                <script>const rows = ${MediaSearchResults.RESULTS};document.body.textContent=JSON.stringify(rows);</script>""")
-            val process = ProcessBuilder(browser.path, "--headless", "--disable-background-networking", "--disable-sync",
-                "--no-first-run", "--user-data-dir=${dir.path}/profile", "--dump-dom", page.toURI().toString())
-                .redirectOutput(out).redirectError(File(dir, "err")).start()
-            try {
-                assertTrue(process.waitFor(30, TimeUnit.SECONDS))
-                assertEquals(0, process.exitValue())
-                val rows = JSONArray(out.readText().substringAfter("<body>").substringBefore("</body>"))
-                assertEquals(7, rows.length())
-                assertEquals("Generation API", rows.getJSONArray(0).getString(1))
-                assertEquals("Request details", rows.getJSONArray(0).getString(2))
-                assertEquals("Model fields", rows.getJSONArray(1).getString(2))
-                assertEquals(setOf("mobile", "card", "role", "desktop", "duck", "organic", "compact"),
-                    (0 until rows.length()).map { rows.getJSONArray(it).getString(0).substringAfterLast('/') }.toSet())
-            } finally { if (process.isAlive) process.destroyForcibly() }
-        } finally { dir.deleteRecursively() }
+                <template><div class="result"><a href="$url/template">fake</a></div></template>
+                <script>const item = '<div class="b_algo"><a href="$url/script">fake</a></div>';</script>
+                <div hidden><div class="result"><a href="$url/hidden">fake</a></div></div>"""
+        val rows = JSONArray(requireNotNull(MediaSearchHtml.rows(html)))
+        val cards = (0 until rows.length()).map { rows.getJSONArray(it) }.associateBy { it.getString(0).substringAfterLast('/') }
+        assertEquals(7, rows.length())
+        assertEquals("Generation API", cards.getValue("compact").getString(1))
+        assertEquals("Request details", cards.getValue("compact").getString(2))
+        assertEquals("Model fields", cards.getValue("organic").getString(2))
+        assertEquals(setOf("mobile", "card", "role", "desktop", "duck", "organic", "compact"), cards.keys)
+    }
+
+    @Test fun downloadedSearchHtmlUsesOnlyCheckedDestinationsAndBoundedRows() = runBlocking {
+        val html = """<base href="https://ignore.org/"><script>${"x".repeat(433077)}</script>
+            <div class="sw-Card Algo"><a href="$url?foo=1&amp;y=2" ping="/tracking">
+            <div>Site</div><h3 class="sw-Card__titleMain"><b>Request</b> &amp; parameters</h3>
+            <p class="sw-Card__summary">Example fields</p></a></div>""" +
+            listOf("/path", "https://127.0.0.1/api", "https://relay.domain.org/api", "$url/login", "$url#dup")
+                .joinToString("") { """<li class="b_algo"><h2><a href="$it">Not another document</a></h2></li>""" }
+        val candidates = MediaSearchResults.find(target, query, null) { _, _, _ -> MediaSearchHtml.rows(html) }
+        assertEquals(url, candidates.single().url.toString())
+        assertTrue(candidates.single().description.contains("Request & parameters"))
+        val many = (1..40).joinToString("") { """<div class="result"><a href="$url/$it">Title</a></div>""" }
+        assertEquals(32, JSONArray(requireNotNull(MediaSearchHtml.rows(many))).length())
+        assertNull(MediaSearchHtml.rows("<i>".repeat(60_001)))
+        assertEquals("[]", MediaSearchHtml.rows("<p>verify you are human</p>"))
     }
 }

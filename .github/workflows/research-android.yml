@@ -15,12 +15,16 @@ on:
         type: string
         required: true
       route:
-        description: chat 为普通查阅；native 为原生引用后查阅，不以回退结果冒充
+        description: paired 为逐例普通、原生各两次独立查参（不以回退冒充原生）
         type: choice
-        options: [chat, native]
+        options: [chat, native, paired]
         default: chat
+      extra_cases:
+        description: 仅 paired，至多6个额外公开用例，格式 t2v:型号,i2i:型号，严禁填密钥
+        type: string
+        default: ''
       live:
-        description: 手动授权本次查参（最多 16 轮文本查阅，原生另加一次搜索，不生成媒体）
+        description: 授权实网；每例每次最多16轮，原生另加1次，paired至多28次查参，不生成媒体
         type: boolean
         default: false
 permissions:
@@ -32,7 +36,7 @@ jobs:
   android:
     if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.route == 'paired' && 120 || 45 }}
     env:
       SKIP_JDK_VERSION_CHECK: 'true'
     steps:
@@ -73,16 +77,17 @@ jobs:
           timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") = 1 ]]; do sleep 3; done'
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: 仅执行一次指定路径查参
+      - name: 按预定用例独立查参，不补跑
         env:
           RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
           LIVE: ${{ inputs.live }}
           ROUTE: ${{ inputs.route }}
           MODE: ${{ inputs.operation }}
           TARGET: ${{ inputs.target }}
+          EXTRA_CASES: ${{ inputs.extra_cases }}
         run: |
           set +x
           ulimit -c 0
-          python3 scripts/media-research/run.py
+          python3 -u scripts/media-research/run.py
       - if: always()
         run: adb emu kill || true

@@ -33,12 +33,18 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     val historicalBaseline: Boolean get() = baseline
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val toolStatusWatch by lazy(LazyThreadSafetyMode.NONE) { WorkflowToolStatusWatch() }
+    // A pending invocation and the receipt that replaces it share a render key.
+    // Only seed successful deliveries, never all previously painted tools.
+    private var deliveredCards: MutableSet<String>? = null
+    fun claimDelivery(key: String): Boolean = toolPaintBaselineSeeded &&
+        (deliveredCards ?: mutableSetOf<String>().also { deliveredCards = it }).add(key)
+
     private val paintedToolCards = mutableSetOf<String>()
     private var toolPaintBaselineSeeded = !baseline
     fun seedToolPaint(keys: () -> List<String>) {
         if (toolPaintBaselineSeeded) return
-        paintedToolCards.addAll(keys())
         toolPaintBaselineSeeded = true
+        paintedToolCards.addAll(keys())
     }
     fun awaitsToolPaint(key: String) = toolPaintBaselineSeeded && key !in paintedToolCards && key !in backgroundTools
     fun toolPainted(key: String) { paintedToolCards.add(key) }
@@ -89,7 +95,10 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         val prefix = steps.take(through)
         owner(ownerKey, steps, running = true).admit(prefix.mapIndexed { index, item -> item.workflowKey(index) })
         motions(ownerKey, steps, running = true).suppressBackground(prefix)
-        prefix.filterIsInstance<MessageContentUi.Tool>().forEach { backgroundTools.add(it.step.renderKey) }
+        prefix.filterIsInstance<MessageContentUi.Tool>().forEach {
+            backgroundTools.add(it.step.renderKey)
+            if (it.step.deliveredFiles.isNotEmpty()) claimDelivery(it.step.renderKey)
+        }
         if (prefix.isNotEmpty()) replyEntrances.add(ReplyEntrancePart.FirstWorkflow)
     }
     // Reopening a chat displays already accepted steps without replaying entrances.
@@ -102,8 +111,9 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
             val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
             if (reasoning.isNotEmpty()) reopenedThoughts[key] = reasoning.associateBy { it.reported.itemId }
-            if (index < sections.lastIndex && section.work?.running == false && section.body.isNotEmpty() &&
-                section.pending.isEmpty() && reasoning.all { it.reported.activeSinceNanos == null }) {
+            val sealed = section.delivery != null ||
+                (index < sections.lastIndex && section.body.isNotEmpty() && section.pending.isEmpty())
+            if (sealed && section.work?.running == false && reasoning.all { it.reported.activeSinceNanos == null }) {
                 // The next section already exists. Restore this earlier card closed with its
                 // prose admitted, without waiting for an exit animation or faking a draw receipt.
                 val ended = reasoning.map { it.reported }

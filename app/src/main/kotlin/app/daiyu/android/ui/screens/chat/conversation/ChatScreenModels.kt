@@ -218,6 +218,13 @@ data class WorkStepUi(
     val waitTargetMillis: Long? = null,
     val deliveryReceipt: String? = null,
 ) {
+    // Decode once per immutable step, not on every frame or every new reply tail.
+    // UNKNOWN is only populated with a receipt by the validated restore projection.
+    internal val deliveredFiles = if (deliveryReceipt != null && owner != null &&
+        toolName == app.daiyu.android.delivery.DELIVERY_TOOL &&
+        (state == WorkStepState.OK || state == WorkStepState.UNKNOWN))
+        app.daiyu.android.delivery.DeliveryFiles.decode(deliveryReceipt) else emptyList()
+
     val displayActivity: ToolActivityUi get() =
         if (awaitingExecutionTarget && activity == ToolActivityUi.RUNNING) ToolActivityUi.PREPARING else activity
     internal val pendingProgressLabel: String? get() = when {

@@ -6,6 +6,11 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.text.format.Formatter
 import android.util.LruCache
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -39,7 +44,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.delivery.*
-import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.LocalBlurEnabled
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.components.usagePalette
@@ -59,19 +63,11 @@ import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
-// Indexed rows are saved history. The live list explicitly identifies its playback phase.
-internal enum class DeliveryPhase { HISTORY, WAITING_FOR_REPLY, REVEALED }
-internal val LocalDeliveryPhase = compositionLocalOf { DeliveryPhase.HISTORY }
+// Both live and indexed rows render the same per-section slot, never a second turn footer.
+internal val LocalDeliveryCard = compositionLocalOf<@Composable (String, WorkStepUi) -> Unit> { { _, _ -> } }
 
-internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
+internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean =
     turn.workProcess?.segments?.any { segment -> segment.steps.any { it.deliveryReceipt != null } } == true
-
-private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryFile> =
-    turn.workProcess?.segments.orEmpty().asSequence().flatMap { it.steps.asSequence() }
-        .filter { it.owner?.conversationId == owner && it.toolName == DELIVERY_TOOL &&
-            (it.state == WorkStepState.OK || (it.state == WorkStepState.UNKNOWN && it.deliveryReceipt != null)) }
-        .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
-        .toList().associateBy { it.request.path }.values.toList()
 
 private val NamedFile.isAudio: Boolean get() = deliveryFormat(extension) == DeliveryFormat.AUDIO
 private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || structuredPreview ||
@@ -173,18 +169,40 @@ internal fun rememberDeliverySize(context: Context, bytes: Long): String {
 
 @Composable
 internal fun DeliveryCard(
-    snapshot: ReplySnapshotKey,
+    turnKey: String,
+    step: WorkStepUi,
     owner: String?,
     actions: DeliveryActions,
     loadFilePresentation: Boolean,
     active: Boolean,
 ) {
-    val turn = snapshot.reply
-    if (owner == null || !remember(snapshot) { hasDeliveries(turn) }) return
-    val files = remember(owner, snapshot) { delivered(turn, owner) }
+    if (owner == null || step.owner?.conversationId != owner) return
+    val files = step.deliveredFiles
     if (files.isEmpty()) return
-    key(owner, turn.listKey, files) {
-        DeliveryCardContent(turn.listKey, owner, actions, files, loadFilePresentation, active)
+    key(owner, turnKey, step.renderKey, files) {
+        DeliveryCardContent(turnKey, owner, actions, files, loadFilePresentation, active,
+            Modifier.deliveryEntrance(step.renderKey, active))
+    }
+}
+
+// Animate only the layer, keeping the final list geometry throughout the workflow collapse.
+@Composable
+private fun Modifier.deliveryEntrance(renderKey: String, active: Boolean): Modifier {
+    val scope = LocalWorkflowVisualScope.current ?: return this
+    val visible = active && LocalChatPresentationActive.current
+    val progress = remember(scope, renderKey) {
+        if (scope.claimDelivery(renderKey) && visible) Animatable(0f) else null
+    } ?: return this
+    LaunchedEffect(progress, visible) {
+        if (!visible) progress.snapTo(1f)
+        else if (progress.value < 1f) progress.animateTo(1f, tween(340, easing = CubicBezierEasing(.2f, .65f, .25f, 1f)))
+    }
+    return semantics { this[ReplyEntranceProgress] = { progress.value } }.graphicsLayer {
+        val fraction = if (visible) progress.value else 1f
+        alpha = (fraction * 1.25f).coerceAtMost(1f)
+        translationY = 12.dp.toPx() * (1f - fraction)
+        scaleX = .965f + .035f * fraction
+        scaleY = scaleX
     }
 }
 
@@ -196,6 +214,7 @@ private fun DeliveryCardContent(
     files: List<DeliveryFile>,
     loadFilePresentation: Boolean,
     active: Boolean,
+    entrance: Modifier,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -220,25 +239,22 @@ private fun DeliveryCardContent(
         val checked = try {
             actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-        val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
         deliveryFooterCounts.put(footerKey, checked.size)
+        // A large APK icon must not hold up the file menu or the open action.
+        presentation = DeliveryCardPresentation(checked, presentation?.thumbnails.orEmpty().filterKeys { it in checked })
+        val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
         presentation = DeliveryCardPresentation(checked, initialThumbnails)
     }
     // A saved receipt already defines the rows and their dimensions. Never make the
     // landing layout depend on workspace I/O, and never use the receipt to enable actions.
     val prepared = presentation
-    when (LocalDeliveryPhase.current) {
-        DeliveryPhase.WAITING_FOR_REPLY -> return
-        DeliveryPhase.REVEALED -> if (prepared == null) return
-        DeliveryPhase.HISTORY -> Unit
-    }
     val colors = conversationColors()
     val canInteract = active && prepared != null
     val ready = prepared?.available.orEmpty()
     val displayCount = prepared?.available?.size ?: priorCount ?: files.size
     val shown = if (expanded) files else initialFiles
-    var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
-    LaunchedEffect(loadFilePresentation, prepared, expanded) {
+    var extraThumbnails by remember(ready) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
+    LaunchedEffect(loadFilePresentation, ready, expanded) {
         if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
         extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
     }
@@ -253,7 +269,7 @@ private fun DeliveryCardContent(
     val single = files.size == 1
     val tileSize = 38.dp
     val secondary = lerp(colors.muted, colors.text, .24f)
-    DeliveryCardSurface(turnKey, colors) {
+    DeliveryCardSurface(turnKey, colors, entrance) {
         shown.forEachIndexed { index, file -> key(file) {
             if (index > 0) {
                 Box(Modifier.fillMaxWidth().padding(start = 12.dp + tileSize + 10.dp, end = 12.dp)
@@ -430,7 +446,7 @@ internal fun FilePreview(file: NamedFile, revision: Int = 0, stage: suspend () -
 
 /** The effect is local to the card; sampling the message layer would include the card itself. */
 @Composable
-private fun DeliveryCardSurface(turnKey: String, colors: ConversationColors, content: @Composable ColumnScope.() -> Unit) {
+private fun DeliveryCardSurface(turnKey: String, colors: ConversationColors, entrance: Modifier, content: @Composable ColumnScope.() -> Unit) {
     val clearGlass = LocalBlurEnabled.current && Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported()
     val oldWash = remember(colors) {
         Brush.linearGradient(listOf(Color.Transparent, colors.accent.copy(alpha = if (colors.dark) .08f else .045f)))
@@ -442,7 +458,7 @@ private fun DeliveryCardSurface(turnKey: String, colors: ConversationColors, con
         Modifier.streamingWorkflowSurface(colors.surface, colors.line, 19.dp).background(oldWash)
     }
     // Both branches share the same content and measurements. The streaming clip wraps the glass and its rim.
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp).then(surface).testTag("delivery:$turnKey")) {
+    Box(Modifier.fillMaxWidth().then(entrance).then(surface).testTag("delivery:$turnKey")) {
         if (clearGlass) {
             val tint = remember(colors.dark) {
                 if (colors.dark) Brush.linearGradient(listOf(

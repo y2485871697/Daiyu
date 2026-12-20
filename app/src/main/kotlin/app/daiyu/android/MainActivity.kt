@@ -2497,7 +2497,7 @@ class MainActivity : ComponentActivity() {
         retainedPage == "chat" && !sidebarVisible && selected?.id == visit.conversation &&
         workspaceVisit?.token === visit.token && editorGeneration == visit.generation
     private fun workspaceCurrent(visit: WorkspaceVisit) = workspacePresented(visit) && voiceForeground
-    private val deliveryActions = app.daiyu.android.delivery.DeliveryActions(this, { controller },
+    internal val deliveryActions = app.daiyu.android.delivery.DeliveryActions(this, { controller },
         current = { owner -> activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !sidebarVisible },
         openLocation = { location -> openLinuxSettings(filesOnly = true, initialDelivery = location) },
         openHtml = { document ->
@@ -3124,9 +3124,10 @@ class MainActivity : ComponentActivity() {
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }
+                                    }, deliveryCard = { turnKey, step ->
                                         // Prepare the requested page's files without waiting for page handoff.
                                         val prepareDelivery = routeActive && pageCurrent
-                                        DeliveryCard(turn, pageState.conversationKey, deliveryActions,
+                                        DeliveryCard(turnKey, step, pageState.conversationKey, deliveryActions,
                                             loadFilePresentation = prepareDelivery,
                                             active = prepareDelivery && presented && !sidebarVisible)
                                     }, hasTurnExtras = { turn ->

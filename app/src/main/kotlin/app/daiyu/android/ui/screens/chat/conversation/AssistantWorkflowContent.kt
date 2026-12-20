@@ -14,8 +14,12 @@ internal data class AssistantWorkflowContent(
     val leading: List<MessageContentUi> = emptyList(),
     val sections: List<AssistantWorkflowContent> = emptyList(),
 ) {
+    val delivery: WorkStepUi? get() = steps.lastDelivery()
     fun presentationSections(): List<AssistantWorkflowContent> = sections.ifEmpty { listOf(this) }
 }
+
+private fun List<MessageContentUi>.lastDelivery(): WorkStepUi? =
+    (lastOrNull() as? MessageContentUi.Tool)?.step?.takeIf { it.deliveredFiles.isNotEmpty() }
 
 /** The active slot owns only the last applied partition. A tail delta may reuse the
  * unchanged prefix, never an old tail, a receipt, or a section after the first edit. */
@@ -102,13 +106,16 @@ internal fun orderedWorkflowContent(content: List<MessageContentUi>, roles: List
     var body = mutableListOf<MessageContentUi>()
     var pending = mutableListOf<MessageContentUi>()
     fun flush(last: Boolean) {
-        val work = if (steps.isEmpty()) null else if (last && sections.isEmpty() && preserveTemplate && template != null) template
+        // A receipt closes only this card. The reply (including its protected prose tail)
+        // stays live. Do not create an empty successor until another step actually arrives.
+        val tail = last && steps.lastDelivery() == null
+        val work = if (steps.isEmpty()) null else if (tail && sections.isEmpty() && preserveTemplate && template != null) template
         else WorkProcessUi(steps.mapNotNull { item -> when (item) {
             is MessageContentUi.Reasoning -> WorkSegmentUi(reasoning = item.reported, reasoningWindow = item.markdownWindow)
             is MessageContentUi.Tool -> WorkSegmentUi(steps = listOf(item.step))
             else -> null
-        } }, summary = if (!last) "已完成" else template?.summary ?: if (running) "进行中" else "已完成",
-            running = last && running, controlActivity = template?.controlActivity.takeIf { last && running })
+        } }, summary = if (!tail) "已完成" else template?.summary ?: if (running) "进行中" else "已完成",
+            running = tail && running, controlActivity = template?.controlActivity.takeIf { tail && running })
         sections += AssistantWorkflowContent(work, steps, body, pending = pending, leading = leading)
         leading = mutableListOf()
         steps = mutableListOf()
@@ -119,7 +126,7 @@ internal fun orderedWorkflowContent(content: List<MessageContentUi>, roles: List
         when (roles[index]) {
             AssistantContentRole.LEADING -> leading += item
             AssistantContentRole.WORKFLOW -> {
-                if (body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }) {
+                if (steps.lastDelivery() != null || body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }) {
                     flush(last = false)
                 } else if (body.isNotEmpty()) {
                     // Only blank separators precede this step. Leaving them in the section's
@@ -161,6 +168,12 @@ internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
         }
     } + finalContent.ifEmpty {
         if (finalText.isBlank()) emptyList() else listOf(MessageContentUi.Text("final", finalText))
+    }
+    if (steps.any { it is MessageContentUi.Tool && it.step.deliveredFiles.isNotEmpty() }) {
+        val running = work?.running == true
+        return orderedWorkflowContent(leadingContent + steps + body,
+            List(leadingContent.size) { AssistantContentRole.LEADING } + List(steps.size) { AssistantContentRole.WORKFLOW } +
+                List(body.size) { if (running) AssistantContentRole.PENDING else AssistantContentRole.BODY }, work, running)
     }
     return if (work?.running == true) AssistantWorkflowContent(work, steps, emptyList(), pending = body, leading = leadingContent)
     else AssistantWorkflowContent(work, steps, body, leading = leadingContent)

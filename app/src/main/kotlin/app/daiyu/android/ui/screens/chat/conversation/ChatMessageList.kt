@@ -1126,10 +1126,13 @@ private fun ChatMessageListContent(
         }
     }
     assistantTurns.values.forEach { turn ->
-        workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
+        val initialScope = workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
             live = turn.listKey == tailAssistant?.listKey &&
                 (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true))
-            .seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey } }
+        initialScope.seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map {
+            if (it.step.deliveredFiles.isNotEmpty()) initialScope.claimDelivery(it.step.renderKey)
+            it.step.renderKey
+        } }
     }
     replyPlayback?.let { playback ->
         tailAssistant?.takeIf(playback.control::matches)?.let { turn ->
@@ -3710,18 +3713,7 @@ private fun ChatMessageListContent(
                                         else if (detachedControlsReady) playback?.control?.releaseDetachedControls(turn)
                                     }
                                 })
-                            // Historical rows must include their files on the first measure, before
-                            // projection callbacks. A live run can complete with text still in flight.
-                            val deliveryPhase = when {
-                                !hasDeliveries(turn) -> DeliveryPhase.WAITING_FOR_REPLY
-                                visualScope.historicalBaseline && !turn.isStreaming && !turn.stopRequested &&
-                                    !turn.reasoningStopped && (playback == null || playback.control.let {
-                                        it.finished && !it.stopped && !it.hasObservedLive()
-                                    }) -> DeliveryPhase.HISTORY
-                                projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED
-                                else -> DeliveryPhase.WAITING_FOR_REPLY
-                            }
-                            CompositionLocalProvider(LocalDeliveryPhase provides deliveryPhase) { turnExtras(ReplySnapshotKey(turn)) }
+                            turnExtras(ReplySnapshotKey(turn))
                         } }
                         }
                     }
@@ -4217,7 +4209,7 @@ private fun AssistantTurnSection(
     // card has handed off its answer, don't repartition that same text back into pending.
     // This is local presentation state, never a revision or an admission receipt.
     val releasedTail = if (turn.status == RunStatus.RUNNING && !turn.isStreaming && !turn.reasoningStopped &&
-        sourceWorkflow.work?.running == true && sourceWorkflow.pending.isNotEmpty()) {
+        (sourceWorkflow.work?.running == true || sourceWorkflow.delivery != null) && sourceWorkflow.pending.isNotEmpty()) {
         val sameSection = rememberEqualNavigationInput(NavigationInput(sourceWorkflow))
         remember(actionTurn.ownerMessageId, turn.listKey, turn.actionKey, revealResetEpoch,
             LocalWorkflowVisualScope.current, WorkflowSnapshotKey(sameSection)) { mutableStateOf(false) }
@@ -4628,6 +4620,8 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
             imageOffset = imageOffset + leadingImages)
     }
+    // Receipt visibility is independent of answer admission, typing and the run's final status.
+    if (workflowVisible) ordered.delivery?.let { step -> LocalDeliveryCard.current(turn.listKey, step) }
     if (ordered.body.isNotEmpty() && bodyVisible) {
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
         // The answer can advance while a long tool timeline stays unchanged.

@@ -212,15 +212,19 @@ class CloudPressureTest(unittest.TestCase):
 
     def test_twenty_reader_width_and_natural_windows_are_proved(self):
         out = 'CONTEXT_TWENTY width=20 rows=6\n' + ''.join(
-            f'CONTEXT_ALLOC round={n} reader_bytes=209715200\nCONTEXT_GC round={n} cycles=0\n'
+            f'CONTEXT_ALLOC round={n} reader_bytes=209715200\nCONTEXT_GC round={n} cycles=3\n'
+            f'CONTEXT_VERIFY round={n} reader_gc=1 verify_gc=2 verify_bytes=52428800 verify_ns=27500000 after=314572800\n'
             f'CONTEXT_NATURAL round={n} cap=536870912 before=1000 sampled=419430400 held=2000 ms={n} shared_chars=300000000\n'
             for n in range(1,37)) + 'CONTEXT_NATURAL_END used=104857600'
         report = cp.twenty_reads('private\n'+out)
-        for token in ('36/36','400.0 MiB','100.0 MiB','整轮 P95 35 ms','200.0 MiB'):
+        for token in ('36/36','400.0 MiB','100.0 MiB','读取 P95 35 ms','200.0 MiB','|1|2|50.0|27.5|300.0|'):
             self.assertIn(token,report)
         self.assertNotIn('private',report)
         for a,b in [('width=20','width=4'),('sampled=419430400','sampled=888888888'),('round=36','round=35'),
-                    ('rows=6','rows=1'),('used=104857600','used=0'),('cycles=0','cycles=0 private')]:
+                    ('rows=6','rows=1'),('used=104857600','used=0'),('cycles=3','cycles=3 private'),
+                    ('reader_gc=1','reader_gc=2'),('verify_bytes=52428800','verify_bytes=0'),
+                    ('verify_ns=27500000','verify_ns=0'),('after=314572800','after=536870913'),
+                    ('CONTEXT_VERIFY round=36','missing')]:
             with self.assertRaises(ValueError):
                 cp.twenty_reads(out.replace(a,b))
 

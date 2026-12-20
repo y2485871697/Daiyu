@@ -1305,6 +1305,12 @@ class ConversationMessageDecodeReuseSQLiteTest {
             } finally { task.cancel(false) }
             val ms = (System.nanoTime() - start) / 1_000_000
             val held = used()
+            // The assertions below materialize lazy tool/protocol bodies on the
+            // verifier, after sampling stops. Never charge that work to readers.
+            val split = natural && width == 20
+            val gcHeld = if (split) checkNotNull(collections).invoke() else 0L
+            val verifyStart = if (split) checkNotNull(allocated).invoke() else 0L
+            val verifyNs = if (split) System.nanoTime() else 0L
             var chars = 0L
             results.forEachIndexed { i, messages ->
                 check(messages.size == 6)
@@ -1318,10 +1324,17 @@ class ConversationMessageDecodeReuseSQLiteTest {
                 }
             }
             if (natural) {
-                check(allocations.all { it > 0 })
+                val elapsedNs = if (split) System.nanoTime() - verifyNs else 0L
+                val verified = if (split) checkNotNull(allocated).invoke() - verifyStart else 0L
+                val gcEnd = checkNotNull(collections).invoke()
+                val delta = gcEnd - gcBefore
+                check(allocations.all { it > 0 } && delta >= 0)
+                if (split) {
+                    check(gcHeld in gcBefore..gcEnd && verified > 0 && elapsedNs > 0)
+                    println("CONTEXT_VERIFY round=$round reader_gc=${gcHeld - gcBefore} verify_gc=${gcEnd - gcHeld} " +
+                        "verify_bytes=$verified verify_ns=$elapsedNs after=${used()}")
+                }
                 println("CONTEXT_ALLOC round=$round reader_bytes=${allocations.sum()}")
-                val delta = checkNotNull(collections).invoke() - gcBefore
-                check(delta >= 0)
                 println("CONTEXT_GC round=$round cycles=$delta")
             }
             val label = if (natural) "CONTEXT_NATURAL" else "CONTEXT_HEAP"

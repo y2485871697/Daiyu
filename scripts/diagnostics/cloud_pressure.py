@@ -87,20 +87,29 @@ def twenty_reads(output):
     reads = series('CONTEXT_NATURAL ', r'CONTEXT_NATURAL round=(\d+) cap=(\d+) before=(\d+) sampled=(\d+) held=(\d+) ms=(\d+) shared_chars=(\d+)')
     alloc = series('CONTEXT_ALLOC', r'CONTEXT_ALLOC round=(\d+) reader_bytes=(\d+)')
     gc = series('CONTEXT_GC', r'CONTEXT_GC round=(\d+) cycles=(\d+)')
+    checks = series('CONTEXT_VERIFY', r'CONTEXT_VERIFY round=(\d+) reader_gc=(\d+) verify_gc=(\d+) verify_bytes=(\d+) verify_ns=(\d+) after=(\d+)')
     [[end]] = series('CONTEXT_NATURAL_END', r'CONTEXT_NATURAL_END used=(\d+)', 1)
     require(0 < end <= 512*2**20, 'invalid final heap')
     for i, (cap, before, peak, held, ms, chars) in enumerate(reads):
         require(cap == 512*2**20 and 0 < min(before,held) <= max(before,held) <= peak <= cap and ms > 0 and
                 chars == reads[0][-1] > 240000000 and alloc[i][0] > 0, 'invalid twenty reader window')
+        during, checking, allocated, elapsed, after = checks[i]
+        require(during + checking == gc[i][0] and allocated > 0 and elapsed > 0 and 0 < after <= cap,
+                'invalid verification window')
     peaks = [r[2] for r in reads]
     times = sorted(r[4] for r in reads)
     text = ['\n## 20 会话同时读取 · 独立 512 MiB JVM，连续 36 轮，无主动 GC',
             '每轮 20 线程同闸起跑，各读 6 条带大截图的历史，全部返回后一起核对。合成内容有重复，5 ms 采样可能漏峰。',
-            f'最高采样 {max(peaks)/2**20:.1f} MiB，超过 350 MiB 共 {sum(x>350*2**20 for x in peaks)}/36 轮，末轮返回 {end/2**20:.1f} MiB。',
-            f'每轮耗时中位数 {median(times):.1f} ms，整轮 P95 {times[34]} ms，20 线程累计分配中位数 {median(a[0] for a in alloc)/2**20:.1f} MiB。',
-            '', '|轮|开始 MiB|采样最高 MiB|持有 MiB|整轮 ms|分配 MiB|JVM GC 增量|','|---|---|---|---|---|---|---|']
+            f'最高采样 {max(peaks)/2**20:.1f} MiB，超过 350 MiB 共 {sum(x>350*2**20 for x in peaks)}/36 轮，末轮核对结束后 {end/2**20:.1f} MiB。',
+            f'每轮读取耗时中位数 {median(times):.1f} ms，读取 P95 {times[34]} ms，20 线程累计分配中位数 {median(a[0] for a in alloc)/2**20:.1f} MiB。',
+            f'返回后核对线程分配中位数 {median(c[2] for c in checks)/2**20:.1f} MiB，核对中位数 {median(c[3] for c in checks)/1e6:.1f} ms。',
+            '读期采样止于所有读取返回；核对会访问完整正文和协议。GC 是分时段的 JVM 全局计数，不代表由该线程触发。',
+            '', '|轮|开始 MiB|读期采样最高 MiB|返回 MiB|读取 ms|读线程分配 MiB|读期 GC|核对 GC|核对线程分配 MiB|核对 ms|核对后 MiB|',
+            '|---|---|---|---|---|---|---|---|---|---|---|']
     for i, (_, before, peak, held, ms, _) in enumerate(reads):
-        text.append(f'|{i+1}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{alloc[i][0]/2**20:.1f}|{gc[i][0]}|')
+        during, checking, allocated, elapsed, after = checks[i]
+        text.append(f'|{i+1}|{before/2**20:.1f}|{peak/2**20:.1f}|{held/2**20:.1f}|{ms}|{alloc[i][0]/2**20:.1f}|'
+                    f'{during}|{checking}|{allocated/2**20:.1f}|{elapsed/1e6:.1f}|{after/2**20:.1f}|')
     return '\n'.join(text)
 
 

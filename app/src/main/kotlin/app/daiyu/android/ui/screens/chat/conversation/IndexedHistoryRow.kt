@@ -63,7 +63,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     val requester = if (request != null && target >= 0) remember { BringIntoViewRequester() } else null
     val plan = remember(history, index, pages) { pages?.lookup(index) }
     if (pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
-        LaunchedEffect(pages, index) { pages.reportMount(plan != null) }
+        LaunchedEffect(pages, index) { pages.reportMount(index, plan != null) }
     }
     val parts = plan?.parts ?: remember(history, index) {
         val events = content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()

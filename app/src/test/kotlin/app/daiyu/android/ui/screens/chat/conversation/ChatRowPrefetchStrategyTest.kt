@@ -311,6 +311,49 @@ class ChatRowPrefetchStrategyTest {
         assertNull(demand.next())
     }
 
+    @Test fun completedPlanCrossesViewportWithoutRebuildButPendingVisibleWorkExpires() {
+        val demand = ArchiveDemand()
+        val band = ArchiveBand(5, 7, 0, 2, true)
+        val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
+        demand.update(band, 20, 1L) { 0L }
+        val eight = checkNotNull(demand.next())
+        assertEquals(8, eight.index)
+        assertTrue(demand.publish(eight, plan))
+        val nine = checkNotNull(demand.next())
+        demand.update(ArchiveBand(7, 9, 0, 0, true), 20, 2L) { 0L }
+        assertNull(demand.next())
+        assertFalse(demand.publish(nine, plan))
+        demand.update(ArchiveBand(9, 11, 1, 0, true), 20, 3L) { 0L }
+        assertTrue(demand.lookup(8) === plan)
+        assertNull(demand.next())
+        demand.update(band, 20, 4L) { 0L }
+        assertEquals(9, demand.next()?.index)
+        assertFalse(demand.publish(nine, plan))
+        demand.clear()
+        assertNull(demand.lookup(8))
+    }
+
+    @Test fun crossingUsesOnlySpareSlotsAndBytesAndNeverExtendsPublishedPrefix() {
+        val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
+        val demand = ArchiveDemand()
+        fun prime() {
+            demand.clear()
+            demand.update(ArchiveBand(38, 39, 0, 1, true), 100, 1L) { 4096L }
+            assertTrue(demand.publish(checkNotNull(demand.next()), plan))
+        }
+        prime()
+        demand.update(ArchiveBand(40, 41, 32, 32, true), 100, 2L) { 4096L }
+        assertNull(demand.lookup(40))
+        assertEquals(42, demand.next()?.index)
+        prime()
+        demand.update(ArchiveBand(40, 41, 0, 1, true), 100, 3L) { if (it == 42) 2093057L else 4096L }
+        assertNull(demand.lookup(40))
+        assertEquals(42, demand.next()?.index)
+        prime()
+        demand.update(ArchiveBand(40, 41, 0, 0, true), 40, 4L) { error("outside prefix") }
+        assertNull(demand.lookup(40))
+    }
+
     @Test fun speculativeWeightNeverChargesSkippedRowsOrAllowsAnOverBudgetPlan() {
         val demand = ArchiveDemand()
         val band = ArchiveBand(5, 7, 3, 3, true)

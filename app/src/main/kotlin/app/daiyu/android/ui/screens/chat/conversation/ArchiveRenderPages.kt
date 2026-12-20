@@ -187,7 +187,26 @@ internal class ArchiveDemand {
         }
         for (i in size until oldSize) order[i] = null
         val iterator = slots.values.iterator()
-        while (iterator.hasNext()) if (iterator.next().generation != generation) iterator.remove()
+        // A completed plan used to be discarded on entering the viewport and
+        // rebuilt immediately at the trailing edge. Carry only completed plans
+        // through the viewport, out of the *remaining* slots and bytes. Never
+        // queue a visible row, renew an expired ticket or displace lookahead.
+        var spare = order.size - size
+        while (iterator.hasNext()) {
+            val ticket = iterator.next()
+            if (ticket.generation == generation) continue
+            val index = ticket.index
+            if (ticket.plan != null && index in band.first..band.last && index in 0 until prefix &&
+                spare > 0 && budget >= 4096L) {
+                val bytes = weight(index)
+                if (bytes in 0L..budget) {
+                    budget -= maxOf(4096L, bytes)
+                    spare--
+                    continue
+                }
+            }
+            iterator.remove()
+        }
     }
     fun next(): Ticket? {
         for (i in 0 until size) {
@@ -212,8 +231,8 @@ internal class ArchiveRenderPages {
     private var latencyNs = 16_000_000L
     fun lookup(index: Int) = demand.lookup(index)
 
-    fun reportMount(hit: Boolean) {
-        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "plan_hit" to hit)
+    fun reportMount(index: Int, hit: Boolean) {
+        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "row" to index, "plan_hit" to hit)
     }
 
     private fun recordLatency(duration: Long) {

@@ -59,10 +59,17 @@ internal object PreparedHistoryCodec {
 
     fun encode(item: IndexedChatHistory.Content): String = gson.toJson(item)
     fun decode(payload: String): IndexedChatHistory.Content = decode(payload.reader())
-    fun decode(payload: Reader): IndexedChatHistory.Content =
+    fun decode(payload: Reader): IndexedChatHistory.Content = try {
         checkNotNull(gson.fromJson(payload, IndexedChatHistory.Content::class.java)).also {
             require(it.turns.isNotEmpty() && it.bytes > 0)
         }
+    } catch (failure: com.google.gson.JsonSyntaxException) {
+        // Gson wraps IllegalStateException from a Reader, including cancellation.
+        // A revoked read must not be retried as a corrupt display cache miss.
+        val cause = failure.cause
+        if (cause is java.util.concurrent.CancellationException) throw cause
+        throw failure
+    }
 }
 
 /** The viewport keeps only settled tool headers. Full, scrubbed detail is rebuilt on explicit expansion. */

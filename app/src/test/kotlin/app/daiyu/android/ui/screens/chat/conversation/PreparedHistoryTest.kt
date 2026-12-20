@@ -112,6 +112,17 @@ class PreparedHistoryTest {
         assertThrows(Exception::class.java) { SQLiteText.readBoundUtf8(blob + 0x80.toByte(), PreparedHistoryCodec::decode) }
         assertThrows(Exception::class.java) { PreparedHistoryCodec.decode(legacy + "{}") }
         assertThrows(Exception::class.java) { PreparedHistoryCodec.decode(legacy.replaceFirst("\"t\":0", "\"t\":99")) }
+        val cancelled = java.util.concurrent.CancellationException("cancel mid-field")
+        val reader = object : java.io.StringReader(legacy) {
+            var total = 0
+            override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+                if (total > 4096) throw cancelled
+                return super.read(buffer, offset, length).also { total += it }
+            }
+        }
+        assertSame(cancelled, assertThrows(java.util.concurrent.CancellationException::class.java) {
+            PreparedHistoryCodec.decode(reader)
+        })
         assertThrows(java.util.concurrent.CancellationException::class.java) {
             Thread.currentThread().interrupt()
             try { SQLiteText.readBoundUtf8(blob, PreparedHistoryCodec::decode) } finally { Thread.interrupted() }

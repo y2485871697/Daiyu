@@ -329,9 +329,9 @@ internal object MarkdownParser {
                 } }
                 val rows = rawRows.map { (row, pendingCell) -> cells.indices.map { column ->
                     cancel.step()
-                    inline(row.getOrElse(column) { cancel.slice(line, line.length) }, cancel, column == pendingCell)
+                    cell(row.getOrElse(column) { cancel.slice(line, line.length) }, cancel, column == pendingCell)
                 } }
-                result += MarkdownBlock.Table(cells.map { cancel.step(); inline(it, cancel) }, rows, align); continue
+                result += MarkdownBlock.Table(cells.map { cancel.step(); cell(it, cancel) }, rows, align); continue
             }
             val paragraph = mutableListOf(line)
             i++
@@ -478,7 +478,12 @@ internal object MarkdownParser {
         mappedText(token.delimiter.toString().repeat(count), cancel, token.origins?.take(count)?.toIntArray())
 
     private fun inline(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
-        inline(source, 0, true, LinkWork(source.length), cancel, pendingTail).also { cancel.trace?.recordList(it, source) }
+        inline(source, 0, true, LinkWork(source.length), cancel, pendingTail)
+
+    // Only table cells consult the whole inline list for source ownership.
+    // Paragraphs and headings already carry exact origins on their leaves.
+    private fun cell(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
+        inline(source, cancel, pendingTail).also { cancel.trace?.recordList(it, source) }
 
     // Stop before every character handled specially by the tokenizer below. Keep cancellation
     // cooperative even when the whole input is a single unformatted run.
@@ -504,7 +509,7 @@ internal object MarkdownParser {
         if (prefix > 0 && prefix == source.length) return listOf(mappedText(source, cancel))
         val tokens = mutableListOf<Token>()
         val plain = StringBuilder()
-        val plainOrigins = cancel.trace?.let { mutableListOf<Int>() }
+        val plainOrigins = cancel.trace?.let { InlineOriginBuffer() }
         fun append(start: Int, end: Int = start + 1) {
             plain.append(source, start, end)
             if (plainOrigins != null) for (at in start until end) {
@@ -519,7 +524,7 @@ internal object MarkdownParser {
         fun flush() {
             if (plain.isNotEmpty()) {
                 val node = MarkdownInline.Text(plain.toString())
-                plainOrigins?.let { cancel.trace!!.record(node, it.toIntArray()); it.clear() }
+                plainOrigins?.let { cancel.trace!!.record(node, it.drain()) }
                 tokens += Token(node)
                 plain.clear()
             }
@@ -574,7 +579,7 @@ internal object MarkdownParser {
                 flush(); tokens += Token(lineBreak(i + 1)); i += 2; continue
             }
             if (c == '\n' && plain.endsWith("  ")) {
-                while (plain.endsWith(" ")) { cancel.step(); plain.setLength(plain.length - 1); plainOrigins?.removeAt(plainOrigins.lastIndex) }
+                while (plain.endsWith(" ")) { cancel.step(); plain.setLength(plain.length - 1); plainOrigins?.removeLast() }
                 flush(); tokens += Token(lineBreak(i)); i++; continue
             }
             if (c == '`') {

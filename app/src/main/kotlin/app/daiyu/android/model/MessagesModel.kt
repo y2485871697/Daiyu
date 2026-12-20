@@ -145,7 +145,7 @@ class MessagesModel internal constructor(
                 }
             }
             var request = MessagesRequest.withAssistantInstructions(
-                settings.requestOptions.apply(MessagesRequest.body(settings.model, transcript.requestRows(), tools, maxTokens,
+                settings.requestOptions.applyToDetachedRequest(MessagesRequest.body(settings.model, transcript.requestRows(), tools, maxTokens,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.MESSAGES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools)),
                 assistantInstructions,

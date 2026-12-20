@@ -41,6 +41,9 @@ class MessageHistoryTest {
         )
 
         val expanded = MessageHistory.expand(listOf(supplement, owner))
+        val indexed = MessageHistory.expandWithSources(listOf(supplement, owner))
+        assertEquals(expanded, indexed.map { it.message })
+        assertEquals(listOf(1, 1, 1), indexed.map { it.sourcePhysicalIndex })
         assertEquals(3, expanded.size)
         assertEquals(listOf("assistant", "user", "assistant"), expanded.map { it.role })
         assertEquals(listOf("owner", "supplement", "owner"), expanded.map { it.id.value })

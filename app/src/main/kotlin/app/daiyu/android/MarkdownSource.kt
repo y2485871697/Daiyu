@@ -27,8 +27,9 @@ class MarkdownSourceCoordinates private constructor(private val offsets: IntArra
 
         internal fun from(values: List<Int>, sourceLength: Int): MarkdownSourceCoordinates {
             require(values.isNotEmpty() && values.first() == 0 && values.last() == sourceLength)
-            require(values.zipWithNext().all { (left, right) -> left <= right && left >= 0 })
-            return MarkdownSourceCoordinates(values.toIntArray())
+            val offsets = values.toIntArray()
+            for (i in 1 until offsets.size) require(offsets[i - 1] <= offsets[i])
+            return MarkdownSourceCoordinates(offsets)
         }
     }
 }
@@ -47,7 +48,7 @@ data class MarkdownSourceWindow(val source: String, val start: Int, val end: Int
 internal class MarkdownSourceDocument(
     val source: String,
     val blocks: List<MarkdownBlock>,
-    private val origins: IdentityHashMap<Any, IntArray>,
+    private val origins: IdentityHashMap<Any, MarkdownOrigins>,
     private val rules: List<Int>,
     private val breaks: List<Int>,
 ) {
@@ -61,11 +62,7 @@ internal class MarkdownSourceDocument(
         fun owns(position: Int) = position >= from && position < until
         fun range(node: Any, text: String): String {
             val positions = checkNotNull(origins[node]) { "Missing Markdown source origins" }
-            check(positions.size == text.length)
-            val first = positions.indexOfFirst(::owns)
-            if (first < 0) return ""
-            val last = positions.indexOfLast(::owns) + 1
-            return text.substring(first, last)
+            return positions.slice(text, from, until)
         }
         fun inline(nodes: List<MarkdownInline>): List<MarkdownInline> = nodes.mapNotNull { node -> when (node) {
             is MarkdownInline.Text -> range(node, node.text).takeIf { it.isNotEmpty() }?.let { MarkdownInline.Text(it) }
@@ -75,7 +72,7 @@ internal class MarkdownSourceDocument(
             is MarkdownInline.Link -> inline(node.content).takeIf { it.isNotEmpty() }?.let { node.copy(content = it) }
             MarkdownInline.Break -> if (owns(breaks[hardBreak++])) node else null
         } }
-        fun hasSource(nodes: List<MarkdownInline>): Boolean = origins[nodes]?.any(::owns) == true
+        fun hasSource(nodes: List<MarkdownInline>): Boolean = origins[nodes]?.overlaps(from, until) == true
         fun crop(nodes: List<MarkdownBlock>): List<MarkdownBlock> = nodes.mapNotNull { node -> when (node) {
             is MarkdownBlock.Paragraph -> inline(node.content).takeIf { it.isNotEmpty() }?.let { node.copy(content = it) }
             is MarkdownBlock.Heading -> inline(node.content).takeIf { it.isNotEmpty() }?.let { node.copy(content = it) }
@@ -86,7 +83,7 @@ internal class MarkdownSourceDocument(
             is MarkdownBlock.Items -> {
                 val items = node.items.mapIndexedNotNull { index, item ->
                     val content = crop(item.blocks)
-                    val marker = origins[item]?.any(::owns) == true
+                    val marker = origins[item]?.overlaps(from, until) == true
                     if (content.isEmpty() && !marker) null else index to item.copy(blocks = content, showMarker = marker)
                 }
                 items.takeIf { it.isNotEmpty() }?.let { node.copy(start = node.start + it.first().first, items = it.map { pair -> pair.second }) }
@@ -111,7 +108,7 @@ internal class MarkdownSourceDocument(
 internal class MarkdownSourceTrace(private val source: String) {
     private data class Text(val origins: IntArray, val end: Int)
     private val texts = IdentityHashMap<String, Text>()
-    private val nodes = IdentityHashMap<Any, IntArray>()
+    private val nodes = IdentityHashMap<Any, MarkdownOrigins>()
     private val rules = mutableListOf<Int>()
     private val breaks = mutableListOf<Int>()
 
@@ -144,6 +141,7 @@ internal class MarkdownSourceTrace(private val source: String) {
 
     fun slice(text: String, start: Int, end: Int = text.length): String {
         val mapped = checkNotNull(texts[text]) { "Untracked Markdown source transformation" }
+        if (start == 0 && end == text.length) return text
         return remember(text.substring(start, end), mapped.origins.copyOfRange(start, end),
             mapped.origins.getOrElse(end) { mapped.end })
     }
@@ -156,6 +154,7 @@ internal class MarkdownSourceTrace(private val source: String) {
 
     fun join(lines: List<String>): String {
         if (lines.isEmpty()) return remember("", intArrayOf(), 0)
+        if (lines.size == 1) return lines.single()
         val length = lines.fold(lines.size - 1) { total, line -> Math.addExact(total, line.length) }
         val value = StringBuilder(length)
         val origins = IntArray(length)
@@ -172,8 +171,8 @@ internal class MarkdownSourceTrace(private val source: String) {
 
     fun positions(text: String): IntArray = checkNotNull(texts[text]).origins
     fun at(text: String, index: Int): Int = checkNotNull(texts[text]).let { mapped -> mapped.origins.getOrElse(index) { mapped.end } }
-    fun record(node: Any, origins: IntArray) { nodes[node] = origins }
-    fun recordList(nodes: List<MarkdownInline>, text: String) { this.nodes[nodes] = positions(text) }
+    fun record(node: Any, origins: IntArray) { nodes[node] = MarkdownOrigins.take(origins) }
+    fun recordList(nodes: List<MarkdownInline>, text: String) { record(nodes, positions(text)) }
     fun rule(line: String) { rules += at(line, line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)) }
     fun lineBreak(text: String, at: Int) { breaks += this.at(text, at) }
     fun document(blocks: List<MarkdownBlock>) = MarkdownSourceDocument(source, blocks, nodes, rules.toList(), breaks.toList())

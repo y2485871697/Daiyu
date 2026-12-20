@@ -17,6 +17,25 @@ class MarkdownProjectionCacheTest {
     private fun projection(vararg sources: String) = MarkdownProjection(sources.toList(),
         sources.associateWith(parser), parser)
 
+    @Test fun trimReleasesBothCachesWithoutInvalidatingBorrowedOrArchivedDocuments() {
+        val source = "**历史消息** 一段完整正文"
+        val projection = projection(source)
+        val mapped = MarkdownParser.parseDocument(source)
+        val turn = ChatTurnUi.Assistant("id", finalText = source,
+            finalContent = listOf(MessageContentUi.Text("body", source)))
+        val archive = PreparedHistoryMarkdown(listOf(turn)) {}
+        markdownProjectionCache.put(projection)
+        MarkdownDocuments.put(source, parser, false, mapped)
+        assertNotNull(markdownProjectionCache.get(listOf(source), parser))
+        assertSame(mapped, MarkdownDocuments.get(source, parser, false))
+        trimMarkdownCaches()
+        assertEquals(0L, markdownProjectionCache.sourceCharge())
+        assertNull(markdownProjectionCache.get(listOf(source), parser))
+        assertNull(MarkdownDocuments.get(source, parser, false))
+        assertEquals(projection.blocks[source], mapped.window(0, source.length))
+        assertEquals(mapped.blocks, archive.projection(listOf(source), emptyList())?.blocksAt(0))
+    }
+
     @Test fun exactCompletedProjectionReturnsWithoutReparsing() = runBlocking {
         val cache = MarkdownProjectionCache()
         val calls = AtomicInteger()

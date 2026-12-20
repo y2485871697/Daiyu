@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownSourceDocument
 import app.daiyu.android.MarkdownSourceWindow
+import app.daiyu.android.MarkdownSourceCoordinates
 import app.daiyu.android.domain.ReportedReasoning
 
 /** Worker-local scratch for ONE archive build. Never retained by published rows.
@@ -11,6 +12,7 @@ import app.daiyu.android.domain.ReportedReasoning
  * never by message ID, render key or hash alone. No live state or actions here. */
 internal class ArchiveSources {
     private val strings = HashMap<String, String>()
+    private val coordinates = HashMap<MarkdownSourceCoordinates, MarkdownSourceCoordinates>()
     private val blocks = HashMap<String, List<MarkdownBlock>>()
     private val documents = HashMap<String, MarkdownSourceDocument>()
     var sharedChars = 0L
@@ -35,7 +37,13 @@ internal class ArchiveSources {
     private fun window(value: MarkdownSourceWindow?): MarkdownSourceWindow? {
         if (value == null) return null
         val source = text(value.source)
-        return if (source === value.source) value else value.copy(source = source)
+        // The disk tree repeats the raw-to-display map in each segment. Share
+        // only equal offsets, never the segment boundaries or streaming phase.
+        val map = value.coordinates?.let { current ->
+            coordinates[current] ?: current.also { if (coordinates.size < 1024) coordinates[it] = it }
+        }
+        return if (source === value.source && map === value.coordinates) value
+            else value.copy(source = source, coordinates = map)
     }
     private fun reasoning(value: ReportedReasoning): ReportedReasoning {
         val source = text(value.text)

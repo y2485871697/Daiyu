@@ -67,10 +67,22 @@ data class ProviderRequestOptions(
         }
     }
 
+    /** Only the three session builders hand off a fresh body with detached
+     * history. Authorization, option checks and final wire validation are shared. */
+    internal fun applyToDetachedRequest(base: JSONObject, protocol: ProviderProtocol, nativeSearchEnabled: Boolean): JSONObject {
+        if (customBody.isEmpty()) return apply(base, protocol, nativeSearchEnabled)
+        validate(protocol, nativeSearchEnabled)
+        return finish(RequestBodyMerge.mergeIntoDetached(base, parseBody()), protocol, nativeSearchEnabled)
+    }
+
     internal fun apply(base: JSONObject, protocol: ProviderProtocol, nativeSearchEnabled: Boolean = nativeSearchRequested): JSONObject {
         if (customBody.isEmpty() && speedMode == null && !codex && anthropicVersion == null && !nativeSearchEnabled && !voiceTextOnly) return base
         validate(protocol, nativeSearchEnabled)
         val merged = if (customBody.isEmpty()) base else RequestBodyMerge.merge(base, parseBody())
+        return finish(merged, protocol, nativeSearchEnabled)
+    }
+
+    private fun finish(merged: JSONObject, protocol: ProviderProtocol, nativeSearchEnabled: Boolean): JSONObject {
         if (!nativeSearchEnabled) NATIVE_SEARCH_FIELDS.forEach(merged::remove)
         if (protocol == ProviderProtocol.RESPONSES) GptServiceTier.apply(merged, speedMode, codex)
         if (voiceTextOnly) {

@@ -403,7 +403,7 @@ class ResponsesModel internal constructor(
                 }
             }
             var request = ResponsesRequest.withAssistantInstructions(
-                settings.requestOptions.apply(ResponsesRequest.body(settings.model, transcript.requestRows(), tools, settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.RESPONSES,
+                settings.requestOptions.applyToDetachedRequest(ResponsesRequest.body(settings.model, transcript.requestRows(), tools, settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.RESPONSES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)),
                 assistantInstructions,
             )

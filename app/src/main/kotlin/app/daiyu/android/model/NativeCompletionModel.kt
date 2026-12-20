@@ -148,7 +148,7 @@ class NativeCompletionModel internal constructor(
                     transcript.append(row)
                 }
             }
-            var request = settings.requestOptions.apply(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
+            var request = settings.requestOptions.applyToDetachedRequest(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
                 settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools))
             if (settings.protocol == ProviderProtocol.GEMINI) sessionContext?.outputImageRatio?.let { ratio ->
                 val config = request.optJSONObject("generationConfig") ?: org.json.JSONObject().also { request.put("generationConfig", it) }

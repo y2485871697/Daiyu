@@ -18,6 +18,7 @@ internal class MarkdownProjectionCache(
     private data class Entry(val projection: MarkdownProjection, val sourceChars: Long)
     private val entries = LinkedHashMap<Key, Entry>(16, .75f, true)
     private var sourceChars = 0L
+    @Synchronized internal fun clear() { entries.clear(); sourceChars = 0L }
     @Synchronized internal fun sourceCharge(): Long = sourceChars
 
     @Synchronized
@@ -81,7 +82,7 @@ internal class MarkdownProjectionCache(
     @Synchronized
     fun put(projection: MarkdownProjection) {
         if (app.daiyu.android.storage.ChatCacheBudget.constrained()) {
-            entries.clear(); sourceChars = 0L
+            clear()
             return
         }
         val chars = projection.sources.sumOf { it.length.toLong() } +

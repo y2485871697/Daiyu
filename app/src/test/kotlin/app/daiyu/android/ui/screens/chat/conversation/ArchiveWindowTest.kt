@@ -3,10 +3,32 @@ package app.daiyu.android.ui.screens.chat.conversation
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.MarkdownSourceWindow
+import app.daiyu.android.MarkdownSourceCoordinates
 import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveWindowTest {
+    @Test fun equalDisplayMapsShareButDifferentOmissionsKeepTheirOwnBoundaries() {
+        val sharing = ArchiveSources()
+        fun cut(offsets: List<Int>): MarkdownSourceWindow {
+            val map = MarkdownSourceCoordinates.from(offsets, 3)
+            val window = MarkdownSourceWindow("xyz", 1, 3, coordinates = map)
+            val item = MessageContentUi.Text("body", window.displaySource(), window)
+            val turn = ChatTurnUi.Assistant("m", finalContent = listOf(item))
+            val raw = IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 80L)
+            val decoded = PreparedHistoryCodec.decode(PreparedHistoryCodec.encode(raw))
+            val shared = sharing.share(decoded)
+            return (shared.turns.single() as ChatTurnUi.Assistant).finalContent.single().markdownWindow!!
+        }
+        val first = cut(listOf(0, 0, 1, 2, 3))
+        val equal = cut(listOf(0, 0, 1, 2, 3))
+        val other = cut(listOf(0, 1, 2, 2, 3))
+        assertSame(first.coordinates, equal.coordinates)
+        assertNotSame(first.coordinates, other.coordinates)
+        assertEquals("xy", first.displaySource())
+        assertEquals("y", other.displaySource())
+    }
+
     @Test fun distantRowsAndExactMarkdownAreAvailableOnFirstAccessInEitherDirection() {
         val index = ChatHistoryIndex(ConversationId("c"), List(100) { i ->
             ChatHistoryIndex.Row(i.toLong(), "m$i", "run", "assistant", 1, emptyList(), "m$i")

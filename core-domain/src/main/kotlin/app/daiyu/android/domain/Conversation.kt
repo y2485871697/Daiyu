@@ -103,19 +103,24 @@ object MessageHistory {
         if (history.none { it.historySegments.isNotEmpty() }) {
             history.forEach(MessageImages::validate)
             history
-        } else expandWithSources(history).map { it.message }
+        } else expandInto(history) { row, _ -> row }
 
     /** The source is the durable owner, never a duplicate standalone supplement. */
-    fun expandWithSources(history: List<Message>): List<ExpandedEntry> {
+    fun expandWithSources(history: List<Message>): List<ExpandedEntry> = expandInto(history, ::ExpandedEntry)
+
+    // The ordinary model path needs no per-row source wrappers or intermediate
+    // segment lists. Keep exactly one expansion and validation implementation.
+    private inline fun <T> expandInto(history: List<Message>, output: (Message, Int) -> T): List<T> {
         history.forEach(MessageImages::validate)
-        if (history.none { it.historySegments.isNotEmpty() }) return history.mapIndexed { index, message -> ExpandedEntry(message, index) }
+        if (history.none { it.historySegments.isNotEmpty() }) return history.mapIndexed { index, message -> output(message, index) }
         val supplements = validatedSupplements(history)
         val originalRows = history.associateBy { it.key() }
 
-        return history.flatMapIndexed { source, row ->
+        val expanded = ArrayList<T>(history.size)
+        history.forEachIndexed { source, row ->
             if (row.historySegments.isNotEmpty()) {
-                row.historySegments.map { segment ->
-                    ExpandedEntry(row.copy(
+                row.historySegments.forEach { segment ->
+                    expanded.add(output(row.copy(
                         id = segment.messageId,
                         role = segment.role,
                         blocks = segment.blocks,
@@ -127,14 +132,13 @@ object MessageHistory {
                             Key(row.conversationId, row.runId, segment.messageId)]?.createdAt,
                         status = if (segment.role == Message.USER_ROLE) RunStatus.COMPLETED else row.status,
                         error = if (segment.role == Message.USER_ROLE) null else row.error
-                    ), source)
+                    ), source))
                 }
-            } else if (row.key() in supplements.keys) {
-                emptyList()
-            } else {
-                listOf(ExpandedEntry(row, source))
+            } else if (row.key() !in supplements) {
+                expanded.add(output(row, source))
             }
         }
+        return expanded
     }
 
     fun validate(history: List<Message>) {

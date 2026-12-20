@@ -121,6 +121,7 @@ class ChatApplication:Application() {
     private var touchHaptics: AutoCloseable? = null
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        app.daiyu.android.ui.screens.chat.conversation.trimMarkdownCaches()
         if (::controller.isInitialized) controller.database.trimChatCaches()
     }
     override fun onCreate() {

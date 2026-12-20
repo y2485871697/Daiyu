@@ -207,7 +207,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             check(!started) { "Runner只能启动一次" }
             started = true
             identity = initial
-            sourceMessageIds.addAll((history + initial).flatMap { listOf(it.id) + it.historySegments.map { segment -> segment.messageId } })
+            fun recordIds(row: Message) {
+                sourceMessageIds.add(row.id)
+                row.historySegments.forEach { sourceMessageIds.add(it.messageId) }
+            }
+            history.forEach(::recordIds)
+            recordIds(initial)
         }
         val body: suspend () -> Message = { runBody(initial, history, allowBarrier) }
         body.startCoroutine(object : Continuation<Message> {

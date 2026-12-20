@@ -7,23 +7,22 @@ import org.json.JSONObject
 object RequestBodyMerge {
     
     @JvmStatic
-    fun merge(providerBody: JSONObject, userBody: JSONObject): JSONObject {
-        val result = copyObject(providerBody)
+    fun merge(providerBody: JSONObject, userBody: JSONObject): JSONObject =
+        mergeIntoDetached(copyObject(providerBody), userBody)
+
+    /** Exclusively owned wire tree only. Do not pass transcript rows, shared
+     * templates or any other borrowed containers. The overlay is never mutated. */
+    internal fun mergeIntoDetached(result: JSONObject, userBody: JSONObject): JSONObject {
         val keys = userBody.keys()
         while (keys.hasNext()) {
             val key = keys.next()
             val userValue = userBody.get(key)
-            val mergedValue = if (result.has(key)) {
-                val providerValue = result.get(key)
-                if (providerValue is JSONObject && userValue is JSONObject) {
-                    merge(providerValue, userValue)
-                } else {
-                    copyValue(userValue)
-                }
+            val existing = result.opt(key)
+            if (existing is JSONObject && userValue is JSONObject) {
+                mergeIntoDetached(existing, userValue)
             } else {
-                copyValue(userValue)
+                result.put(key, copyValue(userValue))
             }
-            result.put(key, mergedValue)
         }
         return result
     }
@@ -33,9 +32,9 @@ object RequestBodyMerge {
      */
     @JvmStatic
     fun merge(providerBody: JSONObject, userBodies: List<JSONObject>): JSONObject {
-        var result = copyObject(providerBody)
+        val result = copyObject(providerBody)
         for (userBody in userBodies) {
-            result = merge(result, userBody)
+            mergeIntoDetached(result, userBody)
         }
         return result
     }

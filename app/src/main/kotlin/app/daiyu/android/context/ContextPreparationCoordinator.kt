@@ -216,10 +216,15 @@ internal fun freezeContextMessages(messages: List<Message>): List<Message> =
 private fun freezeRow(message: Message): Message =
     message.copy(blocks = frozenBlocks(message.blocks), protocolItems = frozenProtocol(message.protocolItems),
         reportedReasoning = immutable(message.reportedReasoning),
-        historySegments = Collections.unmodifiableList(message.historySegments.map { segment ->
+        historySegments = if (message.historySegments.isEmpty()) emptyList() else Collections.unmodifiableList(message.historySegments.map { segment ->
             segment.copy(blocks = frozenBlocks(segment.blocks), protocolItems = frozenProtocol(segment.protocolItems),
                 reportedReasoning = immutable(segment.reportedReasoning))
         }))
 
 private fun <T> immutable(values: List<T>): List<T> =
-    if (values is ColdHistoryList<*>) values else Collections.unmodifiableList(ArrayList(values))
+    when {
+        values is ColdHistoryList<*> -> values
+        values.isEmpty() -> emptyList()
+        values.size == 1 -> Collections.singletonList(values[0])
+        else -> Collections.unmodifiableList(ArrayList(values))
+    }

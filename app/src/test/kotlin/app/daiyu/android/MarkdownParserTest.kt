@@ -15,6 +15,37 @@ class MarkdownParserTest {
         MarkdownInline.Break -> "\n"
     } }
 
+    @Test fun runMapsPreserveEveryBoundaryIncludingDuplicatesGapsDenseAndReorderedPositions() {
+        val contiguous = IntArray(10000) { it + 5 }
+        assertEquals(2, MarkdownOrigins.take(contiguous).storedInts)
+        for (positions in listOf(intArrayOf(), intArrayOf(9), IntArray(80) { it * 2 },
+            IntArray(80) { 80 - it }, IntArray(80) { it / 2 },
+            IntArray(96) { it + 3 + (if (it >= 33) 9 else 0) - (if (it >= 65) 1 else 0) })) {
+            val map = MarkdownOrigins.take(positions)
+            val source = String(CharArray(positions.size) { ('A'.code + it).toChar() })
+            assertEquals(positions.lastOrNull(), map.lastOrNull())
+            for (start in 0..165) for (end in start..165) {
+                val first = positions.indexOfFirst { it >= start && it < end }
+                val last = positions.indexOfLast { it >= start && it < end }
+                assertEquals(first >= 0, map.overlaps(start, end))
+                assertEquals(if (first < 0) "" else source.substring(first, last + 1), map.slice(source, start, end))
+            }
+        }
+    }
+
+    @Test fun longMappedFormattingKeepsExactOutputAcrossSurrogatesHardBreaksAndEntities() {
+        val left = "正文".repeat(160)
+        val right = "尾部".repeat(175)
+        val raw = "${left}🙂**强调** &amp;  \r\n$right"
+        val doc = MarkdownParser.parseDocument(raw)
+        assertEquals(MarkdownParser.parse(raw), doc.blocks)
+        fun body(from: Int, end: Int) = doc.window(from, end).joinToString("") { text((it as MarkdownBlock.Paragraph).content) }
+        for (cut in left.length - 2..raw.indexOf(right) + 2) {
+            assertEquals(body(0, raw.length), body(0, cut) + body(cut, raw.length))
+        }
+        assertEquals(left, body(0, left.length + 1))
+    }
+
     @Test fun plainTextReusesTheInputButSourceWindowsStillOwnTheirOwnOccurrences() {
         val plain = "文字🙂，编号 123 ".repeat(1_000)
         assertSame(plain, (MarkdownParser.inline(plain).single() as MarkdownInline.Text).text)

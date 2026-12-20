@@ -56,13 +56,19 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     // reports are a separate source, never fabricated from the frame clock.
     @android.annotation.SuppressLint("NewApi")
     private object SurfaceReports {
-        fun register(view: android.view.View, handler: Handler, out: MutableList<LongArray>): AutoCloseable? =
-            view.rootSurfaceControl?.registerOnJankDataListener({ task -> handler.post(task) }) { reports ->
+        fun register(view: android.view.View, handler: Handler, out: MutableList<LongArray>): AutoCloseable? {
+            val registration = view.rootSurfaceControl?.registerOnJankDataListener({ task -> handler.post(task) }) { reports ->
                 for (report in reports) if (out.size < 12000) {
                     out.add(longArrayOf(report.vsyncId, report.presentTimeNanos, report.jankType.toLong(),
-                        report.frameIntervalNanos, report.actualAppFrameTimeNanos))
+                        report.scheduledAppFrameTimeNanos, report.actualAppFrameTimeNanos))
                 }
+            } ?: return null
+            // The platform handle isn't Closeable. Flush is best-effort: a late or
+            // missing classification must never be treated as a presented frame.
+            return AutoCloseable {
+                try { registration.flush() } finally { registration.removeAfter(0L) }
             }
+        }
     }
     private var page by mutableStateOf(false)
     private var idle: Boolean? = null
@@ -255,7 +261,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     check(!worker.isAlive)
                     File(dir, "live-offsets.csv").writeText("at_ns,raw_px,applied_px,pixel_probe\n" +
                         offsets.joinToString("\n") { "${it[0]},${Float.fromBits(it[1].toInt())},${Float.fromBits(it[2].toInt())},$pixelProbe" })
-                    File(dir, "surface-reports.csv").writeText("surface_token,present_ns,jank_type,interval_ns,app_frame_ns\n" +
+                    File(dir, "surface-reports.csv").writeText("surface_token,present_ns,jank_type,scheduled_app_ns,app_frame_ns\n" +
                         surfaceReports.joinToString("\n") { it.joinToString(",") })
                     File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
                         captures.joinToString("\n") { it.joinToString(",") })

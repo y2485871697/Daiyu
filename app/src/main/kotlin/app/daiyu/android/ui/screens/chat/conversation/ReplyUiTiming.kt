@@ -7,7 +7,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
-internal fun MarkdownReveal.waitStage(text: MessageContentUi.Text): Stage = when {
+internal fun MarkdownPresentation.waitStage(text: MessageContentUi.Text): Stage = when {
     !hasSource(text.itemId, text.text, text.markdownWindow) -> Stage.REPLY_WAIT_PROJECTION
     !ready(text.itemId, text.text, text.markdownWindow) -> Stage.REPLY_WAIT_REVEAL
     else -> Stage.REPLY_WAIT_DRAW

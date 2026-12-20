@@ -182,16 +182,17 @@ internal val LocalTableSelection = staticCompositionLocalOf<State<Boolean>?> { n
 
 /** Read animation state at the text leaf, not at the assistant row or its tool cards. */
 @Composable
-internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, reveal: MarkdownReveal,
+internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, reveal: MarkdownPresentation,
     partId: String, modifier: Modifier = Modifier, generationComplete: Boolean = true,
     deferBlockReveal: Boolean = false,
     sourceWindow: app.daiyu.android.MarkdownSourceWindow? = null,
     bodyPaintFeedback: Boolean = false,
 ) {
-    val publication = reveal.publication
-    val sourceReady = reveal.ready(partId, text, sourceWindow)
+    val publication = (reveal as? MarkdownReveal)?.publication
+    val sourceReady = reveal.ready(partId, text, sourceWindow) &&
+        (reveal !is ArchiveProse.Mount || blocks === reveal.prose.blocks)
     SideEffect {
-        publication.active = true
+        publication?.active = true
         if (sourceReady && blocks != null) reveal.presented(partId)
     }
     val ink = rememberPartInk(reveal, partId, bodyPaintFeedback)
@@ -217,7 +218,7 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
 }
 
 @Composable
-private fun MarkdownPaintApplied(reveal: MarkdownReveal, partId: String) {
+private fun MarkdownPaintApplied(reveal: MarkdownPresentation, partId: String) {
     val visible = reveal.limit(partId)
     SideEffect { reveal.applied(partId, visible) }
 }

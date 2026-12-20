@@ -61,12 +61,16 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             else HC.HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, request.serial, target.toLong())
     }
     val requester = if (request != null && target >= 0) remember { BringIntoViewRequester() } else null
-    val probing = pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active
-    // The effect runs after composition. Preserve the actual lookup time separately.
-    val lookupNs = if (probing) remember(history, index, pages) { System.nanoTime() } else 0L
-    val plan = remember(history, index, pages) { pages?.lookup(index) }
-    if (pages != null && probing) {
-        LaunchedEffect(history, pages, index) { pages.reportMount(index, plan != null, lookupNs) }
+    // Probe once at the real lookup. Turning on tracing later must not re-probe
+    // an existing row, turn an earlier miss into a hit or invent a timestamp.
+    val timing = remember(history, index, pages) {
+        if (pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) ArchiveRenderPages.LookupTiming() else null
+    }
+    val plan = remember(history, index, pages) {
+        if (pages != null && timing != null) timing.measure(pages, index) else pages?.lookup(index)
+    }
+    if (pages != null && timing != null) {
+        LaunchedEffect(history, pages, index) { pages.reportMount(index, plan != null, timing) }
     }
     val unplanned = if (plan == null) remember(history, index) {
         UnplannedArchiveRow.at(content, markdown, index)

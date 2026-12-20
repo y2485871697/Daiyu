@@ -4303,7 +4303,7 @@ private fun AssistantTurnSection(
         visualScope?.historicalBaseline == true && initialBaseline == bodySources &&
         visualScope.reopenedBody(turn.listKey).isEmpty() && LocalReplyPlayback.current == null &&
         !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) archiveProse else null
-    val reveal = key(turn.workflowPrefixSealed) {
+    val reveal: MarkdownPresentation = key(turn.workflowPrefixSealed) {
         if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
             fixedProse.bind(ChatGeometryTrace.newId())
         } else rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
@@ -4317,7 +4317,7 @@ private fun AssistantTurnSection(
         val row = LocalArchivePlan.current?.diagnosticRow ?: unplannedRow?.row
         DisposableEffect(reveal) {
             ChatGeometryTrace.sample("archive_prose_bind", "row" to row, "owner" to reveal.diagnosticOwner,
-                "from_page" to (preparedBody != null),
+                "from_page" to (preparedBody != null), "receipt_only" to (reveal is ArchiveProse.Mount),
                 "leaves" to fixedProse.ends.size, "display_chars" to fixedProse.ends.last())
             onDispose { }
         }
@@ -4532,7 +4532,7 @@ private fun rememberWorkflowEntrances(turn: ChatTurnUi.Assistant, ordered: Assis
 // does not need to rebuild a workflow just to restart that wait.
 @Composable
 private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, scope: WorkflowVisualScope?,
-    reveal: MarkdownReveal, bodyVisible: Boolean, reasoningReady: Boolean) {
+    reveal: MarkdownPresentation, bodyVisible: Boolean, reasoningReady: Boolean) {
     if (LocalChatPresentationActive.current &&
         LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true) {
         workflow.value.body.filterIsInstance<MessageContentUi.Text>().firstOrNull {
@@ -4549,7 +4549,7 @@ private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, s
 }
 
 @Composable
-private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownPresentation, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean) {
     val turn = snapshot.reply
@@ -4663,7 +4663,7 @@ private fun UserMessageBody(text: String, modifier: Modifier = Modifier) {
 /** Projection and reveal updates are consumed only by text leaves, not the workflow host. */
 @Composable
 internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: List<MarkdownTypingSource>, projection: MarkdownProjection?,
-    reveal: MarkdownReveal, generationComplete: Boolean, streamAnswer: Boolean = false,
+    reveal: MarkdownPresentation, generationComplete: Boolean, streamAnswer: Boolean = false,
     reportNarrationDraw: Boolean = false, streamingPart: String? = null, traceRow: String? = null): @Composable (MessageContentUi.Text, Modifier) -> Unit {
     val currentSources = rememberUpdatedState(sources)
     val currentProjection = rememberUpdatedState(projection)
@@ -4680,7 +4680,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             val key = remember(traceRow, text.itemId) { "body:${traceRow.length}:$traceRow:${text.itemId}" }
             modifier.replayContentPaint(key, 4) { minOf(displayed.length, currentReveal.value.limit(text.itemId)) }
         } else modifier
-        val measured = if (ChatGeometryTrace.active && currentReveal.value.archiveProse != null) {
+        val measured = if (ChatGeometryTrace.active && currentReveal.value is ArchiveProse.Mount) {
             val owner = currentReveal.value.diagnosticOwner
             val placement = remember(owner) {
                 var placed = false
@@ -4699,7 +4699,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             drawContent()
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
-                val ink = current.publication.inks[text.itemId]
+                val ink = current.existingInk(text.itemId)
                 val cursor = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { ink?.position }
                 val drawSource = replyDrawSourceId(traceRow, if (streamAnswer) "body" else "workflow", text.itemId)
                 val sourceDrawn = current.wasDrawn(text.itemId, text.text, text.markdownWindow)
@@ -4722,7 +4722,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                     "first_glyph_cursor_chars" to ink?.firstGlyphCursor, "first_glyph_route" to ink?.firstGlyphRoute,
                     "source_drawn" to sourceDrawn)
             }
-            if (reportNarrationDraw && !current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&
+            if (reportNarrationDraw && current is MarkdownReveal && !current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&
                 current.ready(text.itemId, text.text, text.markdownWindow)) current.drawn(text.itemId)
         }
         if (text.itemId in plainNarration) {

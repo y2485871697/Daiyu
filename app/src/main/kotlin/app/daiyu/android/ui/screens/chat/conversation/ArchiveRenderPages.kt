@@ -260,9 +260,24 @@ internal class ArchiveRenderPages {
     private var latencyNs = 16_000_000L
     fun lookup(index: Int) = demand.lookup(index)
 
-    fun reportMount(index: Int, hit: Boolean, lookupNs: Long) {
+    // Diagnostic-only clock pair. Keep lookup_ns as the original monotonic timestamp;
+    // composition, deferred effects and later trace delivery are not lookup work.
+    class LookupTiming {
+        var startNs = 0L
+            private set
+        var elapsedNs = 0L
+            private set
+        fun measure(pages: ArchiveRenderPages, index: Int): ArchiveRenderPlan? {
+            startNs = System.nanoTime()
+            val result = pages.lookup(index)
+            elapsedNs = System.nanoTime() - startNs
+            return result
+        }
+    }
+
+    fun reportMount(index: Int, hit: Boolean, timing: LookupTiming) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "row" to index,
-            "plan_hit" to hit, "lookup_ns" to lookupNs)
+            "plan_hit" to hit, "lookup_ns" to timing.startNs, "lookup_elapsed_ns" to timing.elapsedNs)
     }
 
     private fun recordLatency(duration: Long) {

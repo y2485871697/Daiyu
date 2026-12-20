@@ -27,6 +27,24 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Shared observations only. A mounted archive cannot advance, receive a network
+ * update, own a playback lane or enqueue a character callback. */
+@Stable
+internal sealed interface MarkdownPresentation {
+    val diagnosticOwner: Long
+    val settled: Boolean
+    fun settledAtVisibleFrontier(): Boolean
+    fun bodyInkComplete(): Boolean
+    fun applied(id: String, visible: Int)
+    fun presented(id: String)
+    fun wasDrawn(id: String, text: String, window: MarkdownSourceWindow?): Boolean
+    fun limit(id: String): Int
+    fun visibility(id: String): State<Int>
+    fun hasSource(id: String, text: String, window: MarkdownSourceWindow?): Boolean
+    fun ready(id: String, text: String, window: MarkdownSourceWindow? = null): Boolean
+    fun existingInk(id: String): MarkdownInk?
+}
+
 @Stable
 internal class MarkdownReveal(
     private val target: MarkdownTypingTarget?,
@@ -35,13 +53,13 @@ internal class MarkdownReveal(
     budgets: MarkdownRevealBudgets = MarkdownRevealBudgets(derivedStateOf { target }, frame),
     internal val publication: MarkdownPaintPublication = MarkdownPaintPublication(),
     val inkEnabled: Boolean = false,
-    val diagnosticOwner: Long = 0L,
+    override val diagnosticOwner: Long = 0L,
     private val requestedSources: Map<String, MarkdownTypingSource> = emptyMap(),
     private val inkBaseline: Map<String, Int>? = null,
     private val reopenedInk: Map<String, Int> = emptyMap(),
-    internal val archiveProse: ArchiveProse? = null,
     val onDocumentAdvance: () -> Unit = {},
-) {
+) : MarkdownPresentation {
+    override fun existingInk(id: String) = publication.inks[id]
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
     fun inkFor(id: String, stopped: Boolean): MarkdownInk {
         val original = if (inkBaseline != null) inkBaseline[id] ?: 0 else target?.let { it.limit(id, it.start) } ?: 0
@@ -53,7 +71,7 @@ internal class MarkdownReveal(
             if (renderIsBehindInk(id, previous)) previous
             else previous.forSource(part.source, start, stopped,
                 exactRewriteEnd = part.length.takeIf { requestedSources[id] == part.source })
-        } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source, archiveProse)
+        } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
         if (!stopped && restored > 0) ink.restorePrefix(restored)
         publication.inks[id] = ink
         return ink
@@ -64,19 +82,19 @@ internal class MarkdownReveal(
         return ink.aheadOf(parsed, requested)
     }
     private val completion = derivedStateOf { exact && target != null && visible() >= target.total }
-    val settled: Boolean get() = completion.value && publication.settled(target)
-    fun settledAtVisibleFrontier() = exact && target != null && publication.settledAtVisibleFrontier()
-    fun bodyInkComplete() = !inkEnabled || target?.parts?.all { part -> part.length == 0 ||
+    override val settled: Boolean get() = completion.value && publication.settled(target)
+    override fun settledAtVisibleFrontier() = exact && target != null && publication.settledAtVisibleFrontier()
+    override fun bodyInkComplete() = !inkEnabled || target?.parts?.all { part -> part.length == 0 ||
         publication.inks[part.source.id]?.covers(part.source, part.length) == true } == true
-    fun applied(id: String, visible: Int) {
+    override fun applied(id: String, visible: Int) {
         target?.let { publication.applied(it, id, visible) }
     }
-    fun presented(id: String) {
+    override fun presented(id: String) {
         target?.parts?.firstOrNull { it.source.id == id }?.takeIf { limit(id) >= it.length }?.let {
             publication.presented(id, it.source)
         }
     }
-    fun wasDrawn(id: String, text: String, window: MarkdownSourceWindow?): Boolean =
+    override fun wasDrawn(id: String, text: String, window: MarkdownSourceWindow?): Boolean =
         ready(id, text, window) && (displayText(id).isEmpty() || publication.wasDrawn(id, text, window))
 
     fun drawn(id: String) {
@@ -90,14 +108,14 @@ internal class MarkdownReveal(
     private val limits = target?.let { current -> current.parts.associate { part ->
         part.source.id to budgets.visibility(part.source.id)
     } }.orEmpty()
-    fun limit(id: String): Int = limits[id]?.value ?: 0
-    fun visibility(id: String): State<Int> = limits[id] ?: hiddenMarkdownVisibility
+    override fun limit(id: String): Int = limits[id]?.value ?: 0
+    override fun visibility(id: String): State<Int> = limits[id] ?: hiddenMarkdownVisibility
     private val readiness = target?.parts?.associate { part ->
         part.source.id to (part.source to derivedStateOf { limit(part.source.id) >= part.length })
     }.orEmpty()
-    fun hasSource(id: String, text: String, window: MarkdownSourceWindow?): Boolean =
+    override fun hasSource(id: String, text: String, window: MarkdownSourceWindow?): Boolean =
         readiness[id]?.first?.let { it.text == text && it.window == window } == true
-    fun ready(id: String, text: String, window: MarkdownSourceWindow? = null): Boolean =
+    override fun ready(id: String, text: String, window: MarkdownSourceWindow?): Boolean =
         readiness[id]?.let { (source, state) -> source.text == text && source.window == window && state.value } == true
 }
 
@@ -182,7 +200,7 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
 internal val LocalMarkdownPaintPublication = staticCompositionLocalOf<MarkdownPaintPublication?> { null }
 internal val LocalMarkdownReceiptClock = staticCompositionLocalOf<() -> Long> { System::nanoTime }
 
-private val hiddenMarkdownVisibility: State<Int> = derivedStateOf { 0 }
+internal val hiddenMarkdownVisibility: State<Int> = derivedStateOf { 0 }
 
 internal data class MarkdownTypingFrame(val target: MarkdownTypingTarget?, val visible: Int)
 

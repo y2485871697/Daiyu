@@ -448,30 +448,68 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(display.length, first.limit(id))
         assertTrue(first.ready(id, source.text))
         assertFalse(first.ready(id, source.text + "!"))
-        first.publication.active = true
+        val equalCopy = String(source.text.toCharArray())
+        assertFalse(first.ready(id, equalCopy))
+        assertNull(first.existingInk(id))
+        assertEquals(0, first.limit("other"))
+        first.presented("other")
         assertFalse(first.settled)
-        val ink = first.inkFor(id, stopped = false)
+        val ink = first.inkFor(id)
+        assertTrue(ink === first.existingInk(id))
         assertTrue(ink.staticBaseline(display.length, null))
         assertTrue(first.bodyInkComplete())
         assertFalse(ink.hasPaintedGlyph)
         assertFalse(second.bodyInkComplete())
-        val pending = Any()
-        first.publication.setPending(pending, true)
         first.presented(id)
-        assertFalse(first.settled)
-        first.drawn(id)
-        assertFalse(first.wasDrawn(id, source.text, null))
-        first.publication.setPending(pending, false)
         assertTrue(first.settled)
         assertFalse(first.wasDrawn(id, source.text, null))
-        ink.baselineDraw(0, fixed.ends.first())
+        first.applied(id, display.length - 1)
+        ink.baselineDraw(0, fixed.ends.first()) // not installed yet
+        first.applied(id, display.length)
+        for ((_, offset, length) in fixed.slots.drop(1).asReversed()) {
+            ink.baselineDraw(offset, length)
+            ink.baselineDraw(offset, length)
+        }
         assertTrue(ink.hasPaintedGlyph)
         assertNull(ink.onGlyphDrawn)
-        first.drawn(id)
+        assertFalse(first.wasDrawn(id, source.text, null))
+        ink.baselineDraw(1, fixed.ends.first() - 1)
+        ink.baselineDraw(0, display.length)
+        first.paintedLeaf(second.inkFor(id), 0, fixed.ends.first())
+        assertFalse(first.wasDrawn(id, source.text, null))
+        ink.baselineDraw(0, fixed.ends.first())
         assertTrue(first.wasDrawn(id, source.text, null))
+        assertFalse(first.wasDrawn(id, equalCopy, null))
+        assertFalse(second.settled)
         assertFalse(second.wasDrawn(id, source.text, null))
-        assertFalse(second.inkFor(id, false).hasPaintedGlyph)
-        assertTrue(ink !== second.inkFor(id, false))
+        assertFalse(second.inkFor(id).hasPaintedGlyph)
+        assertTrue(ink !== second.inkFor(id))
+    }
+
+    @Test fun fixedArchiveSingleLeafAndSixteenLeavesRequireNativeReceiptsForEachVisit() {
+        for (n in listOf(1, 16)) {
+            val turn = ChatTurnUi.Assistant("arch-$n", finalText = (1..n).joinToString("\n\n") { "para **$it**" })
+            val body = checkNotNull(singleBody(turn))
+            val fixed = checkNotNull(body.prose)
+            assertEquals(n, fixed.ends.size)
+            val source = body.inputs.single()
+            val id = source.id
+            repeat(2) { visit ->
+                val mount = fixed.bind(visit.toLong())
+                val ink = mount.inkFor(id)
+                mount.applied(id, fixed.ends.last())
+                ink.baselineDraw(0, fixed.ends.first())
+                mount.presented(id)
+                assertTrue(mount.settledAtVisibleFrontier())
+                for (index in fixed.ends.indices.reversed()) {
+                    assertFalse(mount.wasDrawn(id, source.text, null))
+                    val start = if (index == 0) 0 else fixed.ends[index - 1]
+                    ink.baselineDraw(start, fixed.ends[index] - start)
+                }
+                assertTrue(mount.wasDrawn(id, source.text, null))
+                assertNull(ink.onGlyphDrawn)
+            }
+        }
     }
 
     @Test fun firstLayoutUsesOnlyItsPhysicalRowAndAlreadyResolvedOrdinaryBlocks() {
@@ -489,9 +527,9 @@ class ChatRowPrefetchStrategyTest {
         val b = fixed.bind(53L)
         val id = inputs.single().id
         assertTrue(a.visibility(id).value == 8 && b.visibility(id).value == 8)
-        assertTrue(a.inkFor(id, false) !== b.inkFor(id, false))
-        assertNull(a.inkFor(id, false).onGlyphDrawn)
-        assertFalse(b.inkFor(id, false).hasPaintedGlyph)
+        assertTrue(a.inkFor(id) !== b.inkFor(id))
+        assertNull(a.inkFor(id).onGlyphDrawn)
+        assertFalse(b.inkFor(id).hasPaintedGlyph)
         assertNull(row.prose(owner, turn.copy(), section, inputs, projection))
         assertNull(row.prose(PreparedHistoryMarkdown(content.turns) {}, turn, section, inputs, projection))
         assertNull(row.prose(owner, turn, section.copy(pending = section.body), inputs, projection))

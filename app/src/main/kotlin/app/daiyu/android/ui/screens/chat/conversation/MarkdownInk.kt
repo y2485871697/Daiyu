@@ -16,7 +16,8 @@ import androidx.compose.ui.text.TextLayoutResult
 
 /** Position is a fractional UTF-16 offset for drawing; the clock spends graphemes, not code units. */
 internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null,
-    val archiveProse: ArchiveProse? = null) {
+    private val archiveMount: ArchiveProse.Mount? = null) {
+    val archiveProse get() = archiveMount?.prose
     fun forSource(next: MarkdownTypingSource, baseline: Int, stopped: Boolean, exactRewriteEnd: Int? = null): MarkdownInk {
         if (stopped) return this
         val previous = source
@@ -138,6 +139,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             firstGlyphRoute = lastAdvanceRoute ?: "initial"
         }
         if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
+        archiveMount?.paintedLeaf(this, offset, whole)
     }
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
         recordFirstGlyph(offset, whole)
@@ -278,12 +280,13 @@ internal val LocalMarkdownInk = staticCompositionLocalOf<MarkdownInk?> { null }
 internal val LocalInkOffset = staticCompositionLocalOf { -1 }
 
 @Composable
-internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedback: Boolean = false): MarkdownInk? {
-    if (!reveal.inkEnabled) return null
+internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaintFeedback: Boolean = false): MarkdownInk? {
     // A fixed archive mount starts at the last glyph. It never advances, so no
     // frame loop, feedback handler or live pending owner is needed. Keep the
     // same MarkdownInk and native draw callbacks, including baselineDraw.
-    if (reveal.archiveProse != null) return remember(reveal, id) { reveal.inkFor(id, stopped = false) }
+    if (reveal is ArchiveProse.Mount) return remember(reveal, id) { reveal.inkFor(id) }
+    check(reveal is MarkdownReveal)
+    if (!reveal.inkEnabled) return null
     val text = reveal.displayText(id)
     val bounds = remember(text) { MarkdownTextBoundaries(text) }
     val currentText by rememberUpdatedState(text)

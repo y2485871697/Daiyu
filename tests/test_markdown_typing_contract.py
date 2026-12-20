@@ -219,10 +219,16 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn('fixedProse.bind(ChatGeometryTrace.newId())', branch)
         binding = (BASE / 'ArchiveProse.kt').read_text().split('fun bind(owner:', 1)[1].split('companion object', 1)[0]
         for token in ('MarkdownTypingState(', 'withFrameNanos', 'rememberMarkdownReveal(', 'onDocumentAdvance',
-                      'ReplyCharacterTicks(', 'publication.presented(', '.baselineDraw(', 'publication.drawn('):
+                      'ReplyCharacterTicks(', 'publication.presented(', '.baselineDraw(', 'publication.drawn(',
+                      'MarkdownPaintPublication(', 'MarkdownReveal(', 'MarkdownTypingTarget(', 'MarkdownTypingFrame(',
+                      'MarkdownRevealBudgets(', 'Channel(', 'MutableStateFlow(', 'setPending('):
             self.assertNotIn(token, binding + branch)
         ink = (BASE / 'MarkdownInk.kt').read_text().split('internal fun rememberPartInk(', 1)[1]
-        fixed = ink.index('if (reveal.archiveProse != null) return remember(reveal, id)')
+        self.assertIn('internal sealed interface MarkdownPresentation', self.typing)
+        self.assertIn('!installed || !published', binding)
+        self.assertIn('owner !== ink', binding)
+        self.assertIn('archiveMount?.paintedLeaf(this, offset, whole)', (BASE / 'MarkdownInk.kt').read_text())
+        fixed = ink.index('if (reveal is ArchiveProse.Mount) return remember(reveal, id)')
         for token in ('MarkdownTextBoundaries(', 'ReplyCharacterTicks(', 'android.os.Handler(', 'setTypingPending('):
             self.assertLess(fixed, ink.index(token))
 

@@ -345,6 +345,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             val fixed = bindings.associateBy { it.getLong("owner") }
             assertTrue("No fixed archive prose binding", fixed.isNotEmpty())
             assertEquals("Each remount needs its own draw owner", bindings.size, fixed.size)
+            assertTrue("Unexpected live publication", bindings.all { it.getBoolean("receipt_only") })
             assertTrue("First layout did not use published prose", bindings.any { !it.getBoolean("from_page") })
             assertTrue("Lookahead did not bind prose", bindings.any { it.getBoolean("from_page") })
             assertTrue("Direction reversal did not remount any same physical row",
@@ -353,7 +354,11 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 it.optString("event") == "reply_reveal_source"
             })
             val mounts = events.filter { it.optString("event") == "archive_render_mount" }
-            assertTrue(mounts.isNotEmpty() && mounts.all { it.getLong("lookup_ns") in 1L..it.getLong("at_ns") })
+            assertTrue(mounts.isNotEmpty() && mounts.all {
+                val startNs = it.getLong("lookup_ns")
+                val atNs = it.getLong("at_ns")
+                startNs in 1L..atNs && it.getLong("lookup_elapsed_ns") in 0L..(atNs - startNs)
+            })
             assertTrue("Missing positive placement", events.any { it.optString("event") == "archive_prose_placed" &&
                 it.getLong("owner") in fixed && it.getInt("width") > 0 && it.getInt("height") > 0 })
             assertTrue(bindings.all { it.getInt("leaves") == 2 && it.getInt("row") in 0 until count })
@@ -370,6 +375,13 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 painted.any { it.getBoolean("from_page") })
             assertTrue("A reverse remount must draw under an independent owner", painted.groupBy { it.getInt("row") }
                 .values.any { rows -> rows.map { it.getLong("owner") }.distinct().size >= 2 })
+            val complete = draws.filter { it.getBoolean("source_drawn") }
+            assertTrue("A complete receipt requires a glyph", complete.all { it.getBoolean("has_painted_glyph") })
+            for (paged in listOf(false, true)) {
+                assertTrue("Missing full draw receipt, from_page=$paged", complete.any {
+                    fixed.getValue(it.getLong("owner")).getBoolean("from_page") == paged
+                })
+            }
             for (draw in draws) {
                 val length = fixed.getValue(draw.getLong("owner")).getInt("display_chars")
                 assertFalse(draw.getBoolean("feedback_bound"))

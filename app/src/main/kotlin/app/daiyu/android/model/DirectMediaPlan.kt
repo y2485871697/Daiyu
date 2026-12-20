@@ -100,18 +100,40 @@ class DirectMediaPlan private constructor(
         fun capture(settings: ModelSettings, user: Message, openVideo: (MessageVideoReference) -> InputStream,
                     openFile: (SelectedMedia) -> InputStream,
                     diagnostic: (DiagnosticEvent) -> Unit = {}): DirectMediaPlan? {
+            val trace = settings.protocol == ProviderProtocol.RESPONSES && user.blocks.any {
+                it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
+            }
             if (settings.protocol !in setOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES) ||
-                user.role != Message.USER_ROLE || user.protocolItems.isNotEmpty()) return null
+                user.role != Message.USER_ROLE || user.protocolItems.isNotEmpty()) {
+                if (trace) diagnostic(DiagnosticEvent.RESPONSES_MEDIA_INVALID_USER)
+                return null
+            }
             val route = DirectMediaRoute.from(settings)
-            if (route == DirectMediaRoute.NONE || route.approvalOnly) return null
+            if (route == DirectMediaRoute.NONE || route.approvalOnly) {
+                if (trace) diagnostic(if (route.approvalOnly) DiagnosticEvent.RESPONSES_MEDIA_APPROVAL_ONLY
+                    else DiagnosticEvent.RESPONSES_MEDIA_ROUTE_DISABLED)
+                return null
+            }
             var budget = DirectMediaRoute.MAX_BYTES
             val videos = linkedMapOf<MessageVideoReference, StreamingMedia>()
             val refs = user.blocks.videoAssets()
             // The local fallback manifest describes the complete video set. Don't hide it for a partial set.
-            if (refs.size <= DirectMediaRoute.MAX_ITEMS && refs.all {
-                    it.owner.messageId == user.id.value && it.owner.conversationId == user.conversationId.value &&
-                        route.acceptsVideo(it.mime, it.bytes)
-                } && refs.sumOf { it.bytes } <= budget) {
+            // Report the actual gate, not a second reconstruction from a possibly different UI selection.
+            val videoBlock = when {
+                refs.size > DirectMediaRoute.MAX_ITEMS -> DiagnosticEvent.RESPONSES_VIDEO_COUNT_LIMIT
+                refs.any { it.owner.messageId != user.id.value || it.owner.conversationId != user.conversationId.value } ->
+                    DiagnosticEvent.RESPONSES_VIDEO_OWNER_MISMATCH
+                refs.any { it.bytes !in 1..budget } || refs.sumOf { it.bytes } > budget -> DiagnosticEvent.RESPONSES_VIDEO_SIZE_LIMIT
+                refs.any { !route.acceptsVideo(it.mime, it.bytes) } -> when {
+                    refs.any { it.mime != "video/mp4" } -> DiagnosticEvent.RESPONSES_VIDEO_FORMAT
+                    settings.catalogMediaInputs?.video == false -> DiagnosticEvent.RESPONSES_VIDEO_CATALOG_DISABLED
+                    else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_ROUTE
+                }
+                else -> null
+            }
+            if (videoBlock != null) {
+                if (trace) diagnostic(videoBlock)
+            } else {
                 for (ref in refs) {
                     videos[ref] = StreamingMedia(ref.bytes, ref.sha256) { openVideo(ref) }
                     budget -= ref.bytes
@@ -140,9 +162,14 @@ class DirectMediaPlan private constructor(
                     previous = line
                 }
             }
-            if (videos.isEmpty() && files.isEmpty()) return null
+            if (videos.isEmpty() && files.isEmpty()) {
+                if (trace && videoBlock == null) diagnostic(DiagnosticEvent.RESPONSES_MEDIA_FILE_SKIPPED)
+                return null
+            }
             return DirectMediaPlan(settings.requestEndpoint(), diagnostic, settings.model, settings.protocol,
-                user.conversationId.value, user.id, videos, files)
+                user.conversationId.value, user.id, videos, files).also {
+                if (trace && it.responseVideos.isNotEmpty()) diagnostic(DiagnosticEvent.RESPONSES_VIDEO_PLAN_READY)
+            }
         }
     }
 }

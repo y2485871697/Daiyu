@@ -4911,8 +4911,15 @@ class ChatController internal constructor(private val application:Application,
         // Only the current explicitly submitted user can bind originals to a native input.
         // No authorization travels to summary, title, child or auxiliary model sessions.
         val responsesMedia = requestConfig.protocol == app.daiyu.android.model.ProviderProtocol.RESPONSES
-        val directMedia = if (sessionModel == null || mediaSend != null || voiceConversation || gui != null ||
-            (responsesMedia && (actionRevision != null || nativeVideo != null))) null else
+        val mediaBlock = when {
+            sessionModel == null -> DiagnosticEvent.RESPONSES_MEDIA_NO_SESSION
+            mediaSend != null -> DiagnosticEvent.RESPONSES_MEDIA_GENERATION
+            voiceConversation -> DiagnosticEvent.RESPONSES_MEDIA_VOICE
+            gui != null -> DiagnosticEvent.RESPONSES_MEDIA_GUI
+            responsesMedia && actionRevision != null -> DiagnosticEvent.RESPONSES_MEDIA_REVISION
+            else -> null
+        }
+        val directMedia = if (mediaBlock != null || (responsesMedia && nativeVideo != null)) null else
             app.daiyu.android.model.DirectMediaPlan.capture(requestConfig, user,
                 openVideo = { ref -> videoAttachments.store.openOriginal(ref.owner, ref) { !isRunUnfenced(assistant) } },
                 openFile = { ref ->
@@ -4921,7 +4928,10 @@ class ChatController internal constructor(private val application:Application,
                 }, diagnostic = { event -> diagnostics?.recordAsync(event) })
         if (responsesMedia && directMedia == null && nativeVideo == null && user.blocks.any {
                 it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
-            }) diagnostics?.recordAsync(DiagnosticEvent.RESPONSES_MEDIA_REFERENCE_ONLY)
+            }) {
+            if (mediaBlock != null) diagnostics?.recordAsync(mediaBlock)
+            diagnostics?.recordAsync(DiagnosticEvent.RESPONSES_MEDIA_REFERENCE_ONLY)
+        }
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
             directMedia = directMedia,
             videoChatTrace = mediaOutput?.takeIf { it.target.video }?.let {

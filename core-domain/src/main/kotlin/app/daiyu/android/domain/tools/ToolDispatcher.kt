@@ -66,7 +66,9 @@ class ToolDispatcher(
             if (definition.capability !in session.enabled) return rejected("capability_disabled")
             val arguments = try { definition.schema.parse(invocation.arguments) }
                 catch (_: RuntimeException) { return rejected("invalid_arguments") }
-            val plan = try { tool.prepare(arguments) }
+            val plan = try {
+                if (tool is CallScopedTool) tool.prepareForCall(arguments, invocation.id) else tool.prepare(arguments)
+            }
                 catch (rejectedInput: ToolInputRejected) { return rejected(rejectedInput.reason.code) }
                 catch (_: Exception) { return rejected("preparation_failed") }
             if (plan.requiresContext && owner == null) return rejected("tool_execution_context_required")
@@ -131,7 +133,7 @@ class ToolDispatcher(
                 val denial = if (stopped(index)) ExecutionReceipt.NotExecuted("batch_stopped_before_execution")
                     else try {
                         val plan = plans[index]
-                        plan.admit(contexts[index]) ?: plan.admitReplay()
+                        plan.admit(contexts[index]) ?: plan.admitReplay(entry.payload)
                             ?: if (cancelled()) ExecutionReceipt.NotExecuted("batch_stopped_before_execution") else null
                     } catch (failure: Exception) {
                         if (failure is InterruptedException) Thread.currentThread().interrupt()

@@ -1,5 +1,6 @@
 package app.daiyu.android.domain.tools
 
+import app.daiyu.android.domain.ToolCallId
 import app.daiyu.android.domain.ToolInvocation
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.runtime.WaitTiming
@@ -65,6 +66,12 @@ interface RegisteredTool {
     val definition: ToolDefinition
     fun prepare(arguments: ToolArguments): PreparedTool
 }
+/** Pure lookup of a previously executed call's input snapshot. The ledger still checks
+ * the task, normalized request and entire effect; a call id alone never authorizes execution. */
+interface CallScopedTool : RegisteredTool {
+    fun prepareForCall(arguments: ToolArguments, callId: ToolCallId?): PreparedTool
+    override fun prepare(arguments: ToolArguments) = prepareForCall(arguments, null)
+}
 /** Dispatcher-created execution data; no model-supplied identity or reconstructed authorization. */
 class ToolExecutionContext internal constructor(
     val owner: RunExecutionOwner,
@@ -88,7 +95,7 @@ class PreparedTool private constructor(
     internal val approveWrite: ((ToolExecutionContext) -> TaskAuthorization?)? = null,
     internal val repeatConfirmed: Boolean = false,
     private val beforeReservation: (() -> PreparedTool)? = null,
-    private val beforeReplay: (() -> ExecutionReceipt.NotExecuted?)? = null,
+    private val beforeReplay: ((String) -> ExecutionReceipt.NotExecuted?)? = null,
     internal val approvalDeniedCode: ((ToolExecutionContext) -> String)? = null
 ) {
     constructor(writeEffect: WriteEffect? = null, execute: () -> ExecutionReceipt) : this(writeEffect, execute, null)
@@ -110,12 +117,12 @@ class PreparedTool private constructor(
         check(it.beforeReservation == null) { "recursive_preparation_refresh" }
     } ?: this
 
-    internal fun admitReplay(): ExecutionReceipt.NotExecuted? = beforeReplay?.invoke()
+    internal fun admitReplay(payload: String): ExecutionReceipt.NotExecuted? = beforeReplay?.invoke(payload)
 
     companion object {
         /** Revalidate a cached read result before delivery. May perform bounded reads,
          * but must not execute the original adapter, write, or change the cached receipt. */
-        fun guardedRead(checkReplay: () -> ExecutionReceipt.NotExecuted?, execute: () -> ExecutionReceipt): PreparedTool =
+        fun guardedRead(checkReplay: (String) -> ExecutionReceipt.NotExecuted?, execute: () -> ExecutionReceipt): PreparedTool =
             PreparedTool(null, execute, null, beforeReplay = checkReplay)
 
         /** A host consent callback for one exact effect; never mutates the run's frozen grant.

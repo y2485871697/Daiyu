@@ -122,6 +122,12 @@ internal class RunCatalogTools(
     private val closeLock = Any()
     private var activeDispatches = 0
     private val commandDispatchLock = Any()
+    private val memoryMutations = setOf("assistant_memory_write", "assistant_memory_delete")
+    @Volatile private var memoryWriteUnconfirmed = false
+
+    // Serialize memory writes through final ledger feedback, not just through the file save.
+    private fun needsDispatchLock(calls: List<ToolInvocation>) =
+        commandFactory != null || (memoryContext?.memoryWritePort != null && calls.any { it.name in memoryMutations })
     private var observingClose = false
     private var activeCreations = 0
     private var pendingStops = 0
@@ -317,7 +323,7 @@ internal class RunCatalogTools(
         require(checkNotNull(owner) { "tool_owner_not_bound" }.owns(message)) { "tool_run_owner_mismatch" }
     }
     override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> =
-        if (commandFactory == null) executeBatch(message, invocations, cancelled)
+        if (!needsDispatchLock(invocations)) executeBatch(message, invocations, cancelled)
         else synchronized(commandDispatchLock) { executeBatch(message, invocations, cancelled) }
 
     private fun executeBatch(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
@@ -326,6 +332,7 @@ internal class RunCatalogTools(
         // A closed catalog cannot open a leaf ticket: leaf revocation is already final.
         if (!beginDispatch()) return batch.invocations.map { ToolDispatchResult(it.id, DispatchOutcome.NotExecuted("run_closed")) }
         try {
+            batch.blockedByUnknownMemoryWrite()?.let { return it }
             return checkNotNull(bridge) { "catalog_not_prepared" }.execute(message, batch.invocations) { closed.get() || cancelled() }
                 .also(batch::finish)
         } catch (failure: Throwable) {
@@ -334,7 +341,7 @@ internal class RunCatalogTools(
         } finally { endDispatch() }
     }
     override fun start(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): ReceiptBatchStart =
-        if (commandFactory == null) startBatch(message, invocations, cancelled)
+        if (!needsDispatchLock(invocations)) startBatch(message, invocations, cancelled)
         else synchronized(commandDispatchLock) { startBatch(message, invocations, cancelled) }
 
     private fun startBatch(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): ReceiptBatchStart {
@@ -343,6 +350,7 @@ internal class RunCatalogTools(
         if (!beginDispatch()) return ReceiptBatchStart.Completed(
             batch.invocations.map { ToolDispatchResult(it.id, DispatchOutcome.NotExecuted("run_closed")) })
         try {
+            batch.blockedByUnknownMemoryWrite()?.let { return ReceiptBatchStart.Completed(it) }
             return checkNotNull(bridge) { "catalog_not_prepared" }.start(message, batch.invocations) { closed.get() || cancelled() }
                 .also { result ->
                     when (result) {
@@ -358,6 +366,14 @@ internal class RunCatalogTools(
     }
 
     private inner class CatalogBatch(val invocations: List<ToolInvocation>) {
+        // Do not reserve a new effect for a write that was never attempted.
+        fun blockedByUnknownMemoryWrite(): List<ToolDispatchResult>? {
+            if (!memoryWriteUnconfirmed || invocations.none { it.name in memoryMutations }) return null
+            return invocations.map { call ->
+                ToolDispatchResult(call.id, if (call.name in memoryMutations) DispatchOutcome.Unknown("unknown_effect_protected")
+                    else DispatchOutcome.NotExecuted("batch_contains_unknown_replay"))
+            }
+        }
         private var finalForwarded = false
         fun finish(results: List<ToolDispatchResult>) {
             check(!finalForwarded) { "catalog_batch_already_finished" }
@@ -389,6 +405,7 @@ internal class RunCatalogTools(
 
     private fun fenceUncertainTools(names: Set<String>) {
         if (names.isEmpty()) return
+        if (names.any { it in memoryMutations }) memoryWriteUnconfirmed = true
         // Keep admission fences on affected stateful resources, not on unrelated tool families.
         ordinary.filterNot { it is RunOrdinaryGenerationTools }.forEach { scope ->
             if (scope.tools.any { it.definition.name in names }) scope.markUnknown()

@@ -17,6 +17,7 @@ internal class MediaResearchAgent(
 ) {
     private val candidates = mutableListOf<Candidate>()
     private val pages = linkedMapOf<Int, MediaReading>()
+    private val qualified = mutableSetOf<Int>()
     private val visited = mutableSetOf<HttpUrl>()
     private val blocked = mutableSetOf<String>()
     private var readAttempts = 0
@@ -57,8 +58,24 @@ internal class MediaResearchAgent(
         val slice = text.drop(offset).take(5200)
         if (slice.isNotBlank()) excerpts[id to offset] = slice
     }
-    private fun context(note: String): String {
+    private fun find(id: Int, key: String): String {
+        val text = pages.getValue(id).text
+        val spans = excerpts.filterKeys { it.first == id }.map { (k,v) -> k.second until k.second + v.length }
+        var start = 0
+        while (true) {
+            val pos = text.indexOf(key,start,ignoreCase=true)
+            if (pos < 0) return if (start == 0) "正文未命中" else "命中均在已读段落，勿重复查找"
+            val prior = spans.firstOrNull { pos in it && pos + key.length - 1 <= it.last }
+            if (prior == null) {
+                show(id,(pos - 900).coerceAtLeast(0))
+                return "已展示新命中，页 $id 位置 $pos"
+            }
+            start = prior.last + 2 - key.length
+        }
+    }
+    private fun context(note: String, round: Int, stale: Int): String {
         val data = JSONObject().put("model",t.model).put("mode",mode).put("last",note)
+            .put("actionsLeft",16-round).put("readsLeft",8-readAttempts).put("stale",stale)
             .put("searched",JSONArray(searched.toList())).put("listed",JSONArray(listed.toList()))
         val navigation = JSONArray()
         candidates.forEachIndexed { id,c ->
@@ -67,6 +84,8 @@ internal class MediaResearchAgent(
             if (page == null && (c.url in visited || c.url.host in blocked)) row.put("unavailable",true)
             else if (page == null) row.put("candidate",c.description).put("visited",c.url in visited)
             else row.put("page",page.url.host + page.url.encodedPath).put("chars",page.text.length).put("links",page.links.size)
+            if (page != null) row.put("eligible",id in qualified)
+                .put("completeText",page.text.length <= 5200).put("listed",id in listed)
             navigation.put(row)
         }
         val docs = JSONArray()
@@ -88,7 +107,7 @@ internal class MediaResearchAgent(
         var spent = 0
         repeat(16) {
             currentCoroutineContext().ensureActive()
-            val input = context(note)
+            val input = context(note,it,stale)
             spent += input.length + prompt.length
             if (input.length > 56000 || spent > 400000) limit()
             val action = ask(prompt,input)
@@ -129,6 +148,10 @@ internal class MediaResearchAgent(
                             val body = MediaPublicGuide.cleanBody(page.text,secret)
                             require(safe(body))
                             pages[id] = page.copy(text=body,links=page.links.filter { it.url.host == page.url.host && eligible(it.url) })
+                            try {
+                                MediaPublicGuide.rendered(t,page.url.toString(),body,secret)
+                                qualified.add(id)
+                            } catch (_: MediaLookupFailure) { /* Still useful for navigation. */ }
                             show(id,0)
                             note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
                         }
@@ -137,15 +160,16 @@ internal class MediaResearchAgent(
                 "list_links" -> {
                     fields("id")
                     val id = id()
-                    if (listed.add(id)) add(pages.getValue(id).links)
+                    val prior = candidates.size
+                    val links = pages.getValue(id).links
+                    if (listed.add(id)) add(links)
+                    note = "页 $id 已列链接，新增 ${candidates.size - prior} 个候选，勿再列此页"
                 }
                 "find_in_page" -> {
                     fields("id","text")
                     val id = id()
                     val key = (action.get("text") as String).also { require(it.isNotBlank() && it.length <= 80) }
-                    val text = pages.getValue(id).text
-                    val pos = text.indexOf(key,ignoreCase=true)
-                    if (pos >= 0) show(id,(pos-900).coerceAtLeast(0)) else note = "未命中"
+                    note = find(id,key)
                 }
                 "submit_capability" -> {
                     fields("capability","evidence")
@@ -172,9 +196,11 @@ internal class MediaResearchAgent(
         每轮只调用一个提供的工具，或只输出一个同名 JSON 动作。不返回网址、Markdown 或解释。完全无法核实才返回 {}。
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
         {"action":"read_page","id":0} 读 navigation 编号；已读页面无需重读。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
-        {"action":"list_links","id":0} 列已读页同站链接，继续读取相关接口、示例或限制页。
-        {"action":"find_in_page","id":0,"text":"请求正文关键词"} 查找已读页后续内容。资料不足时继续查阅。
+        {"action":"list_links","id":0} 仅列 links>0 且 listed=false 的已读页同站链接。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
+        {"action":"find_in_page","id":0,"text":"请求正文关键词"} 仅查 completeText=false 的页，找未展示的命中段。短页已读完。
+        actionsLeft 含本轮。连续三轮无新资料即停止。资料够就立即提交；stale>=2 时不要重复查阅，提交能核实的结果或换未读资料。
         {"action":"submit_capability","evidence":{"model":0,"ratio":1,"resolution":1,"allow":1},"capability":{...}}
+        提交的最外层只能有 action、evidence、capability（工具调用不含 action）。parameters、binding 和可选 allow、defaults 均放在 capability 内。
         只根据 documents 正文提交。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
         各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
         允许组需有同一行的搭配依据或明确独立组合说明。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：

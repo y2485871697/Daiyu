@@ -116,7 +116,9 @@ class CloudResearch {
                                     if (native && !discovery && posts.get() == 1) {
                                         val tr = requireNotNull(nativeTrace)
                                         val n = JSONObject(text).getJSONArray("navigation").length()
-                                        seeded = tr.completed > 0 && tr.citationLinks > 0 && tr.fallback == null && !publicSearch && n > 0
+                                        val wire = tr.json()
+                                        seeded = wire.optBoolean("wire_search_tool") && wire.optBoolean("wire_required_tool") &&
+                                            tr.completed > 0 && tr.citationLinks > 0 && tr.fallback == null && !publicSearch && n > 0
                                         record("seeded=$seeded;count=$n")
                                         check(seeded) // Do not pay for a fallback as a substitute for the native test.
                                     }
@@ -130,11 +132,11 @@ class CloudResearch {
                                                     if (event is ModelEvent.ToolReady) record("tool=${MediaResearchAgent.tools.indexOfFirst { it.name == event.invocation.name }}")
                                                     if (event is ModelEvent.ToolReady && event.invocation.name == "submit_capability") shape(event.invocation.arguments)
                                                     if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
-                                                    if (event is ModelEvent.TextFinal) {
+                                                    if (!discovery && event is ModelEvent.TextFinal) {
                                                         val action = runCatching { JSONObject(event.text).optString("action") }.getOrNull()
                                                         val code = listOf("search_web","read_page","list_links","find_in_page","submit_capability").indexOf(action ?: "")
                                                         record("action=$code;chars=${event.text.length}")
-                                                        if (!discovery && (code == 4 || code < 0)) shape(event.text)
+                                                        if (code == 4 || code < 0) shape(event.text)
                                                     }
                                                     sink(event)
                                                 }
@@ -168,6 +170,8 @@ class CloudResearch {
                 done = true
             } finally {
                 nativeTrace?.let { tr ->
+                    val wire = tr.json()
+                    record("search_tool=${wire.optBoolean("wire_search_tool")};required=${wire.optBoolean("wire_required_tool")};sources=${wire.optBoolean("wire_sources_include")}")
                     record("events=${tr.completed};citations=${tr.citationLinks};fallback=${tr.fallback?.name};read_seed=$readBeforePublicSearch;check=${tr.check?.name}")
                 }
                 attempts?.let { trace ->

@@ -426,6 +426,13 @@ class ResponsesModel internal constructor(
                 !settings.requestOptions.voiceTextOnly
             if (settings.requestOptions.lookupSources && settings.requestOptions.nativeSearchRequested) {
                 request.optJSONArray("include")?.put("web_search_call.action.sources")
+                // An isolated source lookup cannot use a prose-only answer. Never force a
+                // local tool, a normal conversation or the subsequent document reader.
+                val hosted = request.optJSONArray("tools")
+                if (tools.isEmpty() && hosted != null && hosted.length() == 1 &&
+                    hosted.optJSONObject(0)?.opt("type") == "web_search") {
+                    request.put("tool_choice", "required")
+                }
             }
             if (directImage) request.remove("include")
             hostedImage = sessionContext?.mediaSend == null && directImage && !settings.requestOptions.codex &&

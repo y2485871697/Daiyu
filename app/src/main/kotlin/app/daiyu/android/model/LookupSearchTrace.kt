@@ -159,6 +159,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
     var excludedPages = 0
     var skippedAnnotations = 0
     private var searchTool: Boolean? = null
+    private var requiredTool: Boolean? = null
     private var includeSources: Boolean? = null
 
     private companion object {
@@ -184,6 +185,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
             tool?.opt("type") in setOf("web_search", "web_search_preview", "deepseek_web_search", "web_search_20250305") ||
                 tool?.has("googleSearch") == true
         }
+        requiredTool = body.opt("tool_choice") == "required"
         val include = body.optJSONArray("include")
         includeSources = include != null && (0 until include.length()).any { include.opt(it) == "web_search_call.action.sources" }
     }
@@ -225,6 +227,7 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
             if (missingFields > 0) out.put("missing_fields", missingFields)
             if (extraFields > 0) out.put("extra_fields", extraFields)
             searchTool?.let { out.put("wire_search_tool", it) }
+            requiredTool?.let { out.put("wire_required_tool", it) }
             includeSources?.let { out.put("wire_sources_include", it) }
         }
 }

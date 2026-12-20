@@ -23,6 +23,9 @@ class MediaResearchTest {
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
+    @Test fun findBeyondVisibleHitAndReportProgress() {
+        for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="later")
+    }
     @Test fun keepPriorPagesAfterDocumentRejection() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image,issue="missing")
         for (stage in listOf(Stage.HTTP,Stage.MIME,Stage.SNAPSHOT,Stage.IO,Stage.DNS_OR_POLICY,Stage.TIMEOUT)) {
@@ -156,6 +159,7 @@ class MediaResearchTest {
                     else {
                         assertEquals(detail,url)
                         val body = when (issue) {
+                            "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(360) + request
                             "route" -> request.replace("/v1/","/other/")
                             "version" -> request.replace("1.5","15")
                             "hidden" -> request.replace("1440p","<span hidden>1440p</span>")
@@ -200,6 +204,18 @@ class MediaResearchTest {
                         override fun open(history: List<Message>,definitions: List<ToolDefinition>): ModelSession {
                             val input = (history.single().blocks.single() as MessageBlock.Text).text
                             assertFalse(target.host in input || reader.apiKey in input || settings.apiKey in input)
+                            if (issue == "later" && turns in 3..4) {
+                                val data = JSONObject(input)
+                                assertEquals(16-turns,data.getInt("actionsLeft"))
+                                assertEquals(6,data.getInt("readsLeft"))
+                                assertEquals(0,data.getInt("stale"))
+                                val page = data.getJSONArray("navigation").getJSONObject(docId)
+                                assertTrue(page.getBoolean("eligible"))
+                                assertFalse(page.getBoolean("completeText"))
+                                val docs = data.getJSONArray("documents")
+                                assertEquals(turns == 4,docs.toString().contains("1440p"))
+                                if (turns == 4) assertTrue(docs.getJSONObject(0).getInt("offset") > 0)
+                            }
                             if (issue == "missing" && turns in 3..4) {
                                 val data = JSONObject(input)
                                 assertTrue(data.getJSONArray("navigation").getJSONObject(1).getBoolean("unavailable"))

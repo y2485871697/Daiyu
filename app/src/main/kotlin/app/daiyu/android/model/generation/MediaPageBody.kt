@@ -1,6 +1,8 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.AlternateRead
+import app.daiyu.android.model.LookupBrowserTrace.StaticRead
 import app.daiyu.android.model.LookupBrowserTrace.Body
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -61,10 +63,21 @@ internal object MediaPageBody {
             root.select("td,th").forEach { it.after(org.jsoup.nodes.TextNode("|")) }
             val text = root.wholeText().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
             trace?.staticChars = text.length
-            if (text.length in 100..24000 && request.containsMatchIn(text)) {
-                checked(text)?.let { trace?.body = Body.STATIC; return it }
+            val result = when {
+                text.length < 100 -> StaticRead.SHORT
+                text.length > 24000 -> StaticRead.TOO_LARGE
+                !request.containsMatchIn(text) -> StaticRead.NO_REQUEST
+                else -> {
+                    checked(text)?.let {
+                        trace?.staticRead = StaticRead.ACCEPTED
+                        trace?.body = Body.STATIC
+                        return it
+                    }
+                    StaticRead.REJECTED
+                }
             }
-        }
+            trace?.staticRead = result
+        } else trace?.staticRead = if (root == null) StaticRead.NO_SINGLE_ROOT else StaticRead.NESTED
         context.ensureActive()
         // Only an explicit publisher-declared representation of this exact path; ignore <base>,
         // redirects, locale links and credentials. Never synthesize a URL or follow arbitrary anchors.
@@ -79,10 +92,12 @@ internal object MediaPageBody {
         }.distinct().singleOrNull()
         if (md != null) {
             trace?.body = Body.ALTERNATE
+            trace?.alternateRead = AlternateRead.READING
             val content = alternate(md)
             context.ensureActive()
-            checked(content)?.let { return it }
-        }
+            checked(content)?.let { trace?.alternateRead = AlternateRead.ACCEPTED; return it }
+            trace?.alternateRead = if (content == null) AlternateRead.UNREADABLE else AlternateRead.REJECTED
+        } else trace?.alternateRead = AlternateRead.NO_UNIQUE_LINK
         trace?.body = Body.RENDER
         return render()
     }

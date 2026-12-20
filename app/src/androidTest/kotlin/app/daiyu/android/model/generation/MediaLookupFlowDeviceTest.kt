@@ -9,12 +9,17 @@ class MediaLookupFlowDeviceTest : TestCase() {
         MediaPublicFlowTest().documentSelectionThroughSingleUsePlacementInAllFourModes()
     }
 
+    fun testNativeReceiptAndDocumentTraceRemainSeparate() {
+        MediaDiscoveryTest().completedReplyWithoutSearchEvidenceUsesASeparateDocumentOnlyCall()
+    }
+
     fun testPageChoiceAndEvidence() {
         MediaPageReadTest().apply {
             numberOnlyAfterRankingTheFinalCandidatesInAllModes()
             staticArticleInsteadOfShortContainerRejectsHiddenEvidence()
             shortPageCanUseOnlyDeclaredSamePageRepresentation()
             versionAndInputMustMatchTheRequestNotTheResponse()
+            shortRenderRetainsEarlierRejectionsWithoutPageData()
             cancellationIsNotARenderFallback()
         }
     }

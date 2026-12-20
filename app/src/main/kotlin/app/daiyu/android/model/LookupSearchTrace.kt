@@ -6,6 +6,25 @@ import org.json.JSONObject
 /** Request-local counters and bounded, failure-only answer/source evidence. Never hold a wire object or item ID. */
 internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false) {
     val browser = if (captureRawEvidence) LookupBrowserTrace() else null
+    enum class Route { NATIVE, DOCUMENT_DIRECT, DOCUMENT_AFTER_NATIVE }
+    enum class Fallback { NO_EVENT, NO_COMPLETION, NO_CITATION, SOURCE_REJECTED, NO_COMBINATIONS }
+    private var route: Route? = null
+    private var toolsEnabled = false
+    private var nativePreferred = false
+    private var nativeSupported = false
+    private var previousSearch: JSONObject? = null
+    var fallback: Fallback? = null
+
+    // Record the original switches, not the isolated document request's forced-off options.
+    // Only retain the categorical snapshot, never the first trace's raw answer or links.
+    fun noteRoute(options: ProviderRequestOptions, supported: Boolean, path: Route, previous: LookupSearchTrace? = null) {
+        toolsEnabled = options.searchToolsEnabled
+        nativePreferred = options.preferNativeSearch
+        nativeSupported = supported
+        route = path
+        previousSearch = previous?.json()
+    }
+
     enum class Check {
         CALL_FIELDS, KIND, PAGE_FIELDS, PAGE_URL, PAGE_METADATA, SIGNATURE, ERROR, ID, STATUS,
         ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
@@ -171,6 +190,10 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
 
     fun json() = JSONObject().put("running_events", running).put("completed_events", completed)
         .put("receipts", receipts).put("protocol_items", terminalItems).put("validation_site", check?.name ?: "NONE").also { out ->
+            route?.let { out.put("lookup_route", it.name).put("search_tools_enabled", toolsEnabled)
+                .put("native_preferred", nativePreferred).put("native_supported", nativeSupported) }
+            fallback?.let { out.put("fallback_reason", it.name) }
+            previousSearch?.let { out.put("native_attempt", it) }
             browser?.appendTo(out)
             out.put("done_items", doneCount)
             mentioned?.let { out.put("http_400_mentions", JSONArray(it)) }

@@ -15,6 +15,7 @@ class MediaDiscoveryTest {
     private val lookup = ModelSettings("https://api.example.org/v1", "text-engine", "fixture-token", false,
         requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
     private var calls = 0
+    private lateinit var lastTrace: app.daiyu.android.model.LookupSearchTrace
     private fun read(t: MediaTarget, host: String = "docs.orbivane.org", publicDoc: String? = null, incomplete: String? = null,
         decorate: (JSONObject) -> Unit = {}, change: (JSONObject) -> Unit = {}): MediaLookupEvidence = runBlocking {
         val page = if (t.video) "video-example" else "image-example"
@@ -55,6 +56,7 @@ class MediaDiscoveryTest {
                     GenerationHttpResponse(200,publicDoc.toByteArray(),"text/html")
                 }
             }, createPort = { snapshot, instructions ->
+                lastTrace = requireNotNull(snapshot.requestOptions.lookupTrace)
                 val native = publicDoc == null || (incomplete != null && requests.isEmpty())
                 check(snapshot.requestOptions.nativeSearchRequested == native && "binding" in instructions)
                 check(requests.size == if (native) 0 else 2)
@@ -92,6 +94,8 @@ class MediaDiscoveryTest {
             val t = requireNotNull(MediaTarget.from("slot",settings,image))
             val result = read(t)
             assertTrue(result.byCitation && !result.document)
+            assertEquals("NATIVE", lastTrace.json().getString("lookup_route"))
+            assertFalse(lastTrace.json().has("fallback_reason"))
             val caps = requireNotNull(result.resolve(t,true))
             val option = requireNotNull(caps.choice("7:5", "1440p", if (video) 23 else null))
             val wire = MediaWirePlan.resolve(t,option,settings,result.publisher).newSend(settings)
@@ -126,6 +130,10 @@ class MediaDiscoveryTest {
             val t = MediaTarget("new-render-7", "relay.example.org", "responses", video, image, "k")
             val doc = "<main>new-render-7 ${mediaInputMode(video,image)} parameters.aspect_ratio 7:5 parameters.mode example 1440p parameters.duration 23 <script>hidden-script</script></main>"
             val result = read(t,publicDoc=doc)
+            val log = lastTrace.json()
+            assertEquals("DOCUMENT_DIRECT", log.getString("lookup_route"))
+            assertTrue(log.getBoolean("native_supported"))
+            assertFalse(log.getBoolean("search_tools_enabled") || log.has("native_attempt"))
             assertTrue(result.document && !result.byCitation)
             assertNotNull(result.resolve(t,true)?.choice("7:5","1440p", if (video) 23 else null))
             val mismatch = runCatching { read(t,publicDoc=doc.replace("new-render-7","new-render-70")) }
@@ -141,6 +149,19 @@ class MediaDiscoveryTest {
         val doc = "<main>new-render-7 text-to-video parameters.aspect_ratio 7:5 parameters.mode example 1440p parameters.duration 23</main>"
         for (reason in listOf("zero","running","uncited")) {
             val result = read(t, publicDoc = doc, incomplete = reason)
+            val log = lastTrace.json()
+            assertEquals("DOCUMENT_AFTER_NATIVE", log.getString("lookup_route"))
+            assertTrue(log.getBoolean("search_tools_enabled") && log.getBoolean("native_preferred"))
+            assertEquals("DOCUMENT", log.getString("source_form"))
+            assertEquals(0, log.getInt("completed_events"))
+            val first = log.getJSONObject("native_attempt")
+            assertEquals("NATIVE", first.getString("lookup_route"))
+            assertEquals(1, first.getInt("receipts"))
+            assertEquals(if (reason == "running") 1 else 0, first.getInt("running_events"))
+            assertEquals(if (reason == "uncited") 1 else 0, first.getInt("completed_events"))
+            val expected = mapOf("zero" to "NO_EVENT", "running" to "NO_COMPLETION", "uncited" to "NO_CITATION")
+            assertEquals(expected.getValue(reason), first.getString("fallback_reason"))
+            assertFalse(listOf(t.model, t.host, lookup.apiKey, "orbivane", "parameters.aspect_ratio").any { it in log.toString() })
             assertTrue(result.document && !result.byCitation)
             assertNotNull(result.resolve(t,true)?.choice("7:5","1440p",23))
         }

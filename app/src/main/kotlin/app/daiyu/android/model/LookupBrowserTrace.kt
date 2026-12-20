@@ -17,6 +17,9 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
         MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, MARKDOWN, JSON, FILTER, DONE }
     enum class Body { TYPED, STATIC, MARKDOWN, ALTERNATE, RENDER }
+    enum class StaticRead { NO_SINGLE_ROOT, NESTED, SHORT, TOO_LARGE, NO_REQUEST, REJECTED, ACCEPTED }
+    enum class AlternateRead { NO_UNIQUE_LINK, READING, UNREADABLE, REJECTED, ACCEPTED }
+    enum class AssetReject { REQUEST, ORIGIN, PATH, LIMIT, HTTP, MIME, ERROR }
     enum class Snapshot { NO_RESULT, TOO_LARGE, INVALID, URL_CHANGED, EMPTY, SHORT, TEXT }
     enum class Reject { DESTINATION, HOST, SEARCH, ACTION, SOURCE, TITLE, DUPLICATE }
     enum class Choice { DECLINED, SELECTED, INVALID_INDEX, INVALID_SHAPE }
@@ -77,6 +80,10 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         var challengeHint = false
         var resultHint = false
         var staticChars: Int? = null
+        var staticRead: StaticRead? = null
+        var alternateRead: AlternateRead? = null
+        private val failedAssets = java.util.concurrent.atomic.AtomicIntegerArray(AssetReject.entries.size)
+        fun rejectAsset(reason: AssetReject) { failedAssets.incrementAndGet(reason.ordinal) }
         var body: Body? = null
         var snapshot: Snapshot? = null
         private var samples = 0
@@ -120,6 +127,12 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
             .put("elapsed_ms", elapsed).put("page_timeout", timedOut).put("http", status).put("bytes", bytes)
             .put("challenge_hint", challengeHint).put("result_hint", resultHint).also { out ->
                 body?.let { out.put("body_method", it.name) }
+                staticRead?.let { out.put("static_read", it.name) }
+                alternateRead?.let { out.put("alternate_read", it.name) }
+                for (reason in AssetReject.entries) {
+                    val n = failedAssets.get(reason.ordinal)
+                    if (n > 0) out.put("asset_reject_${reason.name.lowercase()}", n)
+                }
                 staticChars?.let { out.put("static_chars", it) }
                 snapshot?.let { out.put("snapshot", it.name) }
                 if (samples > 0) out.put("samples", samples).put("peak_chars", peakChars)

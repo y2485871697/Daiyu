@@ -17,6 +17,7 @@ import app.daiyu.android.GenerationPublicNetworkHttp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.AssetReject
 import app.daiyu.android.model.LookupBrowserTrace.Page
 import app.daiyu.android.model.LookupBrowserTrace.Stage
 import app.daiyu.android.model.LookupBrowserTrace.Snapshot
@@ -240,11 +241,17 @@ internal class MediaDocumentBrowser(context: Context) {
 
         // Only relative public rendering assets. Never replay a WebView request or its headers.
         fun asset(request: WebResourceRequest, origin: String): WebResourceResponse? {
-            if (request.isForMainFrame || request.method != "GET") return null
-            val local = request.url.toString().toHttpUrlOrNull() ?: return null
+            fun reject(reason: AssetReject): WebResourceResponse? {
+                attempt?.rejectAsset(reason)
+                return null
+            }
+            if (request.isForMainFrame || request.method != "GET") return reject(AssetReject.REQUEST)
+            val local = request.url.toString().toHttpUrlOrNull() ?: return reject(AssetReject.REQUEST)
             if (!local.isHttps || local.host != origin || local.port != 443 || local.username.isNotEmpty() ||
-                local.password.isNotEmpty() || !ASSET.matches(local.encodedPath) ||
-                MediaSearchResults.ACTION.containsMatchIn(local.encodedPath) || count.incrementAndGet() > 64) return null
+                local.password.isNotEmpty()) return reject(AssetReject.ORIGIN)
+            if (!ASSET.matches(local.encodedPath) || MediaSearchResults.ACTION.containsMatchIn(local.encodedPath))
+                return reject(AssetReject.PATH)
+            if (count.incrementAndGet() > 64) return reject(AssetReject.LIMIT)
             val url = local.newBuilder().host(host).query(null).fragment(null).build()
             val mime = when (url.encodedPath.substringAfterLast('.')) {
                 "css" -> "text/css"
@@ -252,9 +259,9 @@ internal class MediaDocumentBrowser(context: Context) {
                 else -> "application/javascript"
             }
             return call(url).execute().use {
-                if (it.code != 200) return null
+                if (it.code != 200) return reject(AssetReject.HTTP)
                 val type = it.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
-                if (type != mime && !(mime == "application/javascript" && type == "text/javascript")) return null
+                if (type != mime && !(mime == "application/javascript" && type == "text/javascript")) return reject(AssetReject.MIME)
                 WebResourceResponse(mime, "UTF-8", read(it).inputStream())
             }
         }
@@ -301,7 +308,8 @@ internal class MediaDocumentBrowser(context: Context) {
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                        val asset = runCatching { network.asset(request, origin) }.getOrNull()
+                        val asset = runCatching { network.asset(request, origin) }
+                            .onFailure { attempt?.rejectAsset(AssetReject.ERROR) }.getOrNull()
                         attempt?.asset(asset != null)
                         if (asset != null) return asset
                         return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())

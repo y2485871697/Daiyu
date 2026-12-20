@@ -45,7 +45,9 @@ class MediaPublicFlowTest {
             val reply = JSONObject().put("parameters", axes).put("allow", JSONArray().put(axes))
                 .put("binding", JSONObject().put("model", id).put("input", mode).put("fields", fields))
             val responses = ArrayDeque(listOf("""{"index":0}""", reply.toString()))
-            val evidence = MediaCapabilityLookup.query(query, id, target.host, video, image, target.protocol,
+            // The protocol gate wins even if the saved preference requests native search.
+            val saved = query.copy(requestOptions = query.requestOptions.copy(openAiWebSearchEnabled = html))
+            val evidence = MediaCapabilityLookup.query(saved, id, target.host, video, image, target.protocol,
                 cacheKey = target.cacheKey, http = GenerationHttp { error("no index or network") },
                 browse = { current, _, choose ->
                     assertEquals(target, current)
@@ -68,15 +70,23 @@ class MediaPublicFlowTest {
                     }) { error("unexpected WebView") })
                     assertFalse("NO_RESPONSE" in excerpt)
                     origin to excerpt
-                }, createPort = { _, _ -> ModelPort {
-                    object : ModelSession {
-                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
-                            val msg = JSONObject().put("role", "assistant").put("content", responses.removeFirst())
-                            sink(ModelEvent.ProtocolOutput(listOf(msg.toString())))
+                }, createPort = { snapshot, _ ->
+                    val log = requireNotNull(snapshot.requestOptions.lookupTrace).json()
+                    assertEquals("DOCUMENT_DIRECT", log.getString("lookup_route"))
+                    assertEquals(html, log.getBoolean("search_tools_enabled"))
+                    assertTrue(log.getBoolean("native_preferred"))
+                    assertFalse(log.getBoolean("native_supported") || log.has("native_attempt"))
+                    assertFalse(snapshot.requestOptions.nativeSearchRequested)
+                    ModelPort {
+                        object : ModelSession {
+                            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                                val msg = JSONObject().put("role", "assistant").put("content", responses.removeFirst())
+                                sink(ModelEvent.ProtocolOutput(listOf(msg.toString())))
+                            }
+                            override fun cancel() = Unit
                         }
-                        override fun cancel() = Unit
                     }
-                } })
+                })
             assertTrue(responses.isEmpty()); assertTrue(evidence.selectable)
             assertEquals(origin, evidence.source)
             val caps = requireNotNull(evidence.resolve(target, true))

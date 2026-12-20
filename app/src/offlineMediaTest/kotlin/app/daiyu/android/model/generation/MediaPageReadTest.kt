@@ -89,6 +89,24 @@ class MediaPageReadTest {
         assertNull(MediaPageBody.read(t,url,"<main>${"x".repeat(96)}</main>",null,{error("invented URL")}) { null })
     }
 
+    @Test fun shortRenderRetainsEarlierRejectionsWithoutPageData() = runBlocking {
+        val attempt = LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT)
+        assertNull(MediaPageBody.read(t, url, shell("$url.md"), attempt, { text.replace(id, "$id-other") }) {
+            attempt.rejectAsset(LookupBrowserTrace.AssetReject.MIME)
+            attempt.asset(false)
+            repeat(24) { attempt.sampled("x".repeat(96)) }
+            null
+        })
+        val row = attempt.json()
+        assertEquals("SHORT", row.getString("static_read"))
+        assertEquals("REJECTED", row.getString("alternate_read"))
+        assertEquals("RENDER", row.getString("body_method"))
+        assertEquals("SHORT", row.getString("snapshot"))
+        assertEquals(96, row.getInt("peak_chars"))
+        assertEquals(1, row.getInt("asset_reject_mime"))
+        assertFalse(suffix in row.toString() || "box.frame" in row.toString())
+    }
+
     @Test fun cancellationIsNotARenderFallback() {
         assertThrows(CancellationException::class.java) {
             runBlocking { MediaPageBody.read(t,url,shell("$url.md"),null,{throw CancellationException()}) { error("render") } }

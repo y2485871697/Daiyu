@@ -8,6 +8,9 @@ import app.daiyu.android.model.ReasoningRequestPolicy
 import app.daiyu.android.model.MessagesRequest
 import app.daiyu.android.model.LookupSearchTrace
 import app.daiyu.android.model.LookupSearchTrace.Check
+import app.daiyu.android.model.LookupSearchTrace.Fallback
+import app.daiyu.android.model.LookupSearchTrace.Route
+import app.daiyu.android.model.ModelNativeSearchSupport
 import app.daiyu.android.model.generation.MediaLookupSources.Origin
 import app.daiyu.android.model.ModelFactory
 import app.daiyu.android.model.ProviderProtocol
@@ -126,6 +129,7 @@ internal object MediaCapabilityLookup {
             return MediaLookupIdleTimeout().withDocument { progress, documentReady ->
                 withContext(Dispatchers.IO) {
                     val native = settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint)
+                    val supported = ModelNativeSearchSupport.supports(settings.protocol, settings.model, settings.endpoint)
                     phase = Code.LOOKUP_TARGET
                     val input = lookupInput(settings, model, host, video, hasImage, protocol)
                     fun open(snapshot: ProviderSnapshot, prompt: String, payload: String): ModelSession {
@@ -144,6 +148,8 @@ internal object MediaCapabilityLookup {
                         val search = textSnapshot(settings, effort)
                         val trace = search.requestOptions.lookupTrace
                         evidence = trace
+                        trace?.noteRoute(settings.requestOptions, supported, Route.NATIVE)
+                        trace?.browser?.noteInput(video, hasImage)
                         val receipt = readOnce(open(search, MediaDiscovery.prompt(direct,true), input), trace, progress)
                         ensureActive()
                         phase = Code.LOOKUP_SEARCH
@@ -154,18 +160,26 @@ internal object MediaCapabilityLookup {
                             val verified = answer.validated(direct, settings, discovery = true) { phase = it }
                             if (browse == null || verified.selectable) return@withContext verified
                             // An inventory without supported combinations cannot supply a wire plan.
+                            trace?.fallback = Fallback.NO_COMBINATIONS
                         } catch (missing: MediaLookupFailure) {
                             // Only a completed query lacking evidence may switch sources. Never replay a POST.
-                            val noSource = missing.code in setOf(Code.LOOKUP_NO_EVENT, Code.LOOKUP_NO_COMPLETION,
-                                Code.LOOKUP_NO_CITATION) || browse != null && (phase == Code.LOOKUP_SOURCE ||
-                                missing.code == Code.LOOKUP_SOURCE)
-                            if (receipt.items.isEmpty() || !noSource) throw missing
+                            if (receipt.items.isEmpty()) throw missing
+                            val reason = when (missing.code) {
+                                Code.LOOKUP_NO_EVENT -> Fallback.NO_EVENT
+                                Code.LOOKUP_NO_COMPLETION -> Fallback.NO_COMPLETION
+                                Code.LOOKUP_NO_CITATION -> Fallback.NO_CITATION
+                                else -> if (browse != null && (phase == Code.LOOKUP_SOURCE || missing.code == Code.LOOKUP_SOURCE))
+                                    Fallback.SOURCE_REJECTED else throw missing
+                            }
                             ensureActive()
+                            trace?.fallback = reason
                         }
                     }
                     phase = Code.LOOKUP_CONFIG
                     val snapshot = textSnapshot(settings, effort, direct = true)
                     val trace = snapshot.requestOptions.lookupTrace
+                    trace?.noteRoute(settings.requestOptions, supported,
+                        if (native) Route.DOCUMENT_AFTER_NATIVE else Route.DOCUMENT_DIRECT, evidence)
                     evidence = trace
                     trace?.sourceForm = LookupSearchTrace.SourceForm.DOCUMENT
                     trace?.browser?.noteInput(video, hasImage)

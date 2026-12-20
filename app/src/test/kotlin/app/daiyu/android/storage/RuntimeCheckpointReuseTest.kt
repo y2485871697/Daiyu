@@ -97,33 +97,6 @@ class RuntimeCheckpointReuseTest {
         } finally { finish.countDown(); workers.shutdownNow() }
     }
 
-    @Test fun packedProtocolRestoresExactEnvelopeAndEscapesWithoutAliasingTheLoan() {
-        fun rebuild(text: String, extra: String): Pair<String, String> {
-            val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("tool"), "screen", "{}"), text)
-            val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("/", "\\/")
-            val raw = "{\"output\":\"$escaped\",\"extra\":\"$extra\"}"
-            val items = listOf("call", raw)
-            val part = MessageHistorySegment(MessageId("m"), "assistant", listOf(tool), items, createdAt = 4L)
-            val row = checkpoint().message.copy(status = RunStatus.COMPLETED, blocks = part.blocks,
-                protocolItems = items, historySegments = listOf(part), createdAt = 4L)
-            val compact = SharedReceiptProtocol.compact(row)
-            val packed = checkNotNull((compact.protocolItems as SharedReceiptProtocol).packed(compact, PackedSqlBytes.Encoder()))
-            val view = packed.protocolItems as SharedReceiptProtocol
-            val decoded = view.reconstructed()
-            assertEquals(raw, decoded)
-            assertEquals(raw, (packed.historySegments.single().protocolItems as SharedReceiptProtocol).reconstructed())
-            assertSame((packed.blocks.single() as MessageBlock.Tool).result,
-                (packed.historySegments.single().blocks.single() as MessageBlock.Tool).result)
-            return raw to decoded
-        }
-        val first = rebuild("\"\\/" + "a".repeat(600000) + "/", "edge")
-        rebuild("b".repeat(600000), "no escapes")
-        rebuild(("c".repeat(130) + "\\\"/").repeat(4200), "dense")
-        rebuild("d".repeat(600000) + "中🙂/", "tail")
-        rebuild("e".repeat(600000), "界🙂")
-        assertEquals(first.first, first.second)
-    }
-
     @Test fun compactReceiptChecksOriginalProofAndAllOwnerRelationships() {
         val result = "x".repeat(1_100_000)
         val block = MessageBlock.Tool(ToolInvocation(ToolCallId("tool"), "screen", "{}"), result)

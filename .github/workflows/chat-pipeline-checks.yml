@@ -67,6 +67,7 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatRowPrefetchStrategyTest \
             --tests app.daiyu.android.storage.ChatIsolationTest \
             --tests app.daiyu.android.storage.RuntimeCheckpointReuseTest \
+            --tests app.daiyu.android.storage.PackedReceiptSpellingTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ArchiveWindowTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionPolicyTest
@@ -78,7 +79,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
               root = ET.parse(path).getroot()
               name = root.get('name').split('.')[-1]

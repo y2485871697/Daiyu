@@ -279,19 +279,120 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }, detail = { _, _ -> null })
     }
 
-    fun testArchiveFlingReversesWithoutReloadingPublishedBodies() {
-        val count = 160
+    private fun preparedFling(count: Int, reads: AtomicInteger): IndexedChatHistory {
         val id = app.daiyu.android.domain.ConversationId("fling")
-        val reads = AtomicInteger()
         val rows = List(count) { i -> app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "answer-$i",
             "run-$i", "assistant", 0L, emptyList(), "archive-item-$i") }
-        val archive = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, rows), count, {},
+        return IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(id, rows), count, {},
             load = { row ->
                 reads.incrementAndGet()
                 val turn = ChatTurnUi.Assistant(row.id, finalText = "Row **${row.seq}**\n\n" +
                     "Read the full paragraph. ".repeat(1 + (row.seq % 5).toInt()) + "End ${row.seq}")
                 IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 2048L)
             }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> null })
+    }
+
+    // Independent visual regression, not a timing measurement. Hold the Compose
+    // test clock only while sampling. Reverse before the first fling settles;
+    // every fully visible row must have native paint for this very mount.
+    fun testArchiveMidFlightVisiblePaint() {
+        val count = 160
+        val reads = AtomicInteger()
+        val archive = preparedFling(count, reads)
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/archive-mid-flight").apply {
+            check(isDirectory || mkdirs())
+        }
+        val records = ArrayList<String>()
+        val owners = HashMap<Int, Long>()
+        val painted = HashSet<Long>()
+        val paged = HashMap<Long, Boolean>()
+        val hits = HashSet<Long>()
+        val visits = HashMap<Int, MutableSet<Long>>()
+        val dropped = trace.droppedRows()
+        val lease = trace.observe { row ->
+            when (row.optString("event")) {
+                "archive_prose_bind" -> {
+                    val token = row.getLong("owner")
+                    check(row.getBoolean("receipt_only") && row.getInt("leaves") == 2)
+                    check(paged.put(token, row.getBoolean("from_page")) == null)
+                    owners[row.getInt("row")] = token
+                }
+                "archive_prose_detach" -> {
+                    val index = row.getInt("row")
+                    if (owners[index] == row.getLong("owner")) owners.remove(index)
+                }
+                "archive_prose_painted" -> {
+                    val token = row.getLong("owner")
+                    check(token in paged && !row.getBoolean("feedback_bound") && row.getInt("leaves") == 2)
+                    check(painted.add(token))
+                }
+            }
+        }
+        val automatic = ui.mainClock.autoAdvance
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 520.dp)) {
+                        ChatMessageList(listOf(ChatTurnUi.User("recent", "Recent")), ChatScreenActions(),
+                            scrollRequest = ChatScrollRequest(1L), indexedHistory = archive, indexedPrefixSize = count)
+                    }
+                }
+            } }
+            ui.waitForIdle()
+            val list = ui.onNodeWithTag("chat-messages", useUnmergedTree = true)
+            ui.mainClock.autoAdvance = false
+            fun sample(label: String): Int {
+                ui.waitForIdle()
+                val config = list.fetchSemanticsNode().config
+                val bitmap = list.captureToImage().asAndroidBitmap()
+                java.io.File(dir, "$label.png").outputStream().use {
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+                return ui.runOnIdle {
+                    val visible = config[ArchiveFullyVisible]()
+                    val first = config[ChatListMeasurePosition]().index
+                    check(visible.isNotEmpty()) { "No full row in $label" }
+                    for (index in visible) {
+                        val token = owners[index]
+                        val full = token != null && token in painted
+                        records.add("$label,$first,$index,$token,${token?.let { paged[it] }},$full")
+                        check(token != null && full) { "Visible row without mounted ink: $label $index $token" }
+                        hits.add(token)
+                        visits.getOrPut(index) { HashSet() }.add(token)
+                    }
+                    first
+                }
+            }
+            fun move(older: Boolean, prefix: String): List<Int> {
+                list.performTouchInput {
+                    val a = androidx.compose.ui.geometry.Offset(center.x, height * .08f)
+                    val b = androidx.compose.ui.geometry.Offset(center.x, height * .92f)
+                    swipeWithVelocity(if (older) a else b, if (older) b else a,
+                        endVelocity = height * 12f, durationMillis = 72L)
+                }
+                return List(12) { i -> ui.mainClock.advanceTimeByFrame(); sample("$prefix-$i") }
+            }
+            val start = sample("start")
+            val older = move(true, "older")
+            val newer = move(false, "newer")
+            check(older.min() < start && newer.max() > older.min())
+            check(older.distinct().size >= 2 && newer.distinct().size >= 2)
+            check(hits.any { paged[it] == false } && hits.any { paged[it] == true })
+            check(visits.values.any { it.size >= 2 }) { "No independently repainted reverse row" }
+            check(trace.droppedRows() == dropped)
+            assertEquals(count, reads.get())
+        } finally {
+            ui.mainClock.autoAdvance = automatic
+            lease.close()
+            java.io.File(dir, "samples.csv").writeText("sample,first,row,owner,from_page,full_paint\n" + records.joinToString("\n"))
+        }
+    }
+
+    fun testArchiveFlingReversesWithoutReloadingPublishedBodies() {
+        val count = 160
+        val reads = AtomicInteger()
+        val archive = preparedFling(count, reads)
         val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/archive-fling").apply {
             check(isDirectory || mkdirs())
         }

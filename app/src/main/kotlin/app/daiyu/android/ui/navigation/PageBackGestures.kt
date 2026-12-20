@@ -444,6 +444,7 @@ internal fun PageBackGestureHost(
     // Injected only by the isolated motion fixture. No callback, observation of
     // progress in composition, or offset change on ordinary routes.
     liveReturnProbe: ((Float) -> Float)? = null,
+    enterPreviewProbe: ((Float) -> Float)? = null,
     content: @Composable () -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -829,7 +830,8 @@ internal fun PageBackGestureHost(
             }
             if (departure != null && showDeparture && departure.forward) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = -departure.direction * size.width * 0.25f * exit.value
+                    val offset = -departure.direction * size.width * 0.25f * exit.value
+                    translationX = enterPreviewProbe?.invoke(offset) ?: offset
                     alpha = 1f - 0.1f * exit.value
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }.drawBehind {

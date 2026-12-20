@@ -712,6 +712,10 @@ internal data class ChatListReadingPosition(val index: Int, val offset: Int, val
 
 internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
+// Diagnostic, read on demand after a controlled draw. No row IDs, history or
+// mutable layout references leave the list, and no observation drives scrolling.
+internal val ArchiveFullyVisible = SemanticsPropertyKey<() -> List<Int>>("ArchiveFullyVisible")
+
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
 // A small prepend keeps the measured key inside the lazy list's nearby key map.
@@ -3439,6 +3443,15 @@ private fun ChatMessageListContent(
                 }
                 .then(if (initialPositionPending) Modifier.clearAndSetSemantics {} else Modifier)
                 .then(if (exposeSemantics) Modifier.semantics {
+                    if (ChatGeometryTrace.active && indexedPrefixSize > 0) {
+                        this[ArchiveFullyVisible] = {
+                            val view = listState.layoutInfo
+                            view.visibleItemsInfo.filter { row ->
+                                row.index in 0 until indexedPrefixSize && row.size > 0 &&
+                                    row.offset >= view.viewportStartOffset && row.offset + row.size <= view.viewportEndOffset
+                            }.map { it.index }
+                        }
+                    }
                     this[ChatListMeasurePosition] = {
                         val layout = listState.layoutInfo
                         ChatListReadingPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
@@ -4319,7 +4332,10 @@ private fun AssistantTurnSection(
             ChatGeometryTrace.sample("archive_prose_bind", "row" to row, "owner" to reveal.diagnosticOwner,
                 "from_page" to (preparedBody != null), "receipt_only" to (reveal is ArchiveProse.Mount),
                 "leaves" to fixedProse.ends.size, "display_chars" to fixedProse.ends.last())
-            onDispose { }
+            onDispose {
+                if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_prose_detach", "row" to row,
+                    "owner" to reveal.diagnosticOwner)
+            }
         }
     }
     SideEffect { if (canReleaseWithoutWorkflow && ordered.body.isNotEmpty()) answerReleased = true }

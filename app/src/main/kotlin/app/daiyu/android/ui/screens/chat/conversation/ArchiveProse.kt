@@ -97,7 +97,16 @@ internal class ArchiveProse private constructor(
             val i = prose.ends.binarySearch(offset + length)
             if (i < 0 || offset != (if (i == 0) 0 else prose.ends[i - 1])) return
             leaves = leaves or (1 shl i)
-            if (leaves == allLeaves) painted = true
+            if (leaves == allLeaves) {
+                painted = true
+                // Outer drawWithContent can run before nested render nodes. Do not
+                // force a second paint, nor guess completion from a layout cursor.
+                if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.sample("archive_prose_painted",
+                        "owner" to diagnosticOwner, "leaves" to prose.ends.size,
+                        "feedback_bound" to (owner.onGlyphDrawn != null))
+                }
+            }
         }
     }
 

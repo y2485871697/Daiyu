@@ -119,6 +119,19 @@ internal class CheckpointPressure {
         private var count = 0L
         // Only an explicitly installed, one-call replay clock can read these
         // boundaries. Keep the existing aggregate snapshot for multi-call users.
+        // Only the single-call diagnostic opts into the ticket timeline. A
+        // grant is stamped by the releasing thread immediately before wakeup.
+        // No callback into the caller or acquisition of its clock monitor.
+        internal class TicketTimes {
+            var queued = 0L
+            var granted = 0L
+        }
+        var ticket: TicketTimes? = null
+        private var tailStart = 0L
+        private var tailEnd = 0L
+        private var returned = 0L
+        fun tail(start: Long) { tailStart = start; tailEnd = System.nanoTime() }
+        fun returned() { returned = System.nanoTime() }
         private var begin = 0L
         private var ready = 0L
         private var acquired = 0L
@@ -146,7 +159,11 @@ internal class CheckpointPressure {
             check(count == 1L && enteredAt == 0L && acquiredAt == 0L)
             check(begin <= ready && ready <= acquired && acquired <= finish)
             check(waitNs == acquired - begin && heldNs == finish - acquired)
-            return longArrayOf(begin, ready, acquired, finish)
+            val admission = checkNotNull(ticket)
+            check(admission.queued <= admission.granted && admission.granted <= begin)
+            check(acquired <= tailStart && tailStart <= tailEnd && tailEnd <= returned && returned <= finish)
+            return longArrayOf(begin, ready, acquired, finish, admission.queued, admission.granted,
+                tailStart, tailEnd, returned)
         }
         @Synchronized fun snapshot(): LongArray {
             val now = System.nanoTime()

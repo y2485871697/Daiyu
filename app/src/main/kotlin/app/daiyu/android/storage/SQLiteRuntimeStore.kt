@@ -34,7 +34,8 @@ internal class SQLiteRuntimeStore private constructor(
     // Never wait for a ticket while already holding the writer monitor.
     private fun ordered(value: RunCheckpoint, work: () -> Unit) {
         if (Thread.holdsLock(this)) work()
-        else preparationGate.run(value.message.conversationId.value, value.revision == 1L, work)
+        else preparationGate.run(value.message.conversationId.value, value.revision == 1L,
+            RuntimeDiagnostics.checkpointPressure?.replayEvent?.get()?.ticket, work)
     }
     @Volatile internal var visibleReplies: ReplyAdmissionGate? = null
     // Only weak identity witnesses; never a second history graph or byte array.
@@ -380,9 +381,11 @@ internal class SQLiteRuntimeStore private constructor(
                 }
                 contextService?.publishRunCompression(db, checkpoint, compression?.model, compression?.activity)
                 pressure?.tailWork(finishStart)
+                pressure?.replayEvent?.get()?.tail(finishStart)
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
             }
             }
+            pressure?.replayEvent?.get()?.returned()
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
             if (frameWrite != null) pressure?.linkedWrites?.incrementAndGet()

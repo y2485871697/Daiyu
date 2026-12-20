@@ -43,13 +43,35 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val frames = mutableListOf<LongArray>()
     private val surfaceReports = mutableListOf<LongArray>()
     private val offsets = mutableListOf<LongArray>()
-    private var pixelProbe = false
-    // The probe changes just the retained live destination's raster offset. Do not
-    // round the input, animation, velocity, outgoing page, tint, or preview.
-    private val observePlacement: (Float) -> Float = { raw ->
-        val applied = if (pixelProbe) kotlin.math.round(raw) else raw
-        if (offsets.size < 12000) offsets.add(longArrayOf(System.nanoTime(), raw.toRawBits().toLong(), applied.toRawBits().toLong()))
-        applied
+    private val previews = mutableListOf<LongArray>()
+    private enum class Probe { ORIGINAL, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
+    private var probe = Probe.ORIGINAL
+    private var roundIndex = -1
+    private var retained = false
+
+    // Each crossover changes one surface only, on rounds 0 and 2. If the
+    // first fractional transform is the trigger, its cost should move to
+    // round 1 in the same renderer. Do not alter the spring or the input.
+    private fun place(raw: Float, entry: Boolean): Float {
+        val snap = retained && when (probe) {
+            Probe.ORIGINAL -> false
+            Probe.LIVE -> !entry
+            Probe.LIVE_CROSSOVER -> !entry && roundIndex != 1
+            Probe.ENTRY_CROSSOVER -> entry && roundIndex != 1
+        }
+        val applied = if (snap) kotlin.math.round(raw) else raw
+        val log = if (entry) previews else offsets
+        if (log.size < 12000) log.add(longArrayOf(System.nanoTime(), raw.toRawBits().toLong(),
+            applied.toRawBits().toLong(), if (snap) 1L else 0L, roundIndex.toLong(), if (retained) 1L else 0L))
+        return applied
+    }
+    private val observePlacement: (Float) -> Float = { place(it, false) }
+    private val observePreview: (Float) -> Float = { place(it, true) }
+
+    private fun writeOffsets(file: File, entries: List<LongArray>) {
+        file.writeText("at_ns,raw_px,applied_px,pixel_probe,round,retained\n" + entries.joinToString("\n") {
+            "${it[0]},${Float.fromBits(it[1].toInt())},${Float.fromBits(it[2].toInt())},${it[3] == 1L},${it[4]},${it[5] == 1L}"
+        })
     }
 
     // Keep the 37.2 listener out of the lower-API class verification path. These
@@ -111,6 +133,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         val request = ChatScrollRequest(1L)
         controlMain {
             check(!page)
+            retained = retain
+            roundIndex = -1
             idle = null
             mounted = 0
             mark(tag + "attach")
@@ -133,7 +157,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         captureFromContent = !child, previewScopeKey = retain,
                         retainedRootKey = if (retain) "chat" else null,
                         retainedRootVisible = !child, retainedRootActive = !child,
-                        liveReturnProbe = observePlacement,
+                        liveReturnProbe = observePlacement, enterPreviewProbe = observePreview,
                         retainedRootIdentityKey = "chat", retainedRootContent = if (retain) chat else null,
                         // Measure the same freeze read, not a second capture. No extra frame callback.
                         previewCapture = { frame ->
@@ -173,6 +197,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             event(MotionEvent.ACTION_UP, to)
         }
         repeat(3) { round ->
+            controlMain { roundIndex = round }
             val initial = mounted
             drag("older$round", false, .12f, .88f, 7, 10)
             Thread.sleep(900)
@@ -196,11 +221,13 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         }
         check(reads == count)
     }
-    fun testRealClockArchiveAndNavigation() = recordMotion(false)
-    fun testRealClockRetainedPixelProbe() = recordMotion(true)
+    fun testRealClockArchiveAndNavigation() = recordMotion(Probe.ORIGINAL)
+    fun testRealClockRetainedPixelProbe() = recordMotion(Probe.LIVE)
+    fun testRealClockLiveCrossover() = recordMotion(Probe.LIVE_CROSSOVER)
+    fun testRealClockEntryCrossover() = recordMotion(Probe.ENTRY_CROSSOVER)
 
-    private fun recordMotion(roundLiveOffset: Boolean) {
-        pixelProbe = roundLiveOffset
+    private fun recordMotion(mode: Probe) {
+        probe = mode
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -259,8 +286,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
                     worker.quitSafely(); worker.join(5000)
                     check(!worker.isAlive)
-                    File(dir, "live-offsets.csv").writeText("at_ns,raw_px,applied_px,pixel_probe\n" +
-                        offsets.joinToString("\n") { "${it[0]},${Float.fromBits(it[1].toInt())},${Float.fromBits(it[2].toInt())},$pixelProbe" })
+                    writeOffsets(File(dir, "live-offsets.csv"), offsets)
+                    writeOffsets(File(dir, "preview-offsets.csv"), previews)
                     File(dir, "surface-reports.csv").writeText("surface_token,present_ns,jank_type,scheduled_app_ns,app_frame_ns\n" +
                         surfaceReports.joinToString("\n") { it.joinToString(",") })
                     File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
@@ -271,13 +298,23 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 }
             }
             check(frames.any { it[0] > 0L && it[1] > 0L })
-            check(offsets.isNotEmpty() && offsets.size < 12000 && surfaceReports.size < 12000)
-            check(offsets.any { val raw = Float.fromBits(it[1].toInt()); raw != kotlin.math.round(raw) })
-            for (entry in offsets) {
-                val raw = Float.fromBits(entry[1].toInt())
-                val actual = Float.fromBits(entry[2].toInt())
-                check(actual.isFinite() && kotlin.math.abs(actual - raw) <= 0.5f)
-                check(if (roundLiveOffset) actual == kotlin.math.round(raw) else actual == raw)
+            check(surfaceReports.size < 12000)
+            for (log in listOf(offsets, previews)) {
+                check(log.isNotEmpty() && log.size < 12000)
+                for (entry in log) {
+                    val raw = Float.fromBits(entry[1].toInt())
+                    val actual = Float.fromBits(entry[2].toInt())
+                    check(actual.isFinite() && kotlin.math.abs(actual - raw) <= 0.5f)
+                    check(if (entry[3] == 1L) actual == kotlin.math.round(raw) else actual == raw)
+                    check(entry[5] == 1L || entry[3] == 0L)
+                }
+                for (round in 0L..2L) {
+                    val rows = log.filter { it[5] == 1L && it[4] == round }
+                    val snapped = if (log === offsets) mode == Probe.LIVE ||
+                        mode == Probe.LIVE_CROSSOVER && round != 1L else mode == Probe.ENTRY_CROSSOVER && round != 1L
+                    check(rows.any { val raw = Float.fromBits(it[1].toInt()); raw != kotlin.math.round(raw) })
+                    check(rows.all { (it[3] == 1L) == snapped })
+                }
             }
         }
     }

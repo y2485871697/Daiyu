@@ -26,7 +26,16 @@ class CheckpointTailTraceTest {
         // Outside includes preparation admission and bookkeeping, not just queue time.
         val parts = longArrayOf(marks[0] - start, marks[1] - marks[0], marks[2] - marks[1],
             marks[3] - marks[2], end - marks[3])
-        init { check(total > 0L && parts.all { it >= 0L } && parts.sum() == total) }
+        // Nested in parts[0]: entry, enqueued through grant, then wakeup + setup.
+        val gate = longArrayOf(marks[4] - start, marks[5] - marks[4], marks[0] - marks[5])
+        // Nested in parts[3]: before tail, usage/context, transaction return,
+        // publication + cleanup. Return includes wrapper work; not a disk timer.
+        val hold = longArrayOf(marks[6] - marks[2], marks[7] - marks[6], marks[8] - marks[7], marks[3] - marks[8])
+        init {
+            check(total > 0L && parts.all { it >= 0L } && parts.sum() == total)
+            check(gate.all { it >= 0L } && gate.sum() == parts[0])
+            check(hold.all { it >= 0L } && hold.sum() == parts[3])
+        }
     }
 
     @Test fun separateAdmissionFromMonitorAndCommit() {
@@ -77,6 +86,7 @@ class CheckpointTailTraceTest {
                 repeat(steps) { wave ->
                     val cp = value(i, wave + 1)
                     val clock = CheckpointPressure.EventClock()
+                    clock.ticket = CheckpointPressure.EventClock.TicketTimes()
                     pressure.replayEvent.set(clock)
                     try {
                         gate.await(60L, SECONDS)
@@ -126,6 +136,12 @@ class CheckpointTailTraceTest {
                     (minOf(last.end, it.marks[3]) - maxOf(last.start, it.marks[2])).coerceAtLeast(0L)
                 }
                 check(overlap + last.parts[3] <= last.total)
+                val slow = holds.maxBy { it.parts[3] }
+                val all = LongArray(4) { k -> holds.sumOf { it.hold[k] } }
+                check(all.sum() == holds.sumOf { it.parts[3] })
+                println("NEST wave=${wave+1} gate_ns=${last.gate.joinToString(",")} " +
+                    "own_ns=${last.hold.joinToString(",")} slow_ns=${slow.hold.joinToString(",")} " +
+                    "all_ns=${all.joinToString(",")}")
                 println("TAIL wave=${wave+1} total_ns=${last.total} parts_ns=${last.parts.joinToString(",")} " +
                     "overlap_ns=$overlap max_hold_ns=${holds.maxOf { it.parts[3] }} " +
                     "wave_us=${increments.dropLast(1).joinToString(",")} collections=${increments.last()}")

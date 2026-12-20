@@ -123,12 +123,19 @@ jobs:
           done = [r for r in out if r.startswith('TAIL_DONE')]
           assert done == ['TAIL_DONE writers=20 steps=256 saved=5120 restored=20']
           rows = [r for r in out if r.startswith('TAIL ')]
-          assert len(rows) == 256
+          nested = [r for r in out if r.startswith('NEST ')]
+          assert len(rows) == len(nested) == 256
           for i, r in enumerate(rows, 1):
               m = re.fullmatch(r'TAIL wave=(\d+) total_ns=(\d+) parts_ns=(\d+(?:,\d+){4}) overlap_ns=(\d+) max_hold_ns=(\d+) wave_us=(\d+(?:,\d+){13}) collections=(\d+)', r)
               assert m and int(m[1]) == i
               parts = list(map(int, m[3].split(',')))
               assert sum(parts) == int(m[2]) >= int(m[4]) + parts[3] and int(m[5]) >= parts[3] > 0
+              n = re.fullmatch(r'NEST wave=(\d+) gate_ns=(\d+(?:,\d+){2}) own_ns=(\d+(?:,\d+){3}) slow_ns=(\d+(?:,\d+){3}) all_ns=(\d+(?:,\d+){3})', nested[i-1])
+              assert n and int(n[1]) == i
+              gate, own, slow, wave = [list(map(int, field.split(','))) for field in n.groups()[1:]]
+              assert sum(gate) == parts[0] and sum(own) == parts[3] and sum(slow) == int(m[5])
+              assert all(a >= max(b,c) for a,b,c in zip(wave, slow, own))
+              print(nested[i-1])
               print(r)
           print(done[0])
           PY

@@ -171,6 +171,9 @@ class CloudResearch {
             } finally {
                 nativeTrace?.let { tr ->
                     val wire = tr.json()
+                    record(listOf("wire_frames","wire_search_events","wire_call_frames","wire_terminal_calls",
+                        "wire_terminal_messages","wire_terminal_citations","excluded_calls","skipped_annotations",
+                        "done_items","protocol_items").joinToString(";") { "$it=${wire.optInt(it)}" })
                     record("search_tool=${wire.optBoolean("wire_search_tool")};required=${wire.optBoolean("wire_required_tool")};sources=${wire.optBoolean("wire_sources_include")}")
                     record("events=${tr.completed};citations=${tr.citationLinks};fallback=${tr.fallback?.name};read_seed=$readBeforePublicSearch;check=${tr.check?.name}")
                 }

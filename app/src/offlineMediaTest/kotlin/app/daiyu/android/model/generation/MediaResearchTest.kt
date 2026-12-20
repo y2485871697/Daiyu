@@ -20,6 +20,22 @@ import org.junit.Test
 
 /** Script only the untrusted network and protocol receipts. Stop at local request assembly. */
 class MediaResearchTest {
+    @Test fun frameCountsAreNotReceipts() {
+        val tr = app.daiyu.android.model.LookupSearchTrace()
+        val call = JSONObject().put("type","web_search_call").put("id","never-save-this")
+        tr.observeResponsesFrame("response.output_item.added",JSONObject().put("item",call))
+        tr.observeResponsesFrame("response.web_search_call.completed",JSONObject())
+        val annotation = JSONObject().put("type","url_citation").put("url","https://private.example.org/")
+        val part = JSONObject().put("annotations",JSONArray().put(annotation))
+        val msg = JSONObject().put("type","message").put("content",JSONArray().put(part))
+        tr.observeResponsesFrame("response.completed",JSONObject().put("response",JSONObject().put("output",JSONArray().put(msg).put(call))))
+        val data = tr.json()
+        assertEquals(3,data.getInt("wire_frames"))
+        for (key in listOf("wire_search_events","wire_call_frames","wire_terminal_calls","wire_terminal_messages","wire_terminal_citations"))
+            assertEquals(1,data.getInt(key))
+        assertFalse(data.toString().contains("never-save") || data.toString().contains("example.org"))
+        assertEquals(0,tr.completed); assertEquals(0,tr.citationLinks)
+    }
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }

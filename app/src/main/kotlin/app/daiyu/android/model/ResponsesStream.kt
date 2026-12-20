@@ -442,6 +442,7 @@ internal object ResponsesStream {
             }
             checkProtocol(event.has("type"), ModelStreamIssue.JSON_SHAPE)
             val type = event.getString("type")
+            if (lookupSources) trace?.lookupTrace?.observeResponsesFrame(type,event)
             if (imageOutput != null) {
                 if (data.length > 1_048_576) checkProtocol(when (type) {
                     "response.completed" -> event.optJSONObject("response")?.optJSONArray("output")?.let { items ->

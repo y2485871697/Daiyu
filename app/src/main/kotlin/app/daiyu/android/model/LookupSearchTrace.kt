@@ -158,6 +158,38 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
     var skippedLongLinks = 0
     var excludedPages = 0
     var skippedAnnotations = 0
+    // Observe decoded Responses frames before sequence filtering, recovery and projection.
+    // Counters are diagnostics only. A wire observation is never a search receipt.
+    private var frames = 0
+    private var searchFrames = 0
+    private var callFrames = 0
+    private var terminalCalls = 0
+    private var terminalMessages = 0
+    private var terminalCitations = 0
+    fun observeResponsesFrame(type: String, event: JSONObject) {
+        frames++
+        if (type.startsWith("response.web_search_call.")) searchFrames++
+        if ((type == "response.output_item.added" || type == "response.output_item.done") &&
+            event.optJSONObject("item")?.opt("type") == "web_search_call") callFrames++
+        if (type != "response.completed") return
+        val items = event.optJSONObject("response")?.optJSONArray("output") ?: return
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            when (item.opt("type")) {
+                "web_search_call" -> terminalCalls++
+                "message" -> {
+                    terminalMessages++
+                    val parts = item.optJSONArray("content") ?: continue
+                    for (j in 0 until parts.length()) {
+                        val annotations = parts.optJSONObject(j)?.optJSONArray("annotations") ?: continue
+                        for (k in 0 until annotations.length()) {
+                            if (annotations.optJSONObject(k)?.opt("type") == "url_citation") terminalCitations++
+                        }
+                    }
+                }
+            }
+        }
+    }
     private var searchTool: Boolean? = null
     private var requiredTool: Boolean? = null
     private var includeSources: Boolean? = null
@@ -226,6 +258,9 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
             missingCallField?.let { out.put("missing_call_field", it.name) }
             if (missingFields > 0) out.put("missing_fields", missingFields)
             if (extraFields > 0) out.put("extra_fields", extraFields)
+            if (frames > 0) out.put("wire_frames",frames).put("wire_search_events",searchFrames)
+                .put("wire_call_frames",callFrames).put("wire_terminal_calls",terminalCalls)
+                .put("wire_terminal_messages",terminalMessages).put("wire_terminal_citations",terminalCitations)
             searchTool?.let { out.put("wire_search_tool", it) }
             requiredTool?.let { out.put("wire_required_tool", it) }
             includeSources?.let { out.put("wire_sources_include", it) }

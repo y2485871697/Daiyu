@@ -1867,8 +1867,7 @@ internal fun notExecutedToolResult(toolName: String, code: String,
         return original.dropLast(1) + ",\"message\":\"未执行本次调用。不要重放结果未知的操作；可将独立操作或只读核实另行提交。\"}"
     if (toolName == "assistant_memory_write" || toolName == "assistant_memory_delete") {
         val message = when (code) {
-            "assistant_memory_invalid_entry" -> "编号无效，未执行且未消耗本轮修改次数。请重新调用 assistant_memory_read 核对目标原文，原样复制对应的 entries[].entry_id（含 m 前缀）后可在本轮提交。不要猜编号或用行号、偏移或原文代替。"
-            "assistant_memory_write_already_attempted" -> "本轮已尝试修改记忆，不能再次追加、删除或更新。"
+            "assistant_memory_invalid_entry" -> "编号无效，未执行本次修改。请重新调用 assistant_memory_read 核对最新目标原文，原样复制对应的 entries[].entry_id（含 m 前缀）后可重新提交。不要猜编号或用行号、偏移或原文代替。"
             "assistant_memory_revision_conflict" -> "记忆已变更，未执行本次操作；本轮不要重试。"
             "invalid_content" -> "此条记忆未写入：请使用长度符合限制的单行纯文本。"
             "content_policy_rejected" -> "此条记忆未写入：只允许明确表达的长期偏好或可复用事实；不要保存秘密、敏感内容或临时请求。"

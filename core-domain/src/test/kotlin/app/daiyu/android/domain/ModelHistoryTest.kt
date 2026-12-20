@@ -18,14 +18,13 @@ class ModelHistoryTest {
         val invalid = result("assistant_memory_invalid_entry")
         assertTrue(invalid.contains("\"executed\":false"))
         assertTrue(invalid.contains("\"error\":\"assistant_memory_invalid_entry\""))
-        assertTrue(invalid.contains("未消耗本轮修改次数"))
+        assertTrue(invalid.contains("未执行本次修改"))
         assertTrue(invalid.contains("assistant_memory_read"))
         assertTrue(invalid.contains("entries[].entry_id"))
         assertTrue(invalid.contains("不要猜编号"))
         assertTrue(result("assistant_memory_revision_conflict").contains("本轮不要重试"))
-        assertTrue(result("assistant_memory_write_already_attempted").contains("不能再次"))
         assertTrue(result("unknown_effect_protected").contains("不要重放"))
-        for (code in listOf("assistant_memory_revision_conflict", "assistant_memory_write_already_attempted",
+        for (code in listOf("assistant_memory_revision_conflict",
             "unknown_effect_protected", "unknown_effect_no_replay", "batch_contains_unknown_replay")) {
             assertFalse(result(code).contains("可在本轮提交"))
         }

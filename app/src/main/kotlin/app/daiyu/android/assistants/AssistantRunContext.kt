@@ -1,7 +1,6 @@
 package app.daiyu.android.assistants
 
 import java.util.Collections
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MissingAssistantBindingException : IllegalArgumentException("会话未绑定助手")
 class AssistantNotFoundException(val assistantId: String) : IllegalArgumentException("会话绑定的助手不存在或已删除")
@@ -55,18 +54,18 @@ class AssistantRunContext private constructor(
                 ?: throw AssistantNotFoundException(assistantId)
             val snapshot = if (profile.memoryEnabled) assets.memory(profile.id) else null
             if (store.read(assistantId) != profile) throw StaleAssistantProfileException()
-            val superseded = AtomicBoolean(false)
-            val writer = snapshot?.takeIf { profile.autoMemoryManagementEnabled }?.let {
+            val memoryState = snapshot?.let(::AssistantMemoryRunState)
+            val writer = memoryState?.takeIf { profile.autoMemoryManagementEnabled }?.let { state ->
                 store.automaticMemoryWriteGrant(profile)?.let { grant ->
-                    AssistantMemoryWritePort(profile.id, it.revision, grant, store, assets, profile.autoMemoryDeleteEnabled) { superseded.set(true) }
+                    AssistantMemoryWritePort(profile.id, state, grant, store, assets, profile.autoMemoryDeleteEnabled)
                 }
             }
-            val port = snapshot?.let {
-                RevisionAssistantMemoryReadPort(profile.id, it.revision, store, assets, superseded::get, writer?.handles)
+            val port = memoryState?.let { state ->
+                RevisionAssistantMemoryReadPort(profile.id, state, store, assets, writer?.handles)
             }
             return AssistantRunContext(profile.id, profile.name, profile.prompt, profile.avatarFileName,
                 profile.memoryEnabled, boundedAssistantMemoryCore(snapshot?.content.orEmpty()),
-                profile.enabledSkillIds, snapshot?.revision, port, writer)
+                profile.enabledSkillIds, memoryState?.revision, port, writer)
         }
 
         /** 限制调用方提供的记忆长度；需要按版本校验并按需读取时，使用 assets 重载。 */

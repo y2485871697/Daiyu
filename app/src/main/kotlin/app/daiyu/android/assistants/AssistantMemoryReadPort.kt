@@ -36,29 +36,42 @@ interface AssistantMemoryReadPort {
         maxBytes: Int = AssistantMemoryLimits.READ_BYTES): AssistantMemorySearch
 }
 
+internal class AssistantMemoryRunState(initial: AssistantMemorySnapshot) {
+    @Volatile private var current = initial
+    val revision: String get() = current.revision
+    fun snapshot(): AssistantMemorySnapshot = current
+
+    @Synchronized fun advance(expectedRevision: String, next: AssistantMemorySnapshot, handles: MemoryEntryHandles?) {
+        if (current.revision != expectedRevision) throw AssistantMemoryRevisionConflict()
+        current = next
+        handles?.advance(next.revision)
+    }
+}
+
 internal class RevisionAssistantMemoryReadPort(
     override val assistantId: String,
-    override val revision: String,
+    private val state: AssistantMemoryRunState,
     private val store: AssistantStore,
     private val assets: AssistantAssets,
-    private val superseded: () -> Boolean = { false },
     private val handles: MemoryEntryHandles? = null,
 ) : AssistantMemoryReadPort {
-    private fun content(): String {
-        if (superseded()) throw AssistantMemoryRevisionConflict()
+    override val revision: String get() = state.revision
+
+    private fun snapshot(): AssistantMemorySnapshot {
         if (store.read(assistantId)?.memoryEnabled != true) throw AssistantMemoryUnavailable()
+        val expectedRevision = state.revision
         val snapshot = assets.memory(assistantId)
-        if (superseded() || snapshot.revision != revision) throw AssistantMemoryRevisionConflict()
+        if (snapshot.revision != expectedRevision || state.revision != expectedRevision) throw AssistantMemoryRevisionConflict()
         // Recheck deletion/disable after the file read; never fall back to selectedId.
         if (store.read(assistantId)?.memoryEnabled != true) throw AssistantMemoryUnavailable()
-        if (superseded()) throw AssistantMemoryRevisionConflict()
-        return snapshot.content
+        return snapshot
     }
-    override fun requireCurrentRevision() { content() }
+    override fun requireCurrentRevision() { snapshot() }
 
     override fun read(offset: Int, maxBytes: Int): AssistantMemorySlice {
         require(maxBytes in 1..AssistantMemoryLimits.READ_BYTES)
-        val text = content()
+        val snapshot = snapshot()
+        val text = snapshot.content
         require(offset in 0..text.length && !splitsSurrogate(text, offset)) { "记忆偏移无效" }
         val chunk = utf8Prefix(text.substring(offset), maxBytes)
         require(chunk.isNotEmpty() || offset == text.length) { "预算不足以读取下一个完整字符" }
@@ -74,20 +87,21 @@ internal class RevisionAssistantMemoryReadPort(
                 if (item != null && item.end <= next) {
                     // Keep metadata bounded even when the page consists of tiny items.
                     if (entries.size == 64) { next = start; break }
-                    entries += AssistantMemoryEntryRef(line, start, handles.issue(item))
+                    entries += AssistantMemoryEntryRef(line, start, handles.issue(item, snapshot.revision))
                 }
                 start = afterLineBreak(text, lineEnd(text, start))
                 line++
             }
         }
-        return AssistantMemorySlice(assistantId, revision, offset, next.takeIf { it < text.length },
+        return AssistantMemorySlice(assistantId, snapshot.revision, offset, next.takeIf { it < text.length },
             text.substring(offset, next), next < text.length, entries)
     }
     override fun search(query: String, maxHits: Int, maxBytes: Int): AssistantMemorySearch {
         require(query.isNotBlank() && query.length <= AssistantMemoryLimits.QUERY_CHARS) { "检索词不能为空或超过256字符" }
         require(maxHits in 1..AssistantMemoryLimits.SEARCH_HITS)
         require(maxBytes in 1..AssistantMemoryLimits.READ_BYTES)
-        val text = content()
+        val snapshot = snapshot()
+        val text = snapshot.content
         val hits = mutableListOf<AssistantMemoryHit>()
         var from = 0
         var remaining = maxBytes
@@ -108,7 +122,7 @@ internal class RevisionAssistantMemoryReadPort(
             if (snippet.length < end - start) truncated = true
             from = (found + query.length).coerceAtLeast(found + 1)
         }
-        return AssistantMemorySearch(assistantId, revision, hits.toList(), truncated)
+        return AssistantMemorySearch(assistantId, snapshot.revision, hits.toList(), truncated)
     }
 }
 
@@ -123,14 +137,16 @@ private fun afterLineBreak(text: String, end: Int): Int = when {
 /** One capture owns both sides of this index. A short label is NOT a credential or an
  * offset. Keep the full item identity private and recheck it against the live snapshot.
  * Bound the index independently of file size; a retired label requires another read. */
-internal class MemoryEntryHandles(private val assistantId: String, private val revision: String) {
+internal class MemoryEntryHandles(private val assistantId: String, revision: String) {
+    private var revision: String = revision
     private data class Target(val start: Int, val identity: String)
     private val byLabel = HashMap<String, Target>()
     private val byTarget = LinkedHashMap<Target, String>(64, 0.75f, true)
     private var serial = 0L
 
-    @Synchronized fun issue(item: MemoryListItem): String {
-        val target = Target(item.start, item.id(assistantId, revision))
+    @Synchronized fun issue(item: MemoryListItem, expectedRevision: String = revision): String {
+        if (expectedRevision != revision) throw AssistantMemoryRevisionConflict()
+        val target = Target(item.start, item.id(assistantId, expectedRevision))
         byTarget[target]?.let { return it } // Refresh access order on overlapping reads.
         // Fixed-width random prefix + non-reused serial, including after eviction.
         // The final digit ensures a single digit substitution never selects another item.
@@ -145,6 +161,12 @@ internal class MemoryEntryHandles(private val assistantId: String, private val r
         byLabel[label] = target
         byTarget[target] = label
         return label
+    }
+
+    @Synchronized fun advance(nextRevision: String) {
+        revision = nextRevision
+        byLabel.clear()
+        byTarget.clear()
     }
 
     // Pure lookup for the durable write effect. Never refresh LRU on tool preparation.

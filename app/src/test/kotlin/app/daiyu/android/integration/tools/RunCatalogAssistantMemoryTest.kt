@@ -87,7 +87,7 @@ class RunCatalogAssistantMemoryTest {
         } finally { tools.close() }
     }
 
-    @Test fun optedInWriteAppendsOnceAndInvalidatesPreviousReadReceipt() = withWriter { tools, _, assets ->
+    @Test fun optedInWriteCanMakeMultipleConfirmedChangesAndReplaysAreIdempotent() = withWriter { tools, _, assets ->
         val read = ToolInvocation(ToolCallId("read-to-fence"), "assistant_memory_read", "{}")
         assertTrue(tools.execute(message, listOf(read)) { false }.single().outcome is DispatchOutcome.Confirmed)
         val write = memoryWrite("append", "Prefers metric units")
@@ -96,12 +96,14 @@ class RunCatalogAssistantMemoryTest {
         val replay = tools.execute(message, listOf(write)) { false }.single().outcome
         assertEquals(result.copy(replayed = true), replay)
         assertEquals("saved text\n\n- Prefers metric units\n", assets.memory("a").content)
-        assertEquals(DispatchOutcome.NotExecuted("assistant_memory_write_already_attempted"), tools.execute(message,
-            listOf(memoryWrite("second", "Prefers short replies"))) { false }.single().outcome)
+        val second = tools.execute(message, listOf(memoryWrite("second", "Prefers short replies"))) { false }
+            .single().outcome as DispatchOutcome.Confirmed
+        assertFalse(second.isError)
+        assertEquals("saved text\n\n- Prefers metric units\n\n- Prefers short replies\n", assets.memory("a").content)
         // Recreating the original contents/revision must not resurrect this run's old receipt.
         assets.replace("a", "saved text", "a-v1")
         assertEquals(DispatchOutcome.NotExecuted("assistant_memory_revision_conflict"),
-            tools.execute(message, listOf(read)) { false }.single().outcome)
+            tools.execute(message, listOf(read.copy(id = ToolCallId("read-after-external-change")))) { false }.single().outcome)
     }
 
     @Test fun disablingAndReEnablingCannotReviveFrozenWriteGrant() = withWriter { tools, store, assets ->
@@ -156,6 +158,9 @@ class RunCatalogAssistantMemoryTest {
         assertTrue(tools.execute(message, listOf(call)) { false }.single().outcome is DispatchOutcome.Unknown)
         assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"),
             tools.execute(message, listOf(call.copy(id = ToolCallId("reissued")))) { false }.single().outcome)
+        assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"),
+            tools.execute(message, listOf(memoryWrite("different-after-unknown", "Prefers short replies"))) { false }
+                .single().outcome)
         assertEquals("saved text\n\n- Prefers metric units\n", assets.memory("a").content)
     }
 
@@ -168,7 +173,7 @@ class RunCatalogAssistantMemoryTest {
             if (replacement != null) put("replacement", replacement)
         }.toString())
 
-    @Test fun deleteOnlyChosenDuplicateAndFenceAllEarlierReadsAndFurtherWrites() =
+    @Test fun deleteOnlyChosenDuplicateAndThenReadsTheNewRevision() =
         withWriter("# 备注😀\r\n- 中文\r\n- 保留\n- 中文\r\n原文") { tools, _, assets ->
             val entries = tools.entries()
             assertEquals(3, entries.length())
@@ -181,10 +186,33 @@ class RunCatalogAssistantMemoryTest {
             assertFalse(result.payload.contains("中文"))
             assertEquals(result.copy(replayed = true), tools.invokeMemory(call))
             assertEquals("# 备注😀\r\n- 中文\r\n- 保留\n原文", assets.memory("a").content)
-            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_revision_conflict"), tools.invokeMemory(readEntries))
-            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_write_already_attempted"),
-                tools.invokeMemory(memoryWrite("append-again", "short replies")))
+            val reread = tools.invokeMemory(readEntries.copy(id = ToolCallId("read-after-delete"))) as DispatchOutcome.Confirmed
+            assertFalse(reread.isError)
+            assertTrue(reread.payload.contains("- 保留"))
+            assertFalse((tools.invokeMemory(memoryWrite("append-again", "short replies")) as
+                DispatchOutcome.Confirmed).isError)
+            assertEquals("# 备注😀\r\n- 中文\r\n- 保留\n原文\n\n- short replies\n", assets.memory("a").content)
         }
+
+    @Test fun multipleDeletesReplacementAndAppendAreAllowedAfterEachConfirmedReceipt() = withWriter("- first\n- second") { tools, _, assets ->
+        val first = tools.entries().getJSONObject(0).getString("entry_id")
+        assertFalse((tools.invokeMemory(remove("delete-first", first)) as DispatchOutcome.Confirmed).isError)
+        val afterDelete = JSONObject((tools.invokeMemory(readEntries.copy(id = ToolCallId("read-after-first"))) as
+            DispatchOutcome.Confirmed).payload).getJSONArray("entries")
+        assertEquals(1, afterDelete.length())
+        val second = afterDelete.getJSONObject(0).getString("entry_id")
+        assertFalse((tools.invokeMemory(remove("replace-second", second, "updated second")) as
+            DispatchOutcome.Confirmed).isError)
+        assertEquals("- updated second", assets.memory("a").content)
+        assertFalse((tools.invokeMemory(memoryWrite("append-third", "third fact")) as
+            DispatchOutcome.Confirmed).isError)
+        val afterAppend = JSONObject((tools.invokeMemory(readEntries.copy(id = ToolCallId("read-after-append"))) as
+            DispatchOutcome.Confirmed).payload).getJSONArray("entries")
+        assertEquals(2, afterAppend.length())
+        assertFalse((tools.invokeMemory(remove("delete-updated", afterAppend.getJSONObject(0).getString("entry_id"))) as
+            DispatchOutcome.Confirmed).isError)
+        assertEquals("- third fact\n", assets.memory("a").content)
+    }
 
     @Test fun copiedDigitErrorRejectsWithoutWritingAndFreshReadAllowsOneExactDelete() =
         withWriter("- keep\n- target\n- keep") { tools, _, assets ->
@@ -209,12 +237,15 @@ class RunCatalogAssistantMemoryTest {
             assertEquals(label, checked)
             val result = tools.invokeMemory(remove("exact", checked)) as DispatchOutcome.Confirmed
             assertFalse(result.isError)
-            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_write_already_attempted"),
-                tools.invokeMemory(remove("no-second", refs.getJSONObject(1).getString("entry_id"))))
-            assertEquals("- keep\n- keep", assets.memory("a").content)
+            val afterFirst = JSONObject((tools.invokeMemory(readEntries.copy(id = ToolCallId("after-first"))) as
+                DispatchOutcome.Confirmed).payload).getJSONArray("entries")
+            assertEquals(2, afterFirst.length())
+            val secondDelete = tools.invokeMemory(remove("second-delete", afterFirst.getJSONObject(1).getString("entry_id")))
+            assertFalse((secondDelete as DispatchOutcome.Confirmed).isError)
+            assertEquals("- keep", assets.memory("a").content)
         }
 
-    @Test fun invalidTargetsAndUnsafeReplacementsDoNotConsumeTheSingleAtomicUpdate() =
+    @Test fun invalidTargetsAndUnsafeReplacementsDoNotChangeMemory() =
         withWriter("正文\n- 旧偏好\r\n- 保留") { tools, _, assets ->
             val entry = tools.entries().getJSONObject(0).getString("entry_id")
             assertEquals(DispatchOutcome.NotExecuted("assistant_memory_invalid_entry"),

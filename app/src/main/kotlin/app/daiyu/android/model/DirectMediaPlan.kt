@@ -27,6 +27,14 @@ class DirectMediaPlan private constructor(
     private val files: Map<String, Pair<SelectedMedia, StreamingMedia>>,
 ) {
     internal val media = videos.values + files.values.map { it.second }
+    internal val responseVideos: List<StreamingMedia> = if (protocol == ProviderProtocol.RESPONSES)
+        videos.values + files.values.filter { it.first.mime.startsWith("video/") }.map { it.second }
+    else emptyList()
+    internal val inlineMedia: List<StreamingMedia> = if (protocol == ProviderProtocol.RESPONSES)
+        files.values.filterNot { it.first.mime.startsWith("video/") }.map { it.second }
+    else media
+    internal fun record(event: DiagnosticEvent) = diagnostic(event)
+
     internal fun matches(row: Message) = row.id == owner && row.conversationId.value == conversation &&
         row.role == Message.USER_ROLE && row.protocolItems.isEmpty()
 

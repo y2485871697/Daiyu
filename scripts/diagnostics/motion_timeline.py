@@ -36,6 +36,10 @@ with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
         for r in rows:
             log.writerow([r.start-offset, r.token, r.surface, r.kind, r.jank,
                           r.present-offset if r.present is not None else ''])
+# Report boundary gaps separately: grouping solely by frame start misses a
+# long layout that straddles UP. Neither metric identifies the pixels changed.
+visible = sorted((r.start, r.present) for r in rows if r.present is not None and r.present >= r.start
+                 and r.kind in ('On-time Present', 'Late Present', 'Early Present'))
 results = {}
 for first, last in zip(phases, phases[1:]):
     start, end = (int(p['start_ns']) + offset for p in (first, last))
@@ -43,10 +47,21 @@ for first, last in zip(phases, phases[1:]):
     observed = [r for r in selected if r.present is not None and r.present >= r.start
                 and r.kind in ('On-time Present', 'Late Present', 'Early Present')]
     timestamps = sorted(set(r.present for r in observed))
+    prior = max((ts for begin, ts in visible if begin < start), default=None)
+    first_present = timestamps[0] if timestamps else None
     results[first['phase']] = dict(surface_rows=len(selected), presented=len(timestamps),
+        first_matched_ms=(first_present-start)/1e6 if first_present is not None else None,
+        handoff_gap_ms=(first_present-prior)/1e6 if first['phase'].endswith('_up') and
+            prior is not None and first_present is not None and first_present >= prior else None,
         unmatched_or_dropped=len(selected)-len(observed), late=sum(r.kind=='Late Present' for r in observed),
         max_present_gap_ms=max(((b-a)/1e6 for a,b in zip(timestamps,timestamps[1:])), default=None))
 (root / 'timeline.json').write_text(json.dumps(dict(clock_offset_ns=offset, phases=results), indent=2))
-if not all(any(k.startswith(prefix) and v['presented'] for k,v in results.items())
-           for prefix in ('older','newer','enter','cancel','back')):
-    raise ValueError('Insufficient matched SurfaceFlinger data; inspect raw trace and timeline.csv')
+modes = ['', 'retained_'] if 'retained_attach' in results else ['']
+for mode in modes:
+    for i in range(3):
+        for phase in ('older', 'newer', 'enter', 'cancel', 'back'):
+            name = f'{mode}{phase}{i}'
+            if not results.get(name, {}).get('presented'):
+                raise ValueError(f'No matched SurfaceFlinger data: {name}')
+            if phase in ('cancel', 'back') and results.get(name + '_up', {}).get('handoff_gap_ms') is None:
+                raise ValueError(f'No matched SurfaceFlinger handoff: {name}_up')

@@ -15,6 +15,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,6 +30,7 @@ import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.navigation.PageBackGestureHost
 import app.daiyu.android.ui.navigation.PageBackHandler
+import app.daiyu.android.ui.navigation.pageBackPreviewSource
 import app.daiyu.android.ui.screens.chat.conversation.*
 import java.io.File
 
@@ -69,22 +72,42 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             }
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> null })
     }
-    private fun exercise(host: MainActivity, history: IndexedChatHistory) {
+    private fun exercise(host: MainActivity, history: IndexedChatHistory, retain: Boolean) {
+        val tag = if (retain) "retained_" else ""
+        var chatMounts = 0
         val root = host.window.decorView
         val actions = ChatScreenActions()
         val tail = listOf(ChatTurnUi.User("recent", "Recent"))
         val request = ChatScrollRequest(1L)
         controlMain {
+            check(!page)
+            idle = null
+            mounted = 0
+            mark(tag + "attach")
             host.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     val child = page
+                    val chat: @Composable (Boolean) -> Unit = { _ ->
+                        DisposableEffect(Unit) {
+                            chatMounts++
+                            onDispose { }
+                        }
+                        Box(Modifier.fillMaxSize().pageBackPreviewSource()) {
+                            ChatMessageList(tail, actions, scrollRequest = request, indexedHistory = history,
+                                indexedPrefixSize = count, onTurnComposed = { mounted++ })
+                        }
+                    }
                     PageBackGestureHost(if (child) "child" else "chat", child, true, false,
                         dispatchBack = { host.onBackPressedDispatcher.onBackPressed() },
-                        backTargetKey = if (child) "chat" else null, onTransitionIdle = { idle = child }) {
+                        backTargetKey = if (child) "chat" else null,
+                        captureFromContent = !child, previewScopeKey = retain,
+                        retainedRootKey = if (retain) "chat" else null,
+                        retainedRootVisible = !child, retainedRootActive = !child,
+                        retainedRootIdentityKey = "chat", retainedRootContent = if (retain) chat else null,
+                        onTransitionIdle = { idle = child }) {
                         PageBackHandler(enabled = child) { page = false }
                         if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
-                        else ChatMessageList(tail, actions, scrollRequest = request, indexedHistory = history,
-                            indexedPrefixSize = count, onTurnComposed = { mounted++ })
+                        else if (!retain) chat(true)
                     }
                 }
             }
@@ -96,8 +119,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             fun event(action: Int, fraction: Float) = controlMain {
                 check(root.isAttachedToWindow && root.hasWindowFocus())
                 val now = SystemClock.uptimeMillis()
-                if (action == MotionEvent.ACTION_DOWN) { down = now; mark(name) }
-                if (action == MotionEvent.ACTION_UP) mark("${name}_up")
+                if (action == MotionEvent.ACTION_DOWN) { down = now; mark(tag + name) }
+                if (action == MotionEvent.ACTION_UP) mark(tag + "${name}_up")
                 val motion = MotionEvent.obtain(down, now, action, root.width * (if (horizontal) fraction else .55f),
                     root.height * (if (horizontal) .57f else fraction), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
                 try { check(root.dispatchTouchEvent(motion)) } finally { motion.recycle() }
@@ -115,7 +138,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             Thread.sleep(900)
             drag("newer$round", false, .88f, .12f, 7, 10)
             Thread.sleep(900)
-            controlMain { check(mounted > initial); mark("enter$round"); idle = null; page = true }
+            controlMain { check(mounted > initial); mark(tag + "enter$round"); idle = null; page = true }
             awaitControl("entry complete") { idle == true && page }
             Thread.sleep(150)
             for (commit in listOf(false, true)) {
@@ -125,7 +148,11 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 awaitControl("release commit=$commit round=$round") { released == commit && page != commit && idle == page }
                 Thread.sleep(180)
             }
-            controlMain { mark("end$round") }
+            controlMain {
+                // Verify the actual lifetime rather than inferring it from the test label.
+                check(chatMounts == (if (retain) 1 else round + 2)) { "${tag}round=$round mounts=$chatMounts" }
+                mark(tag + "end$round")
+            }
         }
         check(reads == count)
     }
@@ -164,7 +191,10 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     attached = true
                     ChatGeometryTrace.replayRelease = { _, _, commit -> released = commit }
                 }
-                exercise(activity, history)
+                // Same input, host, capture source, scale and gesture sequence. Production
+                // keeps its chat root mounted; a replaced root is a separate control.
+                exercise(activity, history, retain = true)
+                exercise(activity, history, retain = false)
             } finally {
                 ChatGeometryTrace.replayRelease = priorRelease
                 try {

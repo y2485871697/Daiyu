@@ -21,7 +21,9 @@ internal object MediaResearchProof {
         val routes = selected.map { page -> operation.findAll(page.text).map { it.groupValues[1] }.toSet() }
         require(routes.flatten().distinct().size <= 1)
         for (page in selected) {
-            require(page.url.host == primary.url.host && page.text.isNotBlank() && name.containsMatchIn(page.text))
+            require(page.url.host == primary.url.host)
+            require(page.text.isNotBlank())
+            require(name.containsMatchIn(page.text))
             // A shared host or a hyperlink alone does not prove matching model, mode or API.
             MediaPublicGuide.rendered(t, page.url.toString(), page.text, secret)
             if (page != primary) require(routes.all { it.size == 1 } ||

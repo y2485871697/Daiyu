@@ -90,11 +90,22 @@ internal class MediaResearchAgent(
         }
         val docs = JSONArray()
         var remaining = 20500
-        for ((key,text) in excerpts.entries.reversed()) {
+        // Keep navigation-only pages out of the evidence window. Prefer the complete
+        // qualified documents when they fit together, without displacing any other page.
+        val visible = excerpts.entries.reversed().filter { it.key.first in qualified }
+        val complete = qualified.sumOf { pages.getValue(it).text.length } <= remaining
+        val included = mutableSetOf<Int>()
+        for ((key,slice) in visible) {
+            val id = key.first
+            if (complete && id in included) continue
+            val text = if (complete) pages.getValue(id).text else slice
             if (text.length > remaining) continue
-            docs.put(JSONObject().put("id",key.first).put("offset",key.second).put("text",text))
+            included.add(id)
+            navigation.getJSONObject(id).put("completeText",complete || pages.getValue(id).text.length <= 5200)
+            docs.put(JSONObject().put("id",id).put("offset",if (complete) 0 else key.second).put("text",text))
             remaining -= text.length
         }
+        data.put("evidenceIds",JSONArray(included.toList()))
         return data.put("navigation",navigation).put("documents",docs).toString()
     }
 
@@ -152,7 +163,7 @@ internal class MediaResearchAgent(
                                 MediaPublicGuide.rendered(t,page.url.toString(),body,secret)
                                 qualified.add(id)
                             } catch (_: MediaLookupFailure) { /* Still useful for navigation. */ }
-                            show(id,0)
+                            if (id in qualified) show(id,0)
                             note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
                         }
                     }
@@ -169,7 +180,7 @@ internal class MediaResearchAgent(
                     fields("id","text")
                     val id = id()
                     val key = (action.get("text") as String).also { require(it.isNotBlank() && it.length <= 80) }
-                    note = find(id,key)
+                    note = if (id in qualified) find(id,key) else "仅可导航，不能查找参数或引用"
                 }
                 "submit_capability" -> {
                     fields("capability","evidence")
@@ -201,7 +212,7 @@ internal class MediaResearchAgent(
         actionsLeft 含本轮。连续三轮无新资料即停止。资料够就立即提交；stale>=2 时不要重复查阅，提交能核实的结果或换未读资料。
         {"action":"submit_capability","evidence":{"model":0,"ratio":1,"resolution":1,"allow":1},"capability":{...}}
         提交的最外层只能有 action、evidence、capability（工具调用不含 action）。parameters、binding 和可选 allow、defaults 均放在 capability 内。
-        只根据 documents 正文提交。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
+        只根据 documents 正文提交。所有证据编号都必须来自 evidenceIds，同一页能核实多项时重复该编号，不得引用仅供导航的页。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
         各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
         允许组需有同一行的搭配依据或明确独立组合说明。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
     """.trimIndent() + "\n" + MediaCapabilityLookup.parameterRules(t.video,t.hasImage) + "\n" + MediaDiscovery.bindingRules(t)

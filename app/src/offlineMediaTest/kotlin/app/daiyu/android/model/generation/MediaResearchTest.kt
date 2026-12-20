@@ -23,6 +23,9 @@ class MediaResearchTest {
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
+    @Test fun onlyEligiblePagesCanOccupyEvidenceWindow() {
+        for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="directory")
+    }
     @Test fun findBeyondVisibleHitAndReportProgress() {
         for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="later")
     }
@@ -117,7 +120,7 @@ class MediaResearchTest {
         val level = "surface$random"
         val seconds = "clip.t$random"
         val header = "Official developer API reference for $model · $mode\nPOST /v1/create/$random\n"
-        val overview = header + "Request parameters for this exact operation are listed on the linked page."
+        val overview = if (issue == "directory") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page."
         val request = header + "Request parameters\n$frame string: 7:5\n$level string: 1440p = high; 960p = low\n" +
             (if (video) "$seconds integer: 11, 23\n" else "") + "Supported combinations:\n7:5 | 1440p | 11\n7:5 | 960p | 23"
         val reads = mutableListOf<HttpUrl>()
@@ -159,7 +162,7 @@ class MediaResearchTest {
                     else {
                         assertEquals(detail,url)
                         val body = when (issue) {
-                            "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(360) + request
+                            "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(1250) + request
                             "route" -> request.replace("/v1/","/other/")
                             "version" -> request.replace("1.5","15")
                             "hidden" -> request.replace("1440p","<span hidden>1440p</span>")
@@ -189,6 +192,7 @@ class MediaResearchTest {
         val capability = JSONObject().put("binding",binding).put("parameters",axes(listOf(high,"960p"),listOf(11,23))).put("allow",groups)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
         val docId = if (issue == "missing") 2 else 1
+        if (issue == "directory") proof.put("model",docId)
         if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
         val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
             action("find_in_page",docId).put("text",level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
@@ -204,6 +208,12 @@ class MediaResearchTest {
                         override fun open(history: List<Message>,definitions: List<ToolDefinition>): ModelSession {
                             val input = (history.single().blocks.single() as MessageBlock.Text).text
                             assertFalse(target.host in input || reader.apiKey in input || settings.apiKey in input)
+                            if (issue == "directory" && turns >= 1) {
+                                val data = JSONObject(input)
+                                assertFalse(input.contains("NOT_EVIDENCE"))
+                                assertFalse(data.getJSONArray("navigation").getJSONObject(0).getBoolean("eligible"))
+                                assertEquals(if (turns < 3) "[]" else "[1]",data.getJSONArray("evidenceIds").toString())
+                            }
                             if (issue == "later" && turns in 3..4) {
                                 val data = JSONObject(input)
                                 assertEquals(16-turns,data.getInt("actionsLeft"))

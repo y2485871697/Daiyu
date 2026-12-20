@@ -157,7 +157,7 @@ internal class OfficialImageFiles(
                 val failure = if (status in 300..599) ProviderHttpFailure.videoUpload(connection, status, cancelled,
                     listOf(settings.apiKey, boundary, source.sha256)) else VideoUploadException(received)
                 active()
-                when (failure.field) {
+                when (failure.uploadField) {
                     VideoUploadException.Field.FILE -> DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_FILE
                     VideoUploadException.Field.PURPOSE -> DiagnosticEvent.RESPONSES_VIDEO_FILES_FIELD_PURPOSE
                     null -> null

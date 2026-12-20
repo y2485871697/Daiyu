@@ -4,7 +4,7 @@ package app.daiyu.android.domain
 class VideoUploadException(
     val status: Int?,
     val provider: ModelProviderDetail? = null,
-    val field: Field? = null,
+    val uploadField: Field? = null,
 ) : Exception("Video upload failed") {
     enum class Field(val wireName: String) {
         FILE("file"), PURPOSE("purpose"), EXPIRES("expires_after"),
@@ -26,7 +26,7 @@ class VideoUploadException(
             else -> "服务商拒绝了视频上传请求。"
         })
         append("本次模型请求尚未发送。")
-        field?.let { append("\n涉及字段：${it.wireName}") }
+        uploadField?.let { append("\n涉及字段：${it.wireName}") }
         provider?.code?.let { append("\n错误码：$it") }
         provider?.type?.takeUnless { it == provider?.code }?.let { append("\n错误类型：$it") }
         provider?.message?.let { append("\n服务商说明：$it") }

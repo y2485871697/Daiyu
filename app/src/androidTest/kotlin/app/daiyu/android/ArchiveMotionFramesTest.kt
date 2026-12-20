@@ -52,21 +52,24 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     // Each crossover changes one surface only, on rounds 0 and 2. If the
     // first fractional transform is the trigger, its cost should move to
     // round 1 in the same renderer. Do not alter the spring or the input.
-    private fun place(raw: Float, entry: Boolean): Float {
+    private fun place(raw: Float, entry: Boolean, pixels: Float): Float {
         val snap = retained && when (probe) {
             Probe.ORIGINAL -> false
             Probe.LIVE -> !entry
             Probe.LIVE_CROSSOVER -> !entry && roundIndex != 1
             Probe.ENTRY_CROSSOVER -> entry && roundIndex != 1
         }
-        val applied = if (snap) kotlin.math.round(raw) else raw
+        // LIVE uses the host's production result, not a second implementation.
+        // ORIGINAL remains a literal no-snap control. The preview stays independent.
+        if (!entry) check(pixels == kotlin.math.round(raw))
+        val applied = if (snap) pixels else raw
         val log = if (entry) previews else offsets
         if (log.size < 12000) log.add(longArrayOf(System.nanoTime(), raw.toRawBits().toLong(),
             applied.toRawBits().toLong(), if (snap) 1L else 0L, roundIndex.toLong(), if (retained) 1L else 0L))
         return applied
     }
-    private val observePlacement: (Float) -> Float = { place(it, false) }
-    private val observePreview: (Float) -> Float = { place(it, true) }
+    private val observePlacement: (Float, Float) -> Float = { raw, pixels -> place(raw, false, pixels) }
+    private val observePreview: (Float) -> Float = { place(it, true, kotlin.math.round(it)) }
 
     private fun writeOffsets(file: File, entries: List<LongArray>) {
         file.writeText("at_ns,raw_px,applied_px,pixel_probe,round,retained\n" + entries.joinToString("\n") {

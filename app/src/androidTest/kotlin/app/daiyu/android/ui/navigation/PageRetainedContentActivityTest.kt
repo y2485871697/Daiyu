@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.graphics.HardwareRendererCompat
@@ -782,6 +783,19 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         var composerIdentity: Any? = null
         val terminalClearanceReleased = java.util.concurrent.atomic.AtomicBoolean()
         val terminalPaint = MarkdownPaintSlotsProbe()
+        // Reuse the existing real-window reads; never capture inside the real-clock benchmark.
+        fun returnPixels(label: String): androidx.compose.ui.graphics.PixelMap {
+            val image = captureScreenNode(ui.onNodeWithTag("page-back-host"))
+            if (!resumePixels && !hiddenPauseResume && !topLevel) {
+                val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/retained-return")
+                check(dir.isDirectory || dir.mkdirs())
+                val kind = when { rtl -> "rtl"; nested -> "nested"; swipe -> "swipe"; else -> "ordinary" }
+                java.io.File(dir, "$kind-$label.png").outputStream().use {
+                    check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            return image.toPixelMap()
+        }
         var liveDraws = 0
         data class LiveFrame(val attached: Boolean, val position: Offset, val size: IntSize,
             val messages: Any?, val composer: Any?)
@@ -918,7 +932,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                 }
                 throw failure
             } finally { ui.mainClock.autoAdvance = baselineAutoAdvance }
-            val baselinePixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
+            val baselinePixels = returnPixels("before")
             val baselineHost = ui.onNodeWithTag("page-back-host").fetchSemanticsNode().boundsInRoot
             val baselineMarker = ui.onNodeWithTag("retained-live-marker").fetchSemanticsNode().boundsInRoot
             assertTrue("fixed baseline sample is inside the live marker", baselineMarker.contains(Offset(
@@ -1091,8 +1105,10 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             val parallax = hostBounds.width * .25f * (1f - returnProgress)
             if (rtl) assertEquals(hostBounds.left + parallax, liveBounds.left, 1.1f)
             else assertEquals(hostBounds.right - parallax, liveBounds.right, 1.1f)
+            val shift = if (rtl) liveBounds.left - hostBounds.left else liveBounds.right - hostBounds.right
+            assertEquals("the live surface is placed on a physical pixel", kotlin.math.round(shift), shift, .001f)
             ui.onNodeWithTag("page-back-departure-scrim").assertExists()
-            val pixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
+            val pixels = returnPixels("moving")
             val returnMarker = ui.onNodeWithTag("retained-live-marker").fetchSemanticsNode().boundsInRoot
             val sampleX = (pixels.width * if (rtl) .95f else .05f).toInt()
             assertTrue("fixed return sample is inside the live marker", returnMarker.contains(Offset(
@@ -1126,6 +1142,12 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             assertEquals(0, rootBacks)
             assertEquals(1, mounts)
             assertEquals(0, disposals)
+            if (!resumePixels && !hiddenPauseResume && !topLevel) {
+                val finalPixels = returnPixels("settled")
+                val settled = finalPixels[sampleX, finalPixels.height / 2]
+                assertTrue("live marker must be undimmed after settling: $settled",
+                    settled.red > .85f && settled.blue > .85f && settled.green < .15f)
+            }
             if (resumePixels) {
                 val beforeResume = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
                 realPauseResume(activity)

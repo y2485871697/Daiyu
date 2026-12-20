@@ -125,6 +125,22 @@ internal class CheckpointPressure {
         internal class TicketTimes {
             var queued = 0L
             var granted = 0L
+            // Existing timer starts, not sums of rounded microsecond counters.
+            // Only the single-call fixture allocates a ticket. Keep the nested
+            // SQL / spelling proof separate from its enclosing verification.
+            var enterSql = 0L
+            var prior = 0L
+            var row = 0L
+            var payload = 0L
+            var second = 0L
+            var columns = 0L
+            var update = 0L
+            var verify = 0L
+            var pairs = 0L
+            var pairStart = 0L
+            var sqlEnd = 0L
+            var bodyEnd = 0L
+            var historyEnd = 0L
         }
         var ticket: TicketTimes? = null
         private var tailStart = 0L
@@ -303,7 +319,10 @@ internal class CheckpointPressure {
     private val beforeRowsUs = AtomicLong()
     private val finishTransactionUs = AtomicLong()
     private val publishUs = AtomicLong()
-    fun beforeRows(start: Long) = add(beforeRowsUs, start)
+    fun beforeRows(start: Long) {
+        add(beforeRowsUs, start)
+        replayEvent.get()?.ticket?.enterSql = start
+    }
     fun transactionFinished(start: Long) = add(finishTransactionUs, start)
     fun published(start: Long) = add(publishUs, start)
     // Numeric totals for opt-in pressure instrumentation only. Never reset the
@@ -315,6 +334,13 @@ internal class CheckpointPressure {
     fun comparisonSnapshot() = LongArray(5) { comparisons[it].get() }
     fun preparedRow(start: Long) = add(comparisons[1], start)
     fun verifiedPair(start: Long, sql: Long, body: Long) {
+        replayEvent.get()?.ticket?.let {
+            it.pairs++
+            it.pairStart = start
+            it.sqlEnd = sql
+            it.bodyEnd = body
+            it.historyEnd = System.nanoTime()
+        }
         comparisons[0].incrementAndGet()
         comparisons[2].addAndGet((sql - start).coerceAtLeast(0L) / 1000L)
         comparisons[3].addAndGet((body - sql).coerceAtLeast(0L) / 1000L)
@@ -364,8 +390,14 @@ internal class CheckpointPressure {
     }
     fun held(start: Long) = add(heldUs, start)
     fun encoded(start: Long) = add(encodeUs, start)
-    fun priorChecked(start: Long) = add(priorUs, start)
-    fun rowChecked(start: Long) = add(rowUs, start)
+    fun priorChecked(start: Long) {
+        add(priorUs, start)
+        replayEvent.get()?.ticket?.prior = start
+    }
+    fun rowChecked(start: Long) {
+        add(rowUs, start)
+        replayEvent.get()?.ticket?.row = start
+    }
     fun written(start: Long) = add(writeUs, start)
 
     // Disjoint subsets of the write timer in an isolated writer run. Only
@@ -375,11 +407,26 @@ internal class CheckpointPressure {
     private val columnsUs = AtomicLong()
     private val updateUs = AtomicLong()
     private val verifyUs = AtomicLong()
-    fun payloadWritten(start: Long) = add(payloadUs, start)
-    fun secondChecked(start: Long) = add(secondUs, start)
-    fun columnsBuilt(start: Long) = add(columnsUs, start)
-    fun updatedRow(start: Long) = add(updateUs, start)
-    fun verifiedRun(start: Long) = add(verifyUs, start)
+    fun payloadWritten(start: Long) {
+        add(payloadUs, start)
+        replayEvent.get()?.ticket?.payload = start
+    }
+    fun secondChecked(start: Long) {
+        add(secondUs, start)
+        replayEvent.get()?.ticket?.second = start
+    }
+    fun columnsBuilt(start: Long) {
+        add(columnsUs, start)
+        replayEvent.get()?.ticket?.columns = start
+    }
+    fun updatedRow(start: Long) {
+        add(updateUs, start)
+        replayEvent.get()?.ticket?.update = start
+    }
+    fun verifiedRun(start: Long) {
+        add(verifyUs, start)
+        replayEvent.get()?.ticket?.verify = start
+    }
     fun writeIntervals() = longArrayOf(payloadUs.get(), secondUs.get(), columnsUs.get(), updateUs.get(), verifyUs.get())
 
     fun entering() { pending.incrementAndGet() }

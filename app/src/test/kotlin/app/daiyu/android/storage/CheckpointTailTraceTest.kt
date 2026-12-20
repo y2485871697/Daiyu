@@ -21,7 +21,8 @@ import org.robolectric.annotation.SQLiteMode
 @Config(manifest = Config.NONE, sdk = [30])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class CheckpointTailTraceTest {
-    private class Sample(val start: Long, val end: Long, val marks: LongArray) {
+    private class Sample(val start: Long, val end: Long, val marks: LongArray,
+        ticket: CheckpointPressure.EventClock.TicketTimes) {
         val total = end - start
         // Outside includes preparation admission and bookkeeping, not just queue time.
         val parts = longArrayOf(marks[0] - start, marks[1] - marks[0], marks[2] - marks[1],
@@ -31,10 +32,23 @@ class CheckpointTailTraceTest {
         // Nested in parts[3]: before tail, usage/context, transaction return,
         // publication + cleanup. Return includes wrapper work; not a disk timer.
         val hold = longArrayOf(marks[6] - marks[2], marks[7] - marks[6], marks[8] - marks[7], marks[3] - marks[8])
+        // Partition hold[0] in order: setup+encode, transaction entry, previous
+        // checkpoint, message before, payload, message after, columns, UPDATE,
+        // run verification + bookkeeping until tail. Includes scheduling gaps.
+        private val cuts = longArrayOf(marks[2], ticket.enterSql, ticket.prior, ticket.row, ticket.payload,
+            ticket.second, ticket.columns, ticket.update, ticket.verify, marks[6])
+        val rowWork = LongArray(cuts.lastIndex) { cuts[it + 1] - cuts[it] }
+        val pairs = ticket.pairs
+        val proof = longArrayOf(ticket.sqlEnd - ticket.pairStart, ticket.bodyEnd - ticket.sqlEnd,
+            ticket.historyEnd - ticket.bodyEnd)
         init {
             check(total > 0L && parts.all { it >= 0L } && parts.sum() == total)
             check(gate.all { it >= 0L } && gate.sum() == parts[0])
             check(hold.all { it >= 0L } && hold.sum() == parts[3])
+            check(rowWork.all { it >= 0L } && rowWork.sum() == hold[0])
+            check(pairs in 0L..1L && proof.all { it >= 0L } && proof.sum() <= rowWork.last())
+            if (pairs == 0L) check(proof.sum() == 0L)
+            else check(ticket.verify <= ticket.pairStart && ticket.historyEnd <= marks[6])
         }
     }
 
@@ -86,14 +100,15 @@ class CheckpointTailTraceTest {
                 repeat(steps) { wave ->
                     val cp = value(i, wave + 1)
                     val clock = CheckpointPressure.EventClock()
-                    clock.ticket = CheckpointPressure.EventClock.TicketTimes()
+                    val ticket = CheckpointPressure.EventClock.TicketTimes()
+                    clock.ticket = ticket
                     pressure.replayEvent.set(clock)
                     try {
                         gate.await(60L, SECONDS)
                         val start = System.nanoTime()
                         store.commitCheckpoint(cp)
                         val end = System.nanoTime()
-                        samples[i].add(Sample(start, end, clock.completedCall()))
+                        samples[i].add(Sample(start, end, clock.completedCall(), ticket))
                     } finally { pressure.replayEvent.remove() }
                 }
             } }
@@ -103,6 +118,7 @@ class CheckpointTailTraceTest {
             check(stages.size == steps + 1 && samples.all { it.size == steps })
             check(totals.getInt("cp_admitted_total") == width * steps && totals.getInt("cp_pending") == 0)
             check(totals.getInt("cp_mismatch_total") == 0)
+            check(pressure.comparisonSnapshot()[0] == samples.sumOf { list -> list.sumOf { it.pairs } })
             val sql = db.writableDatabase
             for (i in inputs.indices) {
                 val expected = value(i, steps)
@@ -139,6 +155,12 @@ class CheckpointTailTraceTest {
                 val slow = holds.maxBy { it.parts[3] }
                 val all = LongArray(4) { k -> holds.sumOf { it.hold[k] } }
                 check(all.sum() == holds.sumOf { it.parts[3] })
+                val rows = LongArray(9) { k -> holds.sumOf { it.rowWork[k] } }
+                val proofs = LongArray(3) { k -> holds.sumOf { it.proof[k] } }
+                check(rows.sum() == all[0] && proofs.sum() <= rows.last())
+                println("ROWS wave=${wave+1} own_ns=${last.rowWork.joinToString(",")} " +
+                    "slow_ns=${slow.rowWork.joinToString(",")} all_ns=${rows.joinToString(",")} " +
+                    "proofs=${holds.sumOf { it.pairs }} proof_ns=${proofs.joinToString(",")}")
                 println("NEST wave=${wave+1} gate_ns=${last.gate.joinToString(",")} " +
                     "own_ns=${last.hold.joinToString(",")} slow_ns=${slow.hold.joinToString(",")} " +
                     "all_ns=${all.joinToString(",")}")

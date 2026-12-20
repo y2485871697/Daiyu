@@ -14,6 +14,22 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PageBackMotionTest {
+    @Test fun liveReturnRasterTracksQuarterParallaxToHalfAPixelInBothDirections() {
+        for (width in listOf(321f, 720f, 1081f, 1440f)) {
+            var previous = Float.POSITIVE_INFINITY
+            for (step in 0..2048) {
+                val offset = width * 0.25f * (1f - step / 2048f)
+                val pixels = liveReturnPixels(offset)
+                assertEquals(pixels.toInt().toFloat(), pixels, 0f)
+                assertEquals(offset, pixels, .5f)
+                assertEquals(-pixels, liveReturnPixels(-offset), 0f)
+                assertTrue(pixels <= previous)
+                previous = pixels
+            }
+            assertEquals(0f, previous, 0f)
+        }
+    }
+
     @Test fun preservesStationaryRelease() = assertEquals(0f, pageBackInitialVelocity(.6f, 0f), .000001f)
     @Test fun preservesMeasuredForwardVelocity() = assertEquals(2f, pageBackInitialVelocity(.6f, 2f), .000001f)
     @Test fun preservesReverseVelocity() = assertEquals(-.8f, pageBackInitialVelocity(.6f, -.8f), .000001f)

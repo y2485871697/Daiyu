@@ -14,6 +14,10 @@ import kotlin.math.sqrt
 internal fun pageBackInitialVelocity(progress: Float, velocity: Float): Float =
     velocity.coerceAtMost(sqrt(146f) * (1f - progress).coerceAtLeast(0f))
 
+// Only raster placement of the returning live root. Keep the motion, predictive
+// position, mask and velocity in floating point, including the last half pixel.
+internal fun liveReturnPixels(offset: Float): Float = kotlin.math.round(offset)
+
 // Both release paths expose their own clock directly to the motion layers.
 internal open class PageBackReleaseMotion(progress: Float) {
     val animation = Animatable(progress)

@@ -719,6 +719,18 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertLess(tint.index('alpha = 0.1f * (1f - exit.value)'), tint.index('alpha = 0.5f * (1f - exit.value)'))
         self.assertIn('}.background(background)', tint)
 
+    def test_pixel_alignment_is_confined_to_opaque_retained_live_return(self):
+        self.assertEqual(1, self.host.count('liveReturnPixels('))
+        block = self.host.split('} else if (departure != null && showDeparture) {', 1)[1].split('if (!tintLiveReturn) alpha', 1)[0]
+        self.assertIn('val offset = -departure.direction * size.width * 0.25f * (1f - value)', block)
+        self.assertIn('translationX = if (tintLiveReturn) {', block)
+        self.assertIn('val pixels = liveReturnPixels(offset)', block)
+        self.assertIn('liveReturnProbe?.invoke(offset, pixels) ?: pixels', block)
+        self.assertTrue(block.strip().endswith('} else offset'))
+        self.assertIn('translationX = enterPreviewProbe?.invoke(offset) ?: offset', self.host)
+        self.assertIn('translationX = -state.direction * size.width * 0.25f * (1f - value)', self.host)
+        self.assertIn('translationX = kotlin.math.round(departure.direction * size.width * value)', self.host)
+
     def test_original_miuix_motion_is_full_width_with_parallax_and_independent_dimming(self):
         for token in ('kotlin.math.round(state.direction * size.width * visibleProgress)',
                       'size.width * 0.25f * (1f - value)', 'alpha = 1f - 0.1f * (1f - value)',

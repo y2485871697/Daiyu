@@ -441,9 +441,9 @@ internal fun PageBackGestureHost(
     idleRequestKey: Any? = null,
     onTransitionIdle: () -> Unit = {},
     previewCapture: suspend (PageBackPreviewLayers.Frame) -> ImageBitmap = { it.layer.toImageBitmap() },
-    // Injected only by the isolated motion fixture. No callback, observation of
-    // progress in composition, or offset change on ordinary routes.
-    liveReturnProbe: ((Float) -> Float)? = null,
+    // Only the isolated fixture can opt back into the unaligned comparison.
+    // Neither offset is observed in composition.
+    liveReturnProbe: ((Float, Float) -> Float)? = null,
     enterPreviewProbe: ((Float) -> Float)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -849,7 +849,13 @@ internal fun PageBackGestureHost(
                     } else if (departure != null && showDeparture) {
                         val value = exit.value
                         val offset = -departure.direction * size.width * 0.25f * (1f - value)
-                        translationX = if (tintLiveReturn && liveReturnProbe != null) liveReturnProbe(offset) else offset
+                        // Subpixel translation of the *live* retained tree can compile new
+                        // shader variants on the release frame. Align the raster only,
+                        // never a gesture, an outgoing image or a frozen destination.
+                        translationX = if (tintLiveReturn) {
+                            val pixels = liveReturnPixels(offset)
+                            liveReturnProbe?.invoke(offset, pixels) ?: pixels
+                        } else offset
                         if (!tintLiveReturn) alpha = 1f - 0.1f * (1f - value)
                         // A single frozen bitmap needs no fullscreen offscreen alpha pass.
                         if (departure.targetImage != null && !(retainedRootContent != null && retainedRootVisible))

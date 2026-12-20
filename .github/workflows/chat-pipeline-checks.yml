@@ -124,7 +124,8 @@ jobs:
           assert done == ['TAIL_DONE writers=20 steps=256 saved=5120 restored=20']
           rows = [r for r in out if r.startswith('TAIL ')]
           nested = [r for r in out if r.startswith('NEST ')]
-          assert len(rows) == len(nested) == 256
+          work = [r for r in out if r.startswith('ROWS ')]
+          assert len(rows) == len(nested) == len(work) == 256
           for i, r in enumerate(rows, 1):
               m = re.fullmatch(r'TAIL wave=(\d+) total_ns=(\d+) parts_ns=(\d+(?:,\d+){4}) overlap_ns=(\d+) max_hold_ns=(\d+) wave_us=(\d+(?:,\d+){13}) collections=(\d+)', r)
               assert m and int(m[1]) == i
@@ -135,6 +136,13 @@ jobs:
               gate, own, slow, wave = [list(map(int, field.split(','))) for field in n.groups()[1:]]
               assert sum(gate) == parts[0] and sum(own) == parts[3] and sum(slow) == int(m[5])
               assert all(a >= max(b,c) for a,b,c in zip(wave, slow, own))
+              w = re.fullmatch(r'ROWS wave=(\d+) own_ns=(\d+(?:,\d+){8}) slow_ns=(\d+(?:,\d+){8}) all_ns=(\d+(?:,\d+){8}) proofs=(\d+) proof_ns=(\d+(?:,\d+){2})', work[i-1])
+              assert w and int(w[1]) == i and 0 <= int(w[5]) <= 20
+              focus, longest, totals, proof = [list(map(int, w[k].split(','))) for k in (2,3,4,6)]
+              assert [sum(focus),sum(longest),sum(totals)] == [own[0],slow[0],wave[0]]
+              assert all(a >= max(b,c) for a,b,c in zip(totals, longest, focus))
+              assert sum(proof) <= totals[-1] and (int(w[5]) or sum(proof) == 0)
+              print(work[i-1])
               print(nested[i-1])
               print(r)
           print(done[0])

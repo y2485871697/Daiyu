@@ -23,6 +23,20 @@ class CloudResearch {
         instrumentation.sendStatus(2, Bundle().apply { putString("research", value) })
     }
 
+    // Never print untrusted keys, argument values, document material or provider messages.
+    private fun shape(raw: String) {
+        val obj = runCatching { MessagesRequest.jsonObject(raw,7,true) }.getOrNull()
+        if (obj == null) { record("strict=false"); return }
+        fun mask(row: JSONObject?, vararg keys: String) = if (row == null) "-" else
+            "${row.length()}:" + keys.joinToString("") { if (row.has(it)) "1" else "0" }
+        fun structure(row: JSONObject?) = mask(row,"evidence","capability","parameters","binding","allow","defaults","source")
+        val cap = obj.optJSONObject("capability")
+        val proof = obj.optJSONObject("evidence")
+        val roles = arrayOf("model","ratio","resolution","duration","size","allow")
+        record("strict=true;outer=${structure(obj)};inner=${structure(cap)};roles=${mask(proof,*roles)};" +
+            "fields=${mask(cap?.optJSONObject("binding")?.optJSONObject("fields"),*roles)};groups=${cap?.optJSONArray("allow")?.length()}")
+    }
+
     @Test fun lookup() {
         val args = InstrumentationRegistry.getArguments()
         val targetId = requireNotNull(args.getString("targetId"))
@@ -68,7 +82,8 @@ class CloudResearch {
                     attempts = currentCoroutineContext()[LookupBrowserTrace]
                     return browser.read(t,url,visit,progress).also { p ->
                         if (native && !publicSearch && p.text.isNotBlank()) readBeforePublicSearch = true
-                        record("page_chars=${p.text.length};links=${p.links.size};named=${MediaPublicGuide.printedName(t)?.containsMatchIn(p.text)}")
+                        val eligible = runCatching { MediaPublicGuide.rendered(t,p.url.toString(),p.text) { key in it } }.isSuccess
+                        record("eligible=$eligible;page_chars=${p.text.length};links=${p.links.size};named=${MediaPublicGuide.printedName(t)?.containsMatchIn(p.text)}")
                     }
                 }
             }
@@ -113,11 +128,13 @@ class CloudResearch {
                                                 session.next(outputs) { event ->
                                                     if (event is ModelEvent.NativeSearch) record("native_event=${event.phase.name}")
                                                     if (event is ModelEvent.ToolReady) record("tool=${MediaResearchAgent.tools.indexOfFirst { it.name == event.invocation.name }}")
+                                                    if (event is ModelEvent.ToolReady && event.invocation.name == "submit_capability") shape(event.invocation.arguments)
                                                     if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
                                                     if (event is ModelEvent.TextFinal) {
                                                         val action = runCatching { JSONObject(event.text).optString("action") }.getOrNull()
                                                         val code = listOf("search_web","read_page","list_links","find_in_page","submit_capability").indexOf(action ?: "")
                                                         record("action=$code;chars=${event.text.length}")
+                                                        if (!discovery && (code == 4 || code < 0)) shape(event.text)
                                                     }
                                                     sink(event)
                                                 }

@@ -298,7 +298,12 @@ internal object MediaCapabilityLookup {
                 code == Code.LOOKUP_OPTIONS -> "返回的参数范围或组合不符合格式要求"
                 else -> "查询模型请求失败，请检查连接或更换模型"
             }
-            throw MediaLookupFailure(hint, code)
+            throw MediaLookupFailure(hint, code).also { clean ->
+                // Preserve the failing local check, not the original exception, message or payload.
+                if (research != null) failure.stackTrace.filter {
+                    it.className.startsWith("app.daiyu.android.model.")
+                }.take(8).takeIf { it.isNotEmpty() }?.let { clean.stackTrace = it.toTypedArray() }
+            }
         }
     }
 

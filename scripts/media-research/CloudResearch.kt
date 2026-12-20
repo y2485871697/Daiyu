@@ -9,7 +9,6 @@ import app.daiyu.android.storage.ModelSettings
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
@@ -79,10 +78,7 @@ class CloudResearch {
                         research=web,createPort={ snapshot,prompt ->
                             val config = snapshot.asModelSettings()
                             check(!config.requestOptions.nativeSearchRequested && config.requestEndpoint() == "$base/chat/completions")
-                            val transport = NativeCompletionModel(config, { url ->
-                                check(url.toString() == "$base/chat/completions" && posts.incrementAndGet() <= 16)
-                                (url.openConnection() as HttpsURLConnection).apply { instanceFollowRedirects = false }
-                            },prompt,imageInputSupported=snapshot.imageInputSupported)
+                            val transport = ModelFactory.create(snapshot,prompt)
                             object : ModelPort by transport {
                                 override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
                                     check(definitions.isEmpty())
@@ -92,6 +88,7 @@ class CloudResearch {
                                     return object : ModelSession by session {
                                         override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                                             try {
+                                                check(posts.incrementAndGet() <= 16)
                                                 session.next(outputs) { event ->
                                                     if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
                                                     if (event is ModelEvent.TextFinal) {

@@ -1,7 +1,7 @@
 """Single-use runner. No credential in command arguments, device storage or reports."""
 import os, re, socket, subprocess, threading
 
-secret = os.environ.pop('RESEARCH_AUTH', '')
+secret = os.environ.pop('RESEARCH_AUTH', '').strip()
 mode = os.environ['MODE']
 target = os.environ['TARGET']
 live = os.environ['LIVE'] == 'true'

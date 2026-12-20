@@ -70,7 +70,7 @@ jobs:
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - name: 关闭原生搜索，仅执行一次指定查参
         env:
-          RESEARCH_AUTH: ${{ inputs.live && secrets.DAIYU_CLOUD_RESEARCH || '' }}
+          RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
           LIVE: ${{ inputs.live }}
           MODE: ${{ inputs.operation }}
           TARGET: ${{ inputs.target }}

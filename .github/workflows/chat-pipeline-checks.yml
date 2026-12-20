@@ -9,6 +9,10 @@ on:
       check_id:
         type: string
         required: true
+      checkpoint_tail:
+        description: 追加独立 20 写者保存长尾分解，不替代原始同机对照
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -92,4 +96,39 @@ jobs:
                   expected.remove(name)
           assert not expected, expected
           assert os.environ['CONTRACTS'] == 'success'
+          PY
+      - name: 单独核对最慢保存的等待与持锁边界（非手机、非基线）
+        if: inputs.checkpoint_tail
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/tail.init.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              gradle.rootProject.findProject(':app').tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  maxHeapSize = '512m'
+                  systemProperty 'daiyu.tail.twenty', 'true'
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle -I "$RUNNER_TEMP/tail.init.gradle" \
+            :app:testDebugUnitTest --rerun --tests app.daiyu.android.storage.CheckpointTailTraceTest.separateAdmissionFromMonitorAndCommit
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import re, xml.etree.ElementTree as ET
+          [suite] = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')
+          root = ET.parse(suite).getroot()
+          assert root.get('tests') == '1' and all(root.get(k) == '0' for k in ('errors','failures','skipped'))
+          assert root.find('testcase').get('name') == 'separateAdmissionFromMonitorAndCommit'
+          out = root.findtext('system-out','').splitlines()
+          done = [r for r in out if r.startswith('TAIL_DONE')]
+          assert done == ['TAIL_DONE writers=20 steps=256 saved=5120 restored=20']
+          rows = [r for r in out if r.startswith('TAIL ')]
+          assert len(rows) == 256
+          for i, r in enumerate(rows, 1):
+              m = re.fullmatch(r'TAIL wave=(\d+) total_ns=(\d+) parts_ns=(\d+(?:,\d+){4}) overlap_ns=(\d+) max_hold_ns=(\d+) wave_us=(\d+(?:,\d+){13}) collections=(\d+)', r)
+              assert m and int(m[1]) == i
+              parts = list(map(int, m[3].split(',')))
+              assert sum(parts) == int(m[2]) >= int(m[4]) + parts[3] and int(m[5]) >= parts[3] > 0
+              print(r)
+          print(done[0])
           PY

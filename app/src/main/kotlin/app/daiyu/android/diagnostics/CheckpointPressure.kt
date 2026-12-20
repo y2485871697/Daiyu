@@ -117,20 +117,36 @@ internal class CheckpointPressure {
         private var waitNs = 0L
         private var heldNs = 0L
         private var count = 0L
+        // Only an explicitly installed, one-call replay clock can read these
+        // boundaries. Keep the existing aggregate snapshot for multi-call users.
+        private var begin = 0L
+        private var ready = 0L
+        private var acquired = 0L
+        private var finish = 0L
         @Synchronized fun enter() {
             enteredAt = System.nanoTime()
+            begin = enteredAt
             count++
         }
+        @Synchronized fun prepared() { ready = System.nanoTime() }
         @Synchronized fun acquired() {
             acquiredAt = System.nanoTime()
+            acquired = acquiredAt
             waitNs += acquiredAt - enteredAt
             enteredAt = 0L
         }
         @Synchronized fun end() {
             val now = System.nanoTime()
+            finish = now
             if (enteredAt != 0L) waitNs += now - enteredAt
             if (acquiredAt != 0L) heldNs += now - acquiredAt
             enteredAt = 0L; acquiredAt = 0L
+        }
+        @Synchronized fun completedCall(): LongArray {
+            check(count == 1L && enteredAt == 0L && acquiredAt == 0L)
+            check(begin <= ready && ready <= acquired && acquired <= finish)
+            check(waitNs == acquired - begin && heldNs == finish - acquired)
+            return longArrayOf(begin, ready, acquired, finish)
         }
         @Synchronized fun snapshot(): LongArray {
             val now = System.nanoTime()
@@ -410,6 +426,7 @@ internal inline fun <T> withCheckpointMonitor(monitor: Any, pressure: Checkpoint
         throw failure
     }
     pressure?.preMonitor(started)
+    clock?.prepared()
     return synchronized(monitor) {
         pressure?.acquired(System.nanoTime() - started)
         val acquired = pressure?.mark() ?: 0L

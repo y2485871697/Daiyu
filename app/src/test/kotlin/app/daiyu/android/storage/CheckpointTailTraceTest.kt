@@ -1,0 +1,144 @@
+package app.daiyu.android.storage
+
+import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.domain.*
+import app.daiyu.android.domain.runtime.*
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+/** Independent, opt-in synthetic timing diagnostic. Not the paired workload:
+ * retain its original source, fingerprint and assertions. No payloads or IDs in logs. */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [30])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class CheckpointTailTraceTest {
+    private class Sample(val start: Long, val end: Long, val marks: LongArray) {
+        val total = end - start
+        // Outside includes preparation admission and bookkeeping, not just queue time.
+        val parts = longArrayOf(marks[0] - start, marks[1] - marks[0], marks[2] - marks[1],
+            marks[3] - marks[2], end - marks[3])
+        init { check(total > 0L && parts.all { it >= 0L } && parts.sum() == total) }
+    }
+
+    @Test fun separateAdmissionFromMonitorAndCommit() {
+        val long = System.getProperty("daiyu.tail.twenty") == "true"
+        if (long) check(Runtime.getRuntime().maxMemory() == 512L * 1024 * 1024)
+        val width = if (long) 20 else 4
+        val steps = if (long) 256 else 3
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("conversations.db")
+        val db = ConversationDatabase(context)
+        var store = SQLiteRuntimeStore.acquire(db)
+        val enabled = RuntimeDiagnostics.enabled
+        val pool = Executors.newFixedThreadPool(width)
+        try {
+            store.recoverPending()
+            val inputs = List(width) { i ->
+                val id = db.create("default").id
+                val user = Message(MessageId("q-$i"), id, RunId("r-$i"), "user",
+                    listOf(MessageBlock.Text("question", "question")), RunStatus.COMPLETED, createdAt = 12L)
+                val reply = user.copy(id = MessageId("a-$i"), role = "assistant", blocks = emptyList(), status = RunStatus.RUNNING)
+                db.send(user, reply)
+                user to reply
+            }
+            val prefix = "x".repeat(1_120_000)
+            fun value(i: Int, step: Int): RunCheckpoint {
+                val (question, reply) = inputs[i]
+                val blocks = listOf(MessageBlock.Text("body", "$i:$prefix" + "增🙂".repeat(step)))
+                val history = MessageHistorySegment(reply.id, "assistant", blocks, createdAt = reply.createdAt)
+                return RunCheckpoint(reply.copy(blocks = blocks, historySegments = listOf(history)), listOf(question),
+                    ExecutionPhase.BOUNDARY, owner = "load-owner-$i", revision = step.toLong())
+            }
+            RuntimeDiagnostics.enabled = false
+            RuntimeDiagnostics.enabled = true
+            val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+            val samples = List(width) { ArrayList<Sample>(steps) }
+            val stages = ArrayList<LongArray>(steps + 1)
+            val gc = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getGarbageCollectorMXBeans").invoke(null) as List<*>
+            val cycles = Class.forName("java.lang.management.GarbageCollectorMXBean").getMethod("getCollectionCount")
+            check(gc.isNotEmpty())
+            fun cut() {
+                // Quiescent boundaries only. Process GC can include the next input preparation.
+                val collections = gc.sumOf { (cycles.invoke(it) as Long).also { n -> check(n >= 0L) } }
+                stages.add(pressure.timingSnapshot() + pressure.writeIntervals() + collections)
+            }
+            val gate = CyclicBarrier(width) { cut() }
+            val tasks = inputs.indices.map { i -> pool.submit {
+                repeat(steps) { wave ->
+                    val cp = value(i, wave + 1)
+                    val clock = CheckpointPressure.EventClock()
+                    pressure.replayEvent.set(clock)
+                    try {
+                        gate.await(60L, SECONDS)
+                        val start = System.nanoTime()
+                        store.commitCheckpoint(cp)
+                        val end = System.nanoTime()
+                        samples[i].add(Sample(start, end, clock.completedCall()))
+                    } finally { pressure.replayEvent.remove() }
+                }
+            } }
+            tasks.forEach { it.get(720L, SECONDS) }
+            cut()
+            val totals = JSONObject().also { pressure.appendTo(it) }
+            check(stages.size == steps + 1 && samples.all { it.size == steps })
+            check(totals.getInt("cp_admitted_total") == width * steps && totals.getInt("cp_pending") == 0)
+            check(totals.getInt("cp_mismatch_total") == 0)
+            val sql = db.writableDatabase
+            for (i in inputs.indices) {
+                val expected = value(i, steps)
+                check(SQLiteRuntimeStore.readCheckpointSnapshot(sql, expected.message.id.value) == expected)
+                check(db.messages(expected.message.conversationId).last().second == expected.message)
+            }
+            sql.execSQL("CREATE TRIGGER abort_tail AFTER UPDATE ON runtime_checkpoints BEGIN SELECT RAISE(ABORT,'rollback'); END")
+            try { check(runCatching { store.commitCheckpoint(value(0, steps + 1)) }.isFailure) }
+            finally { sql.execSQL("DROP TRIGGER abort_tail") }
+            store.close()
+            store = SQLiteRuntimeStore.acquire(db)
+            store.recoverPending()
+            for (i in inputs.indices) {
+                val expected = value(i, steps).message
+                val saved = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(sql, expected.id.value)).message
+                check(saved.status == RunStatus.INTERRUPTED && saved.blocks == expected.blocks && saved.historySegments == expected.historySegments)
+                check(db.messages(expected.conversationId).last().second == saved)
+            }
+            // Single critical call per wave plus all holders in that wave. Neither
+            // these disjoint per-call parts nor global sub-timers should be added to parents.
+            repeat(steps) { wave ->
+                val row = samples.map { it[wave] }
+                val last = row.maxBy { it.total }
+                val increments = stages[wave].mapIndexed { j, n -> stages[wave + 1][j] - n }
+                check(increments.size == 15 && increments.all { it >= 0L })
+                val holds = row.sortedBy { it.marks[2] }
+                check(holds.zipWithNext().all { (a, b) -> a.marks[3] <= b.marks[2] })
+                // Wall time of other holders overlapping this particular call,
+                // not an assertion about the state of the caller or its scheduler.
+                val overlap = holds.filter { it !== last }.sumOf {
+                    (minOf(last.end, it.marks[3]) - maxOf(last.start, it.marks[2])).coerceAtLeast(0L)
+                }
+                check(overlap + last.parts[3] <= last.total)
+                println("TAIL wave=${wave+1} total_ns=${last.total} parts_ns=${last.parts.joinToString(",")} " +
+                    "overlap_ns=$overlap max_hold_ns=${holds.maxOf { it.parts[3] }} " +
+                    "wave_us=${increments.dropLast(1).joinToString(",")} collections=${increments.last()}")
+            }
+            println("TAIL_DONE writers=$width steps=$steps saved=${width * steps} restored=$width")
+        } finally {
+            pool.shutdownNow()
+            try { check(pool.awaitTermination(60, SECONDS)) } finally {
+                RuntimeDiagnostics.enabled = enabled
+                store.close()
+                db.close()
+                context.deleteDatabase("conversations.db")
+            }
+        }
+    }
+}

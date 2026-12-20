@@ -2,11 +2,38 @@ package app.daiyu.android.integration.tools
 
 import app.daiyu.android.assistants.*
 import app.daiyu.android.domain.tools.*
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class ScopedAssistantMemoryToolsTest {
+    @Test fun partialGrantsStayReadOnlyAndManagementRequiresExplicitOptIn() = runBlocking {
+        val reads = setOf("assistant_memory_read", "assistant_memory_search")
+        for (append in listOf(true, false)) {
+            val legacy = AssistantProfile("a", "A", "", autoMemoryWriteEnabled = append, autoMemoryDeleteEnabled = !append)
+            val store = MemoryTestStore(legacy)
+            val assets = MemoryTestAssets("a" to "- existing")
+            fun nextRun() = ScopedAssistantMemoryTools.create(store.capture("a", assets)) { true }
+                .map { it.definition.name }.toSet()
+            assertFalse(legacy.autoMemoryManagementEnabled)
+            assertEquals(reads, nextRun())
+            val editor = AssistantEditSession(store, legacy)
+            editor.save("renamed", "", true, emptySet()) { null }
+            assertEquals(reads, nextRun())
+            editor.save("A", "", true, emptySet(), autoMemoryManagement = true) { null }
+            assertTrue(checkNotNull(store.read("a")).autoMemoryManagementEnabled)
+            assertEquals(reads + setOf("assistant_memory_write", "assistant_memory_delete"), nextRun())
+            editor.save("A", "", true, emptySet(), autoMemoryManagement = false) { null }
+            assertEquals(reads, nextRun())
+            editor.save("A", "", false, emptySet(), autoMemoryManagement = true) { null }
+            assertTrue(nextRun().isEmpty())
+            editor.save("A", "", true, emptySet()) { null }
+            assertEquals(reads, nextRun())
+            assertEquals("- existing", assets.memory("a").content)
+        }
+    }
+
     @Test fun onlyReadToolsForFrozenAssistantAndDisabledExposesNothing() {
         val store = MemoryTestStore(AssistantProfile("a", "A", ""), AssistantProfile("b", "B", "", memoryEnabled = false))
         val assets = MemoryTestAssets("a" to "content A", "b" to "private B")

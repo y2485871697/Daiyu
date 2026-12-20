@@ -57,8 +57,12 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
     def test_memory_editor_keeps_switch_and_draft_without_label_or_status(self):
         page = source("ui/screens/assistants/AssistantEditScreen.kt")
         self.assertNotIn('R.string.assistant_memory_content', page)
+        for removed in ('assistant_auto_memory', 'assistant_manage_memory_caption', 'assistant_memory_caption', 'assistant-auto-memory-switch'):
+            self.assertNotIn(removed, page)
+        self.assertEqual(1, page.count('R.string.assistant_manage_memory'))
+        self.assertEqual(1, page.count('"assistant-manage-memory-switch"'))
         self.assertNotIn('R.string.assistant_enabled else R.string.assistant_disabled', page)
-        for kept in ('assistant-memory-switch', 'assistant-edit-memory', 'memoryEditor.edit(it); memoryDraft = it', 'R.string.assistant_memory_caption', 'R.string.assistant_memory_placeholder', 'if (memoryOverLimit)'):
+        for kept in ('assistant-memory-switch', 'assistant-edit-memory', 'memoryEditor.edit(it); memoryDraft = it', 'R.string.assistant_manage_memory', 'R.string.assistant_memory_placeholder', 'if (memoryOverLimit)'):
             self.assertIn(kept, page)
 
     def test_recognition_save_omits_success_and_local_caption_not_errors(self):

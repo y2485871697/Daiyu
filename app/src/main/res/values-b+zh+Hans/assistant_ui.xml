@@ -38,11 +38,7 @@
   <string name="assistant_save_changes">保存修改</string>
   <string name="assistant_skills_caption">开启此助手需要的技能</string>
   <string name="assistant_independent_switches">独立开关</string>
-  <string name="assistant_auto_memory">自动写入记忆</string>
-  <string name="assistant_auto_memory_caption">允许此助手将长期偏好和事实添加到记忆。</string>
-  <string name="assistant_manage_memory">自动整理记忆</string>
-  <string name="assistant_manage_memory_caption">允许助手自行删除或更新以「- 」开头的过时、重复记忆。每轮最多改一条，无需逐次确认。</string>
-  <string name="assistant_memory_caption">为这个助手保留偏好与背景</string>
+  <string name="assistant_manage_memory">自动管理记忆</string>
   <string name="assistant_memory_content">记忆内容</string>
   <string name="assistant_memory_placeholder">例如：默认使用简体中文，回答先给结论。</string>
   <string name="assistant_enable">启用</string>

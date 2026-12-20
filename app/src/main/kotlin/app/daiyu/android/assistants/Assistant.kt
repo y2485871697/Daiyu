@@ -15,7 +15,11 @@ data class AssistantProfile(
     val description: String = "",
     val autoMemoryWriteEnabled: Boolean = false,
     val autoMemoryDeleteEnabled: Boolean = false,
-)
+) {
+    // Legacy profiles may grant append alone. Never infer consent to delete from that bit.
+    val autoMemoryManagementEnabled: Boolean
+        get() = memoryEnabled && autoMemoryWriteEnabled && autoMemoryDeleteEnabled
+}
 
 object AssistantPrompt {
     const val DEFAULT_ID = "default"

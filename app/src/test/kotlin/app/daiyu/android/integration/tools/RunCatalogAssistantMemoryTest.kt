@@ -4,6 +4,7 @@ import app.daiyu.android.assistants.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.tools.*
 import app.daiyu.android.skills.SkillRunSession
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -168,7 +169,7 @@ class RunCatalogAssistantMemoryTest {
         }.toString())
 
     @Test fun deleteOnlyChosenDuplicateAndFenceAllEarlierReadsAndFurtherWrites() =
-        withWriter("# 备注😀\r\n- 中文\r\n- 保留\n- 中文\r\n原文", true) { tools, _, assets ->
+        withWriter("# 备注😀\r\n- 中文\r\n- 保留\n- 中文\r\n原文") { tools, _, assets ->
             val entries = tools.entries()
             assertEquals(3, entries.length())
             assertEquals(4, entries.getJSONObject(2).getInt("line"))
@@ -186,7 +187,7 @@ class RunCatalogAssistantMemoryTest {
         }
 
     @Test fun invalidTargetsAndUnsafeReplacementsDoNotConsumeTheSingleAtomicUpdate() =
-        withWriter("正文\n- 旧偏好\r\n- 保留", true) { tools, _, assets ->
+        withWriter("正文\n- 旧偏好\r\n- 保留") { tools, _, assets ->
             val entry = tools.entries().getJSONObject(0).getString("entry_id")
             assertEquals(DispatchOutcome.NotExecuted("assistant_memory_invalid_entry"),
                 tools.invokeMemory(remove("bad-id", "0:" + entry.substringAfter(':'))))
@@ -202,14 +203,14 @@ class RunCatalogAssistantMemoryTest {
             assertEquals("正文\n- 偏好 A\\+B\r\n- 保留", assets.memory("a").content)
         }
 
-    @Test fun staleDeleteNeverOverwritesConcurrentEdit() = withWriter("- first", true) { tools, _, assets ->
+    @Test fun staleDeleteNeverOverwritesConcurrentEdit() = withWriter("- first") { tools, _, assets ->
         val entry = tools.entries().getJSONObject(0).getString("entry_id")
         assets.replace("a", "- newer", "a-v2")
         assertEquals(DispatchOutcome.NotExecuted("assistant_memory_revision_conflict"), tools.invokeMemory(remove("stale", entry)))
         assertEquals("- newer", assets.memory("a").content)
     }
 
-    @Test fun revokingOnlyCleanupBlocksDeleteBeforeAssetAccess() = withWriter("- first", true) { tools, store, assets ->
+    @Test fun revokingOnlyCleanupBlocksDeleteBeforeAssetAccess() = withWriter("- first") { tools, store, assets ->
         val entry = tools.entries().getJSONObject(0).getString("entry_id")
         store.save(checkNotNull(store.read("a")).copy(autoMemoryDeleteEnabled = false))
         val reads = assets.reads.size
@@ -217,7 +218,7 @@ class RunCatalogAssistantMemoryTest {
         assertEquals(reads, assets.reads.size)
     }
 
-    @Test fun interruptedDeleteIsNeverReissued() = withWriter("- first\n- second", true) { tools, _, assets ->
+    @Test fun interruptedDeleteIsNeverReissued() = withWriter("- first\n- second") { tools, _, assets ->
         val call = remove("delete", tools.entries().getJSONObject(0).getString("entry_id"))
         assets.afterSaveMemory = { error("interrupted") }
         assertTrue(tools.invokeMemory(call) is DispatchOutcome.Unknown)
@@ -228,8 +229,12 @@ class RunCatalogAssistantMemoryTest {
     private fun memoryWrite(id: String, content: String) = ToolInvocation(ToolCallId(id), "assistant_memory_write",
         JSONObject().put("content", content).put("purpose", "durable_preference").toString())
 
-    private fun withWriter(initial: String = "saved text", manage: Boolean = false, test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
-        val store = MemoryTestStore(AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true, autoMemoryDeleteEnabled = manage))
+    private fun withWriter(initial: String = "saved text", test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
+        val original = AssistantProfile("a", "A", "")
+        val store = MemoryTestStore(original)
+        runBlocking {
+            AssistantEditSession(store, original).save("A", "", true, emptySet(), autoMemoryManagement = true) { null }
+        }
         val assets = MemoryTestAssets("a" to initial)
         val context = store.capture("a", assets)
         val caps = SessionCapabilities("run", setOf(ScopedAssistantMemoryTools.READ, ScopedAssistantMemoryTools.WRITE))
@@ -240,8 +245,8 @@ class RunCatalogAssistantMemoryTest {
         tools.bindOwner(liveOwners.issue(message))
         try {
             assertTrue(tools.definitions.any { it.name == "assistant_memory_write" })
-            assertEquals(manage, tools.definitions.any { it.name == "assistant_memory_delete" && it.sideEffect })
-            assertEquals(manage, context.systemPrompt.contains("assistant_memory_delete"))
+            assertTrue(tools.definitions.any { it.name == "assistant_memory_delete" && it.sideEffect })
+            assertTrue(context.systemPrompt.contains("assistant_memory_delete"))
             test(tools, store, assets)
         } finally { tools.close() }
     }

@@ -47,8 +47,11 @@ class AssistantSwitchGeometryContractTest(unittest.TestCase):
         self.assertIn('Color(0xFFB3A0C7) else Color(0xFFA18BB8)', self.switch)
         editor = (SRC / 'ui/screens/assistants/AssistantEditScreen.kt').read_text()
         compression = (SRC / 'ui/screens/chat/context/CompressionConversationDialog.kt').read_text()
-        for tag in ('assistant-memory-switch', 'assistant-auto-memory-switch', 'assistant-skill-${skill.id}'):
-            self.assertRegex(editor, r'AssistantPreviewSwitch\([^{}]+Modifier\.testTag\(' + re.escape('"' + tag + '"'))
+        for tag in ('assistant-memory-switch', 'assistant-manage-memory-switch'):
+            self.assertRegex(editor, r'MemorySwitchRow\(\w+, "' + re.escape(tag) + '"')
+        self.assertIn('AssistantPreviewSwitch(checked, enabled, "", Modifier.testTag(tag).semantics', editor)
+        self.assertIn('contentDescription = title', editor)
+        self.assertRegex(editor, r'AssistantPreviewSwitch\([^{}]+Modifier\.testTag\(' + re.escape('"assistant-skill-${skill.id}"'))
         self.assertIn('AssistantPreviewSwitch(draft.customModel, enabled, ""', compression)
         self.assertNotIn('LocalDensity', self.switch)
         self.assertNotIn('absoluteOffset', self.switch)

@@ -186,7 +186,9 @@ jobs:
                           'test_message_action_scroll_contract.py', 'test_message_confirmation_contract.py',
                           'test_branch_configuration_inheritance_contract.py', 'test_message_timestamp_style_contract.py')
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'assistant-memory':
-              patterns = ('test_provider_assistant_copy_cleanup_contract.py',)
+              patterns = ('test_provider_assistant_copy_cleanup_contract.py', 'test_assistant_switch_geometry_contract.py',
+                          'test_default_skills_removal_contract.py', 'test_embedded_input_placeholder_contract.py',
+                          'test_assistant_navigation_contract.py')
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'question-card':
               patterns = ('test_question_card_readability_contract.py', 'test_stream_question_projection_contract.py', 'test_question_card_smoke_scope.py')
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-collapse':
@@ -310,6 +312,8 @@ jobs:
           if [[ "$WORKFLOW_CHECK_SCOPE" == assistant-memory ]]; then
             classes=()
             filters=(--tests app.daiyu.android.assistants.AssistantMemoryReadPortTest
+                     --tests app.daiyu.android.assistants.AssistantEditSessionTest
+                     --tests app.daiyu.android.ui.screens.assistants.AssistantMemorySectionTest
                      --tests app.daiyu.android.integration.tools.RunCatalogAssistantMemoryTest
                      --tests app.daiyu.android.integration.tools.ScopedAssistantMemoryToolsTest)
           fi
@@ -413,7 +417,8 @@ jobs:
               expected = {'MessageActionRenderedRevisionTest', 'QuestionCheckpointEvidenceTest',
                           'ChatTurnMapperTest', 'AssistantWorkflowContentTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'assistant-memory':
-              expected = {'AssistantMemoryReadPortTest', 'RunCatalogAssistantMemoryTest', 'ScopedAssistantMemoryToolsTest'}
+              expected = {'AssistantMemoryReadPortTest', 'RunCatalogAssistantMemoryTest', 'ScopedAssistantMemoryToolsTest',
+                          'AssistantEditSessionTest', 'AssistantMemorySectionTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'question-card':
               expected = {'QuestionCheckpointEvidenceTest', 'QuestionToolBridgeTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-collapse':
@@ -488,6 +493,7 @@ jobs:
             app/build/test-results/testDebugUnitTest/
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/host-pty/
+            app/build/reports/assistant-memory/
             core-domain/build/test-results/test/
             core-domain/build/reports/tests/test/
           if-no-files-found: error

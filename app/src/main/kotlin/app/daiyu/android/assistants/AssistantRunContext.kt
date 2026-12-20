@@ -56,7 +56,7 @@ class AssistantRunContext private constructor(
             val snapshot = if (profile.memoryEnabled) assets.memory(profile.id) else null
             if (store.read(assistantId) != profile) throw StaleAssistantProfileException()
             val superseded = AtomicBoolean(false)
-            val writer = snapshot?.takeIf { profile.autoMemoryWriteEnabled }?.let {
+            val writer = snapshot?.takeIf { profile.autoMemoryManagementEnabled }?.let {
                 store.automaticMemoryWriteGrant(profile)?.let { grant ->
                     AssistantMemoryWritePort(profile.id, it.revision, grant, store, assets, profile.autoMemoryDeleteEnabled) { superseded.set(true) }
                 }

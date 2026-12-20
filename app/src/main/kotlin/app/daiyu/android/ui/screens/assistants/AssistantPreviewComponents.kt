@@ -264,7 +264,7 @@ internal fun AssistantPreviewSwitch(checked: Boolean, enabled: Boolean, label: S
     val colors = assistantPreviewPalette()
     val s = assistantPreviewScale()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp * s)) {
-        Text(label, color = colors.muted, fontSize = (12f * s).sp, lineHeight = (18f * s).sp)
+        if (label.isNotEmpty()) Text(label, color = colors.muted, fontSize = (12f * s).sp, lineHeight = (18f * s).sp)
         Box(modifier.size(36.dp * s, 22.dp * s).alpha(if (enabled) 1f else .35f)
             .toggleable(checked, enabled = enabled, role = Role.Switch,
                 interactionSource = remember { MutableInteractionSource() }, indication = null, onValueChange = onToggle),

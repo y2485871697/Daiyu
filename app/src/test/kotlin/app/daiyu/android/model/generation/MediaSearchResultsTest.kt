@@ -172,6 +172,8 @@ class MediaSearchResultsTest {
                 <div class="b_algo"><a href="$url/role"><span role="heading">API</span></a></div>
                 <li class="b_algo"><h2><a href="$url/desktop">Desktop</a></h2></li>
                 <div class="result"><a class="result__a" href="$url/duck">Duck</a></div>
+                <div id="web"><ol><li><a href="$url/organic"><b>API</b> reference</a><div>Model fields</div></li>
+                <li data-ad><a href="$url/ad2">Sponsored</a></li></ol></div>
                 <div><a href="$url/nav2">navigation</a></div>
                 <script>const rows = ${MediaSearchResults.RESULTS};document.body.textContent=JSON.stringify(rows);</script>""")
             val process = ProcessBuilder(browser.path, "--headless", "--disable-background-networking", "--disable-sync",
@@ -181,8 +183,9 @@ class MediaSearchResultsTest {
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, process.exitValue())
                 val rows = JSONArray(out.readText().substringAfter("<body>").substringBefore("</body>"))
-                assertEquals(5, rows.length())
-                assertEquals(setOf("mobile", "card", "role", "desktop", "duck"),
+                assertEquals(6, rows.length())
+                assertEquals("Model fields", rows.getJSONArray(0).getString(2))
+                assertEquals(setOf("mobile", "card", "role", "desktop", "duck", "organic"),
                     (0 until rows.length()).map { rows.getJSONArray(it).getString(0).substringAfterLast('/') }.toSet())
             } finally { if (process.isAlive) process.destroyForcibly() }
         } finally { dir.deleteRecursively() }

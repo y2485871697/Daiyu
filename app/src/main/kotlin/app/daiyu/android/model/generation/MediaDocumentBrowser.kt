@@ -65,7 +65,7 @@ internal class MediaDocumentBrowser(context: Context) {
         }
         val query = "${t.model} $mode official API documentation request parameters"
         val trace = currentCoroutineContext()[LookupBrowserTrace]
-        val candidates = MediaSearchResults.find(t, query, trace) { search, rss, attempt ->
+        val candidates = MediaSearchResults.discover(t, query, trace) { search, rss, attempt ->
             page(search, t, searching = true, progress = progress, attempt = attempt, rss = rss)?.second
         }
         if (candidates.isEmpty()) fail("公开搜索没有可用的文档候选")
@@ -95,7 +95,7 @@ internal class MediaDocumentBrowser(context: Context) {
                 val network = PublicReads(start.host, attempt)
                 try {
                     var url = start
-                    var reply = network.main(url, rss) ?: return@withContext null
+                    var reply = network.main(url, rss, !searching) ?: return@withContext null
                     // Resolve redirects ourselves, before rendering. Selection never authorizes
                     // a different host, a downgrade, a sign-in flow or a query-bearing location.
                     var hops = 0
@@ -105,7 +105,7 @@ internal class MediaDocumentBrowser(context: Context) {
                         if (next.host != start.host || !MediaSearchResults.document(next, t))
                             return@withContext null
                         url = next
-                        reply = network.main(url) ?: return@withContext null
+                        reply = network.main(url, document = true) ?: return@withContext null
                     }
                     progress()
                     if (rss) {
@@ -113,13 +113,19 @@ internal class MediaDocumentBrowser(context: Context) {
                         require(searching)
                         return@withContext url to reply.bytes.toString(Charsets.UTF_8)
                     }
+                    if (reply.markdown) {
+                        val text = MediaDocumentText.markdown(reply.bytes) ?: return@withContext null
+                        attempt?.stage = Stage.DONE
+                        return@withContext url to text
+                    }
                     val text = try {
                         val html = reply.bytes.toString(Charsets.UTF_8)
                         if (searching && attempt != null) {
                             attempt.challengeHint = CHALLENGE.containsMatchIn(html)
                             attempt.resultHint = html.contains("result__a") || html.contains("b_algo")
                         }
-                        render(network, url, html, searching, attempt)
+                        val typed = if (searching) null else MediaPublicGuide.typedBody(t, url.toString(), html)
+                        typed ?: render(network, url, html, searching, attempt)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -138,7 +144,7 @@ internal class MediaDocumentBrowser(context: Context) {
         return result
     }
 
-    private data class Reply(val bytes: ByteArray, val location: String? = null)
+    private data class Reply(val bytes: ByteArray, val location: String? = null, val markdown: Boolean = false)
 
     /** One host, one pinned DNS snapshot and a private pool. No browser/model headers,
      * referrer, proxy, cookie jar, auth, cache or automatic redirect handling. */
@@ -162,15 +168,17 @@ internal class MediaDocumentBrowser(context: Context) {
             client.connectionPool.evictAll()
         }
 
-        private fun call(url: HttpUrl): Call {
+        private fun call(url: HttpUrl, document: Boolean = false): Call {
             require(!closed.get() && url.host == host && url.port == 443 &&
                 GenerationPublicNetworkHttp.checkedHost(url.toString()) == host)
-            return client.newCall(Request.Builder().url(url).get().header("User-Agent", AGENT).build())
+            val request = Request.Builder().url(url).get().header("User-Agent", AGENT)
+            if (document) request.header("Accept", MediaDocumentText.ACCEPT)
+            return client.newCall(request.build())
         }
 
-        suspend fun main(url: HttpUrl, rss: Boolean = false): Reply? = suspendCancellableCoroutine { continuation ->
+        suspend fun main(url: HttpUrl, rss: Boolean = false, document: Boolean = false): Reply? = suspendCancellableCoroutine { continuation ->
             attempt?.stage = Stage.NETWORK
-            val call = call(url)
+            val call = call(url, document)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -188,12 +196,12 @@ internal class MediaDocumentBrowser(context: Context) {
                                     attempt?.stage = Stage.MIME
                                     val mime = it.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
                                     require(if (rss) mime in setOf("application/rss+xml", "application/xml", "text/xml")
-                                        else mime == "text/html")
+                                        else mime == "text/html" || document && mime == "text/markdown")
                                     attempt?.stage = Stage.READ
                                     val bytes = if (rss) read(it, 128 * 1024L) else read(it)
                                     attempt?.bytes = bytes.size
                                     attempt?.stage = if (rss) Stage.XML else Stage.HTML
-                                    Reply(bytes)
+                                    Reply(bytes, markdown = mime == "text/markdown")
                                 }
                                 else -> null
                             }

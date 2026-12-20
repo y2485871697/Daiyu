@@ -50,9 +50,11 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         }
     }
 
+    var supplementalCandidates: Int? = null
     private val pages = mutableListOf<Attempt>()
     fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
     fun appendTo(out: JSONObject) {
+        supplementalCandidates?.let { out.put("supplemental_candidates", it) }
         inputMode?.let { out.put("lookup_input_mode", it) }
         indexStage?.let { out.put("index_stage", it.name) }
         if (indexEvents.any { it > 0 }) out.put("index_counts", JSONObject().also { counts ->

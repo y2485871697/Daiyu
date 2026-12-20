@@ -100,7 +100,7 @@ internal object MediaHtmlRequest {
         val declaration = fields[model]
         if (!declaration.groupValues[2].equals("string",true)) return null
         val options = raw.substring(declaration.range.last+1,fields.getOrNull(model+1)?.range?.first ?: raw.length)
-        if (!Regex("(?i)可选值|枚举|allowed values|one of|enum").containsMatchIn(text(options)) ||
+        if (!Regex("(?i)可选值|枚举|allowed values|valid values|one of|enum").containsMatchIn(text(options)) ||
             enum.findAll(options).none { it.groupValues[1] == id }) return null
         val typed = raw.replaceRange(declaration.range, "\n- `${declaration.groupValues[1]}: ${declaration.groupValues[2]}`\n")
         val normalized = enum.replace(paths(typed) ?: return null) { "\n- `${it.groupValues[1]}` " }

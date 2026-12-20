@@ -28,6 +28,29 @@ internal object MediaSearchResults {
     private val feed = bing.newBuilder().addQueryParameter("format", "rss").build()
     val ACTION = Regex("(?i)/(?:logout|login|sign-?in|sign-?out|oauth|delete|unsubscribe|redirect|track|click|confirm|activate|revoke|remove)(?:/|$)")
 
+    private val alternate = "https://search.yahoo.co.jp/search".toHttpUrl()
+
+    // A nonempty result list is not a successful search if it has no relevant developer pages.
+    // Merge before the only selection. Neither a search URL nor a snippet can authorize a read.
+    suspend fun discover(t: MediaTarget, query: String, trace: LookupBrowserTrace?,
+        fetch: suspend (HttpUrl, Boolean, Attempt?) -> String?): List<Candidate> {
+        val initial = find(t, query, trace, fetch)
+        val id = t.model.substringAfterLast('/')
+        if (id.isBlank() || initial.any { MediaPublicGuide.relevant(t, it.description) }) return initial
+        currentCoroutineContext().ensureActive()
+        val operation = if (t.video) "video generation" else if (t.hasImage) "image editing" else "image generation"
+        val search = alternate.newBuilder().addQueryParameter("p", "$id $operation API").build()
+        val rows = fetch(search, false, null)
+        currentCoroutineContext().ensureActive()
+        val extra = rows?.let { parseCandidates(it, search, t, null, 16) }.orEmpty()
+        trace?.supplementalCandidates = extra.size
+        var remaining = 24000
+        return (extra + initial).distinctBy { it.url }.take(24).takeWhile {
+            remaining -= it.description.length
+            remaining >= 0
+        }
+    }
+
     suspend fun find(t: MediaTarget, query: String, trace: LookupBrowserTrace?,
         fetch: suspend (HttpUrl, Boolean, Attempt?) -> String?): List<Candidate> {
         for ((kind, base) in listOf(Page.DUCK to duck, Page.BING to bing, Page.BING_RSS to feed)) {
@@ -111,7 +134,7 @@ internal object MediaSearchResults {
 
     data class Candidate(val url: HttpUrl, val description: String)
 
-    private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?): List<Candidate> {
+    private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?, limit: Int = 8): List<Candidate> {
         attempt?.stage = Stage.JSON
         val rows = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         attempt?.stage = Stage.FILTER
@@ -137,7 +160,7 @@ internal object MediaSearchResults {
                 MediaPublicGuide.noteCandidate(attempt, t, "${url.host}${url.encodedPath} | $title", description,
                     label(row.optString(1), 220), label(row.optString(2), 400))
             }
-            if (found.size == 8) break
+            if (found.size == limit) break
         }
         attempt?.accepted = found.size
         attempt?.stage = Stage.DONE
@@ -171,7 +194,7 @@ internal object MediaSearchResults {
         val allowed = runCatching {
             if (url.host != GenerationPublicNetworkHttp.checkedHost(url.toString()) || url.port != 443) return@runCatching false
             reason = Reject.SEARCH
-            if (url.host.on("duckduckgo.com") || url.host.on("bing.com")) return@runCatching false
+            if (url.host.on("duckduckgo.com") || url.host.on("bing.com") || url.host.on("yahoo.co.jp")) return@runCatching false
             reason = Reject.ACTION
             if (ACTION.containsMatchIn(url.encodedPath)) return@runCatching false
             reason = Reject.SOURCE
@@ -198,10 +221,13 @@ internal object MediaSearchResults {
             const label = ((heading && heading.textContent) || a.textContent || '').trim() ||
                 a.getAttribute('aria-label') || a.getAttribute('title') || '';
             if (!label.trim()) return;
-            const s = box.querySelector('.result__snippet,.b_caption p,.b_lineclamp2,.b_lineclamp3,p');
+            const s = box.querySelector(':scope > a + div,.result__snippet,.b_caption p,.b_lineclamp2,.b_lineclamp3,p');
             seen.add(href);
             out.push([href, label.slice(0,220), s ? s.textContent.slice(0,400) : '']);
         };
+        for (const a of document.querySelectorAll('#web > ol > li > a[href]:first-child')) {
+            add(a, a.parentElement, null);
+        }
         for (const a of document.querySelectorAll('a.result__a,h2 a[href],h3 a[href]')) {
             add(a, a.closest('.result,.b_algo,article,li') || a.parentElement, null);
             if (out.length >= 32) return out;

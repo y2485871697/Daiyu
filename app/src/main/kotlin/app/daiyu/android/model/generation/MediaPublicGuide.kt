@@ -27,6 +27,15 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private fun exact(word: String) = Regex("(?<![a-zA-Z0-9_.-])${Regex.escape(word)}(?![a-zA-Z0-9_.-])")
         private fun fail(why: String): Nothing = throw MediaLookupFailure("$why，未调用查询模型", Code.LOOKUP_DOCUMENT)
 
+        fun relevant(t: MediaTarget, description: String): Boolean {
+            val id = t.model.substringAfterLast('/')
+            val marker = if (t.video) (if (t.hasImage) imageVideo else textVideo)
+                else if (t.hasImage) imageEdit else textImage
+            return exact(id.lowercase()).containsMatchIn(description.lowercase()) &&
+                marker.containsMatchIn(description) && docs.containsMatchIn(description) &&
+                !unrelated.containsMatchIn(description)
+        }
+
         // Inspect only the bounded search labels. These observations are not document evidence.
         internal fun noteCandidate(attempt: Attempt, target: MediaTarget, heading: String, description: String,
             fullTitle: String, fullSnippet: String) {
@@ -73,6 +82,16 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             if (clean.length < 100 || sensitive(clean) || clean.contains(t.host,true) ||
                 unrelated.containsMatchIn(clean.take(256)) || !marker.containsMatchIn(clean)) reject()
             return MediaPublicGuide(url, clean)
+        }
+
+        // Only for an already selected page. Preserve object membership before the DOM
+        // flattens hierarchical properties. Return text, never an approval or a field map.
+        fun typedBody(t: MediaTarget, url: String, html: String): String? {
+            if (html.length > 512 * 1024 || !MediaDiscovery.allowed(url, t)) return null
+            val marker = if (t.video) (if (t.hasImage) imageVideo else textVideo)
+                else if (t.hasImage) imageEdit else textImage
+            return extract(t.host, t.model.substringAfterLast('/'), marker, html.replace(blocks, " "),
+                url, { false }, requireHtml = true)?.excerpt
         }
 
         suspend fun find(t: MediaTarget, http: GenerationHttp, progress: () -> Unit, sensitive: (String) -> Boolean) =
@@ -332,7 +351,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 // In typed HTML the declaration and its description are sibling paragraphs.
                 val desc = rest.substringAfter('\n', "").trimStart().substringBefore('\n')
                 if (first.trimStart().startsWith("integer ", true) &&
-                    Regex("""(?i)范围|range""").containsMatchIn(desc) && !desc.contains('`') &&
+                    Regex("""(?i)范围|range|within""").containsMatchIn(desc) && !desc.contains('`') &&
                     !Regex("""(?i)^[a-z][\w.-]*\s+(?:string|integer|object|array)\b""").containsMatchIn(desc))
                     "$first $desc" else first
             }.toList()
@@ -340,7 +359,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
             if (role == "duration") {
                 val range = Regex("""(?i)\b(\d{1,3})\s*(?:-|–|~|至|to)\s*(\d{1,3})\b""")
-                val interval = Regex("""(?i)(?:范围|range)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
+                val interval = Regex("""(?i)(?:范围|range|within)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
                 require(caps.parameters.durations.all { n -> lines.any { text -> exact(n.toString()).containsMatchIn(text) ||
                     (range.findAll(text) + interval.findAll(text)).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } || example && present(n.toString()) })
             }
@@ -363,7 +382,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     else -> null
                 }
                 require(excerpt.lineSequence().any { line ->
-                    Regex("(?i)default|默认").containsMatchIn(line) && (exact(value).containsMatchIn(line) ||
+                    Regex("(?i)default|默认").containsMatchIn(line) && (exact(value).containsMatchIn(line.replace(Regex("""\.(?=\s|$)"""), " ")) ||
                         wire != null && value.equals(wire, true) && exact(wire).containsMatchIn(line))
                 })
             }

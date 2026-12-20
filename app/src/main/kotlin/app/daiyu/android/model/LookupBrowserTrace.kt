@@ -9,13 +9,14 @@ import kotlin.coroutines.CoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One lookup, three primary searches, supplemental counts and at most one selected document. No addresses, model,
+/** One lookup, one attempt per search kind and at most one selected document. No addresses, model,
  * headers, error messages, search results or page text in the diagnostic record. */
 internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LookupBrowserTrace>
-    enum class Page { DUCK, BING, BING_RSS, DOCUMENT }
+    enum class Page { DUCK, BING, BING_RSS, REFERENCE, BROAD, DOCUMENT }
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
-        MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, JSON, FILTER, DONE }
+        MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, MARKDOWN, JSON, FILTER, DONE }
+    enum class Snapshot { NO_RESULT, TOO_LARGE, INVALID, URL_CHANGED, EMPTY, SHORT, TEXT }
     enum class Reject { DESTINATION, HOST, SEARCH, ACTION, SOURCE, TITLE, DUPLICATE }
     enum class Choice { DECLINED, SELECTED, INVALID_INDEX, INVALID_SHAPE }
     enum class IndexStage { SEARCH, ROOTS, INDEX, REQUEST_PAGE, AMBIGUOUS, TABLE, NO_OPTIONS }
@@ -51,8 +52,8 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     }
 
     var supplementalCandidates: Int? = null
-    private val pages = mutableListOf<Attempt>()
-    fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
+    private val pages = linkedMapOf<Page, Attempt>()
+    fun start(page: Page): Attempt? = if (page in pages) null else Attempt(page).also { pages[page] = it }
     fun appendTo(out: JSONObject) {
         supplementalCandidates?.let { out.put("supplemental_candidates", it) }
         inputMode?.let { out.put("lookup_input_mode", it) }
@@ -62,7 +63,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         })
         if (readFailures.length() > 0) out.put("index_read_failures", readFailures)
         choice?.let { out.put("browser_choice", it.name) }
-        if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.forEach { rows.put(it.json()) } })
+        if (pages.isNotEmpty()) out.put("browser_pages", JSONArray().also { rows -> pages.values.forEach { rows.put(it.json()) } })
     }
 
     class Attempt(private val page: Page) {
@@ -74,6 +75,25 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         @Volatile var timedOut = false
         var challengeHint = false
         var resultHint = false
+        var snapshot: Snapshot? = null
+        private var samples = 0
+        private var peakChars = 0
+        private val requested = java.util.concurrent.atomic.AtomicInteger()
+        private val served = java.util.concurrent.atomic.AtomicInteger()
+        fun asset(success: Boolean) {
+            requested.incrementAndGet()
+            if (success) served.incrementAndGet()
+        }
+        fun sampled(text: String?) {
+            samples++
+            peakChars = maxOf(peakChars, text?.length ?: 0)
+            snapshot = when {
+                text == null -> Snapshot.INVALID
+                text.isEmpty() -> Snapshot.EMPTY
+                text.length < 100 -> Snapshot.SHORT
+                else -> Snapshot.TEXT
+            }
+        }
         var rows = -1
         var accepted = 0
         // Aggregate hints only, never retain a candidate or use these counts to rank or accept it.
@@ -96,6 +116,9 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         fun json() = JSONObject().put("page", page.name).put("stage", stage.name)
             .put("elapsed_ms", elapsed).put("page_timeout", timedOut).put("http", status).put("bytes", bytes)
             .put("challenge_hint", challengeHint).put("result_hint", resultHint).also { out ->
+                snapshot?.let { out.put("snapshot", it.name) }
+                if (samples > 0) out.put("samples", samples).put("peak_chars", peakChars)
+                if (requested.get() > 0) out.put("asset_requests", requested.get()).put("asset_served", served.get())
                 if (rows >= 0) out.put("rows", rows).put("accepted", accepted)
                 if (rows >= 0) out.put("candidate_hints", JSONObject().also { counts ->
                     for (kind in Hint.entries) counts.put(kind.name.lowercase(), hints[kind.ordinal])

@@ -41,16 +41,21 @@ internal object MediaSearchResults {
         val operation = if (t.video) "video generation" else if (t.hasImage) "image editing" else "image generation"
         // An organic results page may contain only aggregators. Prefer reference pages;
         // try a broader operation query only after an actual but weak result, never a refusal.
-        suspend fun supplement(term: String): List<Candidate> {
+        suspend fun supplement(kind: Page, term: String): List<Candidate> {
             currentCoroutineContext().ensureActive()
             val search = alternate.newBuilder().addQueryParameter("p", term).build()
-            val rows = fetch(search, false, null)
-            currentCoroutineContext().ensureActive()
-            return rows?.let { parseCandidates(it, search, t, null, 16) }.orEmpty()
+            val attempt = trace?.start(kind)
+            try {
+                val rows = fetch(search, false, attempt)
+                currentCoroutineContext().ensureActive()
+                return rows?.let { parseCandidates(it, search, t, attempt, 16) }.orEmpty()
+            } finally {
+                attempt?.finish()
+            }
         }
-        val reference = supplement("$id $operation API reference")
+        val reference = supplement(Page.REFERENCE, "$id $operation API reference")
         val extra = if (reference.isNotEmpty() && reference.none { MediaPublicGuide.relevant(t, it.description) }) {
-            val broad = supplement("$id $operation API")
+            val broad = supplement(Page.BROAD, "$id $operation API")
             // Do not let one full page crowd out the other or the original candidates.
             (reference.take(8) + broad.take(8) + reference.drop(8) + broad.drop(8))
                 .distinctBy { it.url }.take(16)

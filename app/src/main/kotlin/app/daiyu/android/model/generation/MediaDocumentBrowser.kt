@@ -19,6 +19,7 @@ import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Page
 import app.daiyu.android.model.LookupBrowserTrace.Stage
+import app.daiyu.android.model.LookupBrowserTrace.Snapshot
 import java.io.IOException
 import java.net.Proxy
 import java.util.UUID
@@ -114,6 +115,7 @@ internal class MediaDocumentBrowser(context: Context) {
                         return@withContext url to reply.bytes.toString(Charsets.UTF_8)
                     }
                     if (reply.markdown) {
+                        attempt?.stage = Stage.MARKDOWN
                         val text = MediaDocumentText.markdown(reply.bytes) ?: return@withContext null
                         attempt?.stage = Stage.DONE
                         return@withContext url to text
@@ -122,7 +124,8 @@ internal class MediaDocumentBrowser(context: Context) {
                         val html = reply.bytes.toString(Charsets.UTF_8)
                         if (searching && attempt != null) {
                             attempt.challengeHint = CHALLENGE.containsMatchIn(html)
-                            attempt.resultHint = html.contains("result__a") || html.contains("b_algo")
+                            attempt.resultHint = html.contains("result__a") || html.contains("b_algo") ||
+                                html.contains("sw-Card Algo") || html.contains("id=\"web\"")
                         }
                         val typed = if (searching) null else MediaPublicGuide.typedBody(t, url.toString(), html)
                         typed ?: render(network, url, html, searching, attempt)
@@ -286,7 +289,11 @@ internal class MediaDocumentBrowser(context: Context) {
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                        if (!searching) runCatching { network.asset(request, origin) }.getOrNull()?.let { return it }
+                        if (!searching) {
+                            val asset = runCatching { network.asset(request, origin) }.getOrNull()
+                            attempt?.asset(asset != null)
+                            if (asset != null) return asset
+                        }
                         return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())
                     }
                     override fun onPageFinished(view: WebView, url: String?) { ready = true }
@@ -311,12 +318,18 @@ internal class MediaDocumentBrowser(context: Context) {
                 while (!ready && !gone) delay(100)
                 if (gone) return@withContext null
                 attempt?.stage = Stage.SNAPSHOT
-                if (searching) return@withContext view.evaluate(MediaSearchResults.RESULTS)
+                if (searching) return@withContext view.evaluate(MediaSearchResults.RESULTS, attempt)
                 repeat(24) {
                     delay(350)
-                    if (gone || view.url?.substringBefore('#') != base) return@withContext null
-                    val raw = view.evaluate(BODY) ?: return@withContext null
+                    if (gone) return@withContext null
+                    if (view.url?.substringBefore('#') != base) {
+                        attempt?.snapshot = Snapshot.URL_CHANGED
+                        return@withContext null
+                    }
+                    val raw = view.evaluate(BODY, attempt) ?: return@withContext null
+                    attempt?.snapshot = Snapshot.INVALID
                     val text = (JSONTokener(raw).nextValue() as? String)?.trim()?.take(24_000)
+                    attempt?.sampled(text)
                     if (text != null && text.length >= 100) {
                         stable = if (last == text) stable + 1 else 0
                         last = text
@@ -337,8 +350,12 @@ internal class MediaDocumentBrowser(context: Context) {
             }
         }
 
-    private suspend fun WebView.evaluate(script: String): String? = suspendCancellableCoroutine { continuation ->
-        evaluateJavascript(script) { result -> continuation.resume(result?.takeIf { it.length <= 256 * 1024 }) }
+    private suspend fun WebView.evaluate(script: String, attempt: Attempt?): String? = suspendCancellableCoroutine { continuation ->
+        evaluateJavascript(script) { result ->
+            if (result == null) attempt?.snapshot = Snapshot.NO_RESULT
+            else if (result.length > 256 * 1024) attempt?.snapshot = Snapshot.TOO_LARGE
+            continuation.resume(result?.takeIf { it.length <= 256 * 1024 })
+        }
     }
 
     private companion object {

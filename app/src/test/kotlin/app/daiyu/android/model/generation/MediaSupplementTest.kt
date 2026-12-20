@@ -43,6 +43,60 @@ class MediaSupplementTest {
         }
     }
 
+    @Test fun traceDistinguishesTransportNoCardsAndPolicyWithoutLoggingContent() = runBlocking {
+        for (state in listOf("DNS_OR_POLICY", "REDIRECT", "JSON", "NO_ROWS", "FILTERED", "BROAD")) {
+            val trace = LookupBrowserTrace()
+            suspend fun runLookup(log: LookupBrowserTrace?) = MediaSearchResults.discover(t, "normal", log) { req, _, attempt ->
+                val term = req.queryParameter("p")
+                if (term == null) """[["$url/news","News","Other"]]"""
+                else if (!term.endsWith("reference")) "[]"
+                else when (state) {
+                    "DNS_OR_POLICY" -> { attempt?.networkError(java.net.UnknownHostException(id)); null }
+                    "REDIRECT" -> { attempt?.status = 302; attempt?.stage = LookupBrowserTrace.Stage.REDIRECT; null }
+                    "JSON" -> "not JSON"
+                    "NO_ROWS" -> "[]"
+                    "FILTERED" -> """[["$url/login","$id","Details"]]"""
+                    else -> """[["$url/details","News","Other"]]"""
+                }
+            }
+            assertEquals(runLookup(null), runLookup(trace))
+            val doc = requireNotNull(trace.start(LookupBrowserTrace.Page.DOCUMENT))
+            doc.sampled("$id short"); doc.sampled(""); doc.asset(false); doc.asset(true); doc.finish()
+            val log = JSONObject().also(trace::appendTo)
+            val pages = log.getJSONArray("browser_pages")
+            val ref = pages.getJSONObject(1)
+            assertEquals("REFERENCE", ref.getString("page"))
+            assertTrue(ref.getLong("elapsed_ms") >= 0)
+            when (state) {
+                "NO_ROWS" -> assertEquals(0, ref.getInt("rows"))
+                "FILTERED" -> assertEquals(1, ref.getInt("reject_action"))
+                "BROAD" -> assertEquals("BROAD", pages.getJSONObject(2).getString("page"))
+                else -> assertEquals(state, ref.getString("stage"))
+            }
+            val snapshot = pages.getJSONObject(pages.length() - 1)
+            assertEquals("EMPTY", snapshot.getString("snapshot"))
+            assertEquals(2, snapshot.getInt("samples")); assertEquals(id.length + 6, snapshot.getInt("peak_chars"))
+            assertEquals(2, snapshot.getInt("asset_requests")); assertEquals(1, snapshot.getInt("asset_served"))
+            for (text in listOf(url, id, t.host, "News", "Details", "normal")) assertFalse(text in log.toString())
+        }
+    }
+
+    @Test fun bothSupplementalAttemptsLeaveRoomForTheDocument() = runBlocking {
+        val trace = LookupBrowserTrace()
+        MediaSearchResults.discover(t, "normal", trace) { request, rss, _ ->
+            when {
+                rss -> "<rss><channel/></rss>"
+                request.queryParameter("p") != null -> """[["$url","News","Other"]]"""
+                else -> "[]"
+            }
+        }
+        assertNotNull(trace.start(LookupBrowserTrace.Page.DOCUMENT))
+        for (page in LookupBrowserTrace.Page.entries) assertNull(trace.start(page))
+        val list = JSONObject().also(trace::appendTo).getJSONArray("browser_pages")
+        assertEquals(listOf("DUCK", "BING", "BING_RSS", "REFERENCE", "BROAD", "DOCUMENT"),
+            (0 until list.length()).map { list.getJSONObject(it).getString("page") })
+    }
+
     @Test fun strongPrimaryStopsAndCancellationEscapes() {
         var calls = 0
         runBlocking {

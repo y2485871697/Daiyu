@@ -64,7 +64,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
         val attempt = currentCoroutineContext()[LookupBrowserTrace]?.researchAttempt(Page.DOCUMENT) ?: Attempt(Page.DOCUMENT)
         val references = MediaReferences(t)
         try {
-            val result = page(url, t, false, progress, attempt, references = references, visit = visit) ?: MediaSearchResults.failedRead(attempt)
+            val result = page(url, t, false, progress, attempt, references = references, visit = visit) ?: UnavailableDocument.reject(attempt)
             return MediaReading(result.first, result.second, references.results())
         } finally { attempt.finish() }
     }

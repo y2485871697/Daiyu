@@ -1,7 +1,27 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.Stage
 import okhttp3.HttpUrl
 import org.jsoup.nodes.Document
+
+/** A completed page can be unusable without invalidating earlier pages. Never convert a
+ * transport failure, deadline, policy exception or cancellation into a navigation action. */
+internal class UnavailableDocument private constructor(val stopHost: Boolean) : Exception() {
+    companion object {
+        fun reject(a: Attempt): Nothing {
+            if (!a.timedOut) when (a.stage) {
+                Stage.HTTP -> if (a.status in 201..599)
+                    throw UnavailableDocument(a.status !in setOf(404, 410))
+                Stage.MIME, Stage.MARKDOWN, Stage.HTML, Stage.REDIRECT, Stage.SNAPSHOT,
+                Stage.WEBVIEW, Stage.PROFILE, Stage.SETTINGS, Stage.LOAD, Stage.RENDERER_GONE ->
+                    throw UnavailableDocument(false)
+                else -> Unit
+            }
+            MediaSearchResults.failedRead(a)
+        }
+    }
+}
 
 /** Only these two operations cross the public network boundary. No model-supplied URLs. */
 internal interface MediaResearchWeb {

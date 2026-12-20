@@ -23,6 +23,19 @@ class MediaResearchTest {
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
+    @Test fun keepPriorPagesAfterDocumentRejection() {
+        for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image,issue="missing")
+        for (stage in listOf(Stage.HTTP,Stage.MIME,Stage.SNAPSHOT,Stage.IO,Stage.DNS_OR_POLICY,Stage.TIMEOUT)) {
+            val a = LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT)
+            a.stage = stage; a.status = if (stage == Stage.HTTP) 403 else 200
+            val failure = runCatching { UnavailableDocument.reject(a) }.exceptionOrNull()
+            if (stage in listOf(Stage.HTTP,Stage.MIME,Stage.SNAPSHOT)) {
+                assertTrue(failure is UnavailableDocument && failure.stopHost == (stage == Stage.HTTP))
+            } else assertTrue(failure is MediaLookupFailure)
+            a.timedOut = true
+            assertTrue(runCatching { UnavailableDocument.reject(a) }.exceptionOrNull() is MediaLookupFailure)
+        }
+    }
     @Test fun nativeCitationsOnlySeedNavigation() {
         exercise(true,false,native=true)
         exercise(false,true,native=true,issue="uncited")
@@ -89,6 +102,7 @@ class MediaResearchTest {
         val model = "plane-$random-1.5"
         val mode = mediaInputMode(video,image)
         val entry = "https://lab-$random.org/refs/$random".toHttpUrl()
+        val missing = requireNotNull(entry.resolve("/missing"))
         val detail = requireNotNull(entry.resolve("/guide/$random"))
         val reader = ModelSettings("https://reader.example.org/v1","reader","internal-fixture",false,
             protocol=if (native) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS,
@@ -132,6 +146,9 @@ class MediaResearchTest {
             }
             override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
                 assertTrue(visit(url)); assertFalse(url in reads); reads.add(url)
+                if (url == missing) UnavailableDocument.reject(LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT).apply {
+                    stage = Stage.HTTP; status = 404
+                })
                 if (issue == "cancel") throw CancellationException()
                 if (issue == "network") throw java.io.IOException()
                 val refs = MediaReferences(t)
@@ -148,8 +165,9 @@ class MediaResearchTest {
                         }
                         "<main><pre>$body</pre></main>"
                     }
+                if (issue == "missing" && url == entry) refs.markdown(entry,"[unavailable](/missing)".toByteArray())
                 val text = MediaPageBody.read(t,url,html,null,refs,{error("alternate")}) { null }.orEmpty()
-                if (url == entry) assertEquals(listOf(detail),refs.results().map { it.url })
+                if (url == entry) assertEquals(if (issue == "missing") listOf(missing,detail) else listOf(detail),refs.results().map { it.url })
                 return MediaReading(url,text,refs.results())
             }
         }
@@ -166,8 +184,14 @@ class MediaResearchTest {
             .put(axes(listOf("960p"),listOf(23)))
         val capability = JSONObject().put("binding",binding).put("parameters",axes(listOf(high,"960p"),listOf(11,23))).put("allow",groups)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
-        val actions = listOf(action("read_page",0),action("list_links",0),action("read_page",1),
-            action("find_in_page",1).put("text",level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
+        val docId = if (issue == "missing") 2 else 1
+        if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
+        val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
+            action("find_in_page",docId).put("text",level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
+        if (issue == "missing") {
+            actions.add(2,action("read_page",1))
+            actions.add(3,action("read_page",1)) // a repeated ID must not fetch it again
+        }
         try {
             val result = runBlocking {
                 MediaCapabilityLookup.query(reader,model,target.host,video,image,target.protocol,cacheKey=target.cacheKey,
@@ -176,6 +200,12 @@ class MediaResearchTest {
                         override fun open(history: List<Message>,definitions: List<ToolDefinition>): ModelSession {
                             val input = (history.single().blocks.single() as MessageBlock.Text).text
                             assertFalse(target.host in input || reader.apiKey in input || settings.apiKey in input)
+                            if (issue == "missing" && turns in 3..4) {
+                                val data = JSONObject(input)
+                                assertTrue(data.getJSONArray("navigation").getJSONObject(1).getBoolean("unavailable"))
+                                assertEquals(1,data.getJSONArray("documents").length())
+                                assertEquals(0,data.getJSONArray("documents").getJSONObject(0).getInt("id"))
+                            }
                             val seed = snapshot.requestOptions.nativeSearchRequested
                             assertEquals(if (native && !seed) 5 else 0,definitions.size)
                             return object : ModelSession {
@@ -209,7 +239,7 @@ class MediaResearchTest {
                     } })
             }
             assertEquals(if (native && issue != "uncited") 0 else 1,searches)
-            assertEquals(5,turns); assertEquals(listOf(entry,detail),reads)
+            assertEquals(actions.size,turns); assertEquals(if (issue == "missing") listOf(entry,missing,detail) else listOf(entry,detail),reads)
             assertEquals(proof.length(),result.provenance.size)
             val caps = requireNotNull(result.resolve(target,true))
             assertFalse("2160p" in caps.parameters.resolutions)

@@ -18,6 +18,8 @@ internal class MediaResearchAgent(
     private val candidates = mutableListOf<Candidate>()
     private val pages = linkedMapOf<Int, MediaReading>()
     private val visited = mutableSetOf<HttpUrl>()
+    private val blocked = mutableSetOf<String>()
+    private var readAttempts = 0
     private val searched = mutableSetOf<String>()
     private val listed = mutableSetOf<Int>()
     private val excerpts = linkedMapOf<Pair<Int,Int>,String>()
@@ -40,7 +42,7 @@ internal class MediaResearchAgent(
         for (row in rows) {
             if (candidates.size >= 96) break
             val url = row.url.newBuilder().fragment(null).build()
-            if (eligible(url) && safe(row.description) && candidates.none { it.url == url })
+            if (url.host !in blocked && eligible(url) && safe(row.description) && candidates.none { it.url == url })
                 candidates.add(Candidate(url,row.description.take(210)))
         }
     }
@@ -62,7 +64,8 @@ internal class MediaResearchAgent(
         candidates.forEachIndexed { id,c ->
             val row = JSONObject().put("id",id)
             val page = pages[id]
-            if (page == null) row.put("candidate",c.description).put("visited",c.url in visited)
+            if (page == null && (c.url in visited || c.url.host in blocked)) row.put("unavailable",true)
+            else if (page == null) row.put("candidate",c.description).put("visited",c.url in visited)
             else row.put("page",page.url.host + page.url.encodedPath).put("chars",page.text.length).put("links",page.links.size)
             navigation.put(row)
         }
@@ -110,16 +113,25 @@ internal class MediaResearchAgent(
                     val id = id()
                     val url = candidates[id].url
                     stage(Code.LOOKUP_DOCUMENT)
-                    if (url !in visited) {
-                        if (pages.size >= 8) limit()
-                        val page = web.read(t,url,{ eligible(it) && it.host == url.host && visited.add(it) },progress)
-                        currentCoroutineContext().ensureActive()
-                        require(page.url in visited && page.url.host == url.host && page.text.length <= 24000)
-                        val body = MediaPublicGuide.cleanBody(page.text,secret)
-                        require(safe(body))
-                        pages[id] = page.copy(text=body,links=page.links.filter { it.url.host == page.url.host && eligible(it.url) })
-                        show(id,0)
-                        note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
+                    if (url !in visited && url.host !in blocked) {
+                        if (++readAttempts > 8) limit()
+                        val page = try {
+                            web.read(t,url,{ eligible(it) && it.host == url.host && visited.add(it) },progress)
+                        } catch (e: UnavailableDocument) {
+                            currentCoroutineContext().ensureActive()
+                            require(url in visited)
+                            if (e.stopHost) blocked.add(url.host)
+                            null
+                        }
+                        if (page == null) note = "页面 $id 不可用，请换未读页面或使用已读资料" else {
+                            currentCoroutineContext().ensureActive()
+                            require(page.url in visited && page.url.host == url.host && page.text.length <= 24000)
+                            val body = MediaPublicGuide.cleanBody(page.text,secret)
+                            require(safe(body))
+                            pages[id] = page.copy(text=body,links=page.links.filter { it.url.host == page.url.host && eligible(it.url) })
+                            show(id,0)
+                            note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
+                        }
                     }
                 }
                 "list_links" -> {
@@ -159,7 +171,7 @@ internal class MediaResearchAgent(
         先辨明原厂，再核实完整型号版本、输入方式、请求对象及限制；排除第三方、中转、新闻和教程。冲突不猜。
         每轮只调用一个提供的工具，或只输出一个同名 JSON 动作。不返回网址、Markdown 或解释。完全无法核实才返回 {}。
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
-        {"action":"read_page","id":0} 读 navigation 编号；已读页面无需重读。候选、摘要、路径只供定位。
+        {"action":"read_page","id":0} 读 navigation 编号；已读页面无需重读。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
         {"action":"list_links","id":0} 列已读页同站链接，继续读取相关接口、示例或限制页。
         {"action":"find_in_page","id":0,"text":"请求正文关键词"} 查找已读页后续内容。资料不足时继续查阅。
         {"action":"submit_capability","evidence":{"model":0,"ratio":1,"resolution":1,"allow":1},"capability":{...}}

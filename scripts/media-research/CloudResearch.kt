@@ -73,7 +73,7 @@ class CloudResearch {
                     done = hits.isNotEmpty()
                     check(done); return
                 }
-                val result = runBlocking {
+                val result = runBlocking(LookupBrowserTrace()) {
                     MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,
                         research=web,createPort={ snapshot,prompt ->
                             val config = snapshot.asModelSettings()
@@ -126,7 +126,13 @@ class CloudResearch {
                 record("assembled=true;generation_posts=0")
                 done = true
             } finally {
-                attempts?.let { record("trace=" + JSONObject().also(it::appendTo).toString()) }
+                attempts?.let { trace ->
+                    val data = JSONObject().also(trace::appendTo)
+                    for (group in listOf("browser_pages","research_pages")) {
+                        val rows = data.optJSONArray(group) ?: continue
+                        for (i in 0 until rows.length()) record("trace=" + rows.getJSONObject(i))
+                    }
+                }
             }
         } catch (e: Throwable) {
             val frames = e.stackTrace.filter { it.className.startsWith("app.daiyu.android.model.") }.take(5)

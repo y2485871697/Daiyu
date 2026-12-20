@@ -337,6 +337,9 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             assertEquals(count, reads.get())
             assertTrue(samples.any { it.contains("archive_scroll_delta") })
             assertTrue(samples.any { it.contains("archive_render_page") })
+            assertTrue("No direct archive body binding", samples.any {
+                it.contains("archive_body_bind") && org.json.JSONObject(it).optBoolean("direct")
+            })
         } finally {
             lease.close()
             java.io.File(dir, "geometry.jsonl").writeText(samples.joinToString("\n"))

@@ -4137,6 +4137,7 @@ private fun AssistantTurnContent(
                             showIdentity = showIdentity && index == 0,
                             showActions = showActions && last,
                             onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
+                            archiveBody = LocalArchivePlan.current?.body(LocalPreparedHistoryMarkdown.current, turn, index, section),
                             actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                             sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
                             // A saved interrupted turn can mount twice (indexed prefix, then full row).
@@ -4193,6 +4194,7 @@ private fun AssistantTurnSection(
     showActions: Boolean = true,
     onContentReady: (Boolean) -> Unit = {},
     sourceWorkflow: AssistantWorkflowContent,
+    archiveBody: ArchiveRenderPlan.Body?,
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
     onTerminalDrawn: (Boolean) -> Unit = {},
@@ -4230,10 +4232,20 @@ private fun AssistantTurnSection(
     val ordered = remember(WorkflowSnapshotKey(sourceWorkflow), requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
     }.withRetainedSteps()
-    val bodySources = remember(ordered.leading, ordered.body) {
-        (ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+    val streamingPart = streamingBodyPart(turn, ordered, requestComplete)
+    // Only a settled, unchanged body can skip the live projection's append state.
+    // Card resolution may replace steps; admitted pending text changes the body.
+    val preparedBody = if (archiveBody != null && settledHistory && streamingPart == null &&
+        ordered.leading === sourceWorkflow.leading && ordered.body === sourceWorkflow.body &&
+        LocalMarkdownParser.current === defaultMarkdownParser) archiveBody else null
+    if (ChatGeometryTrace.active && archiveBody != null) {
+        DisposableEffect(archiveBody, preparedBody) {
+            ChatGeometryTrace.sample("archive_body_bind", "direct" to (preparedBody != null))
+            onDispose { }
+        }
     }
-    val sources = remember(bodySources) { bodySources.map { it.text } }
+    val bodySources = preparedBody?.inputs ?: remember(ordered.leading, ordered.body) { ordered.bodyTypingSources() }
+    val sources = preparedBody?.projection?.sources ?: remember(bodySources) { bodySources.map { it.text } }
     val visualScope = LocalWorkflowVisualScope.current
     val reportedReasoning = remember(ordered.steps) {
         ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported }
@@ -4249,11 +4261,10 @@ private fun AssistantTurnSection(
             .forEach(handoff::complete)
     }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(reportedReasoning)
-    val streamingPart = streamingBodyPart(turn, ordered, requestComplete)
-    val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)
+    val projection = preparedBody?.projection ?: rememberReplyBodyProjection(bodySources, streamingPart != null)
     // A workflow-only row has no Markdown body to parse or paint before admission.
     val hasNoBodyText = bodySources.isEmpty()
-    val sourceWindows = remember(bodySources) {
+    val sourceWindows = preparedBody?.projection?.windows ?: remember(bodySources) {
         bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
     }
     val contentReady = hasNoBodyText || (projection?.sources == sources &&

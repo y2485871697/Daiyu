@@ -107,6 +107,11 @@ internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, 
 
 internal val LocalArchivePlan = staticCompositionLocalOf<ArchiveRenderPlan?> { null }
 
+internal fun AssistantWorkflowContent.bodyTypingSources(): List<MarkdownTypingSource> = buildList {
+    for (item in leading) if (item is MessageContentUi.Text) add(MarkdownTypingSource(item.itemId, item.text, item.markdownWindow))
+    for (item in body) if (item is MessageContentUi.Text) add(MarkdownTypingSource(item.itemId, item.text, item.markdownWindow))
+}
+
 // Every reference is scoped to this publication. Never reuse a tool partition by message ID.
 internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private val markdown: PreparedHistoryMarkdown?) {
     val parts = content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>().let { events ->
@@ -121,14 +126,12 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
         val sections = ordered.presentationSections()
         // Mirror the section boundary used by AssistantSection. Do not concatenate
         // prose across tool cards: that changes both the parser and selection inputs.
-        val bodies = if (markdown == null) emptyList() else sections.mapNotNull { section ->
-            val texts = buildList<MessageContentUi.Text> {
-                for (item in section.leading) if (item is MessageContentUi.Text) add(item)
-                for (item in section.body) if (item is MessageContentUi.Text) add(item)
-            }
-            if (texts.isEmpty()) return@mapNotNull null
-            val windows = if (texts.any { it.markdownWindow != null }) texts.map { it.markdownWindow } else emptyList()
-            markdown.projection(texts.map { it.text }, windows)
+        // Keep the section ordinal, even for a tool-only section or a projection miss.
+        val bodies = if (markdown == null) emptyList() else sections.map { section ->
+            val inputs = section.bodyTypingSources()
+            if (inputs.isEmpty()) return@map null
+            val windows = if (inputs.any { it.window != null }) inputs.map { it.window } else emptyList()
+            markdown.projection(inputs.map { it.text }, windows)?.let { Body(inputs, it) }
         }
         // The footer belongs to the original reply, not a section or a merged alias.
         val footer = buildList<MarkdownTypingSource> {
@@ -140,6 +143,7 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             append(ordered.pending)
         }
     }
+    class Body(val inputs: List<MarkdownTypingSource>, val projection: MarkdownProjection)
     private val replies = content.turns.mapNotNull { turn ->
         if (turn is ChatTurnUi.Assistant && !turn.isStreaming &&
             turn.status != app.daiyu.android.domain.RunStatus.RUNNING && parts[turn.listKey]?.parts.isNullOrEmpty())
@@ -148,11 +152,19 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
     fun workflow(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.ordered
     fun sections(turn: ChatTurnUi.Assistant, source: AssistantWorkflowContent) =
         replies.firstOrNull { it.turn === turn && it.ordered === source }?.sections
+    fun body(owner: PreparedHistoryMarkdown?, turn: ChatTurnUi.Assistant, index: Int,
+        section: AssistantWorkflowContent): Body? {
+        if (owner == null || owner !== markdown) return null
+        val reply = replies.firstOrNull { it.turn === turn } ?: return null
+        if (reply.sections.getOrNull(index) !== section) return null
+        return reply.bodies.getOrNull(index)
+    }
     fun footer(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.footer
     fun projection(owner: PreparedHistoryMarkdown, sources: List<String>, windows: List<app.daiyu.android.MarkdownSourceWindow?>): MarkdownProjection? {
         if (owner !== markdown) return null
         for (reply in replies) for (body in reply.bodies) {
-            if (body.sources == sources && body.windows == windows) return body
+            val projection = body?.projection ?: continue
+            if (projection.sources == sources && projection.windows == windows) return projection
         }
         return null
     }

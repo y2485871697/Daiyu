@@ -39,6 +39,7 @@ import java.io.File
 @Suppress("DEPRECATION")
 class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val phases = mutableListOf<String>()
+    private val captures = mutableListOf<LongArray>()
     private val frames = mutableListOf<LongArray>()
     private var page by mutableStateOf(false)
     private var idle: Boolean? = null
@@ -104,7 +105,16 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         retainedRootKey = if (retain) "chat" else null,
                         retainedRootVisible = !child, retainedRootActive = !child,
                         retainedRootIdentityKey = "chat", retainedRootContent = if (retain) chat else null,
-                        onTransitionIdle = { idle = child }) {
+                        // Measure the same freeze read, not a second capture. No extra frame callback.
+                        previewCapture = { frame ->
+                            val start = System.nanoTime()
+                            var returned = false
+                            try {
+                                frame.layer.toImageBitmap().also { returned = true }
+                            } finally {
+                                captures.add(longArrayOf(start, System.nanoTime(), if (returned) 1L else 0L))
+                            }
+                        }, onTransitionIdle = { idle = child }) {
                         PageBackHandler(enabled = child) { page = false }
                         if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
                         else if (!retain) chat(true)
@@ -210,6 +220,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
                     worker.quitSafely(); worker.join(5000)
                     check(!worker.isAlive)
+                    File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
+                        captures.joinToString("\n") { it.joinToString(",") })
                     File(dir, "phases.csv").writeText("phase,start_ns,java_bytes,native_bytes\n" + phases.joinToString("\n"))
                     File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first,surface_token,gpu\n" +
                         frames.joinToString("\n") { it.joinToString(",") })

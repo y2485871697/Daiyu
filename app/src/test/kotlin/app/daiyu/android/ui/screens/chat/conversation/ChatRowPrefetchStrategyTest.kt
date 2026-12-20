@@ -418,6 +418,27 @@ class ChatRowPrefetchStrategyTest {
         assertNull(plan.workflow(live))
     }
 
+    @Test fun preparedBodyBindsTypingIdsToExactSectionEvenWithEqualProse() {
+        val turn = ChatTurnUi.Assistant("reply", content = listOf(
+            MessageContentUi.Tool(WorkStepUi("t1", "t1", "")), MessageContentUi.Text("a", "same"),
+            MessageContentUi.Tool(WorkStepUi("t2", "t2", "")), MessageContentUi.Text("b", "same")))
+        val row = IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 8192L)
+        val prepared = PreparedHistoryMarkdown(row.turns) {}
+        val plan = ArchiveRenderPlan(row, prepared)
+        val sections = checkNotNull(plan.sections(turn, checkNotNull(plan.workflow(turn))))
+        assertEquals(2, sections.size)
+        sections.forEachIndexed { index, section ->
+            val body = checkNotNull(plan.body(prepared, turn, index, section))
+            assertEquals(listOf(if (index == 0) "a" else "b"), body.inputs.map { it.id })
+            assertEquals(listOf("same"), body.projection.sources)
+            assertTrue(body === plan.body(prepared, turn, index, section))
+            assertNull(plan.body(prepared, turn, 1 - index, section))
+            assertNull(plan.body(prepared, turn, index, section.copy()))
+            assertNull(plan.body(prepared, turn.copy(), index, section))
+            assertNull(plan.body(PreparedHistoryMarkdown(row.turns) {}, turn, index, section))
+        }
+    }
+
     @Test fun sectionPlansMatchPresentationBoundariesAndNeverAdoptAnEqualOwner() {
         fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, id, ""))
         val turn = ChatTurnUi.Assistant("reply", content = listOf(

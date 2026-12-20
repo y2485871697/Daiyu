@@ -38,6 +38,31 @@ with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
         WHERE a.proc='app.daiyu.android' AND a.layer_name LIKE '%MainActivity%'
         ORDER BY a.ts
     '''))
+    # Separate observations. Do not guess a frame token from a nearby slice or
+    # sum nested durations. Export only fixed slice families, never raw labels.
+    with (root / 'render-spans.csv').open('w') as out:
+        log = csv.writer(out)
+        log.writerow(['start_ns', 'end_ns', 'thread', 'depth', 'family'])
+        for span in tp.query("""
+            SELECT s.ts AS begin_ns, s.dur AS length_ns, s.depth AS level,
+                   CASE WHEN t.tid=p.pid THEN 'main' ELSE 'render' END AS lane,
+                   CASE WHEN s.name GLOB 'DrawFrame*' THEN 'DrawFrame'
+                        WHEN s.name GLOB 'Choreographer#doFrame*' THEN 'doFrame'
+                        WHEN s.name GLOB '*dequeueBuffer*' THEN 'dequeue'
+                        WHEN s.name GLOB '*queueBuffer*' THEN 'queue'
+                        WHEN s.name GLOB '*eglSwapBuffers*' THEN 'swap'
+                        WHEN s.name GLOB '*[Ff]ence*' THEN 'fence'
+                        WHEN s.name GLOB '*[Uu]pload*' THEN 'upload'
+                        WHEN s.name GLOB '*[Ff]lush*' THEN 'flush'
+                        WHEN s.name GLOB '*[Ss]ync*' THEN 'sync'
+                        ELSE 'other' END AS family
+            FROM slice s JOIN thread_track tr ON tr.id=s.track_id
+            JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
+            WHERE p.name='app.daiyu.android' AND (t.tid=p.pid OR t.name='RenderThread')
+            AND s.dur >= 1000000 ORDER BY s.ts
+        """):
+            log.writerow([span.begin_ns-offset, span.begin_ns-offset+span.length_ns,
+                          span.lane, span.level, span.family])
     surfaces = Counter(r.surface for r in rows)
     fields = ['vsync_ns', 'total', 'delay', 'animation', 'layout', 'draw', 'sync', 'commands', 'swap', 'gpu']
     with (root / 'timeline.csv').open('w') as out:

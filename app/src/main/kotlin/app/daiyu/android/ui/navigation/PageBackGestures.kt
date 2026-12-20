@@ -441,6 +441,9 @@ internal fun PageBackGestureHost(
     idleRequestKey: Any? = null,
     onTransitionIdle: () -> Unit = {},
     previewCapture: suspend (PageBackPreviewLayers.Frame) -> ImageBitmap = { it.layer.toImageBitmap() },
+    // Injected only by the isolated motion fixture. No callback, observation of
+    // progress in composition, or offset change on ordinary routes.
+    liveReturnProbe: ((Float) -> Float)? = null,
     content: @Composable () -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -843,7 +846,8 @@ internal fun PageBackGestureHost(
                         translationX = kotlin.math.round(departure.direction * size.width * (1f - exit.value))
                     } else if (departure != null && showDeparture) {
                         val value = exit.value
-                        translationX = -departure.direction * size.width * 0.25f * (1f - value)
+                        val offset = -departure.direction * size.width * 0.25f * (1f - value)
+                        translationX = if (tintLiveReturn && liveReturnProbe != null) liveReturnProbe(offset) else offset
                         if (!tintLiveReturn) alpha = 1f - 0.1f * (1f - value)
                         // A single frozen bitmap needs no fullscreen offscreen alpha pass.
                         if (departure.targetImage != null && !(retainedRootContent != null && retainedRootVisible))

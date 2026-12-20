@@ -41,6 +41,29 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val phases = mutableListOf<String>()
     private val captures = mutableListOf<LongArray>()
     private val frames = mutableListOf<LongArray>()
+    private val surfaceReports = mutableListOf<LongArray>()
+    private val offsets = mutableListOf<LongArray>()
+    private var pixelProbe = false
+    // The probe changes just the retained live destination's raster offset. Do not
+    // round the input, animation, velocity, outgoing page, tint, or preview.
+    private val observePlacement: (Float) -> Float = { raw ->
+        val applied = if (pixelProbe) kotlin.math.round(raw) else raw
+        if (offsets.size < 12000) offsets.add(longArrayOf(System.nanoTime(), raw.toRawBits().toLong(), applied.toRawBits().toLong()))
+        applied
+    }
+
+    // Keep the 37.2 listener out of the lower-API class verification path. These
+    // reports are a separate source, never fabricated from the frame clock.
+    @android.annotation.SuppressLint("NewApi")
+    private object SurfaceReports {
+        fun register(view: android.view.View, handler: Handler, out: MutableList<LongArray>): AutoCloseable? =
+            view.rootSurfaceControl?.registerOnJankDataListener({ task -> handler.post(task) }) { reports ->
+                for (report in reports) if (out.size < 12000) {
+                    out.add(longArrayOf(report.vsyncId, report.presentTimeNanos, report.jankType.toLong(),
+                        report.frameIntervalNanos, report.actualAppFrameTimeNanos))
+                }
+            }
+    }
     private var page by mutableStateOf(false)
     private var idle: Boolean? = null
     private var mounted = 0
@@ -104,6 +127,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         captureFromContent = !child, previewScopeKey = retain,
                         retainedRootKey = if (retain) "chat" else null,
                         retainedRootVisible = !child, retainedRootActive = !child,
+                        liveReturnProbe = observePlacement,
                         retainedRootIdentityKey = "chat", retainedRootContent = if (retain) chat else null,
                         // Measure the same freeze read, not a second capture. No extra frame callback.
                         previewCapture = { frame ->
@@ -166,7 +190,11 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         }
         check(reads == count)
     }
-    fun testRealClockArchiveAndNavigation() {
+    fun testRealClockArchiveAndNavigation() = recordMotion(false)
+    fun testRealClockRetainedPixelProbe() = recordMotion(true)
+
+    private fun recordMotion(roundLiveOffset: Boolean) {
+        pixelProbe = roundLiveOffset
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -191,6 +219,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             }
             var host: MainActivity? = null
             var attached = false
+            var surfaceRegistration: AutoCloseable? = null
             val priorRelease = ChatGeometryTrace.replayRelease
             try {
                 if (!enabled) HardwareRendererCompat.setDrawingEnabled(true)
@@ -201,6 +230,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 controlMain {
                     activity.window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
                     attached = true
+                    if (Build.VERSION.SDK_INT >= 37 && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN_2) {
+                        surfaceRegistration = SurfaceReports.register(activity.window.decorView, Handler(worker.looper), surfaceReports)
+                    }
                     ChatGeometryTrace.replayRelease = { _, _, commit -> released = commit }
                 }
                 // Same input, host, capture source, scale and gesture sequence. Production
@@ -211,6 +243,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 ChatGeometryTrace.replayRelease = priorRelease
                 try {
                     controlMain {
+                        surfaceRegistration?.close()
                         if (attached) host?.window?.removeOnFrameMetricsAvailableListener(listener)
                         host?.finish()
                     }
@@ -220,6 +253,10 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
                     worker.quitSafely(); worker.join(5000)
                     check(!worker.isAlive)
+                    File(dir, "live-offsets.csv").writeText("at_ns,raw_px,applied_px,pixel_probe\n" +
+                        offsets.joinToString("\n") { "${it[0]},${Float.fromBits(it[1].toInt())},${Float.fromBits(it[2].toInt())},$pixelProbe" })
+                    File(dir, "surface-reports.csv").writeText("surface_token,present_ns,jank_type,interval_ns,app_frame_ns\n" +
+                        surfaceReports.joinToString("\n") { it.joinToString(",") })
                     File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
                         captures.joinToString("\n") { it.joinToString(",") })
                     File(dir, "phases.csv").writeText("phase,start_ns,java_bytes,native_bytes\n" + phases.joinToString("\n"))
@@ -228,6 +265,14 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 }
             }
             check(frames.any { it[0] > 0L && it[1] > 0L })
+            check(offsets.isNotEmpty() && offsets.size < 12000 && surfaceReports.size < 12000)
+            check(offsets.any { val raw = Float.fromBits(it[1].toInt()); raw != kotlin.math.round(raw) })
+            for (entry in offsets) {
+                val raw = Float.fromBits(entry[1].toInt())
+                val actual = Float.fromBits(entry[2].toInt())
+                check(actual.isFinite() && kotlin.math.abs(actual - raw) <= 0.5f)
+                check(if (roundLiveOffset) actual == kotlin.math.round(raw) else actual == raw)
+            }
         }
     }
 }

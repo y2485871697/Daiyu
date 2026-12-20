@@ -75,7 +75,7 @@ jobs:
         run: |
           mkdir -p ../smoke
           set -o pipefail
-          PYTHONPATH=tests python3 -B -m unittest test_smoke_method test_acceptance_tool_receipt test_frozen_smoke_source test_smoke_boot.SourceTests test_task_scroll_smoke_scope test_speech_platform_discovery -v 2>&1 | tee ../smoke/contracts.log
+          PYTHONPATH=tests python3 -B -m unittest test_smoke_method test_acceptance_tool_receipt test_frozen_smoke_source test_smoke_boot.SourceTests test_task_scroll_smoke_scope test_speech_platform_discovery test_motion_links -v 2>&1 | tee ../smoke/contracts.log
           bash -n scripts/smoke_boot.sh
           bash -n scripts/diagnostics/motion-probe.sh
       - name: 核对源码与单方法选择
@@ -156,7 +156,7 @@ jobs:
           disable-animations: ${{ inputs.test_class != 'app.daiyu.android.ArchiveMotionFramesTest' }}
           script: bash -c 'set +e; test -s smoke/prelaunch-ready.txt && bash .smoke-validation-tools/scripts/smoke_boot.sh; code=$?; printf "%s\n" "$code" > smoke/exit-code.txt; exit "$code"'
       - name: 核对合成场景的 SurfaceFlinger 呈现记录
-        if: inputs.api == '37.2' && inputs.test_class == 'app.daiyu.android.ArchiveMotionFramesTest' && inputs.test_method == 'testRealClockArchiveAndNavigation'
+        if: inputs.api == '37.2' && inputs.test_class == 'app.daiyu.android.ArchiveMotionFramesTest' && (inputs.test_method == 'testRealClockArchiveAndNavigation' || inputs.test_method == 'testRealClockRetainedPixelProbe')
         env:
           GH_TOKEN: ''
         run: |

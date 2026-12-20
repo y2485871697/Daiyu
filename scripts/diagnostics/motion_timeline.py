@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 from perfetto.trace_processor import TraceProcessor
+import motion_links
 
 root = Path(sys.argv[1])
 with (root / 'visual-diagnostics/motion/phases.csv').open() as src:
@@ -101,6 +102,7 @@ with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
             log.writerow([r.start-offset, r.token, r.surface, r.kind, r.jank,
                           r.present-offset if r.present is not None else '', r.matches,
                           surfaces[r.surface], window_counts[r.surface], *(window.get(k, '') for k in fields)])
+motion_links.export(root, frames)
 # Report boundary gaps separately: grouping solely by frame start misses a
 # long layout that straddles UP. Neither metric identifies the pixels changed.
 visible = sorted((r.start, r.present) for r in rows if r.present is not None and r.present >= r.start

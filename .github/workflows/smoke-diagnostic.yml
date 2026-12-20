@@ -77,6 +77,7 @@ jobs:
           set -o pipefail
           PYTHONPATH=tests python3 -B -m unittest test_smoke_method test_acceptance_tool_receipt test_frozen_smoke_source test_smoke_boot.SourceTests test_task_scroll_smoke_scope test_speech_platform_discovery -v 2>&1 | tee ../smoke/contracts.log
           bash -n scripts/smoke_boot.sh
+          bash -n scripts/diagnostics/motion-probe.sh
       - name: 核对源码与单方法选择
         id: selection
         run: |

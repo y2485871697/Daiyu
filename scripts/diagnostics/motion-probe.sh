@@ -29,13 +29,15 @@ diagnostic_motion_start() {
     adb_stage motion-start 30 shell -T perfetto --background-wait --txt -c - -o "$motion_path" \
       < "$SCRIPT_DIR/diagnostics/motion-timeline.pbtxt" > smoke/motion-start.txt
     motion_pid=$(tr -d '\r' < smoke/motion-start.txt | grep -E '^[0-9]+$' | tail -1)
-    adb_stage motion-ready 10 shell kill -0 "$motion_pid"
+    # --background-wait already confirmed data-source startup. The shell has
+    # no permission to signal perfetto, even for a signal-zero liveness probe.
+    [[ $motion_pid =~ ^[1-9][0-9]*$ ]]
   fi
 }
 diagnostic_motion_stop() {
   if $motion_trace; then
     adb_stage motion-stop 10 shell trigger_perfetto daiyu_motion_done
-    adb_stage motion-flush 20 shell "while kill -0 $motion_pid 2>/dev/null; do sleep 0.2; done; test -s $motion_path"
+    adb_stage motion-flush 20 shell "while test -d /proc/$motion_pid || ! test -s $motion_path; do sleep 0.2; done"
     adb_stage motion-pull 30 pull "$motion_path" smoke/motion.perfetto-trace
   fi
 }

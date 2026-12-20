@@ -1071,8 +1071,18 @@ class ChatTurnMapperTest {
             assertFalse(project(rows, saved.copy(runId = RunId("other"))).cleanupUnconfirmed)
             assertFalse(project(rows, saved.copy(conversationId = ConversationId("other"))).cleanupUnconfirmed)
             assertFalse(project(rows, saved.copy(status = RunStatus.INTERRUPTED)).cleanupUnconfirmed)
-            assertFalse(hasDeliveries(turn.copy(status = RunStatus.INTERRUPTED)))
+            // Delivery belongs to the confirmed step, not the final status of later work.
+            // The placeholder receipt is not a decodable file and must not render a card.
+            val interrupted = turn.copy(status = RunStatus.INTERRUPTED)
+            assertTrue(hasDeliveries(interrupted))
+            assertNull(interrupted.workflowContent().delivery)
         }
+        val noReceipt = saved.copy(blocks = listOf(MessageBlock.Tool(call.invocation), text("body", "未交付")),
+            status = RunStatus.INTERRUPTED)
+        val unconfirmed = ChatTurnMapper.map(listOf(noReceipt), toolReceipt = { _, _ ->
+            ToolReceiptUi(WorkStepState.UNKNOWN, ToolActivityUi.INTERRUPTED)
+        })
+        assertFalse(hasDeliveries(project(unconfirmed, null)))
         assertEquals(project(drawer, saved).listKey, project(full, saved).listKey)
     }
 

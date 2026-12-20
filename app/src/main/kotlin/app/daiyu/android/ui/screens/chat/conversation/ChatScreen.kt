@@ -93,6 +93,16 @@ private class ChatHeaderGeometry {
     }
 }
 
+// Diagnostic input is sampled at pre-draw/draw. Observing it in the whole screen would
+// rebuild the chat list on drawer capture even when no media controls are mounted.
+private class DrawerTraceInput(var blocked: Boolean = false)
+
+@Composable
+private fun BindDrawerTraceInput(input: DrawerTraceInput) {
+    val blocked = LocalConversationDrawerBlocksIme.current
+    SideEffect { input.blocked = blocked }
+}
+
 private class ChatCallAnchorCoordinates {
     var host: LayoutCoordinates? = null
     var composer: LayoutCoordinates? = null
@@ -515,12 +525,13 @@ internal fun DaiyuChatScreen(
             (insets.getBottom(density) - navigationBars.getBottom(density)).coerceAtLeast(0)
         DoubaoCallImeInsets(effective(ime), effective(imeSource), effective(imeTarget))
     }
-    val drawerBlocksInputForTrace = LocalConversationDrawerBlocksIme.current
+    val drawerTraceInput = remember(view) { DrawerTraceInput() }
+    BindDrawerTraceInput(drawerTraceInput)
     val drawerImeTrace = remember(view) { DrawerImeGeometryTrace() }
     val drawnDrawerImeTrace = remember(view) { DrawerImeGeometryTrace("drawer_ime_draw") }
     val traceDrawerIme by rememberUpdatedState { trace: DrawerImeGeometryTrace ->
         if (ChatGeometryTrace.active && presentationActive && !drawerSearchOwnsIme) {
-            trace.record(view, callCoordinates.composer, drawerBlocksInputForTrace,
+            trace.record(view, callCoordinates.composer, drawerTraceInput.blocked,
                 ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density),
                 navigationBars.getBottom(density), with(density) { ChatComposerBottomPadding.roundToPx() })
         } else trace.reset()
@@ -558,7 +569,7 @@ internal fun DaiyuChatScreen(
         composer.pendingSendPaused == null && composer.mediaSubmissionKey == null &&
         (composer.phase == ComposerPhase.IDLE || composer.presentationOnly) }
     val mediaLayer = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
-        presentationActive && !drawerBlocksInputForTrace && composer.enabled)
+        presentationActive && composer.enabled)
     val floatingContent = mediaLayer?.takeIf { it.panel.expanded }?.floating
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {

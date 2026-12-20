@@ -194,7 +194,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }.getOrNull()
                 val cards = value.providers.associate { registration ->
                     val editor = ProviderEditorSlot(registration.slotId, value.revision)
-                    registration.slotId to repo.withEditor(editor) { store ->
+                    val summary = repo.withEditor(editor) { store ->
                         val fields = store.nonSecretConfiguration()
                         val endpoint = runCatching {
                             val uri = java.net.URI(fields["endpoint"] as? String ?: "")
@@ -211,6 +211,9 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                                 model.copy(name = names[model.name]?.takeIf { it.isNotBlank() } ?: model.name)
                             })
                     }
+                    // Model inference may scan a whole catalog. Finish outside the editor lock,
+                    // still on IO, before publishing the directory to the entering page.
+                    registration.slotId to summary.copy(preparedName = registration.name)
                 }
                 val slot = binding?.first
                 Triple(value, detailCurrent, cards) to slot

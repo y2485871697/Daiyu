@@ -16,6 +16,7 @@ import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.itemsIndexed
 import app.daiyu.android.ui.haptics.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -65,7 +66,12 @@ import top.yukonga.miuix.kmp.basic.Text
 
 internal data class ProviderCardSummary(val endpoint: String, val protocol: ProviderProtocol, val modelCount: Int?,
     val models: Map<String, String> = emptyMap(), val current: ProviderModelCaption? = null,
+    private val preparedName: String? = null,
 ) {
+    // Owned by this exact summary (including a negative match), never by slot id alone.
+    private val preparedBrand = preparedName?.let { brandFor(it) }
+    fun displayBrand(name: String): ProviderTemplate? = if (preparedName == name) preparedBrand else brandFor(name)
+
     fun description(enabled: Boolean): String = listOfNotNull(
         endpoint.takeIf { it.isNotBlank() },
         listOfNotNull(if (app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(endpoint)) "豆包语音" else when (protocol) {
@@ -113,10 +119,13 @@ internal fun ProviderDirectoryPage(
     val order = directory.order
     var sorting by remember { mutableStateOf(false) }
     val providers = registry?.providers.orEmpty()
-    val activeCount = providers.count { it.enabled }
-    val current = providers.firstOrNull { it.slotId == currentProviderSlotId && it.enabled }
+    val activeCount = remember(registry) { providers.count { it.enabled } }
+    val current = remember(registry, currentProviderSlotId) {
+        providers.firstOrNull { it.slotId == currentProviderSlotId && it.enabled }
+    }
     val rows = remember(registry, summaries, query, filter, order) {
         val term = query.trim()
+        if (term.isEmpty() && filter == 0 && order == 0) return@remember providers
         val filtered = providers.filter { registration ->
             val card = summaries[registration.slotId]
             (filter == 0 || registration.enabled == (filter == 1)) && (term.isEmpty() ||
@@ -191,7 +200,7 @@ internal fun ProviderDirectoryPage(
                     enter = expandVertically(tween(200)), exit = shrinkVertically(tween(180))) {
                     val card = current?.let { summaries[it.slotId] }
                     val brand = remember(current, card) {
-                        current?.let { card?.brandFor(it.name) }
+                        current?.let { card?.displayBrand(it.name) }
                     }
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         ProviderHero(brand, current?.name.orEmpty(), card?.current)
@@ -233,9 +242,9 @@ internal fun ProviderDirectoryPage(
                         style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }
-            rows.forEachIndexed { index, registration -> item(registration.slotId) {
+            itemsIndexed(rows, key = { _, registration -> registration.slotId }) { index, registration ->
                 val info = summaries[registration.slotId]
-                val brand = remember(registration.name, info) { info?.brandFor(registration.name) }
+                val brand = remember(registration.name, info) { info?.displayBrand(registration.name) }
                 ProviderGroupItem(first = index == 0, last = index == rows.lastIndex) {
                     val checked = registration.slotId in selectedSlots.orEmpty()
                     val highlight = if (dark) DaiyuPalette.selectionAccent.copy(alpha = .20f) else Color(0xfff0ecf7)
@@ -298,7 +307,7 @@ internal fun ProviderDirectoryPage(
                         }
                     }
                 }
-            } }
+            }
         }
         if (selectedSlots != null) WidePageContent(fillHeight = false) { sidePadding ->
             val selectedProviders = providers.filter { it.slotId in selectedSlots }

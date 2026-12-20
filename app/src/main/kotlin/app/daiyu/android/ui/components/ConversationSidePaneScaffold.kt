@@ -61,6 +61,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,7 +85,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -223,8 +224,13 @@ internal fun ConversationSidePaneScaffold(
     val currentVisible by rememberUpdatedState(visible)
     val currentOnOpen by rememberUpdatedState(onOpen)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val drawerBlocksIme = visible || drawerState.targetValue == DrawerValue.Open ||
-        drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
+    // A drag can move the target and start settling without changing IME ownership.
+    val drawerBlocksIme by remember(drawerState, visible) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            visible || drawerState.targetValue == DrawerValue.Open ||
+                drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
+        }
+    }
     var searchImeClaimed by remember { mutableStateOf(false) }
     val claimSearchIme: () -> Unit = remember { { searchImeClaimed = true } }
     LaunchedEffect(drawerBlocksIme) {
@@ -364,8 +370,14 @@ internal fun ConversationSidePaneScaffold(
                     onOpenPermissions = { launchAfterDrawerClosed(onOpenPermissions) },
                     // Keep the light shadow off the chat surface once the panel has slid out.
                     modifier = if (conversationPanePreviewPalette().dark) Modifier.fillMaxHeight() else
-                        Modifier.fillMaxHeight().drawWithContent {
-                            if (drawerState.currentOffset > -size.width) drawContent()
+                        Modifier.fillMaxHeight().drawWithCache {
+                            // Placement follows every pixel. Only crossing the measured edge changes
+                            // whether the panel and its shadow belong in the display list.
+                            val edge = -size.width
+                            val exposed = derivedStateOf(structuralEqualityPolicy()) {
+                                drawerState.currentOffset > edge
+                            }
+                            onDrawWithContent { if (exposed.value) drawContent() }
                         },
                 )
             },

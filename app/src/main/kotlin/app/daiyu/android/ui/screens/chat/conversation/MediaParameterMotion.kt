@@ -146,7 +146,8 @@ internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, i
     }
     if (panel == null) return null
     val interactive = enabled && !pickerVisible && target === panel && motion.phase == MediaPanelPhase.REST &&
-        app.daiyu.android.ui.navigation.LocalPageInputOwned.current
+        app.daiyu.android.ui.navigation.LocalPageInputOwned.current &&
+        !app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current
     if (interactive && panel.picker.showModels) panel.picker.catalog?.let { models ->
         SubAgentModelPickerDialog(models, true, panel.picker::dismiss, panel::select, "选择查询模型")
     }

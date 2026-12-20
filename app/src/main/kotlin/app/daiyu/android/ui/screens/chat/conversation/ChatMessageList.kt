@@ -4079,8 +4079,12 @@ private fun AssistantTurnContent(
             val last = index == sections.lastIndex
             val sectionKey = workflowSectionKey(turn.listKey, index)
             val sectionImageOffset = imageOffset
-            imageOffset += section.leading.count { it is MessageContentUi.Image } + section.steps.count { it is MessageContentUi.Image } +
-                section.body.count { it is MessageContentUi.Image } + section.pending.count { it is MessageContentUi.Image }
+            // Only subsequent sections consume this count. In particular, never walk the
+            // entire tool history of a single-section reply on a navigation rebind.
+            if (!last) imageOffset += remember(WorkflowSnapshotKey(section)) {
+                section.leading.count { it is MessageContentUi.Image } + section.steps.count { it is MessageContentUi.Image } +
+                    section.body.count { it is MessageContentUi.Image } + section.pending.count { it is MessageContentUi.Image }
+            }
             // The foreground cannot wait for a clipped glyph to mount a card already
             // reached offscreen: resume alignment itself waits for all cards to mount.
             // This grants layout only. Draw, reveal and action receipts stay independent.
@@ -4238,8 +4242,11 @@ private fun AssistantTurnSection(
     val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)
     // A workflow-only row has no Markdown body to parse or paint before admission.
     val hasNoBodyText = bodySources.isEmpty()
+    val sourceWindows = remember(bodySources) {
+        bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
+    }
     val contentReady = hasNoBodyText || (projection?.sources == sources &&
-        projection?.windows.orEmpty() == bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty())
+        projection?.windows.orEmpty() == sourceWindows)
     val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady
     var answerReleased by rememberSaveable(turn.listKey, ordered.work != null) {
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
@@ -4331,7 +4338,6 @@ private fun AssistantTurnSection(
     // completed earlier section may already be offscreen at terminal handoff.
     val paintEligible = (sectionComplete || turn.status == RunStatus.COMPLETED) &&
         !turn.reasoningStopped && !stoppedAtVisible && generationComplete && revealSettled && workflowSettled.value
-    val paintActive = LocalChatPresentationActive.current && app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val paint = remember(turn.listKey, revealResetEpoch, WorkflowSnapshotKey(sourceWorkflow)) { SectionPaint() }
     val terminalDrawn = paintEligible && paint.drawn
     if (sectionComplete && observedLive && replayExpandedCards) {
@@ -4410,7 +4416,11 @@ private fun AssistantTurnSection(
     val animateReplyEntrance = turn.status == RunStatus.RUNNING
     val replyEntranceAllowed = !stoppedFooter && !actionTurn.stopRequested
     // A ready but empty reconnect tail must not add a spaced child before its action bar exists.
-    val receiptModifier = if (!paintEligible || !paintActive || terminalDrawn) Modifier else Modifier
+    // A settled receipt has no draw observer. Keep route changes out of this scope
+    // until the exact source/epoch needs an actual visible paint again.
+    val awaitingPaint = paintEligible && !terminalDrawn && LocalChatPresentationActive.current &&
+        app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val receiptModifier = if (!awaitingPaint) Modifier else Modifier
         .onGloballyPositioned { paint.coordinates = it }
         .drawWithContent {
             drawContent()
@@ -4541,6 +4551,9 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
     if (ordered.leading.isNotEmpty()) {
         MessageContent(ordered.leading, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)
     }
+    val leadingImages = remember(NavigationInput(ordered.leading)) {
+        ordered.leading.count { it is MessageContentUi.Image }
+    }
     work?.takeIf { workflowVisible }?.let {
         val workflowEntrance = if (firstReplyPart) Modifier.replyEntrance(scope, ReplyEntrancePart.FirstWorkflow,
             eligible = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && ordered.leading.all { it is MessageContentUi.Text && it.text.isBlank() },
@@ -4557,12 +4570,16 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
             onWorkflowSettled = onWorkflowSettled,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
-            imageOffset = imageOffset + ordered.leading.count { it is MessageContentUi.Image })
+            imageOffset = imageOffset + leadingImages)
     }
     if (ordered.body.isNotEmpty() && bodyVisible) {
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
+        // The answer can advance while a long tool timeline stays unchanged.
+        val stepImages = remember(NavigationInput(ordered.steps)) {
+            ordered.steps.count { it is MessageContentUi.Image }
+        }
         MessageContent(ordered.body, imageLoader, markdown = true,
-            imageOffset = imageOffset + (ordered.leading + ordered.steps).count { it is MessageContentUi.Image },
+            imageOffset = imageOffset + leadingImages + stepImages,
             entryBody = { key, body ->
                 // Text already reveals through its glyph cursor. A second height animation can
                 // uncover fully spent background text line by line when the foreground mounts it.

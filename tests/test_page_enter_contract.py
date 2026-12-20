@@ -11,6 +11,34 @@ class PageEnterContractTest(unittest.TestCase):
         self.host = (NAV / 'PageBackGestures.kt').read_text()
         self.layers = (NAV / 'PageBackPreviewLayers.kt').read_text()
 
+    def test_drawer_offset_does_not_drive_chat_composition_or_rebuild_the_panel_draw(self):
+        pane = (NAV.parent / 'components/ConversationSidePaneScaffold.kt').read_text()
+        chat = NAV.parent / 'screens/chat/conversation'
+        screen = (chat / 'ChatScreen.kt').read_text().split('internal fun DaiyuChatScreen(', 1)[1]
+        self.assertNotIn('LocalConversationDrawerBlocksIme.current', screen)
+        self.assertIn('BindDrawerTraceInput(drawerTraceInput)', screen)
+        media = (chat / 'MediaParameterMotion.kt').read_text().split('fun mediaParameterLayer(', 1)[1]
+        self.assertLess(media.index('if (panel == null) return null'), media.index('LocalConversationDrawerBlocksIme.current'))
+        self.assertIn('val exposed = derivedStateOf(structuralEqualityPolicy())', pane)
+        self.assertIn('onDrawWithContent { if (exposed.value) drawContent() }', pane)
+
+    def test_rebinding_settled_sections_skips_draw_subscription_and_timeline_copy(self):
+        listing = (NAV.parent / 'screens/chat/conversation/ChatMessageList.kt').read_text()
+        self.assertIn('paintEligible && !terminalDrawn && LocalChatPresentationActive.current', listing)
+        self.assertIn('if (!last) imageOffset += remember(WorkflowSnapshotKey(section))', listing)
+        self.assertNotIn('(ordered.leading + ordered.steps).count', listing)
+        self.assertIn('imageOffset = imageOffset + leadingImages + stepImages', listing)
+
+    def test_directory_entry_uses_prepared_brands_and_stable_lazy_row_keys(self):
+        settings = NAV.parent / 'screens/settings'
+        route = (settings / 'ProviderManagementRoute.kt').read_text().split('fun refresh()', 1)[1]
+        page = (settings / 'ProviderDirectoryPage.kt').read_text()
+        load = route.split('withContext(Dispatchers.IO)', 1)[1].split('Triple(value, detailCurrent, cards)', 1)[0]
+        self.assertIn('summary.copy(preparedName = registration.name)', load)
+        self.assertIn('if (preparedName == name) preparedBrand else brandFor(name)', page)
+        self.assertIn('itemsIndexed(rows, key = { _, registration -> registration.slotId })', page)
+        self.assertNotIn('.brandFor(', page.split('fun ProviderDirectoryPage(', 1)[1])
+
     def test_entry_requires_an_exact_predecessor_and_gives_pop_priority(self):
         transition = self.layers.split('fun transition(', 1)[1].split('fun freezeCurrent(', 1)[0]
         self.assertLess(transition.index('val departure = enter(key, contentKey, nextBackTarget = backTargetKey)'), transition.index('if (!animateEnter'))

@@ -382,6 +382,9 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
     }
 
     fun testLongPressAndSaveWhileReplyIsRunning() {
+        val chat = fixture.database.create(fixture.controller.assistantStore.selectedId.value)
+        mainThread { activity.select(chat) }
+        awaitUniqueTag("chat-draft")
         val session = fixture.session(holdSeconds = 120)
         try {
             setDraft("请稍候")
@@ -391,11 +394,15 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             assertTrue(session.entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
             val owner = checkNotNull(fixture.controller.active)
             val id = checkNotNull(fixture.database.assistantId(owner.conversationId))
-            val entry = node("chat-assistant")
-            awaitNodeTouchReady(entry)
-            entry.assertIsEnabled().performClick()
+            assertEquals(chat.id, owner.conversationId)
+            dismissIme()
+            captureAssistantScreen("running")
+            // Resolve the current toolbar after send; its composition may have been replaced.
+            node("chat-assistant").assertIsDisplayed().assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             awaitUniqueTag("assistant-list")
             awaitDialogTouchReady(node("assistant-list"))
+            captureAssistantScreen("picker")
             val item = node("assistant-item-$id")
             awaitNodeTouchReady(item)
             item.performTouchInput { longClick() }
@@ -406,6 +413,7 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             action.performClick()
             awaitUniqueTag("assistant-editor")
             awaitDialogEnter(node("assistant-editor"))
+            captureAssistantScreen("profile")
             node("assistant-edit-name").scrollToVisible().performSemanticsAction(SemanticsActions.SetText) {
                 it(AnnotatedString("工作助手"))
             }

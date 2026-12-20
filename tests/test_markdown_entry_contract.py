@@ -55,7 +55,9 @@ class MarkdownEntryContract(unittest.TestCase):
     def test_cancelled_initial_selection_resumes_and_background_notifications_do_not_restart_it(self):
         source = (APP / 'MainActivity.kt').read_text()
         resume = source.split('    override fun onResume() {', 1)[1].split('    private fun applyPreferredRefreshRate()', 1)[0]
-        stable = resume.split('if (selectionReady && displayWindow == null) {', 1)[1].split('} else refresh()', 1)[0]
+        pending = source.split('private fun streamPending(): Boolean', 1)[1].split('private fun streamChanged(', 1)[0]
+        self.assertIn('it.owner == selected?.id && it.editor == editorGeneration', pending)
+        stable = resume.split('if (selectionReady && displayWindow == null && !streamPending()) {', 1)[1].split('} else refresh()', 1)[0]
         self.assertIn('publishChat(rowsChanged = false)', stable)
         self.assertIn('} else refresh()', resume)
         self.assertLess(resume.index('voiceForeground = true'), resume.index('else refresh()'))

@@ -955,8 +955,7 @@ private fun ChatMessageListContent(
     val restoreOffset = if (requestedIndex >= 0 && (liveTarget >= 0 ||
         indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
-        initialFirstVisibleItemScrollOffset = if (liveTarget < 0 && archiveTarget >= 0 &&
-            indexedHistory?.ready(archiveTarget) == false) 0 else restoreOffset, prefetchStrategy = rowPrefetch)
+        initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     val handoffPointer = remember(listState) { ChatHandoffPointer() }
     if (archiveMotion != null) SideEffect {
@@ -985,23 +984,6 @@ private fun ChatMessageListContent(
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    if (indexedHistory != null && indexedHistory.windowed && listPageActive && presentationActive && scrollResumed) {
-        LaunchedEffect(indexedHistory, indexedPrefixSize, listState) {
-            var previous = -1
-            snapshotFlow {
-                val visible = listState.layoutInfo.visibleItemsInfo
-                (visible.firstOrNull()?.index ?: -1) to (visible.lastOrNull()?.index ?: -1)
-            }.collectLatest { (first, last) ->
-                val candidates = archiveLookahead(first, last, previous, indexedPrefixSize)
-                previous = first
-                for (position in candidates) {
-                    try { indexedHistory.demand(position, lookahead = true) }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* Visible row retries, then falls back to the normal parser. */ }
-                }
-            }
-        }
-    }
     var resumeFollowPending by remember { mutableStateOf(false) }
     val revealResetEpoch = 0L
     var resumeFollowEpoch by remember { mutableStateOf(0L) }
@@ -2114,20 +2096,13 @@ private fun ChatMessageListContent(
             listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
         }
     }
-    val bookmarkReady = viewportRestore == null || archiveTarget < 0 || liveTarget >= 0 ||
-        indexedHistory?.ready(archiveTarget) == true
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
-        viewportRestore == null || historyReady, bookmarkReady) {
+        viewportRestore == null || historyReady) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
         var request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
         val passive = request?.takeIf { it.viewportOffsetPx != null }
         if (passive != null) {
             if (!currentHistoryReady) return@LaunchedEffect
-            if (!bookmarkReady) {
-                // The provisional extent must never consume a saved pixel offset.
-                listState.scrollToItem(archiveTarget)
-                return@LaunchedEffect
-            }
             if (requestedIndex >= 0) {
                 followBottom = false
                 withFrameNanos { }
@@ -3542,7 +3517,7 @@ private fun ChatMessageListContent(
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
                         it.serial != consumedScrollSerial && liveTarget < 0 }
                     // Reuse the list's viewport and pin budget across the archive boundary.
-                    // The document window owns no layout or Compose nodes.
+                    // Scroll consumes ready sources only; no storage or parser jobs here.
                     if (historyPin != null || settledPins != null) {
                         val rowKey = indexedHistory.retainableReplyKey(index)
                         if (rowKey != null) {
@@ -4655,11 +4630,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                 style = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 22.sp))
         } else {
             val body: @Composable () -> Unit = {
-                // A source fallback is not a Markdown publication, ink receipt or
-                // animation. Never use it for live, paused or stopped replies.
-                if (LocalArchiveSourceOnly.current && accepted == null) {
-                    ParsedMessageMarkdown(text.text, null, modifier)
-                } else RevealedMessageMarkdown(displayed, accepted?.blocksAt(index), currentReveal.value, text.itemId, drawReceipt,
+                RevealedMessageMarkdown(displayed, accepted?.blocksAt(index), currentReveal.value, text.itemId, drawReceipt,
                     generationComplete = (if (streamAnswer) text.itemId != currentStreamingPart.value else currentComplete.value) &&
                         displayed == text.text, deferBlockReveal = true,
                     sourceWindow = accepted?.windows?.getOrNull(index) ?: text.markdownWindow, bodyPaintFeedback = streamAnswer)

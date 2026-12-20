@@ -1,0 +1,124 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import app.daiyu.android.MarkdownBlock
+import app.daiyu.android.MarkdownSourceDocument
+import app.daiyu.android.MarkdownSourceWindow
+import app.daiyu.android.domain.ReportedReasoning
+
+/** Worker-local scratch for ONE archive build. Never retained by published rows.
+ * The disk codec is a tree, so decoding can duplicate long bodies across the
+ * visible, final, reconnect and copy lanes. Restore sharing by exact equality,
+ * never by message ID, render key or hash alone. No live state or actions here. */
+internal class ArchiveSources {
+    private val strings = HashMap<String, String>()
+    private val blocks = HashMap<String, List<MarkdownBlock>>()
+    private val documents = HashMap<String, MarkdownSourceDocument>()
+    var sharedChars = 0L
+        private set
+
+    private fun text(value: String): String {
+        if (value.length < 16) return value
+        val previous = strings[value]
+        if (previous != null) {
+            if (previous !== value) sharedChars += value.length
+            return previous
+        }
+        if (strings.size < 8192) strings[value] = value
+        return value
+    }
+
+    fun blocks(source: String, parse: () -> List<MarkdownBlock>) =
+        blocks[source] ?: parse().also { if (blocks.size < 4096) blocks[source] = it }
+    fun document(source: String, parse: () -> MarkdownSourceDocument) =
+        documents[source] ?: parse().also { if (documents.size < 1024) documents[source] = it }
+
+    private fun window(value: MarkdownSourceWindow?): MarkdownSourceWindow? {
+        if (value == null) return null
+        val source = text(value.source)
+        return if (source === value.source) value else value.copy(source = source)
+    }
+    private fun reasoning(value: ReportedReasoning): ReportedReasoning {
+        val source = text(value.text)
+        return if (source === value.text) value else value.copy(text = source)
+    }
+    private fun part(value: MessageContentUi.Text): MessageContentUi.Text {
+        val source = text(value.text)
+        val cut = window(value.markdownWindow)
+        return if (source === value.text && cut === value.markdownWindow) value
+            else value.copy(text = source, markdownWindow = cut)
+    }
+    private inline fun <T> List<T>.sharing(transform: (T) -> T): List<T> {
+        var copy: MutableList<T>? = null
+        for (i in indices) {
+            val item = this[i]
+            val next = transform(item)
+            if (next !== item) {
+                val output = copy ?: toMutableList().also { copy = it }
+                output[i] = next
+            }
+        }
+        return copy ?: this
+    }
+
+    fun share(row: IndexedChatHistory.Content): IndexedChatHistory.Content {
+        // Scope step equality to this physical row, including owner, occurrence,
+        // status and every presentation field. Never merge two tool calls by id.
+        val steps = HashMap<WorkStepUi, WorkStepUi>()
+        fun header(value: WorkStepUi) = steps.getOrPut(value) { value }
+        fun block(item: MessageContentUi): MessageContentUi = when (item) {
+            is MessageContentUi.Text -> part(item)
+            is MessageContentUi.Reasoning -> {
+                val body = reasoning(item.reported)
+                val cut = window(item.markdownWindow)
+                if (body === item.reported && cut === item.markdownWindow) item
+                else item.copy(reported = body, markdownWindow = cut)
+            }
+            is MessageContentUi.Tool -> header(item.step).let { if (it === item.step) item else item.copy(step = it) }
+            else -> item
+        }
+        val turns = row.turns.sharing { turn -> when (turn) {
+            is ChatTurnUi.User -> {
+                val body = text(turn.text)
+                val parts = turn.content.sharing(::block)
+                if (body === turn.text && parts === turn.content) turn else turn.copy(text = body, content = parts)
+            }
+            is ChatTurnUi.Assistant -> {
+                val body = text(turn.finalText)
+                val parts = turn.content.sharing(::block)
+                val final = turn.finalContent.sharing(::part)
+                val leading = turn.leadingContent.sharing(::part)
+                val reported = turn.reportedReasoning.sharing(::reasoning)
+                val reconnect = turn.reconnectSource?.let { source ->
+                    val items = source.content.sharing(::block)
+                    if (items === source.content) source else source.copy(content = items)
+                }
+                val work = turn.workProcess?.let { process ->
+                    val segments = process.segments.sharing { segment ->
+                        val info = segment.copy(narration = segment.narration?.let(::text),
+                            steps = segment.steps.sharing(::header), reasoning = segment.reasoning?.let(::reasoning),
+                            narrationWindow = window(segment.narrationWindow), reasoningWindow = window(segment.reasoningWindow))
+                        if (info.narration === segment.narration && info.steps === segment.steps &&
+                            info.reasoning === segment.reasoning && info.narrationWindow === segment.narrationWindow &&
+                            info.reasoningWindow === segment.reasoningWindow) segment else info
+                    }
+                    if (segments === process.segments) process else process.copy(segments = segments)
+                }
+                if (body === turn.finalText && parts === turn.content && final === turn.finalContent &&
+                    leading === turn.leadingContent && reported === turn.reportedReasoning &&
+                    reconnect === turn.reconnectSource && work === turn.workProcess) turn
+                else turn.copy(finalText = body, content = parts, finalContent = final, leadingContent = leading,
+                    reportedReasoning = reported, reconnectSource = reconnect, workProcess = work)
+            }
+        } }
+        var copies: MutableMap<String, String>? = null
+        row.copyText.forEach { (key, value) ->
+            val shared = text(value)
+            if (shared !== value) {
+                val target = copies ?: row.copyText.toMutableMap().also { copies = it }
+                target[key] = shared
+            }
+        }
+        if (turns === row.turns && copies == null) return row
+        return row.copy(turns = turns, copyText = copies ?: row.copyText)
+    }
+}

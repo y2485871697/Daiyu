@@ -6561,10 +6561,11 @@ class MainActivity : ComponentActivity() {
         val work = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
         val archive = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE
         work?.work(archive, 1)
-        fun readContent(row: app.daiyu.android.storage.ChatHistoryIndex.Row,
-            pass: app.daiyu.android.storage.PreparedDisplayPass): IndexedChatHistory.Content {
+        val sharing = ArchiveSources()
+        fun readContent(row: app.daiyu.android.storage.ChatHistoryIndex.Row): IndexedChatHistory.Content {
             val started = System.nanoTime()
             val cpuStart = if (tracing) android.os.Debug.threadCpuTimeNanos() else 0L
+            val hitsBefore = pass.exactHits
             val (item, reused) = database.preparedChatDisplay(pass, row, checkActive) { display ->
                 val (turns, timeline) = mapArchivedDisplay(id, display, timestamps, zone, checkActive, headersOnly = true)
                 val headers = turns.map(ChatTurnUi::archiveSummary)
@@ -6587,14 +6588,12 @@ class MainActivity : ComponentActivity() {
                     "begin_tx_us" to pass.lastBeginUs,
                     "thread_cpu_us" to if (cpuStart > 0) (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000 else -1L)
             }
-            return content
+            return if (pass.exactHits > hitsBefore) content else sharing.share(content)
         }
         val result = try {
             IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
-            displayReceipts = pass.receipts, load = { readContent(it, pass) },
-            // Never capture the initial pass (it owns the previous archive and scratch).
-            loadCold = { readContent(it, app.daiyu.android.storage.PreparedDisplayPass(index, variant, null)) },
-            prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive).also { document ->
+            displayReceipts = pass.receipts, load = ::readContent,
+            prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, sharing, checkActive).also { document ->
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
@@ -6604,7 +6603,7 @@ class MainActivity : ComponentActivity() {
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
-            "rows" to count, "source_bytes" to result.sourceBytes(), "windowed" to result.windowed,
+            "rows" to count, "source_bytes" to result.sourceBytes(), "shared_chars" to sharing.sharedChars,
             "markdown_reused" to result.preparedDocumentCount() - computed, "markdown_built" to computed, "heap_after" to used(),
             "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,
             "display_inline" to pass.decoded, "display_inline_bytes" to pass.decodedBytes,
@@ -10169,8 +10168,7 @@ class MainActivity : ComponentActivity() {
         prompt = ChoicePrompt("定位用户消息", ids.mapIndexed { index, id -> snippets[id] ?: "用户消息 ${index + 1}" },
             { index -> guard { jumpToMessage(MessageId(ids[index])) } })
     }
-    // A menu or an edit result can outlive the row's composition. Resolve only
-    // that row, never read SQLite on Main, and recheck the original visit.
+    // A retained menu must resolve against this exact visit and its published rows.
     private fun resolveArchivedTurn(key: String, accept: (ChatTurnUi) -> Unit) {
         val history = chatState.indexedHistory ?: return
         val editor = editorGeneration
@@ -10182,12 +10180,8 @@ class MainActivity : ComponentActivity() {
             chatState.indexedHistory === history && controller.ready && !controller.dataBusy &&
             revision == controller.dataRevision && timeline == controller.timelineVersion(history.index.conversation)
         if (!valid()) return
-        lifecycleScope.launch {
-            val turn = try { history.resolveTurn(key) }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-            if (turn != null && valid()) accept(turn)
-        }
+        val turn = history.findTurn(key)
+        if (turn != null && valid()) accept(turn)
     }
 
     private fun copyMessage(id: String) {

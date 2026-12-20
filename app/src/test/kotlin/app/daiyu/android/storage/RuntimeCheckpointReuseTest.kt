@@ -485,10 +485,27 @@ class RuntimeCheckpointReuseTest {
         assertEquals(16L, row.getLong("cp_absent_total"))
         assertEquals(1L, row.getLong("cp_proven_total"))
         assertEquals(1L, row.getLong("cp_mismatch_total"))
-        assertEquals(18, row.length())
+        // Exact privacy allowlist: a new metric needs review, even if it is numeric.
+        val allowed = setOf(
+            "cp_pending", "cp_admitted_total", "cp_index_charge_high",
+            "cp_link_cold", "cp_link_writes", "cp_frame_reads",
+            "cp_frame_bytes", "cp_wait_us_total", "cp_proven_total",
+            "cp_absent_total", "cp_mismatch_total", "cp_retire_budget_total",
+            "cp_retire_added_total", "cp_retire_cleared_total", "cp_retire_other_size_total",
+            "cp_retire_hit_total", "cp_bound_blocks_bytes_total", "cp_history_read_bytes_total",
+            "cp_held_us_total", "cp_encode_us_total", "cp_prior_us_total",
+            "cp_row_us_total", "cp_write_us_total", "cp_projected",
+            "cp_new_payload_b", "cp_reuse_payload_b", "cp_new_column_b",
+            "cp_reuse_column_b", "cp_new_scratch_b", "cp_reuse_scratch_b",
+            "cp_packed", "cp_small", "cp_medium",
+            "cp_large", "cp_four", "cp_before_rows_us",
+            "cp_finish_us", "cp_publish_us",
+        )
+        assertEquals(allowed, row.keys().asSequence().toSet())
         assertTrue(row.keys().asSequence().all { row.get(it) is Number })
         assertFalse(row.toString().contains("fixture"))
         val fresh = JSONObject().also { CheckpointPressure().appendTo(it) }
+        assertEquals(allowed, fresh.keys().asSequence().toSet())
         assertTrue(fresh.keys().asSequence().all { fresh.getLong(it) == 0L })
     }
 

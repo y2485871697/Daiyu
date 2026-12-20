@@ -9,14 +9,20 @@ import app.daiyu.android.MarkdownSourceWindow
 internal val LocalPreparedHistoryMarkdown = staticCompositionLocalOf<PreparedHistoryMarkdown?> { null }
 
 /** Owned by the open archive, not the evictable streaming parser cache. */
-internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, checkActive: () -> Unit) {
+internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, sharing: ArchiveSources?, checkActive: () -> Unit) {
+    constructor(turns: List<ChatTurnUi>, checkActive: () -> Unit) : this(turns, null, checkActive)
     private val blocks = mutableMapOf<String, List<MarkdownBlock>>()
     private val documents = mutableMapOf<String, MarkdownSourceDocument>()
     init {
         fun add(text: String, window: MarkdownSourceWindow? = null) {
             checkActive()
-            if (window != null) documents.getOrPut(window.source) { MarkdownParser.parseDocument(window.source, false, checkActive) }
-            else blocks.getOrPut(text) { markdownProjectionCache.getBlocks(text, defaultMarkdownParser) ?: MarkdownParser.parse(text, checkActive) }
+            if (window != null) documents.getOrPut(window.source) {
+                fun parse() = MarkdownParser.parseDocument(window.source, false, checkActive)
+                sharing?.document(window.source, ::parse) ?: parse()
+            } else blocks.getOrPut(text) {
+                fun parse() = markdownProjectionCache.getBlocks(text, defaultMarkdownParser) ?: MarkdownParser.parse(text, checkActive)
+                sharing?.blocks(text, ::parse) ?: parse()
+            }
         }
         for (turn in turns.filterIsInstance<ChatTurnUi.Assistant>()) {
             val workflow = turn.workflowContent()

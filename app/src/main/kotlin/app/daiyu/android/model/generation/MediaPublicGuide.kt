@@ -190,6 +190,16 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     catch (_: MediaLookupFailure) {
                         currentCoroutineContext().ensureActive()
                         indexTrace?.indexEvent(IndexEvent.READ_FAILED)
+                        // A publisher may expose its documentation only from its public root
+                        // page and omit /llms.txt. The root came from a validated RSS origin;
+                        // inspect only that exact origin, then follow links it actually publishes.
+                        val root = runCatching { URI(url) }.getOrNull()
+                            ?.takeIf { indexTarget != null && it.path == "/llms.txt" && it.rawQuery == null }
+                            ?.let { URI(it.scheme, null, it.host, it.port, "/", null, null).toString() }
+                        if (root != null && safe(root) && root !in visited && root !in pending) {
+                            pending.add(0, root)
+                            indexTrace?.indexEvent(IndexEvent.QUEUED)
+                        }
                         continue
                     }
                 progress()
@@ -201,7 +211,8 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                     pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
                     continue
                 }
-                if (indexTarget != null && !URI(url).path.endsWith("/llms.txt")) {
+                val indexPage = URI(url).path.endsWith("/llms.txt") || URI(url).path == "/"
+                if (indexTarget != null && !indexPage) {
                     indexTrace?.indexEvent(IndexEvent.PAGE_REJECTED)
                     continue
                 }

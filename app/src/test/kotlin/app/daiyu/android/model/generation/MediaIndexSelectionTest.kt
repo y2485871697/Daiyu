@@ -263,4 +263,52 @@ class MediaIndexSelectionTest {
         }
         assertFalse(JSONObject().also(trace::appendTo).has("index_read_failures"))
     }
+
+
+    @Test fun missingRootLlmsUsesOnlyThatValidatedRootAndItsPublishedSameHostLinks() {
+        val target = MediaTarget("orbit" + UUID.randomUUID().toString().take(8) + "-video-3.2",
+            "relay.domain.org", "chat", true, false, "")
+        val host = target.model.substringBefore('-')
+        val origin = "https://$host.org"
+        val mount = "/docs-" + UUID.randomUUID().toString().take(7)
+        val doc = "$origin$mount/video-create.md"
+        val body = """# Text to Video - Create Task
+            | - Path: /text-to-video/${target.model}
+            | ### Request Body
+            | | Field Path | Type | Required | Default | Enum | Description |
+            | |---|---|---|---|---|---|
+            | | settings | object | No | - | - | Output configuration |
+            | | settings.resolution | string | No | 1080p | 480p, 1080p | Output resolution |
+            | | settings.duration | int | No | 5 | 5, 10 | Duration seconds |
+            | ### Response Body
+            | ignored response data
+            | ### Request Example
+            | --data '{"settings":{"resolution":"1080p","duration":5}}'
+            | ### Response Example
+            | {}
+        """.trimMargin()
+        for (status in listOf(302,404)) {
+            urls.clear()
+            val result = runBlocking {
+                MediaLookupDocument.fromIndex(target,GenerationHttp { req ->
+                    assertEquals("GET",req.method); assertNull(req.body)
+                    urls += req.url
+                    val (code,text,mime) = when (req.url) {
+                        "$origin/llms.txt" -> Triple(status,"", "text/plain")
+                        "$origin/" -> Triple(200,"<main><a href=\"$origin$mount/guide\">$host API Documentation</a></main>","text/html")
+                        "$origin$mount/llms.txt" -> Triple(200,"[$host 3.2 text-to-video create]($doc)","text/markdown")
+                        doc -> Triple(200,body,"text/markdown")
+                        else -> error("unexpected URL")
+                    }
+                    GenerationHttpResponse(code,text.toByteArray(),mime)
+                }, {}, { false })
+            }
+            assertEquals(listOf("$origin/llms.txt","$origin/","$origin$mount/llms.txt",doc),urls)
+            assertTrue(result.selectable)
+            assertEquals(doc,result.source)
+            val caps = requireNotNull(result.resolve(target,true))
+            assertNotNull(caps.choice("16:9","1080p",5))
+            assertNull(caps.choice("16:9","480p",10))
+        }
+    }
 }

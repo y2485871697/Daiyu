@@ -61,15 +61,9 @@ internal class ProjectedHistoryPrefix private constructor(
         fun matches(row: MessageHistorySegment) = owner.get() === row &&
             leaves.matches(row.blocks, row.protocolItems, row.reportedReasoning)
     }
-    private class Witness(row: Message, snapshot: Message, originals: List<MessageHistorySegment> = emptyList()) {
+    private class Witness(row: Message, private val leaves: Leaves, private val segments: Array<Segment>,
+        val charge: Int) {
         private val owner = WeakReference(row)
-        private val leaves = Leaves(snapshot.blocks, snapshot.protocolItems, snapshot.reportedReasoning)
-        private val segments = Array(snapshot.historySegments.size) { i ->
-            Segment(originals[i], snapshot.historySegments[i], leaves)
-        }
-        // Fixed allowance includes owner weak ref, object, vector header, segment
-        // array header and slot. A shared segment still pays for its own identity.
-        val charge: Int get() = 256 + leaves.charge + segments.sumOf { it.charge(leaves) }
         fun matches(row: Message) = owner.get() === row &&
             leaves.matches(row.blocks, row.protocolItems, row.reportedReasoning) &&
             segments.size == row.historySegments.size && segments.indices.all { segments[it].matches(row.historySegments[it]) }
@@ -158,15 +152,8 @@ internal class ProjectedHistoryPrefix private constructor(
             // codec. Scalar fields come from the original immutable row/segment.
             val proof = ArrayList<Witness>(history.size)
             val stable = history.map { row ->
-                val originals = row.historySegments.toList()
-                val snapshot = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
-                    reportedReasoning = row.reportedReasoning.toList(),
-                    historySegments = if (originals.isEmpty()) emptyList() else originals.map {
-                        it.copy(blocks = it.blocks.toList(), protocolItems = it.protocolItems.toList(),
-                            reportedReasoning = it.reportedReasoning.toList())
-                    })
-                proof.add(Witness(row, snapshot, originals))
-                snapshot
+                // The physical preflight already checked every segment and the total.
+                capture(row, proof, cost) { true } ?: return encode(history)
             }
             val out = encode(stable)
             if (out.length() == history.size && eligible(out, 1)) {
@@ -205,12 +192,12 @@ internal class ProjectedHistoryPrefix private constructor(
                     if (leaves > 1024 || row.reportedReasoning.any { it.activeSinceNanos != null }) break
                     val add = 384 + 64 * leaves.toInt()
                     if (cost + add > 128 * 1024) break
-                    val stable = row.copy(blocks = row.blocks.toList(), protocolItems = row.protocolItems.toList(),
-                        reportedReasoning = row.reportedReasoning.toList(), historySegments = emptyList())
+                    val stable = snapshot(row, emptyList())
                     val item = encode(stable)
                     out.put(item)
                     if (!eligible(item, 2)) break
-                    proof.add(Witness(row, stable))
+                    val leavesProof = Leaves(stable.blocks, stable.protocolItems, stable.reportedReasoning)
+                    proof.add(Witness(row, leavesProof, noSegments, 256 + leavesProof.charge))
                     cost += add
                 }
                 if (proof.isNotEmpty()) keep(proof)
@@ -228,10 +215,49 @@ internal class ProjectedHistoryPrefix private constructor(
         private fun <T> stableLeaves(values: List<T>): List<T> =
             if (values is ColdHistoryList<*>) values else values.toList()
 
+        private val noSegments = emptyArray<Segment>()
+
+        private fun snapshot(row: Message, segments: List<MessageHistorySegment>) = row.copy(
+            blocks = stableLeaves(row.blocks), protocolItems = stableLeaves(row.protocolItems),
+            reportedReasoning = stableLeaves(row.reportedReasoning), historySegments = segments)
+
+        // Freeze each original segment and witness its actual snapshot together. Never
+        // materialize a second list of originals or a whole over-budget row of weak refs.
+        private inline fun capture(row: Message, proof: MutableList<Witness>, available: Int,
+            eligible: (MessageHistorySegment) -> Boolean): Message? {
+            val count = row.historySegments.size
+            if (available < 256 || count > (available - 256) / 128) return null
+            val parts = if (count == 0) null else ArrayList<MessageHistorySegment>(count)
+            val stable = snapshot(row, parts.orEmpty())
+            val leaves = Leaves(stable.blocks, stable.protocolItems, stable.reportedReasoning)
+            // Fixed allowance covers owner, weak ref, vector and segment array headers.
+            var charge = 256 + leaves.charge
+            if (charge > available) return null
+            val segments = if (parts == null) noSegments else {
+                val originals = row.historySegments.iterator()
+                val result = Array(count) {
+                    val original = originals.next()
+                    if (!eligible(original)) return null
+                    val part = original.copy(blocks = stableLeaves(original.blocks),
+                        protocolItems = stableLeaves(original.protocolItems),
+                        reportedReasoning = stableLeaves(original.reportedReasoning))
+                    val segment = Segment(original, part, leaves)
+                    charge += segment.charge(leaves)
+                    if (charge > available) return null
+                    parts.add(part)
+                    segment
+                }
+                check(!originals.hasNext())
+                result
+            }
+            proof.add(Witness(row, leaves, segments, charge))
+            return stable
+        }
+
         // Snapshot before encoding: never treat a collection reference as immutable.
         fun freezeEntire(rows: List<Message>): Pair<List<Message>, ProjectedHistoryPrefix>? {
             if (rows.size > 512) return null
-            val proof = ArrayList<Witness>()
+            val proof = ArrayList<Witness>(rows.size)
             var charge = 256
             fun eligible(blocks: List<*>, protocol: List<*>, reasons: Int): Boolean =
                 blocks !is SharedReceiptProtocol.ToolList && protocol !is SharedReceiptProtocol &&
@@ -239,18 +265,11 @@ internal class ProjectedHistoryPrefix private constructor(
             val stable = rows.map { row ->
                 if (!eligible(row.blocks, row.protocolItems, row.reportedReasoning.size) ||
                     row.reportedReasoning.any { it.activeSinceNanos != null } || row.historySegments.size > 1024) return null
-                val originals = row.historySegments.toList()
-                val snapshot = row.copy(blocks = stableLeaves(row.blocks), protocolItems = stableLeaves(row.protocolItems),
-                    reportedReasoning = stableLeaves(row.reportedReasoning), historySegments = originals.map { part ->
-                        if (!eligible(part.blocks, part.protocolItems, part.reportedReasoning.size) ||
-                            part.reportedReasoning.any { it.activeSinceNanos != null }) return null
-                        part.copy(blocks = stableLeaves(part.blocks), protocolItems = stableLeaves(part.protocolItems),
-                            reportedReasoning = stableLeaves(part.reportedReasoning))
-                    })
-                val witness = Witness(row, snapshot, originals)
-                charge += witness.charge
-                if (charge > 192 * 1024) return null
-                proof.add(witness)
+                val snapshot = capture(row, proof, 192 * 1024 - charge) { part ->
+                    eligible(part.blocks, part.protocolItems, part.reportedReasoning.size) &&
+                        part.reportedReasoning.none { it.activeSinceNanos != null }
+                } ?: return null
+                charge += proof.last().charge
                 snapshot
             }
             return stable to ProjectedHistoryPrefix(true, proof.toTypedArray(), charge, 0, 0)

@@ -30,7 +30,7 @@ internal class ArchiveSources {
     }
 
     fun blocks(source: String, parse: () -> List<MarkdownBlock>) =
-        blocks[source] ?: parse().also { if (blocks.size < 4096) blocks[source] = it }
+        documents[source]?.blocks ?: blocks[source] ?: parse().also { if (blocks.size < 4096) blocks[source] = it }
     fun document(source: String, parse: () -> MarkdownSourceDocument) =
         documents[source] ?: parse().also { if (documents.size < 1024) documents[source] = it }
 
@@ -71,8 +71,11 @@ internal class ArchiveSources {
     fun share(row: IndexedChatHistory.Content): IndexedChatHistory.Content {
         // Scope step equality to this physical row, including owner, occurrence,
         // status and every presentation field. Never merge two tool calls by id.
-        val steps = HashMap<WorkStepUi, WorkStepUi>()
-        fun header(value: WorkStepUi) = steps.getOrPut(value) { value }
+        var steps: HashMap<WorkStepUi, WorkStepUi>? = null
+        fun header(value: WorkStepUi): WorkStepUi {
+            val headers = steps ?: HashMap<WorkStepUi, WorkStepUi>().also { steps = it }
+            return headers.getOrPut(value) { value }
+        }
         fun block(item: MessageContentUi): MessageContentUi = when (item) {
             is MessageContentUi.Text -> part(item)
             is MessageContentUi.Reasoning -> {
@@ -91,6 +94,12 @@ internal class ArchiveSources {
                 if (body === turn.text && parts === turn.content) turn else turn.copy(text = body, content = parts)
             }
             is ChatTurnUi.Assistant -> {
+                // Avatars are serialized in every reply snapshot, including after a
+                // rename. Share only exact PNG spellings, not the assistant identity.
+                val identity = turn.assistantIdentity?.let { original ->
+                    val avatar = original.avatarPng?.let(::text)
+                    if (avatar === original.avatarPng) original else original.copy(avatarPng = avatar)
+                }
                 val body = text(turn.finalText)
                 val parts = turn.content.sharing(::block)
                 val final = turn.finalContent.sharing(::part)
@@ -102,22 +111,33 @@ internal class ArchiveSources {
                 }
                 val work = turn.workProcess?.let { process ->
                     val segments = process.segments.sharing { segment ->
-                        val info = segment.copy(narration = segment.narration?.let(::text),
-                            steps = segment.steps.sharing(::header), reasoning = segment.reasoning?.let(::reasoning),
-                            narrationWindow = window(segment.narrationWindow), reasoningWindow = window(segment.reasoningWindow))
-                        if (info.narration === segment.narration && info.steps === segment.steps &&
-                            info.reasoning === segment.reasoning && info.narrationWindow === segment.narrationWindow &&
-                            info.reasoningWindow === segment.reasoningWindow) segment else info
+                        val narration = segment.narration?.let(::text)
+                        val headers = segment.steps.sharing(::header)
+                        val reason = segment.reasoning?.let(::reasoning)
+                        val narrationWindow = window(segment.narrationWindow)
+                        val reasoningWindow = window(segment.reasoningWindow)
+                        if (narration === segment.narration && headers === segment.steps && reason === segment.reasoning &&
+                            narrationWindow === segment.narrationWindow && reasoningWindow === segment.reasoningWindow) segment
+                        else segment.copy(narration = narration, steps = headers, reasoning = reason,
+                            narrationWindow = narrationWindow, reasoningWindow = reasoningWindow)
                     }
                     if (segments === process.segments) process else process.copy(segments = segments)
                 }
-                if (body === turn.finalText && parts === turn.content && final === turn.finalContent &&
+                if (identity === turn.assistantIdentity && body === turn.finalText &&
+                    parts === turn.content && final === turn.finalContent &&
                     leading === turn.leadingContent && reported === turn.reportedReasoning &&
                     reconnect === turn.reconnectSource && work === turn.workProcess) turn
-                else turn.copy(finalText = body, content = parts, finalContent = final, leadingContent = leading,
+                else turn.copy(assistantIdentity = identity, finalText = body, content = parts,
+                    finalContent = final, leadingContent = leading,
                     reportedReasoning = reported, reconnectSource = reconnect, workProcess = work)
             }
         } }
+        // Gson restores even a single copy target as a tree map. The original
+        // keys (including non-default list keys) remain authoritative.
+        if (row.copyText.size == 1) {
+            val entry = row.copyText.entries.first()
+            return row.copy(turns = turns, copyText = mapOf(entry.key to text(entry.value)))
+        }
         var copies: MutableMap<String, String>? = null
         row.copyText.forEach { (key, value) ->
             val shared = text(value)

@@ -33,6 +33,64 @@ open class RunCheckpointQuotedStringsTest {
         return actual
     }
 
+    @Test fun coldListsKeepReusableIdentityAndExactBytesInBothHistoryModes() {
+        val live = Message(MessageId("live"), ConversationId("cold"), RunId("live"), Message.ASSISTANT_ROLE,
+            emptyList(), RunStatus.RUNNING)
+        val retained = RetainedHistory()
+        val history = List(8) { i ->
+            retained.add(Message(MessageId("u$i"), live.conversationId, RunId("r$i"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("text", "归档$i".repeat(7000))), RunStatus.COMPLETED))
+        }
+        assertTrue(history.all { it.blocks is ColdHistoryList<*> })
+        for (logical in listOf(false, true)) {
+            val value = RunCheckpoint(live, history, ExecutionPhase.STREAMING, owner = "writer", revision = 1L,
+                logicalTail = logical)
+            val writer = CheckpointJsonWriter()
+            val reference = RunCheckpointCodec.encodeUtf8(value, CheckpointJsonWriter())
+            val initial = checkNotNull(ProjectedHistoryPrefix.plan(value, null) { error("no previous bytes") })
+            val bytes = RunCheckpointCodec.encodeUtf8(value, writer, projection = initial)
+            assertArrayEquals(reference, bytes)
+            val prior = checkNotNull(initial.result)
+            val hit = checkNotNull(ProjectedHistoryPrefix.plan(value, prior) { bytes })
+            assertTrue(hit.reused)
+            assertArrayEquals(reference, RunCheckpointCodec.encodeUtf8(value, writer, projection = hit))
+            assertTrue(checkNotNull(hit.result).emittedFrom(prior))
+        }
+    }
+
+    @Test fun segmentProofChecksParentAndChildIndependentlyAndStopsAtTheFrameBudget() {
+        val leaf = MessageBlock.Text("id", "same")
+        val parent = mutableListOf(leaf)
+        val child = mutableListOf(leaf)
+        val part = MessageHistorySegment(MessageId("old"), Message.ASSISTANT_ROLE, child)
+        val segments = mutableListOf(part)
+        val row = Message(part.messageId, ConversationId("c"), RunId("r"), part.role, parent, RunStatus.COMPLETED,
+            historySegments = segments)
+        val history = listOf(row)
+        val (stable, proof) = checkNotNull(ProjectedHistoryPrefix.freezeEntire(history))
+        assertTrue(proof.matchesEntire(history))
+        assertEquals(256 + 256 + 64 + 128, proof.charge)
+        child[0] = leaf.copy()
+        assertFalse(proof.matchesEntire(history))
+        child[0] = leaf
+        parent[0] = leaf.copy()
+        assertFalse(proof.matchesEntire(history))
+        parent[0] = leaf
+        segments[0] = part.copy()
+        assertFalse(proof.matchesEntire(history))
+        segments.clear(); parent.clear(); child.clear()
+        assertSame(leaf, stable.single().blocks.single())
+        assertSame(leaf, stable.single().historySegments.single().blocks.single())
+        val large = part.copy(blocks = List(2048) { leaf })
+        var visits = 0
+        val many = object : AbstractList<MessageHistorySegment>() {
+            override val size = 100
+            override fun get(index: Int): MessageHistorySegment { visits++; return large }
+        }
+        assertNull(ProjectedHistoryPrefix.freezeEntire(listOf(row.copy(historySegments = many))))
+        assertEquals(2, visits)
+    }
+
     @Test fun realCodecQuotesFourCopiesOnceAcrossOneHundredStreamingCheckpoints() {
         val writer = CheckpointJsonWriter()
         repeat(100) { tick ->

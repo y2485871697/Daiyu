@@ -4,10 +4,101 @@ import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.MarkdownSourceWindow
 import app.daiyu.android.MarkdownSourceCoordinates
+import app.daiyu.android.MarkdownParser
+import app.daiyu.android.assistants.AssistantReplyIdentity
+import app.daiyu.android.timeline.TimelineAnchor
 import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveWindowTest {
+    @Test fun shiftedRefreshStillProvesEveryRowAndOnlyReusesExactSnapshots() {
+        val id = ConversationId("refresh")
+        val rows = List(5) { ChatHistoryIndex.Row(it.toLong(), "m$it", "r", "assistant", 1, emptyList(), "k$it") }
+        val reads = mutableListOf<String>()
+        val parsed = mutableListOf<String>()
+        fun prepare(index: List<ChatHistoryIndex.Row>, prior: IndexedChatHistory? = null) = IndexedChatHistory.prepare(
+            ChatHistoryIndex(id, index), index.size, {}, previous = prior, load = { row ->
+                reads.add(row.id)
+                val body = if (prior != null && row.seq == 2L) "changed" else row.id
+                val turn = ChatTurnUi.Assistant(row.id, finalText = body)
+                IndexedChatHistory.Content(listOf(turn), emptyList(), mapOf(row.key to body), emptyList(), 42L)
+            }, prepareMarkdown = {
+                parsed.add(it.turns.single().id)
+                PreparedHistoryMarkdown(it.turns) {}
+            }, detail = { _, _ -> error("unexpected detail") })
+        val before = prepare(rows)
+        reads.clear(); parsed.clear()
+        val after = prepare(listOf(rows[1], rows[2], rows[3].copy(revision = 2), rows[4]), before)
+        assertEquals(listOf("m1", "m2", "m3", "m4"), reads)
+        assertEquals(listOf("m2", "m3"), parsed)
+        assertSame(before.content(1), after.content(0))
+        assertSame(before.markdown(4), after.markdown(3))
+        assertNotSame(before.markdown(2), after.markdown(1))
+        assertNotSame(before.content(3), after.content(2))
+        assertEquals("m2", before.copyText("k2"))
+        assertEquals("changed", after.copyText("k2"))
+    }
+
+    @Test fun settledWindowsShareOnlyTheWholeAstAndKeepIndependentAdmission() {
+        val source = "**甲乙**\r\n\r\n第二段🪶"
+        val whole = MarkdownSourceWindow(source, 0, source.length)
+        val cut = whole.copy(start = 2, end = 3)
+        val ordinary = MessageContentUi.Text("plain", source)
+        val windowed = MessageContentUi.Text("mapped", cut.displaySource(), cut)
+        val sharing = ArchiveSources()
+        fun prepare(vararg items: MessageContentUi.Text) = PreparedHistoryMarkdown(
+            listOf(ChatTurnUi.Assistant("a", content = items.toList())), sharing) {}
+        val both = prepare(ordinary, windowed)
+        val ast = both.projection(listOf(source), emptyList())!!.blocksAt(0)
+        assertEquals(MarkdownParser.parse(source), ast)
+        assertSame(ast, both.projection(listOf(source), listOf(whole))!!.blocksAt(0))
+        val cuts = both.projection(List(2) { cut.displaySource() }, listOf(cut, cut))!!
+        assertEquals(MarkdownParser.parseDocument(source).window(2, 3), cuts.blocksAt(0))
+        assertSame(cuts.blocksAt(0), cuts.blocksAt(1))
+        val plain = prepare(ordinary)
+        assertSame(ast, plain.projection(listOf(source), emptyList())!!.blocksAt(0))
+        assertNull(plain.projection(listOf(source), listOf(whole)))
+        assertNull(prepare(windowed).projection(listOf(source), emptyList()))
+        assertNull(both.projection(listOf(source), listOf(whole.copy(streaming = true))))
+    }
+
+    @Test fun sameAvatarSpellingDoesNotMergeTheReplyIdentityOrCopyKey() {
+        val sharing = ArchiveSources()
+        fun reply(id: String, name: String, png: String): AssistantReplyIdentity {
+            val identity = AssistantReplyIdentity(id, name, String(png.toCharArray()))
+            val turn = ChatTurnUi.Assistant(id, assistantIdentity = identity, finalText = name)
+            val row = IndexedChatHistory.Content(listOf(turn), emptyList(), mapOf("alias:$id" to name), emptyList(), 80L)
+            val result = sharing.share(PreparedHistoryCodec.decode(PreparedHistoryCodec.encode(row)))
+            assertEquals(row, result)
+            return (result.turns.single() as ChatTurnUi.Assistant).assistantIdentity!!
+        }
+        val png = "Aa".repeat(128)
+        val first = reply("a", "before", png)
+        val second = reply("b", "after", png)
+        assertSame(first.avatarPng, second.avatarPng)
+        assertNotEquals(first, second)
+        assertNotEquals(first.avatarPng, reply("a", "before", "BB".repeat(128)).avatarPng)
+    }
+
+    @Test fun lookupPreservesFramedKeysOwnerAndPerSourceOccurrences() {
+        val id = ConversationId("c:1")
+        val row = ChatHistoryIndex.Row(1, "owner", "r:1", "assistant", 1,
+            listOf("a", "aa", "a", "aa"), "physical")
+        fun key(source: String, ordinal: Int) = TimelineAnchor(id.value, row.run, source, ordinal).listKey
+        val archive = IndexedChatHistory.prepare(ChatHistoryIndex(id, listOf(row)), 1, {}, load = {
+            IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 1L)
+        }, detail = { _, _ -> error("unexpected detail") })
+        val request = ChatScrollRequest(1L, messageId = "a", segmentIndex = 1, ownerMessageId = "owner")
+        assertEquals(0, archive.target(request, 1))
+        assertEquals(-1, archive.target(request.copy(segmentIndex = 2), 1))
+        assertEquals(0, archive.target(request.copy(listKey = key("aa", 1)), 1))
+        assertEquals(-1, archive.target(request.copy(listKey = key("aa", 2)), 1))
+        assertEquals(-1, archive.target(request.copy(ownerMessageId = "wrong"), 1))
+        assertEquals(-1, archive.target(request.copy(listKey = row.key), 1))
+        assertEquals(0, archive.target(request.copy(listKey = row.key, viewportOffsetPx = 0), 1))
+        assertEquals(-1, archive.target(request, 0))
+    }
+
     @Test fun equalDisplayMapsShareButDifferentOmissionsKeepTheirOwnBoundaries() {
         val sharing = ArchiveSources()
         fun cut(offsets: List<Int>): MarkdownSourceWindow {

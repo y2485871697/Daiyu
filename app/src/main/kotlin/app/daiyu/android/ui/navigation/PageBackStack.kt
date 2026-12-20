@@ -22,10 +22,11 @@ internal class PageBackStackRegistry {
     }
     val entries = mutableStateListOf<Entry>()
     var freezeCurrent: (List<Any>) -> Unit = {}
-    private fun attached(entry: Entry): Boolean = entry in entries && (entry.parent?.let {
-        attached(it) && it.path == entry.parentPath
-    } ?: true)
-    private val current: Entry?
+    // The candidate comes from entries; only its ancestors need membership checks.
+    private fun attached(entry: Entry): Boolean = entry.parent?.let {
+        it in entries && attached(it) && it.path == entry.parentPath
+    } ?: true
+    val current: Entry?
         get() {
             // Preserve registration order for equal depths without building a candidate list.
             var deepest: Entry? = null
@@ -45,8 +46,8 @@ internal class PageBackStackRegistry {
             for (depth in 1..path.size) add(key(root, path.take(depth)))
         }
     }
-    fun routeKey(root: Any): Any = current?.let { key(root, it.path) } ?: root
-    fun targetKey(root: Any, fallback: Any?): Any? = current?.let { key(root, it.target) } ?: fallback
+    fun routeKey(root: Any, entry: Entry? = current): Any = entry?.let { key(root, it.path) } ?: root
+    fun targetKey(root: Any, fallback: Any?, entry: Entry? = current): Any? = entry?.let { key(root, it.target) } ?: fallback
 }
 
 internal data class PageBackStackPath(val registry: PageBackStackRegistry, val path: List<Any> = emptyList(), val entry: PageBackStackRegistry.Entry? = null)

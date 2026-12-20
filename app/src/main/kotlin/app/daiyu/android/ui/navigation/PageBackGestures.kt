@@ -101,7 +101,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
     var gesturePreviewReady by mutableStateOf(true)
         private set
     private var previewStarted = false
-    private var predictiveMotion = VelocityTracker()
+    private var predictiveMotion: VelocityTracker? = null
     val previewAllowed get() = gesturePreviewReady && previewBlockers == 0
     fun restorePreview() { gesturePreviewReady = true }
     fun refreshPreview() {
@@ -146,7 +146,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             ordinaryReturn?.let { it(back); return }
         }
         committing = true
-        val velocity = visual?.velocity ?: if (predictive) predictiveMotion.calculateVelocity().x / 1000f else 0f
+        val velocity = visual?.velocity ?: if (predictive) (predictiveMotion?.calculateVelocity()?.x ?: 0f) / 1000f else 0f
         try { synchronousTrace("daiyu.back.callback-commit") {
             commit(if (previewAllowed) visual?.progress ?: progress else 0f,
                 visual?.predictive ?: predictive, visual?.direction ?: direction, velocity, previewAllowed, back)
@@ -176,7 +176,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
      * from the logical progress prevents every pointer move from re-entering the page content.
      */
     private var dragProgress by mutableFloatStateOf(0f)
-    private var releaseMotion by mutableStateOf<PageBackCompletionMotion?>(null)
+    private var releaseMotion by mutableStateOf<PageBackReleaseMotion?>(null)
     var visualProgress: Float
         get() = releaseMotion?.animation?.value ?: dragProgress
         private set(value) { dragProgress = value }
@@ -200,13 +200,16 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
         if (this.owner !== owner) {
             releaseMotion = null
             previewStarted = false
-            predictiveMotion = VelocityTracker()
+            predictiveMotion = null
         }
         if (!previewStarted && value > 0f) {
             gesturePreviewReady = beginPreview()
             previewStarted = true
         }
-        if (predictive) predictiveMotion.addPosition(SystemClock.uptimeMillis(), Offset(value * 1000f, 0f))
+        if (predictive) {
+            val tracker = predictiveMotion ?: VelocityTracker().also { predictiveMotion = it }
+            tracker.addPosition(SystemClock.uptimeMillis(), Offset(value * 1000f, 0f))
+        }
         this.owner = owner
         this.predictive = predictive
         this.direction = direction
@@ -216,7 +219,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
         val nextProgress = if (previewAllowed) value.coerceIn(0f, 0.999f) else 0f
         progress = nextProgress
         visualProgress = nextProgress
-        gestureVisualActive = previewAllowed && nextProgress > 0f
+        gestureVisualActive = nextProgress > 0f
     }
 
     fun reset(owner: Any? = null, immediate: Boolean = false, releaseVelocity: Float = 0f) {
@@ -231,6 +234,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             this.owner = null
             active = false
             predictive = false
+            predictiveMotion = null
             progress = 0f
             // Pointer/session cleanup relinquishes input, not the prepared departure's clock.
             if (owner != null && releaseMotion != null && alive && !immediate && previewAllowed) return
@@ -252,17 +256,22 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             previous?.cancel()
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 settleJob = currentCoroutineContext()[Job]
-                val settle = Animatable(start)
+                // No per-tick copy into dragProgress. A new owner detaches this clock
+                // before cancelling its job, even if cancellation runs cleanup inline.
+                val rebound = PageBackReleaseMotion(start)
+                val settle = rebound.animation
+                releaseMotion = rebound
                 try {
                     settle.animateTo(0f, spring(dampingRatio = 1f, stiffness = 146f, visibilityThreshold = 0.0025f),
-                        initialVelocity = releaseVelocity.coerceAtLeast(0f)) {
-                        visualProgress = value
-                    }
+                        initialVelocity = releaseVelocity.coerceAtLeast(0f))
                 } finally {
                     if (settleJob === kotlinx.coroutines.currentCoroutineContext()[Job]) {
-                        visualProgress = 0f
-                        gestureVisualActive = false
                         settleJob = null
+                        if (releaseMotion === rebound) {
+                            releaseMotion = null
+                            visualProgress = 0f
+                            gestureVisualActive = false
+                        }
                     }
                 }
             }
@@ -403,6 +412,11 @@ internal fun PageBackHandler(enabled: Boolean = true, previewEnabled: Boolean = 
     }
 }
 
+// Preserve all five color keys without boxing each Color into a list on host recomposition.
+private data class PreviewThemeKey(
+    val background: Color, val primary: Color, val onBackground: Color, val surface: Color, val onSurface: Color,
+)
+
 @Composable
 internal fun PageBackGestureHost(
     routeKey: Any,
@@ -446,7 +460,7 @@ internal fun PageBackGestureHost(
     val graphics = LocalGraphicsContext.current
     val configuration = LocalConfiguration.current
     val colors = MiuixTheme.colorScheme
-    val themeKey = listOf(background, colors.primary, colors.onBackground, colors.surface, colors.onSurface)
+    val themeKey = PreviewThemeKey(background, colors.primary, colors.onBackground, colors.surface, colors.onSurface)
     val scope = rememberCoroutineScope()
     val previousPreviewContext = remember { arrayOfNulls<List<Any?>>(1) }
     // System-bar visibility is not frame identity; measured viewport checks guard the historical pixels.
@@ -477,7 +491,11 @@ internal fun PageBackGestureHost(
     val stack = remember(routeKey) { PageBackStackRegistry() }
     val stackPath = remember(stack) { PageBackStackPath(stack) }
     stack.freezeCurrent = { path -> layers.freezeCurrent(if (path.isEmpty()) routeKey else PageBackRouteKey(routeKey, path)) }
-    val visualRouteKey = stack.routeKey(routeKey)
+    // Resolve both keys from the same registration pass. Deferred callbacks still
+    // query the live stack after nested entries have published their changes.
+    val entry = stack.current
+    val visualRouteKey = stack.routeKey(routeKey, entry)
+    val visualBackTargetKey = stack.targetKey(routeKey, backTargetKey, entry)
     // Stable across route-keyed state replacements; no route value enters the incident.
     val diagnosticFrameHost = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(context)
     val diagnosticOwner = remember(diagnosticFrameHost) { diagnosticFrameHost?.backOwner() ?: Any() }
@@ -495,7 +513,6 @@ internal fun PageBackGestureHost(
         } }
     }
     app.daiyu.android.diagnostics.ObservePageFrames(visualRouteKey)
-    val visualBackTargetKey = stack.targetKey(routeKey, backTargetKey)
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val departure = remember(layers, visualRouteKey) {
         val transitionWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.TRANSITION)
@@ -788,7 +805,7 @@ internal fun PageBackGestureHost(
                             change.consume()
                         }
                     } finally {
-                        state.reset(owner, releaseVelocity = cancelVelocity)
+                        if (claimed) state.reset(owner, releaseVelocity = cancelVelocity)
                     }
                 }
             } else Modifier,
@@ -822,7 +839,6 @@ internal fun PageBackGestureHost(
             }
             key(if (retainedRootContent == null) contentKey else RetainedRootSurface) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    val visibleProgress = if (target != null && state.previewAllowed) state.visualProgress else 0f
                     if (departure != null && showDeparture && departure.forward) {
                         translationX = kotlin.math.round(departure.direction * size.width * (1f - exit.value))
                     } else if (departure != null && showDeparture) {
@@ -832,7 +848,10 @@ internal fun PageBackGestureHost(
                         // A single frozen bitmap needs no fullscreen offscreen alpha pass.
                         if (departure.targetImage != null && !(retainedRootContent != null && retainedRootVisible))
                             compositingStrategy = CompositingStrategy.ModulateAlpha
-                    } else translationX = kotlin.math.round(state.direction * size.width * visibleProgress)
+                    } else {
+                        val visibleProgress = if (target != null && state.previewAllowed) state.visualProgress else 0f
+                        translationX = kotlin.math.round(state.direction * size.width * visibleProgress)
+                    }
                 }.then(if ((target != null && state.previewAllowed && state.gestureVisualActive) ||
                     (showDeparture && departure?.forward == true)) {
                     if ((if (departure?.forward == true) departure.direction else state.direction) > 0f) Modifier.absoluteSquircleClip(topLeft = cornerRadius, topRight = 0.dp, bottomRight = 0.dp, bottomLeft = cornerRadius)
@@ -920,8 +939,7 @@ internal fun PageBackGestureHost(
                 departure.recordIntermediateLayer(value)
             }.then(if (departure.direction > 0f) Modifier.absoluteSquircleClip(topLeft = cornerRadius, topRight = 0.dp, bottomRight = 0.dp, bottomLeft = cornerRadius)
                 else Modifier.absoluteSquircleClip(topLeft = 0.dp, topRight = cornerRadius, bottomRight = cornerRadius, bottomLeft = 0.dp)).drawBehind {
-                drawPreview(departure.frame)
-                if (departure.frame.image != null) departure.recordReturnDraw()
+                if (drawPreview(departure.frame)) departure.recordReturnDraw()
             }.testTag("page-back-departure").pointerInput(departure) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false).consume()
@@ -935,9 +953,10 @@ internal fun PageBackGestureHost(
     }
 }
 
-private fun DrawScope.drawPreview(frame: PageBackPreviewLayers.Frame) {
+private fun DrawScope.drawPreview(frame: PageBackPreviewLayers.Frame): Boolean {
     val image = frame.image
     if (image != null) drawImage(image)
+    return image != null
 }
 
 private object RetainedRootSurface

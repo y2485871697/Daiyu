@@ -52,7 +52,8 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         var inheritedImage: ImageBitmap? = null
         var image by mutableStateOf<ImageBitmap?>(null)
         var capture: Job? = null
-        val captures = mutableSetOf<Job>()
+        // Each launched job is registered at most once. Only suspended reads need storage.
+        val captures = ArrayList<Job>()
 
         fun recorded(size: IntSize) {
             this.size = size
@@ -331,10 +332,14 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
                 "start_ns" to startedNs, "elapsed_ns" to (System.nanoTime() - startedNs),
                 "complete_at_return" to capture.isCompleted)
             frame.capture = capture
-            frame.captures.add(capture)
-            capture.invokeOnCompletion {
-                frame.captures.remove(capture)
-                if (frame.releaseRequested && frame.captures.isEmpty() && frame.hasRecordingLayer) context.releaseGraphicsLayer(frame.layer)
+            // Keep the latest job for toolbar handoff, but skip add + immediate
+            // completion callback + remove for an already drained snapshot.
+            if (!capture.isCompleted || frame.releaseRequested) {
+                frame.captures.add(capture)
+                capture.invokeOnCompletion {
+                    frame.captures.remove(capture)
+                    if (frame.releaseRequested && frame.captures.isEmpty() && frame.hasRecordingLayer) context.releaseGraphicsLayer(frame.layer)
+                }
             }
         }
     }

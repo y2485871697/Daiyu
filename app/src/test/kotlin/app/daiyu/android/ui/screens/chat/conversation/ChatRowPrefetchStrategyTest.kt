@@ -275,6 +275,62 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(1, ArchiveBand.estimate(2, 2, 20000, 1000, 1e6f, false, 500_000_000L).before)
     }
 
+    @Test fun overlappingWindowKeepsWorkButRetiredTicketCannotRepopulateSameIndex() {
+        val demand = ArchiveDemand()
+        val start = ArchiveBand(5, 7, 2, 2, true)
+        demand.update(start, 16, 10L) { 0L }
+        val first = checkNotNull(demand.next())
+        assertEquals(8, first.index)
+        demand.update(start.copy(first = 4, last = 6, forward = false), 16, 20L) { 0L }
+        assertEquals(3, demand.next()?.index)
+        val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
+        assertTrue(demand.publish(first, plan))
+        assertTrue(demand.lookup(8) === plan)
+        demand.update(start.copy(first = 10, last = 12, before = 1), 16, 30L) { 0L }
+        assertNull(demand.lookup(8))
+        demand.update(start, 16, 40L) { 0L }
+        assertFalse(demand.publish(first, plan))
+        val replacement = checkNotNull(demand.next())
+        assertEquals(40L, replacement.requestedNs)
+        demand.clear()
+        assertFalse(demand.publish(replacement, plan))
+        assertNull(demand.next())
+    }
+
+    @Test fun speculativeWeightNeverChargesSkippedRowsOrAllowsAnOverBudgetPlan() {
+        val demand = ArchiveDemand()
+        val band = ArchiveBand(5, 7, 3, 3, true)
+        demand.update(band, 13, 1L) { i -> when (i) {
+            8 -> Long.MAX_VALUE
+            4 -> -1L
+            9 -> 2L * 1024 * 1024
+            else -> 0L
+        } }
+        val ticket = checkNotNull(demand.next())
+        assertEquals(9, ticket.index)
+        val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
+        assertTrue(demand.publish(ticket, plan))
+        assertNull(demand.next())
+        demand.update(band, 9, 2L) { 0L }
+        assertNull(demand.lookup(9))
+    }
+
+    @Test fun bundledRepliesKeepIndependentSourceIdentity() {
+        val a = ChatTurnUi.Assistant("a", finalText = "first **A**")
+        val b = ChatTurnUi.Assistant("b", finalText = "then **B**")
+        val live = b.copy(id = "c", listKey = "c", isStreaming = true)
+        val row = IndexedChatHistory.Content(listOf(a, ChatTurnUi.User("u", "q"), b, live),
+            emptyList(), emptyMap(), emptyList(), 12L)
+        val prepared = PreparedHistoryMarkdown(row.turns) {}
+        val plan = ArchiveRenderPlan(row, prepared)
+        for (reply in listOf(a, b)) {
+            assertEquals(reply.workflowContent(), plan.workflow(reply))
+            assertNull(plan.workflow(reply.copy()))
+            assertTrue(plan.projection(prepared, listOf(reply.finalText), emptyList()) != null)
+        }
+        assertNull(plan.workflow(live))
+    }
+
     private inner class Probe {
         val scheduled = mutableListOf<Int>()
         val cancelled = mutableListOf<Int>()

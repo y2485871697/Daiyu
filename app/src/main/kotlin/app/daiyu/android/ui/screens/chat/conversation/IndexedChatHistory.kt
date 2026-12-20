@@ -103,19 +103,36 @@ class IndexedChatHistory private constructor(
     }
     internal fun mediaTurns(prefix: Int) = gallery.turns.slice(galleryStart, galleryEnd(prefix))
     internal fun mediaBindings(prefix: Int) = gallery.bindings.slice(galleryStart, galleryEnd(prefix))
-    internal fun findTurn(key: String): ChatTurnUi? = prepared.firstNotNullOfOrNull { item ->
-        item.turns.firstOrNull { it.matchesKey(key) }
+    internal fun findTurn(key: String): ChatTurnUi? {
+        for (i in prepared.indices) {
+            val turns = prepared[i].turns
+            for (j in turns.indices) {
+                val turn = turns[j]
+                if (turn.matchesKey(key)) return turn
+            }
+        }
+        return null
     }
-    internal fun quoteImage(source: String): MessageImageUi? = prepared.asSequence().flatMap { it.turns.asSequence() }
-        .mapNotNull { turn -> turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source } }.firstOrNull()
+    internal fun quoteImage(source: String): MessageImageUi? {
+        // Gallery order is physical order, including repeated owners and segments.
+        for (turn in mediaTurns(prepared.size)) {
+            val blocks = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
+            val first = blocks.firstOrNull { it is MessageContentUi.Image } as? MessageContentUi.Image ?: continue
+            if (turn.messageQuoteLocator() == source) return first.image
+        }
+        return null
+    }
     internal fun copyText(key: String): String? = prepared.firstNotNullOfOrNull { it.copyText[key] }
     internal fun target(request: ChatScrollRequest?, prefix: Int): Int {
         if (request == null || request.messageId == null && request.listKey == null) return -1
-        return index.rows.subList(0, minOf(prefix, prepared.size)).indexOfFirst {
-            (request.ownerMessageId == null || request.ownerMessageId == it.id) &&
-                (request.viewportOffsetPx != null && it.key == request.listKey ||
-                    it.matches(request.messageId, request.segmentIndex, request.listKey, index.conversation))
+        require(prefix >= 0)
+        for (i in 0 until minOf(prefix, prepared.size)) {
+            val row = index.rows[i]
+            if (request.ownerMessageId != null && request.ownerMessageId != row.id) continue
+            if (request.viewportOffsetPx != null && row.key == request.listKey ||
+                row.matches(request.messageId, request.segmentIndex, request.listKey, index.conversation)) return i
         }
+        return -1
     }
 
     internal companion object {
@@ -139,25 +156,46 @@ class IndexedChatHistory private constructor(
             // Every load still consults the current derived display (children, timeline and
             // checkpoints may change independently of the physical message revision).
             val prior = previous?.takeIf { !it.preview && it.index.conversation == index.conversation && onPreview == null }
-            fun batch(from: Int, until: Int, near: IndexedChatHistory?): IndexedChatHistory {
-                val rows = List(until - from) { offset ->
+            fun batch(from: Int, end: Int, near: IndexedChatHistory?): IndexedChatHistory {
+                // Allocate the final vectors once. A published preview has its own small
+                // vectors; only its references are appended, never the entire older batch.
+                val size = end - from
+                val capacity = size + (near?.prepared?.size ?: 0)
+                val rows = ArrayList<Content>(capacity)
+                val markdown = ArrayList<PreparedHistoryMarkdown?>(capacity)
+                var oldPosition = 0
+                for (position in from until end) {
                     checkActive()
-                    val position = from + offset
                     val row = index.rows[position]
                     val current = load(row)
-                    val candidate = if (prior != null && prior.index.rows.getOrNull(position) == row)
-                        prior.content(position) else null
-                    if (candidate != null && current == candidate) candidate else current
+                    // A removed/embedded user can shift every following position. Merge
+                    // ordered sequences, then prove both metadata and derived content.
+                    if (prior != null) {
+                        val old = prior.index.rows
+                        while (oldPosition < prior.prepared.size && old[oldPosition].seq < row.seq) oldPosition++
+                        if (oldPosition < prior.prepared.size && old[oldPosition] == row &&
+                            current == prior.prepared[oldPosition]) {
+                            rows.add(prior.prepared[oldPosition])
+                            markdown.add(prior.markdown[oldPosition])
+                            oldPosition++
+                            continue
+                        }
+                    }
+                    rows.add(current)
+                    markdown.add(null)
                 }
                 checkActive()
-                val markdown = rows.mapIndexed { offset, item ->
+                for (i in 0 until size) {
                     checkActive()
-                    val position = from + offset
-                    val cached = if (prior != null && item === prior.content(position) &&
-                        index.rows[position] == prior.index.rows[position]) prior.markdown(position) else null
-                    cached ?: prepareMarkdown(item)
+                    if (markdown[i] == null) markdown[i] = prepareMarkdown(rows[i])
                 }
-                val media = prepareMedia(rows, near?.media)
+                if (near != null) {
+                    for (i in near.prepared.indices) {
+                        rows.add(near.prepared[i])
+                        markdown.add(near.markdown[i])
+                    }
+                }
+                val media = prepareMedia(if (near == null) rows else rows.subList(0, size), near?.media)
                 checkActive()
                 if (from > 0) {
                     val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))
@@ -165,10 +203,8 @@ class IndexedChatHistory private constructor(
                         detail(from + position, key)
                     }
                 }
-                val complete = if (near == null) rows else rows + near.prepared
-                return IndexedChatHistory(index, complete,
-                    if (near == null) markdown else markdown + near.markdown, media, preview = false,
-                    gallery = Gallery(complete, checkActive), displayReceipts = displayReceipts, loadToolDetail = detail)
+                return IndexedChatHistory(index, rows, markdown, media, preview = false,
+                    gallery = Gallery(rows, checkActive), displayReceipts = displayReceipts, loadToolDetail = detail)
             }
             if (start == 0) return batch(0, count, null)
             val near = batch(start, count, null)

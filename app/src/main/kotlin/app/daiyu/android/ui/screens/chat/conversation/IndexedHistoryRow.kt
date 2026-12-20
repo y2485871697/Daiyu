@@ -53,13 +53,14 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                 source.cachedVideo(owner, ref, maxEdge) ?: previews.videos[ref].takeIf { owner == ref.owner }
         }
     }
+    val markdown = history.markdown(index)
     val archived = actions
     val target = request?.targetIndex(content.turns) ?: -1
     if (request?.snapToTarget == true) LaunchedEffect(request.serial, target) {
         RuntimeDiagnostics.historySearchJump(if (target < 0) HC.HISTORY_HIT_ARCHIVE_SEGMENT_MISSING
             else HC.HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, request.serial, target.toLong())
     }
-    val requester = remember { BringIntoViewRequester() }
+    val requester = if (request != null && target >= 0) remember { BringIntoViewRequester() } else null
     val plan = remember(history, index, pages) { pages?.lookup(index) }
     if (pages != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
         LaunchedEffect(pages, index) { pages.reportMount(plan != null) }
@@ -72,8 +73,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
         if (content.timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(
             content.turns, content.timeline, parts.values.flatMapTo(hashSetOf()) { it.placedIds })
     }
-    LaunchedEffect(request?.serial, target) {
-        if (request != null && target >= 0) {
+    if (request != null && requester != null) {
+        LaunchedEffect(request.serial, target) {
             withFrameNanos { }
             requester.bringIntoView()
             onTargetPlaced(request.serial)
@@ -83,7 +84,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         content.turns.forEachIndexed { ordinal, turn -> key(turn.listKey) {
             val anchored = Modifier.testTag("chat-turn:${turn.id}").then(
-                if (ordinal == target) Modifier.bringIntoViewRequester(requester) else Modifier)
+                if (ordinal == target && requester != null) Modifier.bringIntoViewRequester(requester) else Modifier)
             Column(anchored) {
                 if (onComposed != null) SideEffect { onComposed(turn.listKey) }
                 when (turn) {
@@ -93,11 +94,11 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                         CompositionLocalProvider(LocalScrollTextOrigin provides remember {
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
-                            LocalPreparedHistoryMarkdown provides history.markdown(index), LocalArchivePlan provides plan,
+                            LocalPreparedHistoryMarkdown provides markdown, LocalArchivePlan provides plan,
                             LocalReplySegments provides replySegments,
-                            LocalArchiveTurnCount provides (if (replySegments != null && history.markdown(index) != null &&
+                            LocalArchiveTurnCount provides (if (replySegments != null && markdown != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {
-                            ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
+                            ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: noReconnectParts,
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
                                 preparing = turn.matchesKey(speechPreparingKey.orEmpty()))
                             if (hasDeliveries(turn)) turnExtras(ReplySnapshotKey(turn))
@@ -109,3 +110,5 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
         } }
     }
 }
+
+private val noReconnectParts = ReconnectParts(emptyList(), emptySet())

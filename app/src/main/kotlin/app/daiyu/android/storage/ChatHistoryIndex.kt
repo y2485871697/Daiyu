@@ -18,14 +18,31 @@ class ChatHistoryIndex internal constructor(
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
         val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L) {
         fun matches(messageId: String?, segment: Int?, listKey: String?, conversation: ConversationId): Boolean {
-            val ids = segments.ifEmpty { listOf(id) }
-            val occurrences = mutableMapOf<String, Int>()
-            return ids.any { source ->
+            if (listKey == null) {
+                if (messageId == null) return false
+                if (segments.isEmpty()) return id == messageId && (segment == null || segment == 0)
+                var occurrence = 0
+                for (i in segments.indices) if (segments[i] == messageId) {
+                    if (segment == null || occurrence == segment) return true
+                    occurrence++
+                }
+                return false
+            }
+            // TimelineAnchor embeds the raw run and source verbatim. These cheap
+            // negatives never establish a match: still require the exact framed key.
+            if (!listKey.contains(run)) return false
+            if (segments.size <= 1) {
+                val source = segments.firstOrNull() ?: id
+                return listKey.contains(source) && TimelineAnchor(conversation.value, run, source, 0).listKey == listKey
+            }
+            val occurrences = HashMap<String, Int>()
+            for (source in segments) {
+                if (!listKey.contains(source)) continue
                 val ordinal = occurrences.getOrDefault(source, 0)
                 occurrences[source] = ordinal + 1
-                if (listKey != null) TimelineAnchor(conversation.value, run, source, ordinal).listKey == listKey
-                else messageId == source && (segment == null || ordinal == segment)
+                if (TimelineAnchor(conversation.value, run, source, ordinal).listKey == listKey) return true
             }
+            return false
         }
     }
 
@@ -83,10 +100,14 @@ class ChatHistoryIndex internal constructor(
                         }
                     }
                 }
-                val embeddedUsers = physical.asSequence().flatMap { row ->
-                    row.segments.asSequence().filter { it != row.id }.map { row.run to it }
-                }.toHashSet()
-                val rows = physical.filterNot { it.role == Message.USER_ROLE && (it.run to it.id) in embeddedUsers }
+                val embeddedUsers = HashSet<Pair<String, String>>()
+                for (row in physical) for (i in row.segments.indices) {
+                    val segment = row.segments[i]
+                    if (segment != row.id) embeddedUsers.add(row.run to segment)
+                }
+                val rows = if (embeddedUsers.isEmpty()) physical else physical.filterNot {
+                    it.role == Message.USER_ROLE && (it.run to it.id) in embeddedUsers
+                }
                 db.setTransactionSuccessful()
                 return ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null)
             } finally { db.endTransaction() }
@@ -109,7 +130,8 @@ class ChatHistoryIndex internal constructor(
                             else reader.skipValue()
                         }
                         reader.endObject()
-                        add(requireNotNull(messageId))
+                        val sourceId = requireNotNull(messageId)
+                        add(if (sourceId == id) id else sourceId)
                     }
                     reader.endArray()
                     require(reader.peek() == JsonToken.END_DOCUMENT)

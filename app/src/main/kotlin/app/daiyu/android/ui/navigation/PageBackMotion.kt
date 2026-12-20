@@ -14,14 +14,18 @@ import kotlin.math.sqrt
 internal fun pageBackInitialVelocity(progress: Float, velocity: Float): Float =
     velocity.coerceAtMost(sqrt(146f) * (1f - progress).coerceAtLeast(0f))
 
+// Both release paths expose their own clock directly to the motion layers.
+internal open class PageBackReleaseMotion(progress: Float) {
+    val animation = Animatable(progress)
+}
+
 /**
  * A prepared gesture return owns its clock, not the destination's composition. Start waiting for
  * the first Compose frame during the commit handoff; the destination adopts this same animation.
  * This is speculative until the route accepts the request: abandon must cancel it on a veto.
  */
 internal class PageBackCompletionMotion(scope: CoroutineScope, progress: Float, velocity: Float,
-    val diagnosticToken: BackPerformanceRecorder.Token? = captureBackPerformanceToken()) {
-    val animation = Animatable(progress)
+    val diagnosticToken: BackPerformanceRecorder.Token? = captureBackPerformanceToken()) : PageBackReleaseMotion(progress) {
     private val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
         BackPerformance.mark(BackPerformanceRecorder.Event.MOTION_START, diagnosticToken)
         var first = true

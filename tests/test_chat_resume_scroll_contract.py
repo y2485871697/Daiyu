@@ -238,7 +238,12 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', gate)
         self.assertIn('!resumePlacementReady(tail)) {', self.chat)
         self.assertIn('testResumeRunningWorkflowBetweenTextStreamsNeedsNoTouch() = checkSecondCardOnResume(streaming = false)', DEVICE.read_text())
-        self.assertIn('allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }', self.chat)
+        # A receipt for the same index from an older publication cannot satisfy resume.
+        self.assertIn('allBackgroundSectionsLaidOut = (0 until backgroundSections).all { '
+                      'it in receiptSources.indices && laidOutSections[it] == receiptSources[it] }', normalized_chat)
+        self.assertIn('val source = receiptSources[index]', self.chat)
+        self.assertIn('if (coordinates.isAttached && laidOutSections[index] !== source) laidOutSections[index] = source', self.chat)
+        self.assertIn('onDispose { laidOutSections.remove(index) }', self.chat)
         self.assertIn('onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)', self.chat)
         self.assertIn('resume_sections_laid_out', self.chat)
         for token in ('resumeObservationArmed', 'firstResumeEndSeen.compareAndSet(false, true)',

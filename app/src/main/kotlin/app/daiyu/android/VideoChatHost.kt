@@ -134,6 +134,10 @@ internal class VideoChatHost internal constructor(
     // This scope intentionally outlives detach: late imports must delete only their own new assets.
     private val io = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sessions = linkedMapOf<String?, Session>()
+    // Opening a conversation is not a video reservation. Only owners with possible
+    // private files or durable state belong in the bounded recovery journal.
+    private val reservedOwners = mutableSetOf<VideoAttachmentOwner>()
+    private var compactPending = false
     private val previews = mutableSetOf<CancellationSignal>()
     private val draftCovers = android.util.LruCache<VideoAttachment, ImageBitmap>(VideoHostDraftStore.MAX_VIDEOS)
 
@@ -181,6 +185,7 @@ internal class VideoChatHost internal constructor(
                 repeat(row.blockedSlots) { items.add(Item.Failed(UUID.randomUUID().toString(), VideoAttachmentFailure.CANCELLED)) }
                 sessions[row.conversation] = Session(row.conversation, row.owner, row.revision, row.fenced, items,
                     row.pendingDeletes.toMutableList(), row.mixedImageKey)
+                reservedOwners.add(row.owner)
                 recoveringOwners.add(row.owner)
             }
         } catch (_: Exception) {
@@ -188,7 +193,9 @@ internal class VideoChatHost internal constructor(
             storageFailed = true
         }
         selected = sessions.getOrPut(null) { fresh(null) }
-        persist()
+        // Preserve the provisional slot, but never add a 513th row at startup.
+        if (!storageFailed && reservedOwners.size < VideoHostDraftStore.MAX_DRAFTS &&
+            reservedOwners.add(selected.owner)) persist()
         publish()
         // Every restored owner was committed before provider access. Its exact inventory can
         // therefore recover import->journal crashes without guessing acceptance from existence.
@@ -205,8 +212,14 @@ internal class VideoChatHost internal constructor(
         target.pendingDeletes.toList(), target.mixedImageKey)
     private fun persist(rows: List<VideoHostDraftStore.Draft> = sessions.values.map(::row)): Boolean {
         if (storageFailed) return false
+        val durable = rows.filter { it.owner in reservedOwners || it.fenced || it.videos.isNotEmpty() ||
+            it.blockedSlots != 0 || it.pendingDeletes.isNotEmpty() || it.mixedImageKey != null }
         journalWrites++
-        val saved = try { persistence.write(rows) } catch (_: Exception) { false }
+        val saved = try { persistence.write(durable) } catch (_: Exception) { false }
+        if (saved) {
+            durable.mapTo(reservedOwners) { it.owner }
+            compactPending = false
+        }
         if (!saved) storageFailed = true
         return saved
     }
@@ -318,8 +331,8 @@ internal class VideoChatHost internal constructor(
         val cancelledImports = invalidateVisit()
         val existing = sessions[conversation]
         selected = existing ?: fresh(conversation).also { sessions[conversation] = it }
-        // Revisiting an existing draft changes the visit but not the journal.
-        if (existing == null || cancelledImports) persist()
+        // Even a first visit is transient. picked() commits slots before provider access.
+        if (cancelledImports) persist()
         publish()
     }
 
@@ -350,9 +363,23 @@ internal class VideoChatHost internal constructor(
         return imports.isNotEmpty()
     }
 
+    private fun hasJournalSlot() = selected.owner in reservedOwners ||
+        reservedOwners.size < VideoHostDraftStore.MAX_DRAFTS
+
+    // Queued originals are copied before replaceQueuedVideos. A crash during that
+    // copy must still leave an owner whose private inventory can be reconciled.
+    fun reserveQueuedCopy(expected: Snapshot): Boolean {
+        checkThread()
+        if (!current(expected) || !hasJournalSlot()) return false
+        if (!reservedOwners.add(selected.owner)) return true
+        if (persist()) return true
+        publish()
+        return false
+    }
+
     fun replaceQueuedVideos(expected: List<VideoAttachment>, next: List<VideoAttachment>): Boolean {
         checkThread()
-        if (!current(state) || picker != null || selected.items.size != expected.size || videos(selected) != expected ||
+        if (!current(state) || !hasJournalSlot() || picker != null || selected.items.size != expected.size || videos(selected) != expected ||
             next.any { it.owner != selected.owner } || selected.revision >= Long.MAX_VALUE - 1) return false
         val replacement = row(selected).copy(revision = selected.revision + 1, videos = next)
         if (!persist(sessions.values.map { if (it === selected) replacement else row(it) })) {
@@ -372,7 +399,7 @@ internal class VideoChatHost internal constructor(
             retryCleanup()
             return null
         }
-        if (!current(expected) || picker != null || selected.imports.isNotEmpty() || state.remaining <= 0) return null
+        if (!current(expected) || !hasJournalSlot() || picker != null || selected.imports.isNotEmpty() || state.remaining <= 0) return null
         return Selection(selected, selected.owner, selected.revision, visit, state.remaining).also { picker = it }
     }
 
@@ -405,6 +432,7 @@ internal class VideoChatHost internal constructor(
             selection.visit != visit || selection.revision != target.revision ||
             uris.size > selection.remaining || uris.size > VideoHostDraftStore.MAX_VIDEOS - target.items.size) return false
         if (uris.isEmpty()) return true
+        if (!hasJournalSlot()) return false
         val work = uris.map { uri ->
             val key = UUID.randomUUID().toString()
             val signal = CancellationSignal()
@@ -646,6 +674,17 @@ internal class VideoChatHost internal constructor(
                     inventory.map { it.id }.distinct().size != inventory.size ||
                     inventory.any { asset -> ready.any { it.id == asset.id && it != asset } }) {
                     publish(); return@withContext
+                }
+                // Legacy installs can have 512 empty visits. Never discard an owner
+                // based on its row alone: a copy may have crashed before publication.
+                // No write per empty visit; compact verified rows together on drain.
+                if (inventory.isEmpty() && target.items.isEmpty() && !target.fenced &&
+                    target.mixedImageKey == null && target.pendingDeletes.isEmpty()) {
+                    if (target.slot != null && reservedOwners.remove(owner)) compactPending = true
+                    recoveringOwners.remove(owner)
+                    if (compactPending && reconcilingOwners.isEmpty()) persist()
+                    publish()
+                    return@withContext
                 }
                 val protectedIds = ready.map { it.id }.toSet()
                 inventory.filter { it.id !in protectedIds }.forEach { asset ->

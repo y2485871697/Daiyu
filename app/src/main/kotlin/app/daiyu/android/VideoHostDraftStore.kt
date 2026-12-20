@@ -32,7 +32,7 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
         val root = JSONObject(raw)
         require(root.getInt("version") == 1)
         val rows = root.getJSONArray("drafts")
-        require(rows.length() <= 512)
+        require(rows.length() <= MAX_DRAFTS)
         return (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)
             // Missing is corruption; JSON null is the stable, distinct new-conversation slot.
@@ -78,11 +78,12 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
 
     internal companion object {
         const val KEY = "video-host-owned-drafts-v1"
+        const val MAX_DRAFTS = 512
         const val MAX_VIDEOS = 4
         private const val MAX_PENDING_DELETES = 4096
 
         fun validate(drafts: List<Draft>) {
-            require(drafts.size <= 512)
+            require(drafts.size <= MAX_DRAFTS)
             require(drafts.map { it.conversation }.distinct().size == drafts.size)
             require(drafts.map { it.owner }.distinct().size == drafts.size)
             drafts.forEach { draft ->

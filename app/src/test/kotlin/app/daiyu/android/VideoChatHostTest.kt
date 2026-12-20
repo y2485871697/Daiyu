@@ -75,6 +75,59 @@ class VideoChatHostTest {
     }
     class PickerActivity : ComponentActivity()
 
+    @Test fun fullLegacyVisitJournalCompactsWithoutBlockingNewConversations() = runTest {
+        val d = StandardTestDispatcher(testScheduler)
+        val journal = Journal()
+        val media = Media()
+        journal.rows = List(512) { i ->
+            val id = "old-$i"
+            VideoHostDraftStore.Draft(id, VideoAttachmentOwner(id, "draft-$i"), 0L, emptyList(), false)
+        }
+        val fencedDraft = journal.rows.first().copy(fenced = true, blockedSlots = 1)
+        journal.rows = listOf(fencedDraft) + journal.rows.drop(1)
+        val host = VideoChatHost(journal, media, d, d)
+        host.attach()
+        host.enter("fresh")
+        assertFalse(host.state.storageFailed)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(fencedDraft), journal.rows)
+        assertEquals(listOf(fencedDraft), host.pendingRecovery())
+        val writes = journal.writes
+        repeat(750) { host.enter("fresh-$it") }
+        assertEquals(writes, journal.writes)
+        assertFalse(host.state.storageFailed)
+        assertFalse(host.state.recovering)
+        assertTrue(host.pick())
+        testScheduler.advanceUntilIdle()
+        assertTrue(host.state.canSubmit)
+        assertEquals(2, journal.rows.size)
+        val restored = VideoChatHost(journal, media, d, d)
+        restored.attach(); restored.enter("fresh-749")
+        testScheduler.advanceUntilIdle()
+        assertTrue(restored.state.canSubmit)
+        assertEquals(listOf(fencedDraft), restored.pendingRecovery())
+    }
+
+    @Test fun queuedCopyOwnerSurvivesFailedInventoryUntilVerified() = runTest {
+        val d = StandardTestDispatcher(testScheduler)
+        val journal = Journal(); val media = Media()
+        val host = VideoChatHost(journal, media, d, d)
+        host.attach(); host.enter("copy")
+        assertTrue(host.reserveQueuedCopy(host.state))
+        val owner = host.state.owner
+        val orphan = media.import(owner, uri, CancellationSignal())
+        media.listFails = true
+        val restored = VideoChatHost(journal, media, d, d)
+        restored.attach(); restored.enter("copy"); testScheduler.advanceUntilIdle()
+        assertTrue(restored.state.recovering)
+        assertTrue(journal.rows.any { it.owner == owner })
+        assertTrue(media.deleted.isEmpty())
+        media.listFails = false
+        restored.retryCleanup(); testScheduler.advanceUntilIdle()
+        assertEquals(listOf(orphan), media.deleted)
+        assertFalse(restored.state.recovering)
+    }
+
     @Test fun routeVisitsInvalidateUiWithoutRewritingUnchangedDrafts() = runTest {
         val d = StandardTestDispatcher(testScheduler)
         val journal = Journal()

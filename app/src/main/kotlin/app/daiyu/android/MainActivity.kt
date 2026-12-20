@@ -6718,7 +6718,16 @@ class MainActivity : ComponentActivity() {
                 else runInterruptible(Dispatchers.IO) { prepareHistoryIndex(id, before, timestamps, null, prior) }
             }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
+            catch (_: Exception) {
+                // Retry a transient read or stale derived snapshot once, without reusing it.
+                // Keep the mounted tail; cancellation and visit changes must still win.
+                kotlinx.coroutines.delay(150)
+                if (historyIndexRequest !== request) return@launch
+                if (!activityUsable() || selected?.id != id || editorGeneration != generation) null
+                else try { runInterruptible(Dispatchers.IO) { createHistoryIndex(id, before, timestamps) } }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
             if (historyIndexRequest !== request) return@launch
             historyIndexJob = null
             historyIndexRequest = null
@@ -8247,10 +8256,13 @@ class MainActivity : ComponentActivity() {
                         request.finish()
                         if (full != null) attachHistory(full)
                     }
+                    // A failed archive read must not strand the pane on a two-row tail.
+                    // The bounded display reader is independent of the prepared archive.
+                    val missingArchive = indexedHistory == null && (firstWindow?.deferredRows ?: 0) > 0
+                    val smallArchive = indexedHistory?.takeUnless { it.preview }?.index
+                        ?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
-                        indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
-                            ?.rows?.size?.let { it <= 50 } == true &&
-                        (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
+                        (missingArchive || smallArchive) && (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         // The complete archive fills the viewport. Only defer the optional
                         // second representation, never the history needed for first draw.
                         if (sidebarSwitch && firstWindow.deferredRows > 0) request.beforeExpansion()
@@ -8265,7 +8277,8 @@ class MainActivity : ComponentActivity() {
                             // The payload budget can cap both reads at the same tail. Compose keeps
                             // the old value on equality; replacing only its identity-keyed tool cache
                             // would force mapDisplay to parse those results again on the main thread.
-                            if (window == firstWindow) return@withContext null
+                            if (window == firstWindow || (missingArchive && window.rows.size <= firstWindow.rows.size))
+                                return@withContext null
                             preparePaneSnapshot(id, snapshot.copy(display = window, presentations = null), prepare, revision.data) {
                                 context.ensureActive()
                             }
@@ -9217,6 +9230,10 @@ class MainActivity : ComponentActivity() {
         var imagesAdded = false
         var videosAdded = false
         try {
+            if (transfer.entry.message.blocks.videoAssets().isNotEmpty() && !videoHost.reserveQueuedCopy(videos)) {
+                toast("视频草稿暂不可用，排队消息已保留")
+                return false
+            }
             withContext(Dispatchers.IO) {
                 transfer.copyOriginals(images.draft.owner, videos.owner) { !isActive }
             }

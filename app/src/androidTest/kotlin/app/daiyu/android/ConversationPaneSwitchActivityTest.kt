@@ -991,6 +991,27 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         } finally { release.countDown(); mainThread { activity.panePresentationPreparer = preparer } }
     }
 
+    fun testArchiveFailureStillExpandsRecentMessagesBeforeDrawerCloses() {
+        val (_, second) = prepareConversations()
+        repeat(6) { seedOlderHistory(second, it) }
+        val original = seedToolHistory(second)
+        val reader = activity.paneHistoryIndexReader
+        mainThread { activity.paneHistoryIndexReader = { _, _, _, _ -> error("archive unavailable") } }
+        try {
+            click(second)
+            awaitControl("recent messages visible without prepared index") {
+                pendingSelection() == null && chatState().conversationKey == second.id.value &&
+                    displayWindow()?.rows?.size == 14
+            }
+            mainThread {
+                assertEquals(14, chatState().turns.size)
+                assertEquals("draft-1", hostValue("getDraft"))
+            }
+            assertEquals(original, fixture.database.messages(second.id))
+            assertEquals(0, fixture.opens.get())
+        } finally { mainThread { activity.paneHistoryIndexReader = reader } }
+    }
+
     fun testFailedOlderReadKeepsLatestBodyAndHydratesFullTailAfterClose() {
         val (_, second) = prepareConversations()
         repeat(6) { seedOlderHistory(second, it) }

@@ -44,19 +44,25 @@ class NativeCompletionModel internal constructor(
         images: ModelImagePlan?,
     ) : RequestRetryModelSession {
         private val endpoint = settings.also { it.validate() }.requestEndpoint()
-        private val historySnapshot = FrozenMessageImagePlan.snapshot(history)
-        private val imagePlan = ImageRequestPreflight.history(
-            settings, settings.protocol, imageInputSupported, historySnapshot, images)
-        private var direct = sessionContext?.directMedia?.forHistory(settings, historySnapshot)
-        private fun initialRows() = NativeCompletionRequest.history(settings.protocol, historySnapshot,
-            images = imagePlan, references = sessionContext?.messageReferences, direct = direct)
-        private var rows = initialRows()
+        private val imagePlan: FrozenMessageImagePlan?
+        private var direct: DirectMediaPlan?
+        private var fallbackHistory: List<Message>?
+        private var transcript: SessionTranscript
+        init {
+            val snapshot = FrozenMessageImagePlan.snapshot(history)
+            imagePlan = ImageRequestPreflight.history(settings, settings.protocol, imageInputSupported, snapshot, images)
+            direct = sessionContext?.directMedia?.forHistory(settings, snapshot)
+            fallbackHistory = snapshot.takeIf { direct != null }
+            transcript = initialRows(snapshot)
+        }
+        private fun initialRows(snapshot: List<Message>) = SessionTranscript(NativeCompletionRequest.history(settings.protocol,
+            snapshot, images = imagePlan, references = sessionContext?.messageReferences, direct = direct))
+        private val rows get() = transcript.sourceRows
         private var quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
         init { tools = visibleTools(tools) }
-        private val ownItems = mutableListOf<String>()
         private val cancelled = AtomicBoolean(false)
         @Volatile private var connection: ModelHttpConnection? = null
         @Volatile private var connectionTrace: Pair<ModelHttpConnection, ProviderRequestTrace>? = null
@@ -96,11 +102,14 @@ class NativeCompletionModel internal constructor(
                 check(firstMedia)
                 retry.completed()
                 direct = null
-                rows = initialRows()
+                transcript = initialRows(checkNotNull(fallbackHistory))
+                fallbackHistory = null
                 quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
                 started = false
                 usable = true
                 sendRound(outputs, sink, false)
+            } finally {
+                if (started) fallbackHistory = null
             }
         }
 
@@ -110,14 +119,10 @@ class NativeCompletionModel internal constructor(
             require(outputs.size == pending.size && outputs.map { it.callId.value }.toSet() == pending.keys) {
                 "Tool outputs must match all pending tool calls exactly once"
             }
-            val savedRows = rows.toString()
-            val savedItems = ownItems.toList()
             val savedPending = pending
             val savedStarted = started
             val savedTools = tools
-            retry.capture(outputs) {
-                rows = org.json.JSONArray(savedRows)
-                ownItems.clear(); ownItems.addAll(savedItems)
+            transcript.capture(retry, outputs) {
                 pending = savedPending; started = savedStarted; usable = true; tools = savedTools
             }
             started = true; usable = false
@@ -128,7 +133,7 @@ class NativeCompletionModel internal constructor(
                 val raw = row.toString()
                 require(raw.length <= 1_000_000 || (settings.protocol == ProviderProtocol.CHAT_COMPLETIONS &&
                     ScreenToolImageInput.boundedNativeReceipt(rows, settings.protocol, row))) { "工具结果超过原生历史存储上限" }
-                rows.put(row); ownItems.add(raw)
+                transcript.append(row, raw)
             }
             val continuation = retry.continuation
             if (continuation.hasAcceptedOutput) {
@@ -140,7 +145,7 @@ class NativeCompletionModel internal constructor(
                         org.json.JSONObject().put("role", if (role == "assistant") "model" else role)
                             .put("parts", org.json.JSONArray().put(org.json.JSONObject().put("text", text)))
                     else org.json.JSONObject().put("role", role).put("content", text)
-                    rows.put(row); ownItems.add(row.toString())
+                    transcript.append(row)
                 }
             }
             var request = settings.requestOptions.apply(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
@@ -252,8 +257,8 @@ class NativeCompletionModel internal constructor(
                     checkCancelled()
                     app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(row)
                     val calls = NativeCompletionRequest.calls(settings.protocol, row)
-                    rows.put(row); ownItems.add(row.toString())
-                    deliver(ModelEvent.ProtocolOutput(ownItems.toList()))
+                    transcript.append(row)
+                    deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
                     checkCancelled(); pending = calls
                 }
                 checkCancelled()

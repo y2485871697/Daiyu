@@ -1710,6 +1710,10 @@ class MainActivity : ComponentActivity() {
             imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
                 keepThumbnails = retainsChatThumbnails(value))
             retainedPageState = value
+            // Routes that bypass returnToChat (including external intents) must also
+            // reconcile the newest committed version once the transition is idle.
+            if (value == "chat" && streamPending() && voiceForeground && chatReturnRefresh == null)
+                chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, true)
             refreshFloatingCall()
             syncHaptics()
             }
@@ -2264,6 +2268,34 @@ class MainActivity : ComponentActivity() {
     private var controlTouchOwner: Message? = null
     private var controlTouchActive = false
     private var controlTouchGeneration = 0L
+    // One invalidation, not a queue of Messages. Never retain the covered run graph.
+    private class DeferredStream(val owner: ConversationId, val editor: Long, val version: Long)
+    private var deferredStream: DeferredStream? = null
+    private fun chatBodyVisibleOn(route: String) = route !in setOf(
+                    "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
+                    "conversation-search", "message-search", "usage", "permission-check",
+                    "shizuku-settings", "terminal", "linux-settings", "chat-workspace", "generation-settings",
+                    "title-model-settings", "compression-settings", "reconnect-settings", "mcp-settings",
+                    "browser-settings", "gui-settings", "skills", "voice-settings", "session-gateway",
+                    "platform-settings", "settings", "offline-speech", "haptics", "providers", "models",
+                    "backup", "appearance", "subagents")
+    private fun streamPending(): Boolean = deferredStream?.let {
+        it.owner == selected?.id && it.editor == editorGeneration
+    } == true
+    private fun streamChanged(batch: Map<ConversationId, Long>) {
+        val owner = selected?.id ?: return
+        val revision = batch[owner] ?: return
+        if (!activityUsable()) return
+        val route = if (retainedPage == "assistant-edit") assistantEditReturnPage else retainedPage
+        // Keep the live drawer, sheets, accessibility and active voice surfaces current.
+        if ((!voiceForeground || !chatBodyVisibleOn(route) || chatReturnRefresh != null) &&
+            !continuingVoiceCall() && pendingTextSend == null && selectionReady) {
+            if (!streamPending() || revision > (deferredStream?.version ?: -1L))
+                deferredStream = DeferredStream(owner, editorGeneration, revision)
+            return
+        }
+        refresh()
+    }
     private val listener: () -> Unit = { refresh() }
     @Volatile private var activityCallbacksAllowed = false
     private var refreshRateWindowResumed = false
@@ -2878,14 +2910,7 @@ class MainActivity : ComponentActivity() {
                 val conversationDrawerListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 val conversationDrawerControlsState = rememberConversationDrawerControlsState()
                 val rootBodyRoute = if (retainedPage == "assistant-edit") assistantEditReturnPage else retainedPage
-                val chatBodyVisible = rootBodyRoute !in setOf(
-                    "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
-                    "conversation-search", "message-search", "usage", "permission-check",
-                    "shizuku-settings", "terminal", "linux-settings", "chat-workspace", "generation-settings",
-                    "title-model-settings", "compression-settings", "reconnect-settings", "mcp-settings",
-                    "browser-settings", "gui-settings", "skills", "voice-settings", "session-gateway",
-                    "platform-settings", "settings", "offline-speech", "haptics", "providers", "models",
-                    "backup", "appearance", "subagents")
+                val chatBodyVisible = chatBodyVisibleOn(rootBodyRoute)
                 val rootChatContent: @Composable (Boolean) -> Unit = { routeActive ->
                     val rootWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROOT)
                     ConversationSidePaneScaffold(
@@ -3930,7 +3955,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         } }
-        controller.observe(listener)
+        controller.observeChat(listener, ::streamChanged)
         refresh()
         // External VIEW/import confirmations belong to the original Activity instance.
         if (state == null && !waitingForSetup) offerOpenedBackup(intent)
@@ -4071,19 +4096,24 @@ class MainActivity : ComponentActivity() {
                         outcome.target?.let { target ->
                             val key = app.daiyu.android.timeline.TimelineAnchor(target.conversationId.value,
                                 target.runId.value, target.messageId.value, target.segmentIndex).listKey
-                            val turn = (chatState.turns.firstOrNull { it.listKey == key }
-                                ?: chatState.indexedHistory?.findTurn(key)) as? ChatTurnUi.User ?: return@guard
-                            invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
-                            composerShortcutPick = null
-                            clearInlineMessageEditor()
-                            inlineMessageEditor = InlineMessageEditor(key, outcome.text, target,
-                                checkNotNull(actionSnapshot), turn.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image>(),
-                                outcome.videos, MessageEditImageDraft(target.conversationId.value,
-                                    turn.content.count { it is app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image },
-                                    controller.imageAttachments, lifecycleScope,
-                                    { if (activityUsable()) publishChat(rowsChanged = false) },
-                                    { if (activityUsable()) toast(it) }))
-                            publishChat(rowsChanged = false)
+                            fun edit(loaded: ChatTurnUi) {
+                                val turn = loaded as? ChatTurnUi.User ?: return
+                                if (!messageActionOwnerCurrent() || dataRevision != controller.dataRevision ||
+                                    turn.listKey != key || actionSnapshot !== messageActionSnapshot) return
+                                invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
+                                composerShortcutPick = null
+                                clearInlineMessageEditor()
+                                inlineMessageEditor = InlineMessageEditor(key, outcome.text, target,
+                                    checkNotNull(actionSnapshot), turn.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image>(),
+                                    outcome.videos, MessageEditImageDraft(target.conversationId.value,
+                                        turn.content.count { it is app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image },
+                                        controller.imageAttachments, lifecycleScope,
+                                        { if (activityUsable()) publishChat(rowsChanged = false) },
+                                        { if (activityUsable()) toast(it) }))
+                                publishChat(rowsChanged = false)
+                            }
+                            val current = chatState.turns.firstOrNull { it.listKey == key }
+                            if (current != null) edit(current) else resolveArchivedTurn(key, ::edit)
                         }
                     }
                     is MessageActionResult.Branch -> openCommittedBranch(outcome.conversation)
@@ -4417,22 +4447,30 @@ class MainActivity : ComponentActivity() {
                 speechHost.stop(renderedSpeechOwner, id)
             } else if (editorMatches() && controller.ready && !controller.dataBusy) {
                 // Resolve the current reply prose, never a captured stream/tool payload.
-                (voiceHostText(chatState.turns, id) ?: chatState.indexedHistory?.findTurn(id)?.let { voiceHostText(listOf(it), id) })?.let { text ->
-                    requestConfiguredSpeech(renderedSpeechOwner, id, text)
+                val text = voiceHostText(chatState.turns, id)
+                if (text != null) requestConfiguredSpeech(renderedSpeechOwner, id, text)
+                else resolveArchivedTurn(id) { turn ->
+                    if (editorMatches() && displayWindow == null && speechHost.owner == renderedSpeechOwner &&
+                        playback === speechHost.state.value) voiceHostText(listOf(turn), id)?.let {
+                        requestConfiguredSpeech(renderedSpeechOwner, id, it)
+                    }
                 }
             }
         },
         onQuote = quote@{ id ->
             if (!currentChat() || !quoteAvailable() || chatState.composer.text != draft) return@quote
-            val turn = chatState.turns.firstOrNull { it.matchesKey(id) } ?: chatState.indexedHistory?.findTurn(id)
-                ?: return@quote
-            val snapshot = turn.locatedMessageQuote()
-            if (snapshot == null) {
-                toast("这条消息没有可引用的内容")
-                return@quote
+            fun insertQuote(turn: ChatTurnUi) {
+                if (!currentChat() || !quoteAvailable() || chatState.composer.text != draft) return
+                val snapshot = turn.locatedMessageQuote()
+                if (snapshot == null) {
+                    toast("这条消息没有可引用的内容")
+                    return
+                }
+                val next = ComposerReferences(draft).withQuote(snapshot)
+                if (next == draft) toast("已引用这条消息") else updateDraft(next)
             }
-            val next = ComposerReferences(draft).withQuote(snapshot)
-            if (next == draft) toast("已引用这条消息") else updateDraft(next)
+            val turn = chatState.turns.firstOrNull { it.matchesKey(id) }
+            if (turn != null) insertQuote(turn) else resolveArchivedTurn(id, ::insertQuote)
         },
         onBranch = branch@{ id ->
             if (!controller.messageBranchAvailable() || !editorMatches() || !voiceForeground ||
@@ -6523,9 +6561,8 @@ class MainActivity : ComponentActivity() {
         val work = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
         val archive = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE
         work?.work(archive, 1)
-        val result = try {
-            IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
-            displayReceipts = pass.receipts, load = { row ->
+        fun readContent(row: app.daiyu.android.storage.ChatHistoryIndex.Row,
+            pass: app.daiyu.android.storage.PreparedDisplayPass): IndexedChatHistory.Content {
             val started = System.nanoTime()
             val cpuStart = if (tracing) android.os.Debug.threadCpuTimeNanos() else 0L
             val (item, reused) = database.preparedChatDisplay(pass, row, checkActive) { display ->
@@ -6550,8 +6587,14 @@ class MainActivity : ComponentActivity() {
                     "begin_tx_us" to pass.lastBeginUs,
                     "thread_cpu_us" to if (cpuStart > 0) (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000 else -1L)
             }
-            content
-        }, prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive).also { document ->
+            return content
+        }
+        val result = try {
+            IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
+            displayReceipts = pass.receipts, load = { readContent(it, pass) },
+            // Never capture the initial pass (it owns the previous archive and scratch).
+            loadCold = { readContent(it, app.daiyu.android.storage.PreparedDisplayPass(index, variant, null)) },
+            prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, checkActive).also { document ->
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
@@ -6561,7 +6604,8 @@ class MainActivity : ComponentActivity() {
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
-            "rows" to count, "markdown_reused" to count - computed, "markdown_built" to computed, "heap_after" to used(),
+            "rows" to count, "source_bytes" to result.sourceBytes(), "windowed" to result.windowed,
+            "markdown_reused" to result.preparedDocumentCount() - computed, "markdown_built" to computed, "heap_after" to used(),
             "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,
             "display_inline" to pass.decoded, "display_inline_bytes" to pass.decodedBytes,
             "display_tx" to pass.transactional, "display_receipt_charge" to pass.receipts.charge)
@@ -6574,7 +6618,7 @@ class MainActivity : ComponentActivity() {
         val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
-        var remaining = 12 * 1024 * 1024
+        var remaining = app.daiyu.android.storage.ChatCacheBudget.THUMBNAIL_BYTES
         // Never mutate a published map or grant the older batch a second thumbnail budget.
         if (seed != null) {
             images.putAll(seed.images)
@@ -6669,7 +6713,7 @@ class MainActivity : ComponentActivity() {
         // The pane owns its staged read until it releases the selection request.
         if (existing?.preview != false && displayWindow != null && paneDisplayPreparationPending(id)) return
         val last = existing?.index?.rows?.lastOrNull()?.seq
-        val timeline = controller.timelineVersion
+        val timeline = controller.timelineVersion(id)
         val timestamps = appearance.messageTimestampsEnabled
         if (existing?.index?.conversation == id && !existing.preview && indexedHistoryData == controller.dataRevision &&
             indexedHistoryTimeline == timeline && indexedHistoryTimestamps == timestamps && existing.prefixSize(before) == existing.index.prefixSize(before) &&
@@ -6686,9 +6730,12 @@ class MainActivity : ComponentActivity() {
             }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
+            if (historyIndexRequest !== request) return@launch
             historyIndexJob = null
+            historyIndexRequest = null
             if (next != null && activityUsable() && selected?.id == id && editorGeneration == generation &&
-                request.data == controller.dataRevision && timeline == controller.timelineVersion &&
+                request.timestamps == appearance.messageTimestampsEnabled &&
+                request.data == controller.dataRevision && timeline == controller.timelineVersion(id) &&
                 before == (displayWindow?.rows ?: shown).firstOrNull()?.first) {
                 indexedHistory = next
                 indexedHistoryData = request.data
@@ -6706,7 +6753,7 @@ class MainActivity : ComponentActivity() {
         historyIndexJob?.cancel(); historyIndexJob = null; historyIndexRequest = null
         indexedHistory = next
         indexedHistoryData = if (next == null) -1 else controller.dataRevision
-        indexedHistoryTimeline = if (next == null) -1 else controller.timelineVersion
+        indexedHistoryTimeline = if (next == null) -1 else controller.timelineVersion(next.index.conversation)
         indexedHistoryTimestamps = appearance.messageTimestampsEnabled
     }
     private var refreshHistoryLoading = false
@@ -6860,7 +6907,7 @@ class MainActivity : ComponentActivity() {
                         // An indexed reply already has its reconnect cuts and compression boundaries.
                         // Do not replace it with an unsplit copy while refreshTimeline reads the wider window.
                         val timeline = if (capturedDisplay != null) {
-                            val revision = controller.timelineVersion
+                            val revision = controller.timelineVersion(id)
                             val anchors = app.daiyu.android.timeline.TimelineAnchor.keys(messages)
                             if (revision == previousTimelineRevision && anchors == previousAnchors) null
                             else try {
@@ -6916,7 +6963,7 @@ class MainActivity : ComponentActivity() {
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
                     // The live overlay may have changed segments without changing the run owner.
-                    if (timeline != null && timelineConversation == id && timeline.revision == controller.timelineVersion &&
+                    if (timeline != null && timelineConversation == id && timeline.revision == controller.timelineVersion(id) &&
                         timeline.anchors == currentTimelineAnchors()) {
                         timelineRead?.cancel(); timelineRead = null
                         timelineEntries = timeline.entries
@@ -7319,7 +7366,7 @@ class MainActivity : ComponentActivity() {
         if (retainedPage == "chat") refreshConfirmedModelLabel()
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_RESUME,
             count = controller.dataRevision, size = historyRequestSerial)
-        if (selectionReady && displayWindow == null) {
+        if (selectionReady && displayWindow == null && !streamPending()) {
             // Resuming is not a new message snapshot. Keep stable workflow rows and scroll state;
             // actual controller/history changes publish a remapped snapshot through refresh().
             publishChat(rowsChanged = false)
@@ -7632,7 +7679,7 @@ class MainActivity : ComponentActivity() {
         chatReturnRefresh = null
         if (request.conversation != selected?.id || request.editor != editorGeneration) return
         // Adopt receipts only after the existing transition has finished, never inside its commit.
-        if (request.full || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+        if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
     }
     private fun openSkillManagement() {
         skillsReturnPage = if (retainedPage == "settings") "settings" else "chat"
@@ -8056,7 +8103,7 @@ class MainActivity : ComponentActivity() {
                         if (reuse != null) {
                             phase = "prepare"
                             switchTrace?.stage("timeline_refresh_begin", attempt)
-                            val version = controller.timelineVersion
+                            val version = controller.timelineVersion(reuse.conversation.id)
                             val entries = readPaneTimeline(reuse)
                             coroutineContext.ensureActive()
                             switchTrace?.stage("timeline_refresh_ready", attempt)
@@ -8131,8 +8178,8 @@ class MainActivity : ComponentActivity() {
                             count = lifecycleTraceId, size = 0)
                         break
                     }
-                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {
-                        // Timeline versions also advance for other conversations. Only
+                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)) {
+                        // This conversation changed during the read. Only
                         // reuse this request's prepared window, never a search index or
                         // a snapshot whose data/title/active owners no longer match.
                         if (sidebarSwitch && snapshot.display != null && snapshot.indexedHistory == null)
@@ -8175,14 +8222,14 @@ class MainActivity : ComponentActivity() {
                             displayWindow?.rows?.size, displayWindow?.deferredRows, chatState.indexedPrefixSize, chatState.turns.size)
                     }
                     traceHistoryPublication("recent")
-                    val historyTimeline = controller.timelineVersion
+                    val historyTimeline = controller.timelineVersion(snapshot.conversation.id)
                     fun attachHistory(history: IndexedChatHistory) {
                         // Both stages must belong to the original visit. A running reply may
                         // have advanced: only splice the archive into the CURRENT live state.
                         if (paneSelectionRequest !== request || chatState.conversationKey != id ||
                             history.index.conversation != snapshot.conversation.id || !paneRefreshAllowed() ||
                             retainedPage != "chat" || selected?.id != snapshot.conversation.id || editorGeneration != generation ||
-                            revision != currentPaneRevision() || historyTimeline != controller.timelineVersion ||
+                            revision != currentPaneRevision() || historyTimeline != controller.timelineVersion(snapshot.conversation.id) ||
                             timestamps != appearance.messageTimestampsEnabled || displayWindow !== firstWindow || refreshHistoryLoading) return
                         indexedHistory = history
                         indexedHistoryData = revision.data
@@ -8241,7 +8288,7 @@ class MainActivity : ComponentActivity() {
                             controller.problem?.startsWith("会话恢复失败") != true &&
                             selected?.id == snapshot.conversation.id && editorGeneration == generation &&
                             revision == currentPaneRevision() && displayWindow === firstWindow && !refreshHistoryLoading &&
-                            (expanded.timeline == null || expanded.timelineRevision == controller.timelineVersion)) {
+                            (expanded.timeline == null || expanded.timelineRevision == controller.timelineVersion(snapshot.conversation.id))) {
                             displayWindow = expanded.display?.withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
                             expanded.timeline?.let { timelineEntries = it }
                             expanded.timelineRevision?.takeIf { expanded.timeline != null }?.let { timelineReadRevision = it }
@@ -8377,7 +8424,7 @@ class MainActivity : ComponentActivity() {
         val cardsJob = if (parallel) async(Dispatchers.Default) { toolCards() } else null
         val mediaJob = if (parallel) async(Dispatchers.IO) { thumbnails() } else null
         onStage?.invoke("timeline_begin")
-        val timelineRevision = controller.timelineVersion
+        val timelineRevision = controller.timelineVersion(snapshot.conversation.id)
         val timeline = readPaneTimeline(snapshot)
         checkActive()
         onStage?.invoke("markdown_begin")
@@ -9370,6 +9417,9 @@ class MainActivity : ComponentActivity() {
             }
             controller.consumeDataNotice()?.let { toast(it) }
             controller.consumeTitleNotice()?.let { toast(it) }
+            // A global refresh or a visible batch subsumes preceding stream-only updates.
+            // Re-read the current owner; never replay a message captured before navigation.
+            deferredStream = null
             // Keep the already-loaded streaming owner live while the single IO reader is outstanding.
             val active = controller.activeFor(selected?.id)
             if (active != null) {
@@ -9486,7 +9536,7 @@ class MainActivity : ComponentActivity() {
             timelineConversation = id; timelineEntries = emptyList(); timelineReadRevision = -1L; timelineReadAnchors = null
         }
         if (id == null || timelineRead?.isActive == true) return
-        val revision = controller.timelineVersion
+        val revision = controller.timelineVersion(id)
         val anchors = currentTimelineAnchors()
         if (timelineReadRevision == revision && timelineReadAnchors == anchors) return
         val generation = editorGeneration
@@ -9496,14 +9546,14 @@ class MainActivity : ComponentActivity() {
                 val entries = try { withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.timelineHistory(id, anchors) } } }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { readFailed = true; return@launch }
-                if (!activityUsable() || selected?.id != id || editorGeneration != generation || revision != controller.timelineVersion || currentTimelineAnchors() != anchors) return@launch
+                if (!activityUsable() || selected?.id != id || editorGeneration != generation || revision != controller.timelineVersion(id) || currentTimelineAnchors() != anchors) return@launch
                 timelineEntries = entries; timelineReadRevision = revision; timelineReadAnchors = anchors
                 publishChat(rowsChanged = false)
             } finally {
                 if (timelineRead === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
                     timelineRead = null
                     if (activityUsable() && selected?.id == id) {
-                        if (controller.timelineVersion != revision || editorGeneration != generation || currentTimelineAnchors() != anchors)
+                        if (controller.timelineVersion(id) != revision || editorGeneration != generation || currentTimelineAnchors() != anchors)
                             refreshTimeline()
                         else if (readFailed && chatState.compressionActivities.isNotEmpty())
                             publishChat(rowsChanged = false, timelineReadFailed = true)
@@ -9740,10 +9790,10 @@ class MainActivity : ComponentActivity() {
             val visibleCompressions = if (previousNotices.isEmpty() || previousNotices == activeCompressions ||
                 chatState.conversationKey != selected?.id?.value || timelineReadFailed) activeCompressions else {
                 // A composer-only publish may observe the commit before the controller notification.
-                if (!rowsChanged && timelineReadRevision != controller.timelineVersion) refreshTimeline()
+                if (!rowsChanged && timelineReadRevision != controller.timelineVersion(selected?.id)) refreshTimeline()
                 app.daiyu.android.timeline.compressionNoticesForDisplay(activeCompressions, previousNotices,
                     selected?.id?.value, controller.completedMainCompression(selected?.id),
-                    timelineRead?.isActive == true && timelineReadRevision != controller.timelineVersion, visibleTimeline)
+                    timelineRead?.isActive == true && timelineReadRevision != controller.timelineVersion(selected?.id), visibleTimeline)
             }
             // A temporary notice decorates the existing workflow. Only durable timeline entries
             // can establish a new workflow boundary.
@@ -10119,6 +10169,27 @@ class MainActivity : ComponentActivity() {
         prompt = ChoicePrompt("定位用户消息", ids.mapIndexed { index, id -> snippets[id] ?: "用户消息 ${index + 1}" },
             { index -> guard { jumpToMessage(MessageId(ids[index])) } })
     }
+    // A menu or an edit result can outlive the row's composition. Resolve only
+    // that row, never read SQLite on Main, and recheck the original visit.
+    private fun resolveArchivedTurn(key: String, accept: (ChatTurnUi) -> Unit) {
+        val history = chatState.indexedHistory ?: return
+        val editor = editorGeneration
+        val visit = messageActionVisit
+        val revision = controller.dataRevision
+        val timeline = controller.timelineVersion(history.index.conversation)
+        fun valid() = activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+            selected?.id == history.index.conversation && editor == editorGeneration && visit === messageActionVisit &&
+            chatState.indexedHistory === history && controller.ready && !controller.dataBusy &&
+            revision == controller.dataRevision && timeline == controller.timelineVersion(history.index.conversation)
+        if (!valid()) return
+        lifecycleScope.launch {
+            val turn = try { history.resolveTurn(key) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (turn != null && valid()) accept(turn)
+        }
+    }
+
     private fun copyMessage(id: String) {
         submissionTurns(chatState.turns, chatState.submissionPreview).filterIsInstance<ChatTurnUi.User>()
             .firstOrNull { it.pending && it.listKey == id }?.let { preview ->
@@ -10128,8 +10199,13 @@ class MainActivity : ComponentActivity() {
         val turns = chatState.turns
         val turn = turns.firstOrNull { it.matchesKey(id) }
         if (turn == null) {
-            chatState.indexedHistory?.copyText(id)?.takeIf { it.isNotEmpty() }?.let {
-                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("代鱼消息", it))
+            resolveArchivedTurn(id) { archived ->
+                val text = when (archived) {
+                    is ChatTurnUi.User -> archived.text
+                    is ChatTurnUi.Assistant -> archived.finalText
+                }
+                if (text.isNotEmpty()) (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("代鱼消息", text))
             }
             return
         }

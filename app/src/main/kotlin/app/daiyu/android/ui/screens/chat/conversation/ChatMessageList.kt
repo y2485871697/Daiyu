@@ -955,7 +955,8 @@ private fun ChatMessageListContent(
     val restoreOffset = if (requestedIndex >= 0 && (liveTarget >= 0 ||
         indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
-        initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
+        initialFirstVisibleItemScrollOffset = if (liveTarget < 0 && archiveTarget >= 0 &&
+            indexedHistory?.ready(archiveTarget) == false) 0 else restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     val handoffPointer = remember(listState) { ChatHandoffPointer() }
     if (archiveMotion != null) SideEffect {
@@ -984,6 +985,23 @@ private fun ChatMessageListContent(
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    if (indexedHistory != null && indexedHistory.windowed && listPageActive && presentationActive && scrollResumed) {
+        LaunchedEffect(indexedHistory, indexedPrefixSize, listState) {
+            var previous = -1
+            snapshotFlow {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                (visible.firstOrNull()?.index ?: -1) to (visible.lastOrNull()?.index ?: -1)
+            }.collectLatest { (first, last) ->
+                val candidates = archiveLookahead(first, last, previous, indexedPrefixSize)
+                previous = first
+                for (position in candidates) {
+                    try { indexedHistory.demand(position, lookahead = true) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* Visible row retries, then falls back to the normal parser. */ }
+                }
+            }
+        }
+    }
     var resumeFollowPending by remember { mutableStateOf(false) }
     val revealResetEpoch = 0L
     var resumeFollowEpoch by remember { mutableStateOf(0L) }
@@ -2096,13 +2114,20 @@ private fun ChatMessageListContent(
             listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
         }
     }
+    val bookmarkReady = viewportRestore == null || archiveTarget < 0 || liveTarget >= 0 ||
+        indexedHistory?.ready(archiveTarget) == true
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
-        viewportRestore == null || historyReady) {
+        viewportRestore == null || historyReady, bookmarkReady) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
         var request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
         val passive = request?.takeIf { it.viewportOffsetPx != null }
         if (passive != null) {
             if (!currentHistoryReady) return@LaunchedEffect
+            if (!bookmarkReady) {
+                // The provisional extent must never consume a saved pixel offset.
+                listState.scrollToItem(archiveTarget)
+                return@LaunchedEffect
+            }
             if (requestedIndex >= 0) {
                 followBottom = false
                 withFrameNanos { }
@@ -3517,7 +3542,7 @@ private fun ChatMessageListContent(
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
                         it.serial != consumedScrollSerial && liveTarget < 0 }
                     // Reuse the list's viewport and pin budget across the archive boundary.
-                    // No lookahead, independent archive cache or extra retention timer.
+                    // The document window owns no layout or Compose nodes.
                     if (historyPin != null || settledPins != null) {
                         val rowKey = indexedHistory.retainableReplyKey(index)
                         if (rowKey != null) {
@@ -4008,7 +4033,7 @@ private fun AssistantTurnContent(
     val playbackControl = LocalReplyPlayback.current?.control
     val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
     val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
-    val laidOutSections = remember(turn.listKey, sections.size, backgroundSections) { mutableStateMapOf<Int, androidx.compose.ui.unit.IntSize>() }
+    val laidOutSections = remember(turn.listKey, revealResetEpoch) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     // A saved stop has no moving frontier. Never open a live or retained stop-at-visible cursor.
     val savedStop = turn.status == RunStatus.STOPPED && !turn.isStreaming && scope?.historicalBaseline == true &&
         playbackControl?.hasObservedLive() != true
@@ -4041,9 +4066,14 @@ private fun AssistantTurnContent(
     val allReady = sections.indices.all { ready[it] == receiptSources[it] }
     val allDisplayed = sections.indices.all { displayed[it] == receiptSources[it] }
     val allSettled = sections.indices.all { settled[it] == receiptSources[it] }
-    val allDrawn = sections.indices.all { drawn[it] == receiptSources[it] }
+    // A section may paint before the whole turn becomes terminal. Keep that
+    // receipt separate from animation settlement and from the terminal gate.
+    val allDrawn = turn.status == RunStatus.COMPLETED && allReady && allSettled &&
+        sections.indices.all { drawn[it] == receiptSources[it] }
     receiptWork?.finish()
-    val allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }
+    val allBackgroundSectionsLaidOut = (0 until backgroundSections).all {
+        it in receiptSources.indices && laidOutSections[it] == receiptSources[it]
+    }
     ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var imageOffset = 0
@@ -4070,8 +4100,12 @@ private fun AssistantTurnContent(
                 } else null
                 ArchiveSectionSlot(segment, force = speaking || preparing || sectionKey in actions.workflowClosingKeys ||
                     turn.listKey in actions.workflowClosingKeys) { modifier ->
+                    val source = receiptSources[index]
+                    DisposableEffect(sectionKey, revealResetEpoch) {
+                        onDispose { laidOutSections.remove(index) }
+                    }
                     Box(modifier.onGloballyPositioned { coordinates ->
-                        if (coordinates.isAttached) laidOutSections[index] = coordinates.size
+                        if (coordinates.isAttached && laidOutSections[index] !== source) laidOutSections[index] = source
                     }) {
                         val sectionTurn = remember(ReplySnapshotKey(turn), sectionKey, last) {
                             if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last },
@@ -4295,9 +4329,13 @@ private fun AssistantTurnSection(
         revealSettled && reveal.bodyInkComplete()) {
         SideEffect { visualScope.bodyPresented(turn.listKey, bodySources) }
     }
-    // Layout can settle while workflow narration still paints, even without a send-admission ticket.
-    val terminalDrawn = turn.status == RunStatus.COMPLETED && !turn.reasoningStopped && !stoppedAtVisible &&
-        revealSettled && workflowSettled.value
+    // A projection, a placement and a settled animation are not a paint. A
+    // completed earlier section may already be offscreen at terminal handoff.
+    val paintEligible = (sectionComplete || turn.status == RunStatus.COMPLETED) &&
+        !turn.reasoningStopped && !stoppedAtVisible && generationComplete && revealSettled && workflowSettled.value
+    val paintActive = LocalChatPresentationActive.current && app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val paint = remember(turn.listKey, revealResetEpoch, WorkflowSnapshotKey(sourceWorkflow)) { SectionPaint() }
+    val terminalDrawn = paintEligible && paint.drawn
     if (sectionComplete && observedLive && replayExpandedCards) {
         val mask = (if (!textSettled) 1 else 0) or (if (!reasoningReady) 2 else 0) or
             (if (!bodyVisible && ordered.body.isNotEmpty()) 4 else 0) or (if (!workflowSettled.value) 8 else 0) or
@@ -4374,7 +4412,15 @@ private fun AssistantTurnSection(
     val animateReplyEntrance = turn.status == RunStatus.RUNNING
     val replyEntranceAllowed = !stoppedFooter && !actionTurn.stopRequested
     // A ready but empty reconnect tail must not add a spaced child before its action bar exists.
-    if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val receiptModifier = if (!paintEligible || !paintActive || terminalDrawn) Modifier else Modifier
+        .onGloballyPositioned { paint.coordinates = it }
+        .drawWithContent {
+            drawContent()
+            val placed = paint.coordinates
+            if (placed != null && placed.isAttached && size.width > 0f && size.height > 0f &&
+                !placed.boundsInWindow().isEmpty && (hasNoBodyText || reveal.bodyInkComplete())) paint.drawn = true
+        }
+    if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) Column(Modifier.fillMaxWidth().then(receiptModifier), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showIdentity) Row(Modifier.testTag("reply-identity:${turn.listKey}").workflowInkClearance().drawWithContent {
             if (customAvatar == null || avatar.value != null) drawContent()
         }.replyEntrance(visualScope, ReplyEntrancePart.Identity, animateReplyEntrance, replyEntranceAllowed,
@@ -4412,6 +4458,11 @@ private fun AssistantTurnSection(
     }
     sectionWork?.finish()
     Unit
+}
+
+private class SectionPaint {
+    var coordinates: LayoutCoordinates? = null
+    var drawn by mutableStateOf(false)
 }
 
 @Composable
@@ -4604,7 +4655,11 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                 style = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 22.sp))
         } else {
             val body: @Composable () -> Unit = {
-                RevealedMessageMarkdown(displayed, accepted?.blocksAt(index), currentReveal.value, text.itemId, drawReceipt,
+                // A source fallback is not a Markdown publication, ink receipt or
+                // animation. Never use it for live, paused or stopped replies.
+                if (LocalArchiveSourceOnly.current && accepted == null) {
+                    ParsedMessageMarkdown(text.text, null, modifier)
+                } else RevealedMessageMarkdown(displayed, accepted?.blocksAt(index), currentReveal.value, text.itemId, drawReceipt,
                     generationComplete = (if (streamAnswer) text.itemId != currentStreamingPart.value else currentComplete.value) &&
                         displayed == text.text, deferBlockReveal = true,
                     sourceWindow = accepted?.windows?.getOrNull(index) ?: text.markdownWindow, bodyPaintFeedback = streamAnswer)

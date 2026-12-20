@@ -21,7 +21,7 @@ internal data class RuntimeCheckpointStamp(
  * SQLiteRuntimeStore serializes commits and proves exact payload equality inside the transaction.
  */
 internal class RuntimeCheckpointReuse(
-    private val maxBytes: Int = 16 * 1024 * 1024,
+    private val maxBytes: Int = ChatCacheBudget.CHECKPOINT_BYTES,
     private val pressure: () -> CheckpointPressure? = { null },
 ) {
     // Only the serialized runtime writer may borrow working storage. Output

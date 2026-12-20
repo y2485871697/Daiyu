@@ -249,7 +249,7 @@ class ChatTimelineContractTest(unittest.TestCase):
     def test_async_reader_rechecks_revision_after_its_own_completion(self):
         activity = source('MainActivity.kt').split('private fun refreshTimeline()', 1)[1].split('private fun publishChat()', 1)[0]
         self.assertIn('timelineRead === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]', activity)
-        self.assertIn('controller.timelineVersion != revision || editorGeneration != generation', activity)
+        self.assertIn('controller.timelineVersion(id) != revision || editorGeneration != generation', activity)
         self.assertLess(activity.index('timelineRead = null', activity.index('finally')), activity.index('refreshTimeline()', activity.index('finally')))
 
     def test_dialog_native_frame_reads_captured_nodes_without_main_thread_test_synchronization(self):

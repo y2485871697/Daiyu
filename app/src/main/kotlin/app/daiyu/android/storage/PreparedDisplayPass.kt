@@ -37,7 +37,7 @@ internal class DisplayReceipts(val variant: String) {
         if (entries.size < MAX_ROWS) Spelling.take(fresh, LIMIT - charge, encoder)?.let { keep(seq, it) }
     }
     private companion object {
-        const val LIMIT = 1024 * 1024
+        const val LIMIT = ChatCacheBudget.RECEIPT_BYTES
         const val MAX_ROWS = 512
     }
 }

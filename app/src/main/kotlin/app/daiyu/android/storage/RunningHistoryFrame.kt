@@ -24,6 +24,8 @@ internal class RunningHistoryFrame private constructor(
     private val first: RuntimeCheckpointStamp, private val logical: Boolean,
     private val proof: ProjectedHistoryPrefix, val key: String, val size: Int,
 ) {
+    fun stillCovers(history: List<Message>) = proof.matchesEntire(history)
+
     fun matches(next: RunCheckpoint, process: String): Boolean {
         val m = next.message
         return next.context == null && next.logicalTail == logical && m.status == RunStatus.RUNNING &&

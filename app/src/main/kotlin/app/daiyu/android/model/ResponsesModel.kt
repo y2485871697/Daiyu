@@ -3,6 +3,7 @@ package app.daiyu.android.model
 import app.daiyu.android.domain.delegation.ChildModelPostObservation
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.model.sessiongateway.SessionGateway
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
@@ -175,7 +176,7 @@ class ResponsesModel internal constructor(
                 }
                 trace.phase = ModelTransportPhase.READING_STREAM
                 val items = trace.reader(conn.inputStream).useProviderResponse {
-                    decoder.read(it, cancelled::get, prefix = ownItems.toList(), acknowledgedSink = deliver)
+                    decoder.read(it, cancelled::get, prefix = transcript.protocolItems(), acknowledgedSink = deliver)
                 }
                 trace.completionReceived()
                 voiceSearch?.completed()
@@ -219,7 +220,7 @@ class ResponsesModel internal constructor(
                     if (id.isBlank() || !calls.add(id)) throw ModelRequestException(ModelFailure.PROTOCOL)
                 }
                 app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
-                input.put(item); ownItems.add(raw)
+                transcript.append(item, raw)
             }
             pending = calls.toSet()
         }
@@ -238,18 +239,30 @@ class ResponsesModel internal constructor(
         private var postNumber = 0
         @Volatile private var connection: ModelHttpConnection? = null
         @Volatile private var connectionTrace: Pair<ModelHttpConnection, ProviderRequestTrace>? = null
-        private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
-        private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.RESPONSES, capability, historySnapshot, images)
-        private val videoPlan = videos?.also { it.validate(settings, videoCapability, historySnapshot) }
-        private var direct = if (summaryRequest || videoPlan != null || sessionContext?.mediaSend != null) null else
-            sessionContext?.directMedia?.let { plan ->
-                plan.forHistory(settings, historySnapshot).also {
-                    if (it == null) plan.record(DiagnosticEvent.RESPONSES_MEDIA_HISTORY_MISMATCH)
+        private val imagePlan: FrozenMessageImagePlan?
+        private val videoPlan = videos
+        private val videoHistory: List<Message>?
+        private var direct: DirectMediaPlan?
+        private var fallbackHistory: List<Message>?
+        private var transcript: SessionTranscript
+        init {
+            val snapshot = FrozenMessageImagePlan.snapshot(history)
+            imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.RESPONSES, capability, snapshot, images)
+            videoPlan?.validate(settings, videoCapability, snapshot)
+            // Approval is bound to the exact original rows on every video POST.
+            videoHistory = snapshot.takeIf { videoPlan != null }
+            direct = if (summaryRequest || videoPlan != null || sessionContext?.mediaSend != null) null else
+                sessionContext?.directMedia?.let { plan ->
+                    plan.forHistory(settings, snapshot).also {
+                        if (it == null) plan.record(DiagnosticEvent.RESPONSES_MEDIA_HISTORY_MISMATCH)
+                    }
                 }
-            }
-        private fun initialInput() = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan,
-            references = sessionContext?.messageReferences, direct = direct)
-        private var input = initialInput()
+            fallbackHistory = snapshot.takeIf { direct != null }
+            transcript = initialInput(snapshot)
+        }
+        private fun initialInput(snapshot: List<Message>) = SessionTranscript(ResponsesRequest.history(snapshot, imagePlan,
+            videoPlan, references = sessionContext?.messageReferences, direct = direct))
+        private val input get() = transcript.sourceRows
         private var quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
@@ -259,7 +272,6 @@ class ResponsesModel internal constructor(
             beforeConnect = beforeConnect) { connection = it }
         private fun releaseFiles() { imageFiles.closeAsync(); videoFiles.closeAsync() }
         private val imageFiles = OfficialImageFiles(settings, connect, cancelled::get) { connection = it }
-        private val ownItems = mutableListOf<String>()
         private var usable = true
         private var started = false
         private var pending = emptySet<String>()
@@ -314,11 +326,14 @@ class ResponsesModel internal constructor(
                 direct?.record(fallback.reason)
                 retry.completed()
                 direct = null
-                input = initialInput()
+                transcript = initialInput(checkNotNull(fallbackHistory))
+                fallbackHistory = null
                 quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
                 started = false
                 usable = true
                 sendRound(outputs, sink, false)
+            } finally {
+                if (started) fallbackHistory = null
             }
         }
         private fun sendRound(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, firstMedia: Boolean) {
@@ -331,16 +346,12 @@ class ResponsesModel internal constructor(
             require(outputs.map { it.callId.value }.toSet() == pending && outputs.size == pending.size) {
                 "Tool outputs must match all pending tool calls exactly once"
             }
-            val savedInput = input.toString()
-            val savedItems = ownItems.toList()
             val savedPending = pending
             val savedStarted = started
             val savedTools = tools
             val hadReasoningRepair = excludedReasoning.isNotEmpty()
             if (!retry.replaying) { refreshAttempted = false; refreshFailed = false; rejectedAuthorization = null }
-            retry.capture(outputs) {
-                input = org.json.JSONArray(savedInput)
-                ownItems.clear(); ownItems.addAll(savedItems)
+            transcript.capture(retry, outputs) {
                 pending = savedPending; started = savedStarted; usable = true; tools = savedTools
             }
             started = true
@@ -377,10 +388,10 @@ class ResponsesModel internal constructor(
         private fun advance(outputs: List<ToolOutput>, firstMedia: Boolean = false, sink: (ModelEvent) -> Unit) {
             outputs.forEach {
                 val item = JSONObject().put("type", "function_call_output").put("call_id", it.callId.value).put("output", it.output)
-                input.put(item); ownItems.add(item.toString())
+                transcript.append(item)
             }
             val continuation = if (limitRows == null) retry.continuation else RequestContinuation("")
-            limitRows?.forEach { row -> input.put(row); ownItems.add(row.toString()) }
+            limitRows?.forEach { row -> transcript.append(row) }
             limitRows = null
             if (continuation.hasAcceptedOutput) {
                 val additions = listOfNotNull(
@@ -388,11 +399,11 @@ class ResponsesModel internal constructor(
                     "user" to continuation.instruction)
                 additions.forEach { (role, text) ->
                     val row = JSONObject().put("role", role).put("content", text)
-                    input.put(row); ownItems.add(row.toString())
+                    transcript.append(row)
                 }
             }
             var request = ResponsesRequest.withAssistantInstructions(
-                settings.requestOptions.apply(ResponsesRequest.body(settings.model, input, tools, settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.RESPONSES,
+                settings.requestOptions.apply(ResponsesRequest.body(settings.model, transcript.requestRows(), tools, settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.RESPONSES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)),
                 assistantInstructions,
             )
@@ -402,7 +413,7 @@ class ResponsesModel internal constructor(
                 (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
             request = screenInput.request
             val videoWireInput = if (videoPlan == null) input else
-                org.json.JSONArray(request.getJSONArray("input").toString())
+                RequestBodyMerge.copyArray(request.getJSONArray("input"))
             if (java.net.URI(settings.endpoint).host.equals("ark.cn-beijing.volces.com", true)) request.remove("include")
             // Never replay a paid POST to discover capabilities. Video-input grants and
             // Codex have their own exact protocol contracts, not the image-output policy.
@@ -495,7 +506,7 @@ class ResponsesModel internal constructor(
                     val provider = requireNotNull(videoPostApprovalProvider) {
                         "Original video requires fresh approval for each POST"
                     }
-                    val request = VideoPostRequest(settings, videoPlan, historySnapshot,
+                    val request = VideoPostRequest(settings, videoPlan, checkNotNull(videoHistory),
                         historyIdentity, ++postNumber, requestBytes)
                     post = request
                     val wait = Job()
@@ -523,7 +534,7 @@ class ResponsesModel internal constructor(
                     // its current run/config/history before spending its one-shot permit.
                     // Neither that external operation nor the connection factory may hold the
                     // control lock: cancel must return even if either waits on DB/another gate.
-                    videoPlan?.validate(settings, videoCapability, historySnapshot)
+                    videoPlan?.validate(settings, videoCapability, checkNotNull(videoHistory))
                     videoPlan?.validateRequest(settings, request, videoWireInput)
                     checkCancelled()
                     pendingPost.consume(approval)
@@ -605,7 +616,7 @@ class ResponsesModel internal constructor(
                     if (imageOutput != null && backgroundResume != null)
                         decoder = ResponsesStream.State(bufferDeltas = true, imageOutput = imageOutput)
                     val items = if (backgroundResume != null) decoder.read(reader, cancelled::get,
-                        prefix = ownItems.toList(), acknowledgedSink = requireNotNull(deliverAcknowledged))
+                        prefix = transcript.protocolItems(), acknowledgedSink = requireNotNull(deliverAcknowledged))
                     else try {
                         ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput,
                             lookupSources = settings.requestOptions.lookupSources)
@@ -622,7 +633,7 @@ class ResponsesModel internal constructor(
                     checkCancelled()
                     acceptItems(items)
                     completedPost = true
-                    if (backgroundResume == null) deliver(ModelEvent.ProtocolOutput(ownItems.toList()))
+                    if (backgroundResume == null) deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
                     resumeAllowed = false
                     checkCancelled()
                 }

@@ -10,7 +10,7 @@ internal class CheckpointCachePressure(
     },
 ) {
     fun interface Usage { fun used(): Long }
-    val stopAt = heap - heap / 3
+    val stopAt = ChatCacheBudget.stopAt(heap)
     private val resumeAt = stopAt - heap / 8
     var used = 0L
         private set

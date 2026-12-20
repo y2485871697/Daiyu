@@ -11,7 +11,7 @@ internal class MarkdownParserIdentity(private val parser: (String) -> List<Markd
 /** CPU-only ASTs survive page disposal; rendered colors, links and selection stay local. */
 internal class MarkdownProjectionCache(
     private val maxEntries: Int = 64,
-    private val maxSourceChars: Int = 262_144,
+    private val maxSourceChars: Int = app.daiyu.android.storage.ChatCacheBudget.MARKDOWN_CHARS,
 ) {
     private data class Key(val sources: List<String>, val parser: MarkdownParserIdentity, val windows: List<MarkdownSourceWindow?> = emptyList())
 
@@ -80,6 +80,10 @@ internal class MarkdownProjectionCache(
 
     @Synchronized
     fun put(projection: MarkdownProjection) {
+        if (app.daiyu.android.storage.ChatCacheBudget.constrained()) {
+            entries.clear(); sourceChars = 0L
+            return
+        }
         val chars = projection.sources.sumOf { it.length.toLong() } +
             projection.windows.filterNotNull().distinct().sumOf { it.source.length.toLong() * 4 + (it.coordinates?.rawLength?.toLong() ?: 0L) * 4 }
         if (chars > maxSourceChars) return

@@ -66,7 +66,11 @@ internal fun reconnectTransitionAllowed(previous: String, next: String): Boolean
 
 /** Timeline data is for display; the runtime owns request and recovery state. */
 internal object ChatTimelineStore {
+    // Explicit whole-store invalidation, not the normal per-entry write path.
     val revision = java.util.concurrent.atomic.AtomicLong()
+    private val owners = ArchiveRevisions()
+    fun version(owner: String?) = owners.read(owner) + revision.get()
+    fun changed(owner: String) = owners.changed(owner)
     fun kind(entry: ChatTimelineEntry): String = when (entry) {
         is ChatTimelineEntry.Compression -> "compression"
         is ChatTimelineEntry.Reconnect -> "reconnect"
@@ -106,7 +110,7 @@ internal object ChatTimelineStore {
             put("payload", encode(saved).toString()); put("created", saved.created)
         }
         db.insertWithOnConflict("chat_timeline_events", null, values, SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
-        revision.incrementAndGet()
+        changed(saved.anchor.conversationId)
     }
     fun read(db: SQLiteDatabase, conversationId: String): List<ChatTimelineEntry> =
         db.rawQuery("SELECT id,created,payload FROM chat_timeline_events WHERE conversation_id=? ORDER BY created,id", arrayOf(conversationId)).use { c ->

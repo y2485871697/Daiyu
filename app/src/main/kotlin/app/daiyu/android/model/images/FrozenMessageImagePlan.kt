@@ -107,9 +107,10 @@ class FrozenMessageImagePlan private constructor(
                 provider.model, positions.zip(encoded.map { it.toString() }).toMap(), media)
         }
 
-        internal fun snapshot(history: List<Message>): List<Message> = MessageHistory.expand(history).map {
-            it.copy(blocks = it.blocks.toList(), protocolItems = it.protocolItems.toList(), historySegments = emptyList())
-        }
+        // The application snapshot owns every nested list but preserves sealed cold
+        // pages. Re-validating an already flat request does not inflate all its rows.
+        internal fun snapshot(history: List<Message>): List<Message> =
+            app.daiyu.android.context.freezeContextMessages(MessageHistory.expand(history))
 
         /** Saved provider bytes are never an authority for local images, even on ignored rows. */
         internal fun rejectRawImages(history: List<Message>, protocol: ProviderProtocol? = null) {

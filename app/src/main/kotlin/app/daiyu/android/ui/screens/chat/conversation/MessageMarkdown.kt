@@ -152,6 +152,9 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     val parser = if (streaming && configuredParser === defaultMarkdownParser) streamingMarkdownParser else configuredParser
     val parserIdentity = MarkdownParserIdentity(parser)
     val requestedWindows = windows.takeIf { it.any { window -> window != null } }.orEmpty()
+    // The row window already owns this parse. Do not start a competing worker
+    // for every part while the same immutable source is in flight.
+    if (LocalArchiveSourceOnly.current && parser === defaultMarkdownParser) return null
     val archive = LocalPreparedHistoryMarkdown.current.takeIf { parser === defaultMarkdownParser }
     val prepared = remember(archive, sources, requestedWindows) { archive?.projection(sources, requestedWindows) }
     if (prepared != null) return prepared

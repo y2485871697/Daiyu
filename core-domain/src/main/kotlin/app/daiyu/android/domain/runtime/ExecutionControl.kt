@@ -186,6 +186,8 @@ class RunnerOptions(
     /** Compatibility only. Switching to a smaller window no longer triggers local pricing. */
     val preflightSmallerWindow: Boolean = false,
     val logicalArchiveTail: Boolean = false,
+    /** Host-owned deep immutable snapshot; allows sealed, lazily decoded leaves to stay cold. */
+    val freezeHistory: ((List<Message>) -> List<Message>)? = null,
     /** Display-only stream, usage and tool markers, after commit. Interruptions invalidate timing. */
     val onStreamOutput: ((requestId: String, event: ModelEvent, interrupted: Boolean) -> Unit)? = null,
 ) {

@@ -315,8 +315,8 @@ class ChatController internal constructor(private val application:Application,
     private val compressionFailureTimeline = linkedMapOf<String, app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
     private val timelineExecutor = Executors.newSingleThreadExecutor()
     private var timelineWriters = 0
-    internal val timelineRevision = java.util.concurrent.atomic.AtomicLong()
-    internal val timelineVersion: Long get() = timelineRevision.get() + app.daiyu.android.timeline.ChatTimelineStore.revision.get()
+    internal fun timelineVersion(owner: ConversationId?): Long =
+        app.daiyu.android.timeline.ChatTimelineStore.version(owner?.value)
     private fun postCompressionActivity(value: app.daiyu.android.timeline.CompressionActivity) {
         synchronized(this) {
             if (closed) return
@@ -350,7 +350,7 @@ class ChatController internal constructor(private val application:Application,
                     persistReconnect(entry)
                 }
             }
-            timelineRevision.incrementAndGet()
+            app.daiyu.android.timeline.ChatTimelineStore.changed(value.conversationId)
             val running = compressionActivitiesById.values.any {
                 it.running && !it.waiting && it.taskId == null && it.conversationId == value.conversationId
             }
@@ -528,6 +528,12 @@ class ChatController internal constructor(private val application:Application,
     // Entry points and callback commits share this controller's monitor. Runner control and
     // shutdown waits stay outside it, so a worker can always finish its last publication.
     private val listeners=mutableMapOf<()->Unit,Any>()
+    // The ordinary observer API still receives every batch (voice, haptics, tools).
+    // Only the chat projection can opt into owner-scoped content notifications.
+    private val streamObservers = mutableMapOf<() -> Unit, (Map<ConversationId, Long>) -> Unit>()
+    private var streamVersion = 0L
+    private var globalChange = false
+    private var changedStreams = linkedMapOf<ConversationId, Long>()
     private val reasoningListeners=mutableMapOf<(Message, ModelEvent)->Unit,Any>()
     private val runRevocationListeners=mutableSetOf<(Message)->Unit>()
     private var closed=false
@@ -2842,25 +2848,72 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized fun observe(listener:()->Unit) {
         if(!closed && listener !in listeners) listeners[listener]=Any()
     }
-    @Synchronized fun unobserve(listener:()->Unit) {listeners.remove(listener)}
-    private fun dispatchChanged() {
+    @Synchronized internal fun observeChat(listener: () -> Unit, stream: (Map<ConversationId, Long>) -> Unit) {
+        if (!closed) { observe(listener); streamObservers[listener] = stream }
+    }
+    @Synchronized fun unobserve(listener:()->Unit) {listeners.remove(listener); streamObservers.remove(listener)}
+    private fun runningContentOnly(before: Message, next: Message): Boolean {
+        if (next.status != RunStatus.RUNNING || before.status != RunStatus.RUNNING ||
+            next.runId != before.runId || next.id != before.id || next.error != before.error ||
+            next.conversationId != before.conversationId || next.role != before.role || next.createdAt != before.createdAt ||
+            next.historySegments.size != before.historySegments.size) return false
+        // Protocol receipts, tool transitions, attachment changes and new segments
+        // must reach all listeners. Only plain text/reasoning progress is coalescible.
+        if (next.protocolItems != before.protocolItems) return false
+        for (i in next.historySegments.indices) {
+            val a = before.historySegments[i]
+            val b = next.historySegments[i]
+            if (a === b) continue
+            if (a.messageId != b.messageId || a.role != b.role || a.createdAt != b.createdAt ||
+                a.protocolItems != b.protocolItems || !plainProgress(a.blocks, b.blocks)) return false
+        }
+        return plainProgress(before.blocks, next.blocks)
+    }
+    private fun plainProgress(old: List<MessageBlock>, now: List<MessageBlock>): Boolean {
+        if (old === now) return true
+        if (now.size < old.size || now.size > old.size + 1) return false
+        for (index in now.indices) {
+            val prior = old.getOrNull(index)
+            val block = now[index]
+            if (block !== prior && !(block is MessageBlock.Text && (prior == null || prior is MessageBlock.Text))) return false
+        }
+        return true
+    }
+    private fun dispatchChanged(streams: Map<ConversationId, Long>? = null) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_DISPATCH) {
             val snapshot=synchronized(this) {if(closed) emptyList() else listeners.map {it.key to it.value}}
             snapshot.forEach {(listener,registration)->
-                val current=synchronized(this) {!closed && listeners[listener]===registration}
-                if(current) try { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_DISPATCH) { listener() } } catch (_:Exception) { /* One observer cannot suppress the others. */ }
+                val scoped = synchronized(this) {
+                    if (closed || listeners[listener] !== registration) return@forEach
+                    if (streams == null) null else streamObservers[listener]
+                }
+                try { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_DISPATCH) {
+                    if (streams != null && scoped != null) scoped(streams) else listener()
+                } } catch (_:Exception) { /* One observer cannot suppress the others. */ }
             }
         }
     }
     private var changedDispatchPending = false
-    private fun notifyChanged() {
+    private fun notifyChanged() = enqueueChange(null)
+    private fun enqueueChange(stream: ConversationId?) {
         synchronized(this) {
-            if (closed || changedDispatchPending) return
+            if (closed) return
+            // Merge ALL owners even if the handler is already queued. Never narrow a
+            // mixed batch: controls, timeline, terminal and data changes win.
+            if (stream == null) globalChange = true
+            else if (!globalChange) changedStreams[stream] = ++streamVersion
+            if (changedDispatchPending) return
             changedDispatchPending = true
             // Batch model chunks, not reveal frames; Handler also delivers while the display is off.
             handler.postDelayed({
-                synchronized(this) { changedDispatchPending = false }
-                dispatchChanged()
+                val updates = synchronized(this) {
+                    changedDispatchPending = false
+                    val batch = if (globalChange) null else changedStreams
+                    if (changedStreams.isNotEmpty()) changedStreams = linkedMapOf()
+                    globalChange = false
+                    batch
+                }
+                dispatchChanged(updates)
             }, 16L)
         }
     }
@@ -2918,7 +2971,7 @@ class ChatController internal constructor(private val application:Application,
             if (remove) compressionWaitSpans.remove(it.key)?.end()
             remove
         }
-        timelineRevision.incrementAndGet()
+        app.daiyu.android.timeline.ChatTimelineStore.changed(lifetime.initial.conversationId.value)
         commandApprovals.revokeRun(lifetime.initial)
         lifetime.browserVisual?.revoke()
         guiEntry?.takeIf { it.assistantId == lifetime.initial.id && it.runId == lifetime.initial.runId &&
@@ -3696,17 +3749,10 @@ class ChatController internal constructor(private val application:Application,
         callId: String): app.daiyu.android.domain.runtime.ToolRecord? {
         return DatabaseTransactions { database.readableDatabase }.run { db ->
             app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.SCREENSHOT)
-            val snapshot = SQLiteRuntimeStore.readCheckpointSnapshot(db, owner.messageId)
-                ?: return@run null
             val message = database.storedMessage(db, ConversationId(owner.conversationId), owner.messageId)
-            check(message.role == Message.ASSISTANT_ROLE && message.id == snapshot.message.id &&
-                message.conversationId.value == owner.conversationId && message.runId.value == owner.runId &&
-                snapshot.message.conversationId == message.conversationId && snapshot.message.runId == message.runId)
-            val record = snapshot.tools.singleOrNull { it.invocation.id.value == callId && it.invocation.name in setOf("screen", "browser_read", "browser_write") }
-                ?: return@run null
-            val blocks = message.blocks + message.historySegments.flatMap { it.blocks }
-            check(blocks.filterIsInstance<MessageBlock.Tool>().any { it.invocation == record.invocation && it.result == record.result })
-            record
+            check(message.role == Message.ASSISTANT_ROLE && message.id.value == owner.messageId &&
+                message.conversationId.value == owner.conversationId && message.runId.value == owner.runId)
+            app.daiyu.android.storage.CheckpointDisplayEvidence.screenshot(db, message, callId)
         }
     }
 
@@ -5420,6 +5466,7 @@ class ChatController internal constructor(private val application:Application,
                     conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
+                    freezeHistory = { app.daiyu.android.context.freezeContextMessages(it) },
                     logicalArchiveTail = preparedContext.history.logicalTail,
                     onStreamOutput = outputRate::accept,
                     onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },
@@ -5446,7 +5493,7 @@ class ChatController internal constructor(private val application:Application,
                         reconnectTimeline[id] = entry
                         if (event.status == "running") reconnectObservedAt[id] = android.os.SystemClock.elapsedRealtime()
                         else reconnectObservedAt.remove(id)
-                        timelineRevision.incrementAndGet()
+                        app.daiyu.android.timeline.ChatTimelineStore.changed(entry.anchor.conversationId)
                         persistReconnect(entry)
                     }
                     val notice = when (event.status) {
@@ -5495,7 +5542,8 @@ class ChatController internal constructor(private val application:Application,
                         val before = lifetime.presented
                         if (before.status == RunStatus.RUNNING && it.status != RunStatus.RUNNING)
                             refreshBalancesAfterStreaming(lifetime)
-                        lifetime.presented=it;notifyChanged()
+                        lifetime.presented = it
+                        if (runningContentOnly(before, it)) enqueueChange(conversationId) else notifyChanged()
                         before
                     } else null
                 }?.let { before ->
@@ -7724,7 +7772,7 @@ class ChatController internal constructor(private val application:Application,
                 toolScreenshotPreviews.clear()
                 preparation?.revoke(PreparationRevocation.CONTROLLER_CLOSE)
                 imageProvider=null; imageProviderConfiguration=null
-                configurationRestorePreview=null;dataNotice=null;listeners.clear();reasoningListeners.clear();nativeSearchListeners.clear();voiceCompressionListeners.clear()
+                configurationRestorePreview=null;dataNotice=null;listeners.clear();streamObservers.clear();changedStreams.clear();reasoningListeners.clear();nativeSearchListeners.clear();voiceCompressionListeners.clear()
             }
             compressionWaitSpans.values.forEach { it.end() }
             compressionWaitSpans.clear()

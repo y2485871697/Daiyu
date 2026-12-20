@@ -148,7 +148,7 @@ internal object ScreenToolImageInput {
             }
             encoder.encode(protocol, frozen, capability, isCancelled = cancelled)
         }
-        val projected = JSONObject(request.toString())
+        val projected = RequestBodyMerge.copyObject(request)
         val projectedRows = projected.getJSONArray(key)
         metadata.forEach { item ->
             val row = projectedRows.getJSONObject(item.location.row)

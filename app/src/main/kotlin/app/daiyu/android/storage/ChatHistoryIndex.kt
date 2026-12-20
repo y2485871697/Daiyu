@@ -16,7 +16,8 @@ class ChatHistoryIndex internal constructor(
     private val source: WeakReference<SQLiteDatabase>? = null,
 ) {
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
-        val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L) {
+        val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L,
+        val mediaCandidate: Boolean = true) {
         fun matches(messageId: String?, segment: Int?, listKey: String?, conversation: ConversationId): Boolean {
             val ids = segments.ifEmpty { listOf(id) }
             val occurrences = mutableMapOf<String, Int>()
@@ -51,7 +52,13 @@ class ChatHistoryIndex internal constructor(
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
                 val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
-                val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
+                // False positives only cost a projection. Escaped JSON tags take the
+                // conservative path. Never expose raw JSON, URLs or tool text to UI.
+                val possibleMedia = listOf("blocks", "history_segments").joinToString(" OR ") {
+                    "instr($it, '\"image\"') OR instr($it, '\"video\"') OR instr($it, char(92)||'u')"
+                }
+                val media = if (old == null) "($possibleMedia)" else "-1"
+                val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size,$media " +
                     "FROM messages m LEFT JOIN chat_row_revision r " +
                     "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
                     buildList {
@@ -71,14 +78,15 @@ class ChatHistoryIndex internal constructor(
                                 if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
                                 add(prior)
                             } else {
-                                val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
-                                    "SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE seq=?").use {
-                                    it.bindLong(1, seq); it.simpleQueryForLong()
+                                val (bytes, candidate) = if (old == null) cursor.getLong(5) to (cursor.getInt(6) != 0)
+                                else db.rawQuery("SELECT length(CAST(history_segments AS BLOB)),($possibleMedia) " +
+                                    "FROM messages WHERE seq=?", arrayOf(seq.toString())).use {
+                                    check(it.moveToFirst()); it.getLong(0) to (it.getInt(1) != 0)
                                 }
                                 if (stats != null && bytes > 2) stats.scannedBytes += bytes
                                 val segments = if (bytes <= 2) emptyList() else readSegments(db, rowId)
                                 add(Row(seq, rowId, run, role, revision, segments,
-                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
+                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes, candidate))
                             }
                         }
                     }

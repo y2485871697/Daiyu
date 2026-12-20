@@ -1,6 +1,10 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,7 +13,10 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -21,6 +28,8 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
+
+internal val LocalArchiveSourceOnly = staticCompositionLocalOf { false }
 
 // The lazy item key belongs to the archive, not the individual message. Never pin a
 // bundle of turns just because their combined height exceeds the viewport.
@@ -38,7 +47,34 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, modifier: Modifier = Modifier, onTargetPlaced: (Long) -> Unit) {
-    val content = checkNotNull(history.content(index))
+    val failed = remember(history, index) { mutableStateOf(false) }
+    val attempt = remember(history, index) { mutableStateOf(0) }
+    if (history.needsRow(index)) {
+        val active = LocalChatPresentationActive.current && app.daiyu.android.ui.navigation.LocalPageContentActive.current
+        DisposableEffect(history, index) {
+            history.pin(index)
+            onDispose { history.unpin(index) }
+        }
+        LaunchedEffect(history, index, active, attempt.value) {
+            if (active) try {
+                history.demand(index)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { failed.value = true } // ordinary per-part parser can still run
+        }
+    }
+    val document = history.markdown(index)
+    val content = history.content(index)
+    if (content == null) {
+        // Not a painted message. No placement, copy action or bookmark receipt
+        // before loading the exact indexed row. Failed reads can be retried.
+        val role = if (history.index.rows[index].role == app.daiyu.android.domain.Message.USER_ROLE) "我" else "助手"
+        Text(if (failed.value) "$role · 读取失败，点按重试" else "$role · 正在读取历史消息…",
+            modifier.fillMaxWidth().clickable(enabled = failed.value) {
+                failed.value = false; attempt.value++
+            }.padding(vertical = 20.dp), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(imageLoader, history.media) {
         val source = imageLoader
@@ -65,8 +101,9 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     val fallback = remember(content, parts) {
         reconnectFallbackEntriesForTurns(content.turns, content.timeline, parts.values.flatMapTo(hashSetOf()) { it.placedIds })
     }
-    LaunchedEffect(request?.serial, target) {
-        if (request != null && target >= 0) {
+    val positioned = history.ready(index) || failed.value
+    LaunchedEffect(request?.serial, target, positioned) {
+        if (positioned && request != null && target >= 0) {
             withFrameNanos { }
             requester.bringIntoView()
             onTargetPlaced(request.serial)
@@ -86,9 +123,12 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                         CompositionLocalProvider(LocalScrollTextOrigin provides remember {
                             ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
-                            LocalPreparedHistoryMarkdown provides history.markdown(index),
+                            LocalPreparedHistoryMarkdown provides document,
+                            // mapArchivedDisplay seals terminal archive rows too; a seal is not live playback.
+                            LocalArchiveSourceOnly provides (!positioned && turn.status == RunStatus.COMPLETED &&
+                                !turn.isStreaming && !turn.stopRequested),
                             LocalReplySegments provides replySegments,
-                            LocalArchiveTurnCount provides (if (replySegments != null && history.markdown(index) != null &&
+                            LocalArchiveTurnCount provides (if (replySegments != null && document != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
                                 archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),

@@ -22,7 +22,7 @@ internal class RetainedDisplayWindow {
 
     private fun cacheable(window: MessageDisplayWindow): Boolean {
         // Bound retained text and object count. Active runs still use the live runtime, never this cache.
-        var budget = 256 * 1024L
+        var budget = ChatCacheBudget.TAIL_BYTES
         fun spend(block: MessageBlock): Boolean {
             budget -= 128L + when (block) {
                 is MessageBlock.Text -> block.itemId.length.toLong() + block.text.length

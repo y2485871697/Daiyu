@@ -46,7 +46,7 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertLess(selection.index('preparePaneSnapshot(id, snapshot, prepare, revision.data,'), selection.index('select(snapshot.conversation, snapshot)'))
         self.assertLess(selection.index('select(snapshot.conversation, snapshot)'), selection.index('paneDisplayWindowReader(snapshot.conversation.id)'))
         self.assertIn(
-            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {',
+            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)) {',
             ' '.join(selection.split()),
         )
         self.assertLess(selection.index('if (revision != currentPaneRevision()) {'), selection.index('if (snapshot == null)'))

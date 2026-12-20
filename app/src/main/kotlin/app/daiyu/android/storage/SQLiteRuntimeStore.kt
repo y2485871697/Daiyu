@@ -29,6 +29,13 @@ internal class SQLiteRuntimeStore private constructor(
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
     private val processOwner = UUID.randomUUID().toString()
     private val turns = CheckpointTurns()
+    private val preparationGate = CheckpointPreparation()
+
+    // Never wait for a ticket while already holding the writer monitor.
+    private fun ordered(value: RunCheckpoint, work: () -> Unit) {
+        if (Thread.holdsLock(this)) work()
+        else preparationGate.run(value.message.conversationId.value, value.revision == 1L, work)
+    }
     @Volatile internal var visibleReplies: ReplyAdmissionGate? = null
     // Only weak identity witnesses; never a second history graph or byte array.
     private val runningFrames = LinkedHashMap<String, RunningHistoryFrame>()
@@ -164,9 +171,10 @@ internal class SQLiteRuntimeStore private constructor(
 
     // The paired cloud control disables speculation only. Both cases retain
     // the same full check, monitor, transaction, CAS and publication path.
-    internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean) {
+    internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean) = ordered(checkpoint) {
         val pressure = RuntimeDiagnostics.checkpointPressure
         if (checkpoint.revision == 1L) pressure?.sendWindow?.start(Startup.FIRST_WAIT)
+        lateinit var plan: PreparedCommit
         var checked: CheckpointJsonWriter.PrefixCheck? = null
         val gate = visibleReplies
         val queue = gate != null && !Thread.holdsLock(this) && checkpoint.revision > 1L &&
@@ -177,7 +185,8 @@ internal class SQLiteRuntimeStore private constructor(
                 // Only read a published immutable spelling from the synchronized map.
                 // No access to working buffers, DB, transaction or lease state here.
                 // Re-read the candidate and message under the original store monitor.
-                val m = checkpoint.message
+                plan = prepareCommit(checkpoint)
+                val m = plan.value.message
                 if (overlapPrefix && checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
                     val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
                     if (spelling != null) {
@@ -192,30 +201,56 @@ internal class SQLiteRuntimeStore private constructor(
                 }
             }) { CheckpointInterrupt.protect {
                 val probe = pressure?.visitProbe
-                if (probe == null) commit(checkpoint, null, pressure, checked)
-                else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(checkpoint, null, pressure, checked) }
+                if (probe == null) commit(plan, null, pressure, checked)
+                else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked) }
             } }
         } finally { if (admitted) turns.leave() }
     }
-    override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) {
+    override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) = ordered(checkpoint) {
         val pressure = RuntimeDiagnostics.checkpointPressure
-        withCheckpointMonitor(this, pressure) {
+        lateinit var plan: PreparedCommit
+        withCheckpointMonitor(this, pressure, beforeLock = {
             require(checkpoint.phase == ExecutionPhase.PAUSED || checkpoint.phase == ExecutionPhase.BOUNDARY)
-            require(checkpoint.supplements.count { it.id == supplement.id } == 1 &&
-                checkpoint.supplements.single { it.id == supplement.id } == supplement)
-            CheckpointInterrupt.protect { commit(checkpoint, supplement, pressure) }
-        }
+            plan = prepareCommit(checkpoint, allowFrame = false)
+            require(plan.value.supplements.single { it.id == supplement.id } == supplement)
+        }) { CheckpointInterrupt.protect {
+            commit(plan, plan.value.supplements.single { it.id == supplement.id }, pressure)
+        } }
     }
-    private fun commit(input: RunCheckpoint, supplement: Message?, pressure: CheckpointPressure?,
-        checked: CheckpointJsonWriter.PrefixCheck? = null) {
-        available(); check(recovered)
-        val first = if (input.revision == 1L) pressure?.sendWindow else null
-        first?.start(Startup.FIRST_ENCODE)
-        checkpointJsonWriter.trimBeforeCheckpoint()
-        val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) { CheckpointPreservation.freeze(input) }
+
+    private class PreparedCommit(val value: RunCheckpoint, val evidence: List<CheckpointDisplayEvidence.Entry>,
+        val initialFrame: RunningHistoryFrame.Write?)
+
+    // Pure work only. Freeze every container supplying the evidence, so a queued
+    // writer cannot publish hashes for different tools. Initial history encoding
+    // uses a private writer, never a loan from the shared CAS/reuse buffers.
+    private fun prepareCommit(input: RunCheckpoint, allowFrame: Boolean = true): PreparedCommit {
+        val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) {
+            val frozen = CheckpointPreservation.freeze(input)
+            val messages = app.daiyu.android.context.freezeContextMessages(listOf(input.message))
+            frozen.copy(message = messages.single(), tools = input.tools.toList(), outputs = input.outputs.toList(),
+                supplements = app.daiyu.android.context.freezeContextMessages(input.supplements))
+        }
         require(checkpoint.usage.all { it.source == UsageRequestSource.MAIN || it.source == UsageRequestSource.SUMMARY }) {
             "additional_usage_must_not_modify_parent_checkpoint"
         }
+        val frame = if (allowFrame && checkpoint.revision == 1L && checkpoint.history.isNotEmpty() &&
+            checkpoint.context == null) CheckpointInterrupt.protect {
+            RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
+                RunningHistoryFrame.prepare(checkpoint, processOwner, null,
+                    CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false))
+            }
+        } else null
+        return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint), frame)
+    }
+
+    private fun commit(plan: PreparedCommit, supplement: Message?, pressure: CheckpointPressure?,
+        checked: CheckpointJsonWriter.PrefixCheck? = null) {
+        available(); check(recovered)
+        val checkpoint = plan.value
+        val first = if (checkpoint.revision == 1L) pressure?.sendWindow else null
+        first?.start(Startup.FIRST_ENCODE)
+        checkpointJsonWriter.trimBeforeCheckpoint()
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
@@ -223,8 +258,15 @@ internal class SQLiteRuntimeStore private constructor(
             pressure?.preparedRow(encodeStart)
             var projection: ProjectedHistoryPrefix.Plan? = null
             val messageKey = checkpoint.message.id.value
-            val frameWrite = if (supplement == null && (runningFrames.size < 32 || messageKey in runningFrames))
-                RunningHistoryFrame.prepare(checkpoint, processOwner, runningFrames[messageKey], checkpointJsonWriter) else null
+            val frameWrite = when {
+                supplement != null -> null
+                checkpoint.revision == 1L -> plan.initialFrame?.takeIf {
+                    runningFrames.size < 32 && messageKey !in runningFrames && it.frame.stillCovers(checkpoint.history)
+                }
+                else -> runningFrames[messageKey]?.let { previous ->
+                    RunningHistoryFrame.prepare(checkpoint, processOwner, previous, checkpointJsonWriter)
+                }
+            }
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 if (frameWrite != null) return@measure CheckpointPayload(frameWrite.hot)
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
@@ -307,7 +349,7 @@ internal class SQLiteRuntimeStore private constructor(
                 // Cursor closed; payload equality, preservation and the live row were checked above.
                 encoded = output.finish(checkpointReuse, prior)
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
-                writeCheckpoint(db, checkpoint, encoded, prior?.first)
+                writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
                 frameWrite?.verify(db)
                 pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their
@@ -505,7 +547,8 @@ internal class SQLiteRuntimeStore private constructor(
         require(a.id == b.id && a.conversationId == b.conversationId && a.runId == b.runId)
     }
     private fun writeCheckpoint(db: SQLiteDatabase, checkpoint: RunCheckpoint, encoded: ByteArray,
-        prior: RuntimeCheckpointStamp?, recoveryOwner: String? = null) {
+        prior: RuntimeCheckpointStamp?, recoveryOwner: String? = null,
+        evidence: List<CheckpointDisplayEvidence.Entry> = CheckpointDisplayEvidence.prepare(checkpoint)) {
         val columns = "message_id,conversation_id,run_id,owner,revision,phase,process_owner,payload"
         val sql = if (prior == null) "INSERT INTO runtime_checkpoints($columns) VALUES(?,?,?,?,?,?,?,CAST(? AS TEXT))"
             else "UPDATE runtime_checkpoints SET message_id=?,conversation_id=?,run_id=?,owner=?,revision=?,phase=?,process_owner=?,payload=CAST(? AS TEXT) " +
@@ -532,7 +575,7 @@ internal class SQLiteRuntimeStore private constructor(
         check(db.compileStatement("SELECT CAST(payload AS BLOB)=? FROM runtime_checkpoints WHERE message_id=?").use {
             it.bindBlob(1, encoded); it.bindString(2, checkpoint.message.id.value); it.simpleQueryForLong() == 1L
         }) { "检查点写入回执不一致" }
-        CheckpointDisplayEvidence.write(db, checkpoint, recoveryOwner)
+        CheckpointDisplayEvidence.write(db, checkpoint, recoveryOwner, evidence)
     }
     @Synchronized override fun close() {
         if (!closed) {

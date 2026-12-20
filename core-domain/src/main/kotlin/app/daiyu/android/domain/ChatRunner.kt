@@ -400,8 +400,16 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
 
     private suspend fun runBody(initial: Message, history: List<Message>, allowBarrier: Boolean): Message {
         var current = initial
-        var sourceHistory = history.toList()
+        fun own(rows: List<Message>) = options.freezeHistory?.invoke(rows) ?: rows.toList()
+        var sourceHistory = own(history)
         var modelHistory = sourceHistory
+        // Only a host-frozen prefix can be shared with later durable snapshots.
+        // Active reasoning clocks must still be sampled at each commit boundary.
+        fun stablePrefix(rows: List<Message>) = options.freezeHistory != null && rows.none { row ->
+            row.reportedReasoning.any { it.activeSinceNanos != null } ||
+                row.historySegments.any { segment -> segment.reportedReasoning.any { it.activeSinceNanos != null } }
+        }
+        var sharePrefix = stablePrefix(modelHistory)
         var segmentHistory = RunnerHistorySegments(initial) { reasoningInterruptedAtNanos ?: System.nanoTime() }
         val contextRuntime = options.contextRuntime
         var contextState = contextRuntime?.let { RunContextCheckpoint(meter = it.initialMeter?.copy(overflowRetries = 0, pressureTokens = null) ?: ContextMeterCheckpoint()) }
@@ -430,9 +438,23 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         }
         var sessionAwaitingFirstNext = false
         var requestDefinitions = emptyList<ToolDefinition>()
-        fun effectiveHistory(message: Message = current): List<Message> = if (contextRuntime == null) modelHistory else modelHistory +
+        fun contextTail(message: Message): List<Message> = if (contextRuntime == null) emptyList() else
             MessageHistory.expand(listOf(segmentHistory.project(message).copy(status = RunStatus.COMPLETED, error = null)))
                 .drop(acceptedContextSegments)
+        fun effectiveHistory(message: Message = current): List<Message> =
+            if (contextRuntime == null) modelHistory else modelHistory + contextTail(message)
+        fun checkpointHistory(message: Message, now: Long): List<Message> {
+            if (!sharePrefix) return effectiveHistory(message).map { it.frozenReasoning(now) }
+            val tail = contextTail(message)
+            if (tail.isEmpty()) return modelHistory
+            // Neither the runner nor a later compaction may redirect an old checkpoint.
+            val prefix = modelHistory
+            val suffix = tail.map { it.frozenReasoning(now) }
+            return object : AbstractList<Message>(), java.util.RandomAccess {
+                override val size = prefix.size + suffix.size
+                override fun get(index: Int) = if (index < prefix.size) prefix[index] else suffix[index - prefix.size]
+            }
+        }
         fun meterHistory(message: Message = current): List<Message> = effectiveHistory(message).let { rows ->
             val last = rows.lastOrNull()
             if (last != null && last.id == message.id && last.role == Message.ASSISTANT_ROLE &&
@@ -456,7 +478,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         fun snapshot(message: Message = current, usageSnapshot: List<RequestUsageCheckpoint> = usage): RunCheckpoint {
             return synchronized(terminalLock) {
                 val now = reasoningInterruptedAtNanos ?: System.nanoTime()
-                RunCheckpoint(message.frozenReasoning(now), effectiveHistory(message).map { it.frozenReasoning(now) },
+                RunCheckpoint(message.frozenReasoning(now), checkpointHistory(message, now),
                     if (message.status != RunStatus.RUNNING) ExecutionPhase.TERMINAL else execution.phase,
                     records.values.toList(), outputs, supplements.toList(), round, requestUnconfirmed,
                     owner = owner, revision = revision + 1,
@@ -608,7 +630,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
                 current = sealed
                 acceptedContextSegments = sealed.historySegments.size
-                sourceHistory = candidate.toList(); modelHistory = sourceHistory
+                sourceHistory = own(candidate); modelHistory = sourceHistory
+                sharePrefix = stablePrefix(modelHistory)
                 outputs = emptyList()
                 transportCheckpoint = null
                 contextState = checkNotNull(contextState).let { state -> state.copy(input = null, calibration = null, pressure = null,
@@ -785,8 +808,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 val sealed = segmentHistory.sealSession(current, acceptedUsers)
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
                 outputs = emptyList()
-                modelHistory = if (contextRuntime == null) sourceHistory + sealed.copy(status = RunStatus.COMPLETED, error = null)
-                    else effectiveHistory()
+                modelHistory = own(if (contextRuntime == null) sourceHistory + sealed.copy(status = RunStatus.COMPLETED, error = null)
+                    else effectiveHistory())
+                sharePrefix = stablePrefix(modelHistory)
                 if (contextRuntime != null) acceptedContextSegments = sealed.historySegments.size
                 apply(sealed)
             }
@@ -844,7 +868,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     if (!admitted) continue
                     val opened = try {
                         diagnostic(RunDiagnosticStage.MODEL_OPEN) {
-                            val projected = ModelHistory.requireResolvedTools(modelHistory)
+                            val resolved = ModelHistory.requireResolvedTools(modelHistory)
+                            val projected = if (options.freezeHistory != null && resolved.size == modelHistory.size &&
+                                resolved.indices.all { resolved[it] === modelHistory[it] }) modelHistory else resolved
                             if (tool is CatalogTool) model.open(projected, requestDefinitions) else model.open(projected)
                         }
                     } catch (failure: Exception) {

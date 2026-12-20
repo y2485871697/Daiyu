@@ -3,6 +3,7 @@ package app.daiyu.android.model
 import app.daiyu.android.domain.delegation.ChildModelPostObservation
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.model.sessiongateway.SessionGateway
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
 import org.json.JSONArray
@@ -54,15 +55,19 @@ class MessagesModel internal constructor(
         private val beforeConnect: () -> Unit,
     ) : RequestRetryModelSession {
         private val endpoint = MessagesRequest.endpoint(settings)
-        private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
-        private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.MESSAGES, capability, historySnapshot, images)
-        private var messages = MessagesRequest.history(historySnapshot, imagePlan, references = sessionContext?.messageReferences)
+        private val imagePlan: FrozenMessageImagePlan?
+        private val transcript: SessionTranscript
+        init {
+            val snapshot = FrozenMessageImagePlan.snapshot(history)
+            imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.MESSAGES, capability, snapshot, images)
+            transcript = SessionTranscript(MessagesRequest.history(snapshot, imagePlan, references = sessionContext?.messageReferences))
+        }
+        private val messages get() = transcript.sourceRows
         private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(messages).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
         init { tools = visibleTools(tools) }
-        private val ownItems = mutableListOf<String>()
         private val cancelled = AtomicBoolean(false)
         @Volatile private var connection: ModelHttpConnection? = null
         @Volatile private var connectionTrace: Pair<ModelHttpConnection, ProviderRequestTrace>? = null
@@ -112,16 +117,12 @@ class MessagesModel internal constructor(
             require(outputs.map { it.callId.value }.toSet() == pending && outputs.size == pending.size) {
                 "Tool outputs must match all pending tool calls exactly once"
             }
-            val savedMessages = messages.toString()
-            val savedItems = ownItems.toList()
             val savedPending = pending
             val savedPause = lastServerPause
             val savedContinuation = serverContinuation
             val savedStarted = started
             val savedTools = tools
-            retry.capture(outputs) {
-                messages = JSONArray(savedMessages)
-                ownItems.clear(); ownItems.addAll(savedItems)
+            transcript.capture(retry, outputs) {
                 pending = savedPending; lastServerPause = savedPause; serverContinuation = savedContinuation; started = savedStarted; usable = true; tools = savedTools
             }
             started = true
@@ -131,7 +132,7 @@ class MessagesModel internal constructor(
                 val content = JSONArray()
                 outputs.forEach { content.put(MessagesRequest.result(it.callId.value, it.output)) }
                 val item = MessagesRequest.message("user", content)
-                messages.put(item); ownItems.add(item.toString())
+                transcript.append(item)
             }
             val continuation = retry.continuation
             if (continuation.hasAcceptedOutput) {
@@ -140,11 +141,11 @@ class MessagesModel internal constructor(
                     "user" to continuation.instruction)
                 additions.forEach { (role, text) ->
                     val row = MessagesRequest.message(role, JSONArray().put(JSONObject().put("type", "text").put("text", text)))
-                    messages.put(row); ownItems.add(row.toString())
+                    transcript.append(row)
                 }
             }
             var request = MessagesRequest.withAssistantInstructions(
-                settings.requestOptions.apply(MessagesRequest.body(settings.model, messages, tools, maxTokens,
+                settings.requestOptions.apply(MessagesRequest.body(settings.model, transcript.requestRows(), tools, maxTokens,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.MESSAGES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools)),
                 assistantInstructions,
@@ -228,8 +229,8 @@ class MessagesModel internal constructor(
                         val block = content.getJSONObject(i)
                         if (block.getString("type") == "tool_use") calls.add(block.getString("id"))
                     }
-                    messages.put(item); ownItems.add(raw)
-                    deliver(ModelEvent.ProtocolOutput(ownItems.toList()))
+                    transcript.append(item, raw)
+                    deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
                     checkCancelled()
                     pending = calls
                 }

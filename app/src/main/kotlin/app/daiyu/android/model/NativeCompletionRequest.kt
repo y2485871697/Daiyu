@@ -213,7 +213,7 @@ internal object NativeCompletionRequest {
         requireNative(settings.protocol)
         val gemini = settings.protocol == ProviderProtocol.GEMINI
         val contents = JSONArray().also { projected ->
-            for (index in 0 until history.length()) projected.put(JSONObject(history.getJSONObject(index).toString())
+            for (index in 0 until history.length()) projected.put(RequestBodyMerge.copyObject(history.getJSONObject(index))
                 .also { it.remove("groundingMetadata"); it.remove("search_sources"); it.remove("search_info") })
         }
         val request = if (gemini) JSONObject().put("contents", contents) else JSONObject().put("model", settings.model)

@@ -40,7 +40,7 @@ object RequestBodyMerge {
         return result
     }
 
-    private fun copyObject(source: JSONObject): JSONObject {
+    internal fun copyObject(source: JSONObject): JSONObject {
         val copy = JSONObject()
         val keys = source.keys()
         while (keys.hasNext()) {
@@ -50,7 +50,7 @@ object RequestBodyMerge {
         return copy
     }
 
-    private fun copyArray(source: JSONArray): JSONArray {
+    internal fun copyArray(source: JSONArray): JSONArray {
         val copy = JSONArray()
         for (index in 0 until source.length()) {
             copy.put(copyValue(source.get(index)))

@@ -50,7 +50,26 @@ internal object CheckpointDisplayEvidence {
         }
     }
 
-    fun write(db: SQLiteDatabase, checkpoint: RunCheckpoint, recoveryOwner: String?) {
+    internal class Entry(val position: Int, val id: String, val name: String, val arguments: String,
+        val result: String?, val disposition: ToolDisposition?)
+
+    // No database or shared writer here. Never keep a second copy of tool payloads.
+    fun prepare(checkpoint: RunCheckpoint): List<Entry> {
+        if (checkpoint.tools.isEmpty()) return emptyList()
+        val hasher by lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
+        fun entry(position: Int, call: ToolInvocation, result: String?, disposition: ToolDisposition?) =
+            Entry(position, call.id.value, call.name, hasher.hash(call.arguments), result?.let(hasher::hash), disposition)
+        val occurrences = checkpoint.tools.groupingBy { it.invocation.id }.eachCount()
+        return buildList {
+            RetainedToolOutcomes.outcomes(checkpoint.message, checkpoint.tools).forEach { (key, disposition) ->
+                if (occurrences[key.invocation.id] == 1) add(entry(key.position, key.invocation, key.text, disposition))
+            }
+            for (tool in checkpoint.tools) if (tool.invocation.name == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME)
+                add(entry(-1, tool.invocation, null, null))
+        }
+    }
+
+    fun write(db: SQLiteDatabase, checkpoint: RunCheckpoint, recoveryOwner: String?, entries: List<Entry> = prepare(checkpoint)) {
         check(db.inTransaction())
         val m = checkpoint.message
         val id = m.id.value
@@ -59,18 +78,51 @@ internal object CheckpointDisplayEvidence {
             put("message_id", id); put("conversation_id", m.conversationId.value); put("run_id", m.runId.value)
             put("owner", checkpoint.owner); put("revision", checkpoint.revision); put("recovery_owner", recoveryOwner)
         }) != -1L)
-        val hasher by lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
-        fun insert(position: Int, invocation: ToolInvocation, result: String?, disposition: ToolDisposition?) {
+        for (entry in entries) {
             check(db.insertOrThrow(TOOLS, null, ContentValues().apply {
-                put("message_id", id); put("position", position); put("call_id", invocation.id.value); put("name", invocation.name)
-                put("arguments_hash", hasher.hash(invocation.arguments)); put("result_hash", result?.let { hasher.hash(it) }); put("disposition", disposition?.name)
+                put("message_id", id); put("position", entry.position); put("call_id", entry.id); put("name", entry.name)
+                put("arguments_hash", entry.arguments); put("result_hash", entry.result); put("disposition", entry.disposition?.name)
             }) != -1L)
         }
-        RetainedToolOutcomes.outcomes(m, checkpoint.tools).forEach { (key, disposition) ->
-            insert(key.position, key.invocation, key.text, disposition)
+    }
+
+    // A header is retired by any parent UPDATE/DELETE. Resolve just this call against
+    // the exact committed owner and position, never a cache or a similarly named call.
+    fun screenshot(db: SQLiteDatabase, message: Message, callId: String): ToolRecord? {
+        check(db.inTransaction() && message.role == Message.ASSISTANT_ROLE)
+        val args = arrayOf(callId, message.id.value, message.conversationId.value, message.runId.value)
+        val proof = db.rawQuery("""SELECT t.position,t.name,t.arguments_hash,t.result_hash,t.disposition
+            FROM $HEADER h JOIN runtime_checkpoints r ON r.message_id=h.message_id
+                AND r.revision=h.revision AND r.owner=h.owner AND r.conversation_id=h.conversation_id AND r.run_id=h.run_id
+            LEFT JOIN $TOOLS t ON t.message_id=h.message_id AND t.position>=0 AND t.call_id=?
+            WHERE h.message_id=? AND h.conversation_id=? AND h.run_id=? LIMIT 2""", args).use { c ->
+            if (!c.moveToFirst()) null else {
+                if (c.isNull(0) || c.isNull(3) || c.count != 1) return null
+                Entry(c.getInt(0), callId, c.getString(1), c.getString(2), c.getString(3), ToolDisposition.valueOf(c.getString(4)))
+            }
         }
-        checkpoint.tools.filter { it.invocation.name == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME }
-            .forEach { insert(-1, it.invocation, null, null) }
+        val names = setOf("screen", "browser_read", "browser_write")
+        val blocks = if (message.historySegments.isEmpty()) message.blocks.asSequence() else
+            message.historySegments.asSequence().filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks.asSequence() }
+        val match = blocks.filterIsInstance<MessageBlock.Tool>().withIndex().singleOrNull {
+            it.value.invocation.id.value == callId
+        } ?: return null
+        val tool = match.value
+        if (proof == null) {
+            // Pre-projection databases: never infer success from an owner block alone.
+            val prior = SQLiteRuntimeStore.readCheckpointSnapshot(db, message.id.value) ?: return null
+            check(prior.message.id == message.id && prior.message.role == message.role &&
+                prior.message.conversationId == message.conversationId && prior.message.runId == message.runId)
+            val record = prior.tools.singleOrNull { it.invocation.id.value == callId } ?: return null
+            return record.takeIf { it.disposition == ToolDisposition.SUCCEEDED && it.invocation.name in names &&
+                it.invocation == tool.invocation && it.result != null && it.result == tool.result }
+        }
+        if (proof.position != match.index || proof.name !in names || proof.disposition != ToolDisposition.SUCCEEDED) return null
+        val result = tool.result ?: return null
+        val hash = EvidenceHasher()
+        if (tool.invocation.id.value != callId || tool.invocation.name != proof.name ||
+            hash.hash(tool.invocation.arguments) != proof.arguments || hash.hash(result) != proof.result) return null
+        return ToolRecord(tool.invocation, ToolDisposition.SUCCEEDED, result)
     }
 
     class LegacyBudget(var remaining: Long = HistoryMemoryBudget.current().legacyCheckpointBytes)

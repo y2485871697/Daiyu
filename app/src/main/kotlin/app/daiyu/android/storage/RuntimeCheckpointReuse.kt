@@ -69,8 +69,18 @@ internal class RuntimeCheckpointReuse(
     }
     private val reserved: Int get() = if (!compact) 0 else packed.values.sumOf { it.charge } +
         (scratch?.size ?: 0) + (spare?.size ?: 0) + (if (encoder == null) 0 else 544 * 1024)
-    internal fun availableForRows(): Int = if (!compact || retired.isNotEmpty()) 0
-        else (maxBytes - retainedBytes - reserved - optionalBytes).coerceIn(0, ROW_CREDIT_LIMIT)
+    internal fun availableForRows(): Int {
+        if (!compact) return 0
+        var remaining = maxBytes - retainedBytes - reserved - optionalBytes
+        // Old large-buffer regime still owns all slack. Small links are
+        // charged individually so one idle slot cannot revoke all row credit.
+        for (slot in retired) {
+            val bytes = slot.get()?.size ?: continue
+            if (bytes >= 512 * 1024) return 0
+            remaining -= bytes
+        }
+        return remaining.coerceIn(0, ROW_CREDIT_LIMIT)
+    }
     private fun releasePacked() {
         discardOthers()
         packed.clear(); scratch = null; spare = null; restored = null; encoder = null
@@ -193,9 +203,10 @@ internal class RuntimeCheckpointReuse(
         return null
     }
 
-    private fun retire(previous: ByteArray?, encoded: ByteArray) {
+    private fun retire(previous: ByteArray?, encoded: ByteArray, linked: Boolean) {
         var remaining = maxBytes - retainedBytes - reserved
-        val candidate = previous?.takeIf { it.size == encoded.size && it.size >= 512 * 1024 &&
+        val candidate = previous?.takeIf { it.size == encoded.size &&
+            (it.size >= 512 * 1024 || (compact && linked && it.size >= HOT_MIN)) &&
             entries.values.none { live -> live.encoded === it } }
         // Only keep lengths still in use. Sorted largest first: a smaller, newer
         // buffer must not repeatedly displace a more expensive active size class.
@@ -331,7 +342,7 @@ internal class RuntimeCheckpointReuse(
         }
         entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint), linked)
         retainedBytes += encoded.size
-        retire(reusable, encoded)
+        retire(reusable, encoded, linked)
     }
 
     fun clear() {
@@ -345,6 +356,7 @@ internal class RuntimeCheckpointReuse(
     companion object {
         private const val ROW_CREDIT_LIMIT = 10 * 1024 * 1024
         private const val MAX_ENTRIES = 4
+        internal const val HOT_MIN = 8192
         private const val SMALL_LIMIT = 256 * 1024
         private const val SMALL_SLOTS = 20
         private val EMPTY = ByteArray(0)

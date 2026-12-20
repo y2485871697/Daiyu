@@ -12,16 +12,14 @@ internal class SendHistoryBudget(private val cancelled: () -> Boolean,
     private val retained = RetainedHistory()
 
     companion object {
-        // Same emergency reserve at read and commit. Dead objects are not live demand:
-        // only request collection at the emergency boundary, and resample before failing.
-        // No sleep, transaction restart, finalizer drain or request replay.
+        // Same emergency reserve at read and commit. Recheck without forcing
+        // collection or replaying a partially prepared send.
         internal fun guardLiveHeap() {
             val runtime = Runtime.getRuntime()
             val max = runtime.maxMemory()
             val reserve = minOf(16L * 1024 * 1024, max / 16)
             val remaining = max - (runtime.totalMemory() - runtime.freeMemory())
             if (remaining >= reserve) return
-            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) System.gc()
             val now = max - (runtime.totalMemory() - runtime.freeMemory())
             if (Thread.currentThread().isInterrupted) throw CancellationException()
             if (now < reserve) {

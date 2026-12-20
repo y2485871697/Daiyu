@@ -471,6 +471,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             log("checkpoint_turns=1")
             phase = "row_check"
             RuntimeRowCheck.verify()
+            ProjectedHistoryCheck.verifyLinkedReuse()
             log("private_row_verified=1")
             ctl.replayHistoryObserver = { _, rows, _ -> input.measureSharing(rows) }
             phase = "launch"

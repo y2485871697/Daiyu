@@ -42,7 +42,7 @@ internal object RunCheckpointCodec {
     internal fun linked(value: RunCheckpoint, writer: CheckpointJsonWriter, frame: RunningHistoryFrame): ByteArray? {
         val limit = MAX_BYTES - RECOVERY_RESERVE - frame.size
         val root = buildRoot(value.copy(history = emptyList()), null).put("history", frame.key)
-        return try { writer.writeCheckpointUtf8(root, limit, running = true) }
+        return try { writer.writeLinkedUtf8(root, limit) }
         catch (_: CheckpointJsonWriter.ByteLimitExceeded) { null } // ordinary full-size checks still apply
     }
 
@@ -113,7 +113,7 @@ internal object RunCheckpointCodec {
     fun decode(text: String): RunCheckpoint = decodeWithRecovery(text).checkpoint
 
     internal fun decodeWithRecovery(text: String,
-        resolveHistory: ((String, Boolean, Int) -> JSONArray)? = null): Decoded {
+        resolveHistory: ((String, Boolean, Int) -> RunningHistoryFrame.Decoded)? = null): Decoded {
         require(Utf8Payload.byteCount(text, Long.MAX_VALUE) <= MAX_BYTES)
         val parser = JSONTokener(text)
         val parsed = parser.nextValue()
@@ -122,13 +122,18 @@ internal object RunCheckpointCodec {
         val version = integer(value, "version")
         require(version in 1L..12L)
         val link = value.opt("history")
-        if (link is String) {
+        val linkedRows = if (link is String) {
             require((version == 6L || version == 7L || version == 8L || version == 12L) &&
                 string(value, "phase") != ExecutionPhase.TERMINAL.name && !value.has("recovery_source_owner"))
             val bytes = Utf8Payload.byteCount(text, Long.MAX_VALUE).toInt()
-            value.put("history", requireNotNull(resolveHistory)(link, version == 12L, MAX_BYTES - RECOVERY_RESERVE - bytes))
-            CheckpointJsonWriter(retainUtf8Fragments = false).measureUtf8(value, MAX_BYTES - RECOVERY_RESERVE)
-        }
+            val frame = requireNotNull(resolveHistory)(link, version == 12L, MAX_BYTES - RECOVERY_RESERVE - bytes)
+            // Account for the expanded array, not its reference or on-disk spelling.
+            // The two brackets are already counted in the empty placeholder.
+            value.put("history", JSONArray())
+            CheckpointJsonWriter(retainUtf8Fragments = false).measureUtf8(value,
+                MAX_BYTES - RECOVERY_RESERVE - (frame.canonicalBytes - 2))
+            frame.rows
+        } else null
         val keys = arrayOf("version", "message", "history", "phase", "tools", "outputs", "supplements", "round",
             "request_unconfirmed", "message_reconciled", "owner", "revision")
         val recoveryOwner = if (value.has("recovery_source_owner")) string(value, "recovery_source_owner") else null
@@ -197,22 +202,7 @@ internal object RunCheckpointCodec {
         fun projectedHistory(): List<Message> {
             val rows = value.getJSONArray("history")
             require(rows.length() <= ArchiveCodec.MAX_MESSAGES)
-            return (0 until rows.length()).map { index ->
-                val original = rows.getJSONObject(index)
-                val hasReported = original.has("reported_reasoning")
-                val item = if (!hasReported) original else JSONObject().apply {
-                    original.keys().forEach { if (it != "reported_reasoning") put(it, original.get(it)) }
-                }
-                val reported = if (!hasReported) emptyList() else {
-                    val parts = original.getJSONArray("reported_reasoning")
-                    require(parts.length() in 1..1024)
-                    (0 until parts.length()).map { i ->
-                        ReportedReasoningCodec.decode(parts.getJSONObject(i))
-                    }
-                }
-                ArchiveCodec.decodeCheckpointArray(JSONArray().put(item), measure)
-                    .single().copy(reportedReasoning = reported).also(::validateReportedReasoning)
-            }
+            return (0 until rows.length()).map { index -> projectedRow(rows.getJSONObject(index), measure) }
         }
         val message = messages("message").single()
         val tools = value.getJSONArray("tools")
@@ -221,7 +211,7 @@ internal object RunCheckpointCodec {
         val outputs = value.getJSONArray("outputs")
         require(tools.length() <= 10_000 && outputs.length() <= 10_000)
         val round = integer(value, "round"); require(round in 0..Int.MAX_VALUE.toLong())
-        return Decoded(RunCheckpoint(message, if (context != null || version == 12L) projectedHistory() else messages("history"), ExecutionPhase.valueOf(string(value, "phase")),
+        return Decoded(RunCheckpoint(message, linkedRows ?: if (context != null || version == 12L) projectedHistory() else messages("history"), ExecutionPhase.valueOf(string(value, "phase")),
             (0 until tools.length()).map { i -> val t = tools.getJSONObject(i)
                 fields(t, "id", "name", "arguments", "disposition", "result")
                 ToolRecord(ToolInvocation(ToolCallId(string(t, "id")), string(t, "name"), string(t, "arguments")),
@@ -231,6 +221,23 @@ internal object RunCheckpointCodec {
             messages("supplements"), round.toInt(), boolean(value, "request_unconfirmed"), boolean(value, "message_reconciled"),
             string(value, "owner"), integer(value, "revision"), pending, request, usage, usageRequests, transport, context, logicalTail = version == 12L).also(::validate), recoveryOwner)
     }
+
+    internal fun projectedRow(original: JSONObject, measure: CheckpointJsonWriter): Message {
+        val hasReported = original.has("reported_reasoning")
+        val item = if (!hasReported) original else JSONObject().apply {
+            original.keys().forEach { if (it != "reported_reasoning") put(it, original.get(it)) }
+        }
+        val reported = if (!hasReported) emptyList() else {
+            val parts = original.getJSONArray("reported_reasoning")
+            require(parts.length() in 1..1024)
+            (0 until parts.length()).map { i ->
+                ReportedReasoningCodec.decode(parts.getJSONObject(i))
+            }
+        }
+        return ArchiveCodec.decodeCheckpointArray(JSONArray().put(item), measure)
+            .single().copy(reportedReasoning = reported).also(::validateReportedReasoning)
+    }
+
     private fun validate(value: RunCheckpoint) {
         require(value.owner.isNotBlank() && value.owner.length <= 200 && value.revision in 1 until Long.MAX_VALUE)
         require(value.round >= 0 && value.messageReconciled)

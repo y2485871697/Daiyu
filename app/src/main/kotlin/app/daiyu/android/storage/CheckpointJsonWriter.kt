@@ -197,6 +197,13 @@ internal class CheckpointJsonWriter(
         return encode(packed, size)
     }
 
+    // Only the lease writer issues linked snapshots. Other callers retain exact
+    // lengths, including cold frames, SQL columns and terminal checkpoints.
+    fun writeLinkedUtf8(root: JSONObject, maxBytes: Int): ByteArray =
+        measuredCheckpoint(root, maxBytes) { packed, size ->
+            writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false, linked = true)
+        }
+
     private var projected: ProjectedHistoryPrefix.Plan? = null
     private var outputPosition = 0
     fun writeCheckpointUtf8(root: JSONObject, maxBytes: Int, running: Boolean,
@@ -260,17 +267,23 @@ internal class CheckpointJsonWriter(
         return minOf(maxBytes - size, (bucket - size % bucket) % bucket)
     }
 
-    private fun writeMeasuredUtf8(root: Any, size: Int, maxBytes: Int, running: Boolean, runningColumn: Boolean): ByteArray {
+    private fun writeMeasuredUtf8(root: Any, size: Int, maxBytes: Int, running: Boolean, runningColumn: Boolean,
+        linked: Boolean = false): ByteArray {
         val stable = running && size >= STABLE_MIN_BYTES
-        val padding = paddingFor(size, maxBytes, stable, runningColumn)
+        val shortLink = linked && checkpointBuffers != null && size in RuntimeCheckpointReuse.HOT_MIN until STABLE_MIN_BYTES
+        // Round a linked delta only, never its history. Keep slack below 1/32.
+        val padding = if (shortLink) {
+            val bucket = minOf(4096, Integer.highestOneBit(size) / 32)
+            minOf(maxBytes - size, (bucket - size % bucket) % bucket)
+        } else paddingFor(size, maxBytes, stable, runningColumn)
         // Only the store's running snapshot may borrow an exact-size retired array.
         // Every byte is overwritten, including padding when the new JSON is shorter.
-        val payload = if (stable) checkpointBuffers?.takeRetired(size + padding) else null
+        val payload = if (stable || shortLink) checkpointBuffers?.takeRetired(size + padding) else null
         val recycled = if (runningColumn) takeColumn(size + padding) else payload
         reusedPayload = payload != null
         if (recycled == null) allowCopy(size + padding)
         val result = recycled ?: ByteArray(size + padding)
-        if (stable || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
+        if (stable || shortLink || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
         var offset = 0
         outputPosition = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->

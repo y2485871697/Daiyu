@@ -6,6 +6,10 @@ import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import java.security.MessageDigest
 import org.json.JSONArray
+import org.json.JSONObject
+import app.daiyu.android.context.ArchiveCodec
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageHistory
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
@@ -46,6 +50,39 @@ internal class RunningHistoryFrame private constructor(
         }
     }
 
+    internal class Decoded(val rows: List<Message>, val canonicalBytes: Int)
+
+    // A cursor owns at most one JSON row. Neither the reader nor its parse tree
+    // escapes; identity and supplement checks still span the complete snapshot.
+    private class FrameRows(private val logical: Boolean) {
+        private val measure = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        private val retained = RetainedHistory()
+        private val rows = ArrayList<Message>()
+        private val identities = HashSet<Triple<String, String, String>>()
+        private var canonical = 2 // []
+
+        fun append(reader: JsonReader) {
+            require(rows.size < ArchiveCodec.MAX_MESSAGES)
+            val item = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE) as JSONObject
+            val comma = if (rows.isEmpty()) 0 else 1
+            val cost = measure.measureUtf8(item, RunCheckpointCodec.MAX_BYTES - canonical - comma)
+            canonical += comma + cost
+            val row = if (logical) RunCheckpointCodec.projectedRow(item, measure) else {
+                val decoded = ArchiveCodec.decodeCheckpointArray(JSONArray().put(item), measure).single()
+                require(identities.add(Triple(decoded.conversationId.value, decoded.runId.value, decoded.id.value)))
+                decoded
+            }
+            rows.add(retained.add(row))
+        }
+
+        fun finish(): Decoded {
+            // Logical rows are validated together by RunCheckpointCodec.validate;
+            // repeated flattened assistant occurrences are legal only there.
+            if (!logical) MessageHistory.validate(rows)
+            return Decoded(rows, canonical)
+        }
+    }
+
     companion object {
         private const val MIN = 256 * 1024
         private const val MAX = 32 * 1024 * 1024
@@ -81,7 +118,7 @@ internal class RunningHistoryFrame private constructor(
             return RunCheckpointCodec.linked(next, writer, frame)?.let { Write(frame, it, data) }
         }
 
-        fun read(db: SQLiteDatabase, id: String, key: String, logical: Boolean, limit: Int): JSONArray {
+        fun read(db: SQLiteDatabase, id: String, key: String, logical: Boolean, limit: Int): Decoded {
             check(db.inTransaction())
             val size = db.rawQuery("SELECT length(payload) FROM runtime_history_frames WHERE message_id=? AND frame_key=?",
                 arrayOf(id, key)).use { check(it.moveToFirst()); it.getLong(0) }
@@ -98,21 +135,20 @@ internal class RunningHistoryFrame private constructor(
                 val stream = DigestInputStream(input, hash)
                 JsonReader(InputStreamReader(stream, decoder)).use { reader ->
                     reader.strictness = Strictness.STRICT
-                    val result = JSONArray()
+                    val result = FrameRows(logical)
                     reader.beginArray()
                     while (reader.hasNext()) {
                         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-                        require(result.length() < app.daiyu.android.context.ArchiveCodec.MAX_MESSAGES)
-                        result.put(app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE))
+                        result.append(reader)
                     }
                     reader.endArray()
                     require(reader.peek() == JsonToken.END_DOCUMENT)
-                    result
+                    result.finish()
                 }
             })
             check(key == (if (logical) "logical:" else "physical:") + hexDigest(hash.digest())) { "runtime_history_frame_invalid" }
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
-                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.FRAME, rows, size)
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.FRAME, rows.rows, size)
             return rows
         }
     }

@@ -14,6 +14,35 @@ import app.daiyu.android.ui.screens.chat.conversation.segmentNearViewport
 
 /** Run outside the timed intervals, on the same Android JSON and compression implementation. */
 internal object ProjectedHistoryCheck {
+    fun verifyLinkedReuse() {
+        val pool = RuntimeCheckpointReuse().apply { enablePacking() }
+        val writer = CheckpointJsonWriter(checkpointBuffers = pool)
+        val row = Message(MessageId("live"), ConversationId("test"), RunId("owner"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val cp = RunCheckpoint(row, emptyList(), ExecutionPhase.STREAMING, owner = "writer", revision = 1L)
+        fun root(n: Int) = JSONObject().put("body", "界".repeat(n))
+        val a = writer.writeLinkedUtf8(root(3003), 16384)
+        pool.committed(cp, "test", a, linked = true)
+        val b = writer.writeLinkedUtf8(root(3002), 16384)
+        check(b !== a && b.size == a.size && pool.expectedPayload("live") === a)
+        pool.committed(cp.copy(revision = 2), "test", b, linked = true)
+        val c = writer.writeLinkedUtf8(root(3001), 16384)
+        check(c === a && pool.expectedPayload("live") === b)
+        val exact = root(3001).toString().toByteArray()
+        check(c.copyOf(exact.size).contentEquals(exact) && (exact.size until c.size).all { c[it] == 32.toByte() })
+        check(writer.writeLinkedUtf8(root(3001), exact.size).contentEquals(exact))
+        check(writer.writeRunningUtf8(root(3001), 16384).contentEquals(exact))
+        pool.clear()
+        check(pool.takeRetired(a.size) == null && pool.expectedPayload("live").isEmpty())
+        val retained = app.daiyu.android.storage.RetainedHistory()
+        val text = "文\u0000😃".repeat(8000)
+        for (suffix in listOf("尾", "尾", "改")) {
+            val before = row.copy(blocks = listOf(MessageBlock.Text("part", text + suffix)))
+            val after = retained.add(before)
+            check(after == before && after.blocks.single() == before.blocks.single())
+        }
+    }
+
     fun verifyLogicalTail() {
         val id = ConversationId("tail-test")
         val owner = Message(MessageId("current"), id, RunId("live"), Message.ASSISTANT_ROLE,

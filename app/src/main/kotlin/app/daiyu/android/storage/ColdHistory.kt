@@ -6,6 +6,20 @@ import java.util.concurrent.CancellationException
 
 /** Private to one traversal, never retained by an immutable list or its getters. */
 internal class ColdTextScratch {
+    // At most one traversal's previous row. A weak source can only nominate
+    // immutable, already verified pages; no owner, row or SQL verdict is shared.
+    private val previous = ArrayList<Pair<WeakReference<String>, ColdText>>(4)
+    fun prior(value: String): ColdText? {
+        for ((source, packed) in previous) if (source.get() == value) return packed
+        return null
+    }
+    fun rotate(folded: Map<String, ColdText?>) {
+        previous.clear()
+        for ((source, packed) in folded) {
+            if (packed != null) previous.add(WeakReference(source) to packed)
+            if (previous.size == 4) break
+        }
+    }
     val slab by lazy(LazyThreadSafetyMode.NONE) { ByteArray(2 * (ColdText.CHUNK + ColdText.MIN)) }
 }
 
@@ -41,13 +55,13 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
         private fun reason(base: ReportedReasoning, body: ColdText): () -> ReportedReasoning = { base.copy(text = body()) }
 
         fun pack(row: Message, encoder: PackedSqlBytes.Encoder, scratch: ColdTextScratch): Message {
-            // Only within this already validated row. Equal independent spellings share
+            // Only after validating the complete row. Equal independent spellings share
             // one compressed representation. The lookup itself never escapes.
             val folded = HashMap<String, ColdText?>()
             fun leaf(value: String): ColdText? {
                 if (value.length < ColdText.MIN) return null
                 if (!folded.containsKey(value)) {
-                    folded[value] = ColdText.make(value, encoder, scratch.slab)
+                    folded[value] = scratch.prior(value) ?: ColdText.make(value, encoder, scratch.slab)
                 }
                 return folded[value]
             }
@@ -79,6 +93,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                 if (b === segment.blocks && p === segment.protocolItems && r === segment.reportedReasoning) segment
                 else segment.copy(blocks = b, protocolItems = p, reportedReasoning = r)
             }
+            scratch.rotate(folded)
             return if (folded.values.none { it != null }) row else row.copy(blocks = body,
                 protocolItems = wire, reportedReasoning = reported, historySegments = segments)
         }
@@ -87,7 +102,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
 
 /** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
  * parse protocol JSON or treat a compressed size as a SQL revision witness. */
-private class ColdText private constructor(private val units: Int, private val pages: List<PackedSqlBytes>,
+internal class ColdText private constructor(private val units: Int, private val pages: List<PackedSqlBytes>,
     original: String, private val ascii: Boolean) : () -> String {
     private var recent = WeakReference(original)
     @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }

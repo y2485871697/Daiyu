@@ -97,7 +97,11 @@ internal object RunningFrameCheck {
                 try {
                     db.execSQL("INSERT INTO runtime_checkpoints VALUES('m','frame-test','r','writer',1,'STREAMING','p',CAST(? AS TEXT))", arrayOf(write.hot))
                     write.verify(db)
-                    check(SQLiteRuntimeStore.readCheckpointSnapshot(db, "m") == input)
+                    val snapshot = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, "m"))
+                    check(snapshot == input)
+                    check(snapshot.history.all { it.blocks is app.daiyu.android.storage.ColdHistoryList<*> })
+                    val decoded = RunningHistoryFrame.read(db, "m", write.frame.key, logical, write.frame.size)
+                    check(decoded.canonicalBytes == write.frame.size && decoded.rows == input.history)
                     val second = checkNotNull(RunningHistoryFrame.prepare(next, "p", write.frame, writer))
                     db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT),revision=2", arrayOf(second.hot))
                     second.verify(db)

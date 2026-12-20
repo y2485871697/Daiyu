@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -239,7 +240,9 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
                     CompositionLocalProvider(LocalStreamingTextClearance provides null) {
                         MarkdownCodeText(block, visibleCharacters, Modifier.testTag("markdown-code-text"),
                             style = TextStyle(color = colors.text, fontFamily = FontFamily.Monospace,
-                                fontSize = 14.sp, lineHeight = 22.sp, textAlign = TextAlign.Left))
+                                fontSize = 14.sp, lineHeight = 22.sp, textAlign = TextAlign.Left,
+                                // Keep the first and last half-leading even for a single visible line.
+                                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)))
                     }
                 }
             }

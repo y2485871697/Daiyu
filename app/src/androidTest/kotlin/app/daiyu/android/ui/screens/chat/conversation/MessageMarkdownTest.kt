@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -1860,17 +1861,27 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         var visible by mutableStateOf(Int.MAX_VALUE)
         var terminal by mutableStateOf(false)
         show { MarkdownCodeBlock(code, visible, terminal) }
+        fun captureCard(name: String) {
+            val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/code-height")
+            check(folder.isDirectory || folder.mkdirs())
+            val image = ui.onNodeWithTag("markdown-code-block", useUnmergedTree = true).captureToImage()
+            java.io.File(folder, "$name.png").outputStream().use { output ->
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            }
+        }
         ui.mainClock.autoAdvance = false
         try {
             val viewport = ui.onNodeWithTag("markdown-code-viewport", useUnmergedTree = true)
             val initialHeight = viewport.fetchSemanticsNode().boundsInRoot.height
+            captureCard("initial")
             mainThread { code = code.copy(text = "echo first\necho second\necho third") }
             ui.mainClock.advanceTimeBy(100)
             ui.waitForIdle()
             val growingHeight = viewport.fetchSemanticsNode().boundsInRoot.height
             assertTrue("stream grows naturally before the cap", growingHeight > initialHeight + 1f)
             val growingTextHeight = ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
-            assertEquals("stream has no extra height below the cap", growingTextHeight + 8f * activity.resources.displayMetrics.density, growingHeight, 2f)
+            captureCard("growing")
+            assertEquals("stream reserves 8dp on each side vertically", growingTextHeight + 16f * activity.resources.displayMetrics.density, growingHeight, 2f)
             assertEquals(0f, viewport.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].maxValue(), 1f)
             ui.onNodeWithTag("markdown-code-unlock", useUnmergedTree = true).assertDoesNotExist()
             mainThread { code = code.copy(text = (1..60).joinToString("\n") { "echo $it" }) }

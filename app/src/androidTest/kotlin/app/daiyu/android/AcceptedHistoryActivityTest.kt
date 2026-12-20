@@ -293,7 +293,12 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         try {
             mainThread { setField("loadedWindowReader", reader); call("loadAcceptedHistory", conversation, true, null, false) }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            mainThread { repeat(8) { call("publishChat", false, (field("chatState\$delegate") as State<*>).value.let { (it as ChatScreenState).scrollRequest }) } }
+            mainThread {
+                repeat(8) {
+                    val state = (field("chatState\$delegate") as State<*>).value as ChatScreenState
+                    call("publishChat", false, state.scrollRequest, false)
+                }
+            }
             release.countDown()
             awaitShown { rows -> rows.any { it.second.id == user.id } }
             // This window is smaller than one page: redraws must not restart the acceptance read.

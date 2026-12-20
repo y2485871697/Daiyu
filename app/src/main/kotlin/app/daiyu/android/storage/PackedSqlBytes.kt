@@ -41,7 +41,7 @@ internal class PackedSqlBytes private constructor(
         require(out.size == size)
         restorePrefix(out, timing)
     }
-    // For length-bounded native binds only. A larger scratch may contain a
+    // For length-bounded consumers only. A larger scratch may contain a
     // previous column past size; never bind, compare or return that suffix.
     internal fun restorePrefix(out: ByteArray) = restorePrefix(out, null)
     private fun restorePrefix(out: ByteArray, timing: CheckpointPressure?) {
@@ -185,16 +185,21 @@ internal class PackedSqlBytes private constructor(
             } finally { deflater.end() }
         }
 
-        fun pack(raw: ByteArray, limit: Int): PackedSqlBytes? {
+        fun pack(raw: ByteArray, limit: Int) = packPrefix(raw, raw.size, limit)
+
+        // A receipt may reuse the largest column's slab. Neither folded pages
+        // nor the deflate fallback may observe a byte beyond the current read.
+        internal fun packPrefix(raw: ByteArray, size: Int, limit: Int): PackedSqlBytes? {
+            require(size in 0..raw.size)
             require(limit in PAGE..(512 * 1024))
-            if (raw.size < 4 * PAGE) return null
-            val count = (raw.size - 1) / PAGE + 1
+            if (size < 4 * PAGE) return null
+            val count = (size - 1) / PAGE + 1
             var cost = 64 + count * 16
             val parts = ArrayList<ByteArray>(count)
             var last: ByteArray? = null
             var offset = 0
-            while (offset < raw.size) {
-                val len = minOf(PAGE, raw.size - offset)
+            while (offset < size) {
+                val len = minOf(PAGE, size - offset)
                 raw.copyInto(page, 0, offset, offset + len)
                 val previous = last
                 if (len == PAGE && previous != null && previous.contentEquals(page)) parts.add(previous)
@@ -207,8 +212,8 @@ internal class PackedSqlBytes private constructor(
                 }
                 offset += len
             }
-            if (offset == raw.size) return PackedSqlBytes(raw.size, cost, parts, null)
-            return packColdPrefix(raw, raw.size, limit)
+            if (offset == size) return PackedSqlBytes(size, cost, parts, null)
+            return packColdPrefix(raw, size, limit)
         }
     }
     private companion object { const val PAGE = 8192 }

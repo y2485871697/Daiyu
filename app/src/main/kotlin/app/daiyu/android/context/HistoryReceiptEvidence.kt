@@ -192,20 +192,22 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                 "CAST(history_segments AS BLOB) FROM messages WHERE id=? AND conversation_id=?").use { query ->
                 query.bindText(1, id); query.bindText(2, row.conversationId.value)
                 check(query.step())
-                lengths.mapIndexed { i, length ->
-                    cancelled()
-                    val size = length.toInt()
-                    check(query.getColumnLength(i) == size)
-                    buffer(size) { raw ->
+                // Three independently verified columns, one loan. The actual length,
+                // not slab capacity, is authoritative for both encodings.
+                buffer(lengths.max().toInt(), allowLarger = true) { raw ->
+                    lengths.mapIndexed { i, length ->
+                        cancelled()
+                        val size = length.toInt()
+                        check(query.getColumnLength(i) == size)
                         check(query.readColumnBlob(i, raw, 0, size, 0) == size)
-                        codec.pack(raw, 128 * 1024)
-                    } ?: return value
+                        codec.packPrefix(raw, size, 128 * 1024) ?: return value
+                    }
                 }
             }
         } else names.mapIndexed { i, name ->
             cancelled()
             val size = lengths[i].toInt()
-            buffer(size) { raw ->
+            buffer(size, allowLarger = true) { raw ->
                 SQLiteText.withUtf8Bytes(db, "messages", name, "id", id, ::cancelled, signal) { source ->
                     var off = 0
                     while (off < size) {
@@ -213,7 +215,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                         check(n > 0); off += n
                     }
                     check(source.read() == -1)
-                    codec.pack(raw, 128 * 1024)
+                    codec.packPrefix(raw, size, 128 * 1024)
                 }
             } ?: return value
         }
@@ -267,13 +269,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         // A non-ASCII unit (even an unpaired surrogate) requires the full round trip.
         internal fun packBody(text: String, encoder: PackedSqlBytes.Encoder): PackedSqlBytes? {
             require(text.length in 524288..2097152)
-            buffer(text.length) { bytes ->
+            buffer(text.length, allowLarger = true) { bytes ->
                 for (i in text.indices) {
                     val c = text[i].code
                     if (c > 127) return@buffer
                     bytes[i] = c.toByte()
                 }
-                return encoder.pack(bytes, 128 * 1024)
+                return encoder.packPrefix(bytes, text.length, 128 * 1024)
             }
             val raw = text.toByteArray(Charsets.UTF_8)
             val packed = encoder.pack(raw, 128 * 1024) ?: return null
@@ -281,10 +283,10 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
         // Only the temporary byte array is shared. The returned immutable
         // String never aliases the buffer, which is wiped on every exit.
-        internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size) { bytes ->
+        internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size, allowLarger = true) { bytes ->
             RuntimeDiagnostics.checkpointPressure?.historyWindow?.restored?.addAndGet(packed.size.toLong())
-            packed.restore(bytes)
-            String(bytes, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
+            packed.restorePrefix(bytes)
+            String(bytes, 0, packed.size, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
         }
         private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
             val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
@@ -292,7 +294,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             val raw = synchronized(lock) {
                 var i = scratch.indexOfLast { it.size == size }
                 if (i < 0 && allowLarger) {
-                    // Only length-bounded native binds may see a larger wiped slab.
+                    // Only length-bounded consumers may see a larger wiped slab.
                     for (k in scratch.indices) if (scratch[k].size in size..(size + 65536) &&
                         (i < 0 || scratch[k].size < scratch[i].size)) i = k
                 }

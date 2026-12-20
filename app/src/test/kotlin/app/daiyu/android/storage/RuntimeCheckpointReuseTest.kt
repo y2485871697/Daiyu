@@ -95,6 +95,31 @@ class RuntimeCheckpointReuseTest {
         } finally { finish.countDown(); workers.shutdownNow() }
     }
 
+    @Test fun receiptPrefixNeverCapturesLongerColumnOrAliasesLoan() {
+        val encoder = PackedSqlBytes.Encoder()
+        val loan = ByteArray(600_000) { 91 }
+        for (fold in listOf(true, false)) {
+            val data = ByteArray(540_013) { if (fold) 7 else (it % 91).toByte() }
+            data.copyInto(loan)
+            val saved = checkNotNull(encoder.packPrefix(loan, data.size, 128 * 1024))
+            assertEquals(!fold, saved.deflated)
+            assertEquals(data.size, saved.size)
+            loan.fill(45)
+            saved.restorePrefix(loan)
+            assertArrayEquals(data, loan.copyOf(data.size))
+            assertTrue((data.size until loan.size).all { loan[it] == 45.toByte() })
+        }
+        assertTrue(runCatching { encoder.packPrefix(loan, loan.size + 1, 128 * 1024) }.isFailure)
+        val evidence = app.daiyu.android.context.HistoryReceiptEvidence
+        val base = "abc".repeat(180000)
+        for (text in listOf(base + "longer suffix", base + "🙂", "\u0000" + base, base)) {
+            val saved = checkNotNull(evidence.packBody(text, encoder))
+            assertEquals(text.toByteArray().size, saved.size)
+            assertEquals(text, evidence.restoreBody(saved, saved.size == text.length))
+        }
+        assertNull(evidence.packBody(base + "\ud800", encoder))
+    }
+
     @Test fun extremePrefixRestoreNeverOverwritesPreviousColumnTail() {
         val codec = PackedSqlBytes.Encoder()
         val slab = ByteArray(512 * 1024)

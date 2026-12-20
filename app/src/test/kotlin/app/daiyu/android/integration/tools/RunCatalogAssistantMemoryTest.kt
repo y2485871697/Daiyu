@@ -307,7 +307,7 @@ class RunCatalogAssistantMemoryTest {
             val label = tools.entries().getJSONObject(0).getString("entry_id")
             assertEquals(DispatchOutcome.Unknown("receipt_persistence_failed"), tools.invokeMemory(remove("lost", label)))
             val batch = tools.start(message, listOf(memoryWrite("after-loss", "New fact"))) { false }
-                as app.daiyu.android.domain.runtime.ReceiptBatchStart.Completed
+                as ReceiptBatchStart.Completed
             assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"), batch.receipts.single().outcome)
             assertEquals("", assets.memory("a").content)
             assertTrue(store.backing.transaction { rows -> rows.none { it.callId == "after-loss" } })

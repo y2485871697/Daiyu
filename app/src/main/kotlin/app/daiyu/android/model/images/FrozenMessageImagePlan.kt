@@ -141,7 +141,7 @@ class FrozenMessageImagePlan private constructor(
         // when malformed syntax or excessive depth prevents structural inspection.
         private val rawUnicodeEscape = Regex("""\\u([0-9a-fA-F]{4})""")
         private val malformedMediaToken = Regex(
-            "(?<![A-Za-z0-9_])(?:image|input_image|image_url|output_image|video|input_video|input_video_reference|video_read_call_output|video_metadata_call_output|video_url|input_audio|audio_url|inlineData|inline_data)(?![A-Za-z0-9_])")
+            "(?<![A-Za-z0-9_])(?:image|input_image|image_url|output_image|video|input_video|input_video_reference|video_read_call_output|video_metadata_call_output|video_url|input_audio|audio_url|inlineData|inline_data|fileData|file_data)(?![A-Za-z0-9_])")
         private fun rejectMalformedRawMedia(raw: String) {
             val decoded = rawUnicodeEscape.replace(raw) { it.groupValues[1].toInt(16).toChar().toString() }
             require(!malformedMediaToken.containsMatchIn(decoded)) { "Raw protocol image/video input is not authorized" }
@@ -210,7 +210,7 @@ class FrozenMessageImagePlan private constructor(
                 "Raw protocol image input is not authorized"
             }
             require(type !in setOf("input_audio", "audio_url") && !block.has("input_audio") &&
-                !block.has("audio_url") && !block.has("inlineData") && !block.has("inline_data")) {
+                !block.has("audio_url") && !block.has("fileData") && !block.has("file_data") && !block.has("inlineData") && !block.has("inline_data")) {
                 "Raw protocol media input is not authorized"
             }
             require(type !in setOf("video", "input_video", "video_url", "input_video_reference",

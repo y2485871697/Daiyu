@@ -13,21 +13,21 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 /** Independent, session-local registries. Image uploads are still official-only. Hosted
- * video uses only the configured Responses endpoint's HTTPS sibling and never OAuth. */
+ * audio/video uses only the configured Responses endpoint's HTTPS sibling and never OAuth. */
 internal class OfficialImageFiles(
     private val settings: ModelSettings,
     private val connect: ((URL) -> HttpsURLConnection)?,
     private val cancelled: () -> Boolean,
-    private val videoRegistry: Boolean = false,
+    private val mediaRegistry: Boolean = false,
     private val beforeConnect: () -> Unit = {},
     private val onConnection: (ModelHttpConnection?) -> Unit,
 ) {
     private val files = linkedMapOf<String, String>()
-    private val filesUrl: String get() = if (videoRegistry) checkNotNull(DirectMediaRoute.filesEndpoint(settings)) else FILES
+    private val filesUrl: String get() = if (mediaRegistry) checkNotNull(DirectMediaRoute.filesEndpoint(settings)) else FILES
 
-    fun resolveVideos(request: JSONObject, plan: DirectMediaPlan) {
-        check(videoRegistry && plan.responseVideos.isNotEmpty())
-        val sources = plan.responseVideos.associateBy { it.token }
+    fun resolveMedia(request: JSONObject, plan: DirectMediaPlan) {
+        check(mediaRegistry && plan.hostedMedia.isNotEmpty())
+        val sources = plan.hostedMedia.associateBy { it.token }
         val input = request.getJSONArray("input")
         val slots = linkedMapOf<String, JSONObject>()
         for (i in 0 until input.length()) {
@@ -36,24 +36,30 @@ internal class OfficialImageFiles(
             val parts = row.optJSONArray("content") ?: continue
             for (j in 0 until parts.length()) {
                 val node = parts.optJSONObject(j) ?: continue
-                if (node.opt("type") != "input_video_reference") continue
+                val audio = node.opt("type") == "input_audio" && node.has("file_id")
+                if (!audio && node.opt("type") != "input_video_reference") continue
                 val token = node.getString("file_id")
-                require(node.length() == 3 && node.opt("execution") == "server" && token in sources && slots.put(token, node) == null)
+                require(token in sources && slots.put(token, node) == null)
+                require(audio == plan.mediaMime(token).startsWith("audio/"))
+                require(if (audio) node.length() == 2 else node.length() == 3 && node.opt("execution") == "server")
             }
         }
         require(sources.keys == slots.keys && request.opt("model") == settings.model)
-        val tools = request.optJSONArray("tools") ?: JSONArray().also { request.put("tools", it) }
-        require((0 until tools.length()).none { tools.optJSONObject(it)?.opt("type") == "video_read" })
-        tools.put(JSONObject().put("type", "video_read").put("execution", "server"))
+        if (plan.responseVideos.isNotEmpty()) {
+            val tools = request.optJSONArray("tools") ?: JSONArray().also { request.put("tools", it) }
+            require((0 until tools.length()).none { tools.optJSONObject(it)?.opt("type") == "video_read" })
+            tools.put(JSONObject().put("type", "video_read").put("execution", "server"))
+        }
         for ((token, node) in slots) {
             active()
             val id = synchronized(files) { files[token] } ?: run {
-                plan.record(DiagnosticEvent.RESPONSES_VIDEO_VERIFYING)
-                withVerifiedVideo(sources.getValue(token), ::active) { frozen ->
-                    plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_STARTED)
-                    upload(frozen, plan.videoMime(token), plan::record).also { newId ->
+                val audio = plan.mediaMime(token).startsWith("audio/")
+                if (!audio) plan.record(DiagnosticEvent.RESPONSES_VIDEO_VERIFYING)
+                withVerifiedMedia(sources.getValue(token), ::active) { frozen ->
+                    plan.record(if (audio) DiagnosticEvent.RESPONSES_AUDIO_UPLOAD_STARTED else DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_STARTED)
+                    upload(frozen, plan.mediaMime(token), if (audio) null else plan::record).also { newId ->
                         synchronized(files) { files[token] = newId }
-                        plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
+                        plan.record(if (audio) DiagnosticEvent.RESPONSES_AUDIO_UPLOADED else DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
                     }
                 }
             }
@@ -63,7 +69,7 @@ internal class OfficialImageFiles(
     }
 
     fun resolve(request: JSONObject, images: FrozenMessageImagePlan?): Set<String> {
-        check(!videoRegistry)
+        check(!mediaRegistry)
         if (images == null || !supported(settings)) return emptySet()
         val sources = images.media.associateBy { it.token }
         val replaced = mutableSetOf<String>()
@@ -97,30 +103,26 @@ internal class OfficialImageFiles(
         return replaced
     }
 
-    // Only an explicit upload contract rejection may fall back. A bare 400/422 may be billing or auth.
-    private fun VideoUploadException.rejectsUpload(): Boolean {
-        if (status != 400 && status != 422) return false
-        val reason = provider?.message.orEmpty()
-        val field = """(?:purpose|expires_after|file (?:type|format|size)|video(?: file| format)?|mime type|media type)"""
-        val denied = """(?:unsupported|not supported|unknown|unrecognized|not allowed|too large|invalid|不支持|过大|超限)"""
-        return provider?.code in setOf("unsupported_file_type", "file_too_large", "invalid_purpose", "unsupported_media_type") ||
-            (uploadField != null && Regex(denied, RegexOption.IGNORE_CASE).matches(reason.trim().trimEnd('.'))) ||
-            Regex("""\b$denied[: '\"]+$field\b|\b$field (?:is )?$denied\b|不支持(?:上传)?视频|视频(?:格式不支持|过大)""",
-                RegexOption.IGNORE_CASE).containsMatchIn(reason)
-    }
-
     private fun upload(source: StreamingMedia, mime: String, videoEvent: ((DiagnosticEvent) -> Unit)? = null): String {
         active()
-        check(videoRegistry == (mime in DirectMediaRoute.videoExtensions))
-        val purpose = if (videoRegistry) "user_data" else "vision"
+        val audio = mime in DirectMediaRoute.audioFormats
+        check(mediaRegistry == (audio || mime in DirectMediaRoute.videoExtensions))
+        val purpose = if (mediaRegistry) "user_data" else "vision"
         val filename = when (mime) {
+            in DirectMediaRoute.audioFormats -> "audio.${DirectMediaRoute.audioFormats.getValue(mime)}"
             in DirectMediaRoute.videoExtensions -> "video.${DirectMediaRoute.videoExtensions.getValue(mime)}"
             "image/png" -> "image.png"
             "image/webp" -> "image.webp"
             else -> "image.jpg"
         }
         val boundary = "daiyu-${UUID.randomUUID()}"
-        val prefix = ("--$boundary\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\n$purpose\r\n" +
+        // Compatible gateways can route /files by model. Send it before the binary part,
+        // never as a URL parameter, and leave the official endpoint and image path unchanged.
+        val routing = if (mediaRegistry && !URI(filesUrl).host.equals("api.openai.com", true)) {
+            require(settings.model.isNotBlank() && settings.model.none { it.isISOControl() })
+            "--$boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${settings.model}\r\n"
+        } else ""
+        val prefix = (routing + "--$boundary\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\n$purpose\r\n" +
             "--$boundary\r\nContent-Disposition: form-data; name=\"expires_after[anchor]\"\r\n\r\ncreated_at\r\n" +
             "--$boundary\r\nContent-Disposition: form-data; name=\"expires_after[seconds]\"\r\n\r\n3600\r\n" +
             "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n" +
@@ -164,8 +166,8 @@ internal class OfficialImageFiles(
                 in 500..599 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_SERVER_ERROR
                 else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_ERROR
             })
-            if (videoRegistry && status in setOf(404, 405, 413, 415)) throw VideoFilesUnsupported()
-            if (videoRegistry && status !in 200..299) {
+            if (mediaRegistry && status in setOf(404, 405, 413, 415, 501)) throw MediaFilesUnsupported(audio)
+            if (mediaRegistry && status !in 200..299) {
                 val failure = if (status in 300..599) ProviderHttpFailure.videoUpload(connection, status, cancelled,
                     listOf(settings.apiKey, boundary, source.sha256)) else VideoUploadException(received)
                 active()
@@ -177,7 +179,8 @@ internal class OfficialImageFiles(
                 }?.let { videoEvent?.invoke(it) }
                 videoEvent?.invoke(if (failure.provider?.message != null) DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_PRESENT
                     else DiagnosticEvent.RESPONSES_VIDEO_FILES_REASON_UNAVAILABLE)
-                if (failure.rejectsUpload()) throw VideoFilesUnsupported()
+                if (failure.rejectsUpload()) throw MediaFilesUnsupported(audio)
+                if (audio) throw VideoUploadException(failure.status, failure.provider, failure.uploadField, audio = true)
                 throw failure
             }
             require(status in 200..299) { "文件上传失败（HTTP $status）" }
@@ -192,20 +195,20 @@ internal class OfficialImageFiles(
                 JSONObject(out.toString("UTF-8"))
             }
             val id = response.opt("id") as? String ?: error("无效文件上传回执")
-            if (videoRegistry) {
+            if (mediaRegistry) {
                 require(!response.has("purpose") || response.opt("purpose") == "user_data")
                 require(!response.has("bytes") || response.optLong("bytes", -1) == source.bytes)
             }
             require(id.matches(Regex("file-[A-Za-z0-9_-]{1,200}"))) { "无效文件上传回执" }
             return id
         } catch (failure: Exception) {
-            if (!videoRegistry || failure is VideoFilesUnsupported || failure is VideoUploadException ||
+            if (!mediaRegistry || failure is MediaFilesUnsupported || failure is VideoUploadException ||
                 failure is InterruptedException || failure is java.util.concurrent.CancellationException ||
                 failure is DirectSourceUnavailable) throw failure
             active()
             videoEvent?.invoke(if (received == null) DiagnosticEvent.RESPONSES_VIDEO_FILES_TRANSPORT_FAILED
                 else DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT_INVALID)
-            throw VideoUploadException(received)
+            throw VideoUploadException(received, audio = audio)
         } finally { onConnection(null); connection.disconnect() }
     }
 
@@ -229,7 +232,7 @@ internal class OfficialImageFiles(
         connection.requestMethod = method
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 20_000; connection.readTimeout = 60_000
-        if (videoRegistry) settings.customHeaders.applyTo(connection)
+        if (mediaRegistry) settings.customHeaders.applyTo(connection)
         connection.setRequestProperty("Authorization", "Bearer ${settings.apiKey}")
     }
     private fun active() { if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedException() }
@@ -248,4 +251,20 @@ internal class OfficialImageFiles(
                 endpoint.rawQuery == null && endpoint.rawFragment == null
         }
     }
+}
+
+// Only an explicit upload contract rejection may fall back. A bare 400/422 may be billing or auth.
+internal fun VideoUploadException.rejectsUpload(): Boolean {
+    if (status != 400 && status != 422) return false
+    val reason = provider?.message.orEmpty()
+    // The relay received the routing field but cannot parse this multipart endpoint.
+    if (provider?.type == "new_api_error" && provider?.code.isNullOrBlank() &&
+        Regex("""Model name not specified, model name cannot be empty(?:\s*\(request id: [A-Za-z0-9._:-]{1,128}\))?\.?""",
+            RegexOption.IGNORE_CASE).matches(reason.trim())) return true
+    val field = """(?:purpose|expires_after|file (?:type|format|size)|(?:video|audio)(?: file| format)?|mime type|media type)"""
+    val denied = """(?:unsupported|not supported|unknown|unrecognized|not allowed|too large|invalid|不支持|过大|超限)"""
+    return provider?.code in setOf("unsupported_file_type", "file_too_large", "invalid_purpose", "unsupported_media_type") ||
+        (uploadField != null && Regex(denied, RegexOption.IGNORE_CASE).matches(reason.trim().trimEnd('.'))) ||
+        Regex("""\b$denied[: '\"]+$field\b|\b$field (?:is )?$denied\b|不支持(?:上传)?(?:视频|音频)|(?:视频|音频)(?:格式不支持|过大)""",
+            RegexOption.IGNORE_CASE).containsMatchIn(reason)
 }

@@ -6,14 +6,14 @@ import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 
-internal class VideoFilesUnsupported : Exception()
+internal class MediaFilesUnsupported(val audio: Boolean) : Exception()
 
 /** A mutable document must not be sent before its length and digest have been verified.
  * Keep the exact verified bytes on a single unlinked descriptor, never in the conversation. */
-internal fun <T> withVerifiedVideo(source: StreamingMedia, active: () -> Unit, send: (StreamingMedia) -> T): T {
+internal fun <T> withVerifiedMedia(source: StreamingMedia, active: () -> Unit, send: (StreamingMedia) -> T): T {
     require(source.bytes in 1..DirectMediaRoute.MAX_BYTES)
     active()
-    val path = File.createTempFile("daiyu-video-", ".pending")
+    val path = File.createTempFile("daiyu-media-", ".pending")
     try {
         FileChannel.open(path.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE,
             StandardOpenOption.DELETE_ON_CLOSE).use { channel ->

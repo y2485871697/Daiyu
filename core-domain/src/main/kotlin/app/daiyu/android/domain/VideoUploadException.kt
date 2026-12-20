@@ -5,6 +5,8 @@ class VideoUploadException(
     val status: Int?,
     val provider: ModelProviderDetail? = null,
     val uploadField: Field? = null,
+    val audio: Boolean = false,
+    val gemini: Boolean = false,
 ) : Exception("Video upload failed") {
     enum class Field(val wireName: String) {
         FILE("file"), PURPOSE("purpose"), EXPIRES("expires_after"),
@@ -12,7 +14,9 @@ class VideoUploadException(
     }
 
     val detailedMessage: String get() = buildString {
-        append("视频上传失败（POST /files")
+        val kind = if (audio) "音频" else "视频"
+        append("${kind}上传失败（")
+        append(if (gemini) "Gemini Files" else "POST /files")
         status?.let { append(" · HTTP $it") }
         append("）\n")
         append(when (status ?: -1) {
@@ -23,7 +27,7 @@ class VideoUploadException(
             413 -> "上传请求超过服务商允许的大小。"
             429 -> "文件接口限制请求，请检查频率或额度。"
             in 500..599 -> "文件接口发生服务端错误。"
-            else -> "服务商拒绝了视频上传请求。"
+            else -> "服务商拒绝了${kind}上传请求。"
         })
         append("本次模型请求尚未发送。")
         uploadField?.let { append("\n涉及字段：${it.wireName}") }

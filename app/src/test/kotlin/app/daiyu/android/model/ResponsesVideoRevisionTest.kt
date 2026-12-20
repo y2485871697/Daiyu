@@ -81,18 +81,26 @@ class ResponsesVideoRevisionTest {
                     assertEquals("POST", requestMethod); uploads++
                     val raw = bytes.toByteArray()
                     val prefix = String(raw, 0, 1024, Charsets.ISO_8859_1)
+                    assertTrue(prefix.contains("name=\"model\"\r\n\r\n${config.model}\r\n"))
+                    if (audioUpload) {
+                        val header = "audio/mpeg\r\n\r\n"
+                        val offset = prefix.indexOf(header) + header.length
+                        assertTrue(prefix.contains("filename=\"audio.mp3\"")); assertTrue(offset > 100)
+                        assertArrayEquals(large, raw.copyOfRange(offset, offset + large.size))
+                        return uploadStatus
+                    }
                     val start = prefix.indexOf("video/mp4\r\n\r\n") + "video/mp4\r\n\r\n".length
                     assertTrue(start > 100); assertArrayEquals(data, raw.copyOfRange(start, start + data.size))
                     uploadStatus
                 }
-                "/v1/responses" -> { assertEquals("POST", requestMethod); requests.add(JSONObject(bytes.toString("UTF-8"))); if (requests.size == 1) responseStatus else 200 }
+                "/v1/responses" -> { assertEquals(0, confirmed); assertEquals("POST", requestMethod); requests.add(JSONObject(bytes.toString("UTF-8"))); if (requests.size == 1) responseStatus else 200 }
                 "/v1/files/file-synthetic" -> { assertEquals("DELETE", requestMethod); deleted.countDown(); 200 }
                 else -> error("unexpected route")
             }
         }
         override fun getErrorStream() = errorBody?.byteInputStream()
         override fun getInputStream() = receipt?.byteInputStream() ?: if (url.path.endsWith("/files"))
-            """{"id":"file-synthetic","purpose":"user_data","bytes":${data.size}}""".byteInputStream()
+            """{"id":"file-synthetic","purpose":"user_data","bytes":${if (audioUpload) large.size else data.size}}""".byteInputStream()
         else ("""data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}]}}""" + "\n\n").byteInputStream()
     }
     private fun send(revision: MessageRevision?) {
@@ -226,5 +234,120 @@ class ResponsesVideoRevisionTest {
         val text = rejection(200, null)
         assertFalse(text.contains("bad-private-id")); assertTrue(text.contains("回执"))
         assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT_INVALID in events)
+    }
+    @Test fun relayMissingModelAfterRoutingFieldFallsBackOnce() {
+        assertReferenceFallback(400, """{"error":{"type":"new_api_error","message":"Model name not specified, model name cannot be empty (request id: sample123)"}}""")
+    }
+    @Test fun routingErrorOnModelPostIsNotAnUploadRejection() {
+        responseStatus = 400
+        errorBody = """{"error":{"type":"new_api_error","message":"Model name not specified, model name cannot be empty"}}"""
+        assertTrue(runCatching { send(null) }.exceptionOrNull() is ModelRequestException)
+        assertEquals(1, requests.size); assertEquals(1, uploads); assertEquals(0, confirmed)
+    }
+    @Test fun retainedAudioAndFileVideoSurviveOnlyOwnEditAndRegeneration() {
+        for (edit in listOf(false, true)) for (literal in listOf(marker, marker.replace("audio/mpeg", "video/mp4"))) {
+            val original = row("question", emptyList(), "original\n$literal")
+            val kept = if (!edit) original else row("question", emptyList(), "edited\n$literal")
+            val r = revision(edit).copy(user = kept, originalUser = original, videos = emptyList(),
+                original = listOf(original), regenerationRetained = if (edit) null else listOf(original))
+            fun plan(msg: Message) = DirectMediaPlan.capture(config, msg, { error("not a structured video") },
+                { error("must not open during selection") }, revision = r.copy(user = msg))
+            val live = checkNotNull(plan(kept))
+            assertEquals(1, live.media.size)
+            assertNull(plan(row("question", emptyList(), "removed")))
+            assertNull(plan(row("question", emptyList(), literal.replace("clip.mp3", "another.mp3"))))
+            assertNull(plan(kept.copy(id = previous.id)))
+            assertNull(live.forHistory(config, listOf(row("question", emptyList(), "$literal-extra"))))
+        }
+    }
+    private val large by lazy { ByteArray(24_000_123) { (it * 31).toByte() } }
+    private val largeDigest by lazy { MessageDigest.getInstance("SHA-256").digest(large).joinToString("") { "%02x".format(it.toInt() and 255) } }
+    private val largeAudio get() = marker.replace(",123,$digest", ",${large.size},$largeDigest").replace("123 字节", "${large.size} 字节")
+
+    @Test fun largeAudioIsUploadedAndConfirmedOnlyOnModelSuccess() {
+        val literal = largeAudio
+        val original = row("question", emptyList(), "listen\n$literal")
+        val current = row("question", emptyList(), "edited\n$literal")
+        val edit = revision(true).copy(user = current, originalUser = original, videos = emptyList(), original = listOf(original))
+        val plan = checkNotNull(DirectMediaPlan.capture(config, current, { error("unexpected video") }, {
+            opens++; large.inputStream()
+        }, revision = edit) { ids, refs ->
+            assertTrue(ids.isEmpty()); assertEquals(setOf(literal), refs); confirmed++
+        })
+        assertTrue(plan.inlineMedia.isEmpty()); assertTrue(plan.responseVideos.isEmpty()); assertEquals(1, plan.hostedMedia.size)
+        audioUpload = true
+        ResponsesModel(config, { Wire(it) }, null, sessionContext = SessionGatewayContext(current.conversationId, directMedia = plan))
+            .open(listOf(current)).next(emptyList()) { }
+        assertEquals(1, opens); assertEquals(1, uploads); assertEquals(1, confirmed)
+        val request = requests.single()
+        val part = request.getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(1)
+        assertEquals("input_audio", part.getString("type")); assertEquals("file-synthetic", part.getString("file_id"))
+        assertFalse(part.has("audio_url")); assertFalse(request.toString().contains("video_read"))
+        assertTrue(deleted.await(5, TimeUnit.SECONDS))
+    }
+    private var audioUpload = false
+    private var startLocation = "https://fixture.invalid/upload/v1beta/files?upload_id=test"
+    private val resource = "https://fixture.invalid/v1beta/files/test-123"
+    private var starts = 0
+    private var finalizes = 0
+    private var geminiMime = "audio/mpeg"
+    private inner class FilesWire(url: URL) : HttpsURLConnection(url) {
+        val body = ByteArrayOutputStream()
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+        override fun getCipherSuite() = "fixture"
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        override fun getServerCertificates(): Array<Certificate> = emptyArray()
+        override fun getOutputStream() = body
+        override fun getContentType() = "text/event-stream; charset=utf-8"
+        override fun getHeaderField(name: String?) = if (name.equals("X-Goog-Upload-URL", true)) startLocation else null
+        override fun getResponseCode(): Int {
+            assertEquals("fixture.invalid", url.host); assertFalse(instanceFollowRedirects)
+            when {
+                requestMethod == "DELETE" -> { assertEquals(resource, url.toString()); deleted.countDown() }
+                url.path == "/upload/v1beta/files" && url.query == null -> {
+                    starts++; assertEquals("start", getRequestProperty("X-Goog-Upload-Command"))
+                    assertEquals(geminiMime, getRequestProperty("X-Goog-Upload-Header-Content-Type"))
+                    assertEquals(large.size.toString(), getRequestProperty("X-Goog-Upload-Header-Content-Length"))
+                }
+                url.toString() == startLocation -> {
+                    finalizes++; assertNull(getRequestProperty("x-goog-api-key"))
+                    assertEquals("upload, finalize", getRequestProperty("X-Goog-Upload-Command"))
+                    assertArrayEquals(large, body.toByteArray())
+                }
+                url.path.endsWith(":streamGenerateContent") -> {
+                    assertEquals(0, confirmed); requests.add(JSONObject(body.toString("UTF-8")))
+                }
+                else -> error("unexpected Gemini destination")
+            }
+            return 200
+        }
+        override fun getInputStream() = (if (url.toString() == startLocation)
+            """{"file":{"name":"files/test-123","uri":"$resource","state":"ACTIVE","sizeBytes":"${large.size}","mimeType":"$geminiMime"}}"""
+        else """data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""" + "\n\n").byteInputStream()
+    }
+    private fun geminiSend(video: Boolean) {
+        val settings = config.copy(protocol = ProviderProtocol.GEMINI, endpoint = "https://fixture.invalid")
+        val current = if (video) {
+            geminiMime = "video/mp4"
+            row("question", listOf(clip.copy(bytes = large.size.toLong(), sha256 = largeDigest)))
+        } else row("question", emptyList(), "listen\n$largeAudio")
+        val plan = checkNotNull(DirectMediaPlan.capture(settings, current, { large.inputStream() }, { large.inputStream() },
+            onAccepted = { _, _ -> confirmed++ }))
+        assertEquals(1, plan.hostedMedia.size)
+        NativeCompletionModel(settings, { FilesWire(it) }, sessionContext = SessionGatewayContext(current.conversationId, directMedia = plan))
+            .open(listOf(current)).next(emptyList()) { }
+        assertEquals(1, starts); assertEquals(1, finalizes); assertEquals(1, confirmed)
+        val item = requests.single().getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(1).getJSONObject("fileData")
+        assertEquals(resource, item.getString("fileUri")); assertEquals(geminiMime, item.getString("mimeType"))
+        assertTrue(deleted.await(5, TimeUnit.SECONDS))
+    }
+    @Test fun geminiLargeAudio() = geminiSend(false)
+    @Test fun geminiLargeVideo() = geminiSend(true)
+    @Test fun geminiForeignUploadLocationNeverReceivesBytes() {
+        startLocation = "https://different.invalid/upload/v1beta/files?upload_id=test"
+        assertTrue(runCatching { geminiSend(false) }.exceptionOrNull() is VideoUploadException)
+        assertEquals(1, starts); assertEquals(0, finalizes); assertTrue(requests.isEmpty()); assertEquals(0, confirmed)
     }
 }

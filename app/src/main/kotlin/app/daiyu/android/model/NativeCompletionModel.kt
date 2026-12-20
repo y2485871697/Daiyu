@@ -4,6 +4,7 @@ import app.daiyu.android.domain.delegation.ChildModelPostObservation
 import app.daiyu.android.diagnostics.ModelStreamProgress.Outcome
 import app.daiyu.android.diagnostics.ModelStreamProgress.Point
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.model.images.FrozenMessageImagePlan
@@ -66,6 +67,7 @@ class NativeCompletionModel internal constructor(
         private val cancelled = AtomicBoolean(false)
         @Volatile private var connection: ModelHttpConnection? = null
         @Volatile private var connectionTrace: Pair<ModelHttpConnection, ProviderRequestTrace>? = null
+        private val mediaFiles = GeminiMediaFiles(settings, connect, beforeConnect, cancelled::get) { connection = it }
         private var usable = true
         private var started = false
         private var pending = emptyMap<String, String>()
@@ -101,6 +103,8 @@ class NativeCompletionModel internal constructor(
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 check(firstMedia)
                 retry.completed()
+                if (settings.protocol == ProviderProtocol.GEMINI) direct?.record(DiagnosticEvent.GEMINI_MEDIA_REFERENCE_ONLY)
+                mediaFiles.closeAsync()
                 direct?.useReferences()
                 direct = null
                 transcript = initialRows(checkNotNull(fallbackHistory))
@@ -111,6 +115,7 @@ class NativeCompletionModel internal constructor(
                 sendRound(outputs, sink, false)
             } finally {
                 if (started) fallbackHistory = null
+                if (cancelled.get() || (!retry.available && (!usable || pending.isEmpty()))) mediaFiles.closeAsync()
             }
         }
 
@@ -173,11 +178,19 @@ class NativeCompletionModel internal constructor(
             val headers = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
             sessionContext?.mediaSend?.apply(settings, request)
             val bytes = try {
+                val originals = direct
+                val inline = originals?.inlineMedia.orEmpty()
+                if (originals != null && originals.hostedMedia.isNotEmpty()) {
+                    require(settings.protocol == ProviderProtocol.GEMINI)
+                    ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get,
+                        quoted = quotedStreams, direct = inline).use { }
+                    mediaFiles.resolve(request, originals)
+                }
                 ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get,
-                    quoted = quotedStreams, direct = direct?.media.orEmpty())
+                    quoted = quotedStreams, direct = inline)
             } catch (failure: Exception) {
                 checkCancelled()
-                if (firstMedia && !Thread.currentThread().isInterrupted && (failure is DirectSourceUnavailable ||
+                if (firstMedia && !Thread.currentThread().isInterrupted && (failure is MediaFilesUnsupported || failure is DirectSourceUnavailable ||
                     failure is app.daiyu.android.media.ImageAttachmentException &&
                     failure.failure == app.daiyu.android.media.ImageAttachmentFailure.TOO_LARGE)) throw UseFileReferences()
                 throw failure
@@ -302,6 +315,7 @@ class NativeCompletionModel internal constructor(
         // Deliberately not synchronized: disconnect must interrupt a next() holding the session monitor.
         override fun cancel() {
             cancelled.set(true)
+            mediaFiles.closeAsync()
             try { connection?.disconnect() } catch (_: Exception) {}
         }
     }

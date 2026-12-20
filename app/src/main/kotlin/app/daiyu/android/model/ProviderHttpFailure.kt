@@ -69,7 +69,7 @@ internal object ProviderHttpFailure {
         return ModelProviderDetail.sanitized(code = scalar(error, "code"),
             type = scalar(error, "type") ?: scalar(validation, "type"),
             message = message?.takeUnless { it.contains("Content-Disposition:", true) ||
-                it.contains("data:video/", true) || it.contains("--daiyu-") },
+                it.contains("data:video/", true) || it.contains("data:audio/", true) || it.contains("--daiyu-") },
             requestId = headerId ?: scalar(error, "request_id") ?: scalar(root, "request_id"), secrets = secrets)
     }
 

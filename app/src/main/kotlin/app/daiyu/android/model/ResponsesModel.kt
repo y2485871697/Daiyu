@@ -270,9 +270,9 @@ class ResponsesModel internal constructor(
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
         init { tools = visibleTools(tools) }
-        private val videoFiles = OfficialImageFiles(settings, connect, cancelled::get, videoRegistry = true,
+        private val mediaFiles = OfficialImageFiles(settings, connect, cancelled::get, mediaRegistry = true,
             beforeConnect = beforeConnect) { connection = it }
-        private fun releaseFiles() { imageFiles.closeAsync(); videoFiles.closeAsync() }
+        private fun releaseFiles() { imageFiles.closeAsync(); mediaFiles.closeAsync() }
         private val imageFiles = OfficialImageFiles(settings, connect, cancelled::get) { connection = it }
         private var usable = true
         private var started = false
@@ -468,18 +468,19 @@ class ResponsesModel internal constructor(
                 val hostedVideo = originals?.responseVideos?.isNotEmpty() == true
                 if (firstMedia && hostedVideo) originals?.record(DiagnosticEvent.RESPONSES_VIDEO_PREFLIGHT)
                 // Check the complete merged request and inline streams before any auxiliary POST.
-                if (hostedVideo || (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null)) {
+                if (originals?.hostedMedia?.isNotEmpty() == true || (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null)) {
                     ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan,
                         quoted = quotedStreams, direct = inline).use { }
                 }
-                if (hostedVideo) videoFiles.resolveVideos(wireRequest, checkNotNull(originals))
+                if (originals != null && originals.hostedMedia.isNotEmpty()) mediaFiles.resolveMedia(wireRequest, originals)
                 val uploaded = if (backgroundResume == null) imageFiles.resolve(wireRequest, imagePlan) else emptySet()
                 ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded,
                     quoted = quotedStreams, direct = inline)
             } catch (failure: Exception) {
                 checkCancelled()
                 if (firstMedia) when {
-                    failure is VideoFilesUnsupported -> throw UseFileReferences(DiagnosticEvent.RESPONSES_VIDEO_FILES_UNSUPPORTED)
+                    failure is MediaFilesUnsupported -> throw UseFileReferences(if (failure.audio)
+                        DiagnosticEvent.RESPONSES_AUDIO_FILES_UNSUPPORTED else DiagnosticEvent.RESPONSES_VIDEO_FILES_UNSUPPORTED)
                     failure is DirectSourceUnavailable || (failure is app.daiyu.android.media.ImageAttachmentException &&
                         failure.failure == app.daiyu.android.media.ImageAttachmentFailure.TOO_LARGE) ->
                         throw UseFileReferences(DiagnosticEvent.RESPONSES_MEDIA_LOCAL_FALLBACK)
@@ -597,7 +598,7 @@ class ResponsesModel internal constructor(
                 val status = conn.responseCode {
                     screenInput.bodySent()
                     if (firstMedia && originals != null) {
-                        if (inline.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
+                        if (originals.hasAudio) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
                         if (originals.responseVideos.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_VIDEO_REFERENCED)
                     }
                     ChildModelPostObservation.sent()

@@ -1,0 +1,82 @@
+name: 关闭原生搜索的 Android 查参实测
+run-name: research-${{ inputs.operation }}-${{ inputs.expected_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        type: string
+        required: true
+      operation:
+        type: choice
+        options: [t2v, i2v, t2i, i2i]
+        required: true
+      target:
+        description: 公开生成型号（勿填密钥）
+        type: string
+        required: true
+      live:
+        description: 手动授权本次查参（最多 16 次文本请求，不生成媒体）
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: research-android
+  cancel-in-progress: false
+jobs:
+  android:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1' && github.sha == inputs.expected_sha
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      SKIP_JDK_VERSION_CHECK: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-temurin
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: 无密钥编译一次性 Android 查参测试
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
+          cp scripts/media-research/CloudResearch.kt app/src/androidTest/kotlin/
+          ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: 启动一次性云端 Android 模拟器
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          sdkmanager 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd -n lookup -k 'system-images;android-35;google_apis;x86_64'
+          adb start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd lookup -no-window -no-snapshot -noaudio -no-boot-anim -no-metrics -gpu swiftshader -memory 3072 </dev/null >/dev/null 2>&1 &
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") = 1 ]]; do sleep 3; done'
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: 关闭原生搜索，仅执行一次指定查参
+        env:
+          RESEARCH_AUTH: ${{ inputs.live && secrets.DAIYU_CLOUD_RESEARCH || '' }}
+          LIVE: ${{ inputs.live }}
+          MODE: ${{ inputs.operation }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set +x
+          ulimit -c 0
+          python3 scripts/media-research/run.py
+      - if: always()
+        run: adb emu kill || true

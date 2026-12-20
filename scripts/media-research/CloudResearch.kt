@@ -1,0 +1,141 @@
+package app.daiyu.android.model.generation
+
+import android.os.Bundle
+import androidx.test.platform.app.InstrumentationRegistry
+import app.daiyu.android.domain.*
+import app.daiyu.android.model.*
+import app.daiyu.android.model.catalog.CatalogOutput
+import app.daiyu.android.storage.ModelSettings
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Test
+
+/** Copied only to the disposable cloud androidTest source set. No saved settings or generation port. */
+class CloudResearch {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private fun record(value: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("research", value) })
+    }
+
+    @Test fun lookup() {
+        val args = InstrumentationRegistry.getArguments()
+        val targetId = requireNotNull(args.getString("targetId"))
+        val mode = requireNotNull(args.getString("operation"))
+        val live = args.getString("live") == "yes"
+        require(mode in setOf("t2v","i2v","t2i","i2i"))
+        val video = mode.endsWith("v")
+        val image = mode.startsWith("i")
+        val posts = AtomicInteger()
+        var done = false
+        try {
+            val auth = if (live) Socket("127.0.0.1", 31827).use { sock ->
+                sock.soTimeout = 8000
+                val stream = sock.getInputStream().bufferedReader()
+                requireNotNull(stream.readLine()) to requireNotNull(stream.readLine()).also {
+                    require(it.length in 12..256 && it.none(Char::isWhitespace))
+                }
+            } else "https://relay.example.org/v1" to "not-authorized-for-model"
+            val (base,key) = auth
+            if (live) require(MessageDigest.getInstance("SHA-256").digest(base.toByteArray()).joinToString("") { "%02x".format(it) } == "bb2a8caaefcfecc27f93b906225cd2cde8d541db67ab9091d10a15826804b4ae")
+            val reader = ModelSettings(base,"deepseek-v4.1-flash",key,false,
+                protocol=ProviderProtocol.CHAT_COMPLETIONS,
+                requestOptions=ProviderRequestOptions(openAiWebSearchEnabled=false, preferNativeSearch=false))
+            val output = ModelSettings(base,targetId,"no-generation-credential",false,
+                generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
+            val t = requireNotNull(MediaTarget.from("isolated",output,image))
+            val browser = MediaDocumentBrowser(instrumentation.targetContext)
+            var attempts: LookupBrowserTrace? = null
+            val web = object : MediaResearchWeb {
+                override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<MediaSearchResults.Candidate> {
+                    attempts = currentCoroutineContext()[LookupBrowserTrace]
+                    return browser.search(t,query,progress).also { rows ->
+                        record("candidates=${rows.size};relevant=${rows.count { MediaPublicGuide.relevant(t,it.description) }}")
+                    }
+                }
+                override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
+                    return browser.read(t,url,visit,progress).also { p ->
+                        record("page_chars=${p.text.length};links=${p.links.size};named=${MediaPublicGuide.printedName(t)?.containsMatchIn(p.text)}")
+                    }
+                }
+            }
+            record("native=false;mode=$mode;live=$live")
+            try {
+                if (!live) {
+                    val trace = LookupBrowserTrace()
+                    val operation = if (video) (if (image) "image to video" else "text to video") else (if (image) "image editing" else "text to image")
+                    val hits = runBlocking(trace) { web.search(t,"${t.model} $operation official API documentation request parameters") {} }
+                    done = hits.isNotEmpty()
+                    check(done); return
+                }
+                val result = runBlocking {
+                    MediaCapabilityLookup.query(reader,t.model,t.host,t.video,t.hasImage,t.protocol,cacheKey=t.cacheKey,
+                        research=web,createPort={ snapshot,prompt ->
+                            val config = snapshot.asModelSettings()
+                            check(!config.requestOptions.nativeSearchRequested && config.requestEndpoint() == "$base/chat/completions")
+                            val transport = NativeCompletionModel(config, { url ->
+                                check(url.toString() == "$base/chat/completions" && posts.incrementAndGet() <= 16)
+                                (url.openConnection() as HttpsURLConnection).apply { instanceFollowRedirects = false }
+                            },prompt,imageInputSupported=snapshot.imageInputSupported)
+                            object : ModelPort by transport {
+                                override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
+                                    check(definitions.isEmpty())
+                                    val text = (history.single().blocks.single() as MessageBlock.Text).text
+                                    check(key !in text && key !in prompt && t.host !in text)
+                                    val session = transport.open(history,definitions)
+                                    return object : ModelSession by session {
+                                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                                            try {
+                                                session.next(outputs) { event ->
+                                                    if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
+                                                    if (event is ModelEvent.TextFinal) {
+                                                        val action = runCatching { JSONObject(event.text).optString("action") }.getOrNull()
+                                                        val code = listOf("search_web","read_page","list_links","find_in_page","submit_capability").indexOf(action ?: "")
+                                                        record("action=$code;chars=${event.text.length}")
+                                                    }
+                                                    sink(event)
+                                                }
+                                            } catch (e: ModelRequestException) {
+                                                record("model=${e.failure.name};http=${e.diagnostic?.httpStatus}")
+                                                throw e
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                }
+                val caps = requireNotNull(result.resolve(t,true))
+                val p = caps.parameters
+                record("proof=${result.provenance.size};ratios=${p.ratios.size};resolutions=${p.resolutions.size};durations=${p.durations.size};groups=${caps.groupCount};selectable=${result.selectable}")
+                check(posts.get() > 0 && result.selectable && result.provenance.isNotEmpty())
+                val choice = p.resolutions.firstNotNullOf { res ->
+                    val ratio = p.ratios.firstOrNull { caps.available(it,res,null) }
+                    val seconds = p.durations.firstOrNull { caps.available(ratio,res,it) }
+                    caps.choice(ratio,res,seconds)
+                }
+                val permit = MediaWirePlan.resolve(t,choice,output,result.publisher).newSend(output)
+                val parts = JSONArray().put(JSONObject().put("text",choice.instruction))
+                if (image) parts.put(JSONObject().put("type","input_image"))
+                val body = JSONObject().put("model",t.model).put("input",JSONArray().put(JSONObject().put("role","user").put("content",parts)))
+                permit.apply(output,body)
+                check(body.length() > 2 && runCatching { permit.apply(output,body) }.isFailure)
+                record("assembled=true;generation_posts=0")
+                done = true
+            } finally {
+                attempts?.let { record("trace=" + JSONObject().also(it::appendTo).toString()) }
+            }
+        } catch (e: Throwable) {
+            val frames = e.stackTrace.filter { it.className.startsWith("app.daiyu.android.model.") }.take(5)
+                .joinToString(",") { "${it.className.substringAfterLast('.').substringBefore('$')}:${it.lineNumber}" }
+            record("failure=${(e as? MediaLookupFailure)?.code?.name};type=${e.javaClass.simpleName};at=$frames")
+        } finally { record("requests=${posts.get()};complete=$done") }
+        check(done) { "Research not verified" }
+    }
+}

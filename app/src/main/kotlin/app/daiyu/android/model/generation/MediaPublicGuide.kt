@@ -20,6 +20,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         private val items = Regex("""(?is)<item\b[^>]*>(.*?)</item>""")
         private val links = Regex("""(?i)<link>\s*(https://[^<\s]{1,1024})\s*</link>""")
         private val blocks = Regex("""(?is)<(script|style|nav|footer|noscript|svg)\b[^>]*>.*?</\1\s*>""")
+        private val homeBlocks = Regex("""(?is)<(script|style|noscript|svg)\b[^>]*>.*?</\1\s*>""")
         private val tags = Regex("""<[^<>]{1,2048}>""")
         private val docs = Regex("(?i)documentation|developers?|API reference|official API|开发者|接口文档|官方文档|API 文档")
         private val unrelated = Regex("(?i)tutorial|aggregator|unofficial|compatible with|third.party|proxy|教程|聚合|中转|非官方|第三方")
@@ -178,13 +179,16 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             }
             val pending = candidates.sortedByDescending { marker.containsMatchIn(it) || it.contains(id,true) }.take(5).toMutableList()
             val visited = mutableSetOf<String>()
+            // Only exact origins derived from admitted RSS root indexes, never document sources.
+            val navigationOnly = mutableSetOf<String>()
             val guides = mutableListOf<MediaPublicGuide>()
             while (pending.isNotEmpty() && visited.size < budget) {
                 currentCoroutineContext().ensureActive()
                 val url = pending.removeAt(0)
-                if (!safe(url) || !visited.add(url)) continue
+                val home = url in navigationOnly
+                if ((!home && !safe(url)) || !visited.add(url)) continue
                 if (indexTrace != null && indexTrace.indexStage != IndexStage.REQUEST_PAGE) {
-                    indexTrace.indexStage = if (url.endsWith("/llms.txt")) IndexStage.INDEX else IndexStage.REQUEST_PAGE
+                    indexTrace.indexStage = if (home || url.endsWith("/llms.txt")) IndexStage.INDEX else IndexStage.REQUEST_PAGE
                 }
                 val page = try { MediaLookupDocument.read(http,url,512*1024,"接口文档",guide = true) }
                     catch (_: MediaLookupFailure) {
@@ -193,25 +197,25 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                         // A publisher may expose its documentation only from its public root
                         // page and omit /llms.txt. The root came from a validated RSS origin;
                         // inspect only that exact origin, then follow links it actually publishes.
-                        val root = runCatching { URI(url) }.getOrNull()
-                            ?.takeIf { indexTarget != null && it.path == "/llms.txt" && it.rawQuery == null }
-                            ?.let { URI(it.scheme, null, it.host, it.port, "/", null, null).toString() }
-                        if (root != null && safe(root) && root !in visited && root !in pending) {
+                        if (indexTarget != null && url in candidates && URI(url).rawPath == "/llms.txt") {
+                            val root = url.removeSuffix("llms.txt")
+                            if (sensitive(root) || root in visited || root in pending) continue
+                            navigationOnly.add(root)
                             pending.add(0, root)
                             indexTrace?.indexEvent(IndexEvent.QUEUED)
                         }
                         continue
                     }
                 progress()
-                val clean = page.replace(blocks," ")
-                val guide = if (URI(url).path.endsWith("/llms.txt")) null else extract(host,id,marker,clean,url,sensitive)
+                val clean = page.replace(if (home) homeBlocks else blocks," ")
+                val indexPage = home || URI(url).path.endsWith("/llms.txt")
+                val guide = if (indexPage) null else extract(host,id,marker,clean,url,sensitive)
                 if (guide != null) {
                     guides.add(guide)
                     if (mode.isNotEmpty()) pending.removeAll { link -> URI(link).host == URI(url).host && link.endsWith("/llms.txt") }
                     pending.removeAll { link -> URI(link).host == URI(url).host && !marker.containsMatchIn(link) && !link.endsWith(".md") }
                     continue
                 }
-                val indexPage = URI(url).path.endsWith("/llms.txt") || URI(url).path == "/"
                 if (indexTarget != null && !indexPage) {
                     indexTrace?.indexEvent(IndexEvent.PAGE_REJECTED)
                     continue

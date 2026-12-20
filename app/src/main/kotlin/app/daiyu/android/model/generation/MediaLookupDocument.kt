@@ -61,6 +61,7 @@ internal class MediaLookupDocument private constructor(
             val trace = currentCoroutineContext()[LookupBrowserTrace]?.takeIf { it.indexStage != null }
             val target = when {
                 search -> ReadTarget.SEARCH
+                url.substringAfter("://").substringAfter('/', "").isEmpty() -> ReadTarget.HOME
                 url.substringAfter("://").substringAfter('/', "") == "llms.txt" -> ReadTarget.ROOT_INDEX
                 url.endsWith("/llms.txt") -> ReadTarget.CHILD_INDEX
                 else -> ReadTarget.DOCUMENT

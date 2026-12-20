@@ -167,6 +167,7 @@ internal object MediaCapabilityLookup {
                     val trace = snapshot.requestOptions.lookupTrace
                     evidence = trace
                     trace?.sourceForm = LookupSearchTrace.SourceForm.DOCUMENT
+                    trace?.browser?.noteInput(video, hasImage)
                     phase = Code.LOOKUP_DOCUMENT
                     suspend fun ask(prompt: String, payload: String): List<String> {
                         val reply = readOnce(open(snapshot, prompt, payload), trace) { event ->

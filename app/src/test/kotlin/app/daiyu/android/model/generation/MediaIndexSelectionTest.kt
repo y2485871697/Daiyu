@@ -190,6 +190,7 @@ class MediaIndexSelectionTest {
             assertThrows(MediaLookupFailure::class.java) {
                 runBlocking(trace) {
                     MediaLookupDocument.fromIndex(target,GenerationHttp { req ->
+                        if (req.url == "$site/") return@GenerationHttp GenerationHttpResponse(200, "<nav>private-title</nav>".toByteArray(),"text/html")
                         if (req.url == "$site/llms.txt") GenerationHttpResponse(if (failed) 404 else 200,
                             "private-title".toByteArray(),"text/plain")
                         else GenerationHttpResponse(200,"<rss><channel><item><title>$brand AI</title><link>$site/</link></item></channel></rss>".toByteArray(),"text/xml")
@@ -273,19 +274,20 @@ class MediaIndexSelectionTest {
         val mount = "/docs-" + UUID.randomUUID().toString().take(7)
         val doc = "$origin$mount/video-create.md"
         val body = """# Text to Video - Create Task
-            | - Path: /text-to-video/${target.model}
-            | ### Request Body
-            | | Field Path | Type | Required | Default | Enum | Description |
-            | |---|---|---|---|---|---|
-            | | settings | object | No | - | - | Output configuration |
-            | | settings.resolution | string | No | 1080p | 480p, 1080p | Output resolution |
-            | | settings.duration | int | No | 5 | 5, 10 | Duration seconds |
-            | ### Response Body
-            | ignored response data
-            | ### Request Example
-            | --data '{"settings":{"resolution":"1080p","duration":5}}'
-            | ### Response Example
-            | {}
+            |- Path: /text-to-video/${target.model}
+            |### Request Body
+            || Field Path | Type | Required | Default | Enum | Description |
+            ||---|---|---|---|---|---|
+            || settings | object | No | - | - | Output configuration |
+            || settings.ratio | string | No | 16:9 | 16:9, 9:16 | Aspect ratio |
+            || settings.resolution | string | No | 1080p | 480p, 1080p | Output resolution |
+            || settings.duration | int | No | 5 | 5, 10 | Duration seconds |
+            |### Response Body
+            |ignored response data
+            |### Request Example
+            |--data '{"settings":{"ratio":"16:9","resolution":"1080p","duration":5}}'
+            |### Response Example
+            |{}
         """.trimMargin()
         for (status in listOf(302,404)) {
             urls.clear()
@@ -295,20 +297,62 @@ class MediaIndexSelectionTest {
                     urls += req.url
                     val (code,text,mime) = when (req.url) {
                         "$origin/llms.txt" -> Triple(status,"", "text/plain")
-                        "$origin/" -> Triple(200,"<main><a href=\"$origin$mount/guide\">$host API Documentation</a></main>","text/html")
+                        "$origin/" -> Triple(200,"<nav><a href=\"$mount/guide\">$host API Documentation</a></nav>","text/html")
                         "$origin$mount/llms.txt" -> Triple(200,"[$host 3.2 text-to-video create]($doc)","text/markdown")
                         doc -> Triple(200,body,"text/markdown")
-                        else -> error("unexpected URL")
+                        else -> {
+                            assertEquals(1,urls.size)
+                            assertTrue(req.url.startsWith("https://www.bing.com/search?format=rss&"))
+                            Triple(200,"<rss><channel><item><title>$host AI</title><link>$origin/</link></item></channel></rss>","application/rss+xml")
+                        }
                     }
                     GenerationHttpResponse(code,text.toByteArray(),mime)
                 }, {}, { false })
             }
-            assertEquals(listOf("$origin/llms.txt","$origin/","$origin$mount/llms.txt",doc),urls)
+            assertEquals(listOf("$origin/llms.txt","$origin/","$origin$mount/llms.txt",doc),urls.drop(1))
             assertTrue(result.selectable)
             assertEquals(doc,result.source)
             val caps = requireNotNull(result.resolve(target,true))
             assertNotNull(caps.choice("16:9","1080p",5))
-            assertNull(caps.choice("16:9","480p",10))
+            assertNotNull(caps.choice("9:16","480p",10))
+            assertNull(caps.choice("16:9","720p",10))
         }
+    }
+
+    @Test fun homepageIsNavigationOnlyAndDoesNotAuthorizeSearchPathsOrOtherOrigins() {
+        val target = MediaTarget(id,"relay.domain.org","chat",true,false,"")
+        assertFalse(MediaDiscovery.allowed("$site/", target))
+        val trace = LookupBrowserTrace().apply { noteInput(target.video,target.hasImage) }
+        val home = "# Text to Video - Create\n- Path: /text-to-video/$id\n### Request Body\n" +
+            "| Field | Type | Enum | Default | Description |\n|---|---|---|---|---|\n" +
+            "| frame.p | string | 960p, 1440p | 960p | tier |\n" +
+            "| frame.q | string | 7:5, 5:4 | 7:5 | aspect |\n" +
+            "| frame.duration | int | 13, 31 | 13 | seconds |\n" +
+            "### Request Example\n{\"frame\":{\"p\":\"960p\",\"q\":\"7:5\",\"duration\":13}}\n" +
+            "<nav><a href=\"https://foreign.org/api.md\">$id Text to Video</a>" +
+            "<a href=\"/login/entry\">$id Text to Video</a></nav>" +
+            "<script><a href=\"/fake.md\">$id Text to Video</a></script>"
+        assertThrows(MediaLookupFailure::class.java) {
+            runBlocking(trace) {
+                MediaLookupDocument.fromIndex(target,GenerationHttp { req ->
+                    urls += req.url
+                    when (req.url) {
+                        "$site/llms.txt" -> GenerationHttpResponse(404, byteArrayOf())
+                        "$site/" -> GenerationHttpResponse(200,home.toByteArray(),"text/html")
+                        else -> {
+                            assertEquals(1,urls.size)
+                            val rss = "<rss><channel><item><title>$brand AI</title><link>$site/</link></item>" +
+                                "<item><title>$brand API</title><link>$doc</link></item></channel></rss>"
+                            GenerationHttpResponse(200,rss.toByteArray(),"text/xml")
+                        }
+                    }
+                }, {}, { false })
+            }
+        }
+        assertEquals(listOf("$site/llms.txt","$site/"),urls.drop(1))
+        val out = JSONObject().also(trace::appendTo)
+        assertEquals("TEXT_TO_VIDEO",out.getString("lookup_input_mode"))
+        assertEquals(1,out.getJSONObject("index_counts").getInt("filtered"))
+        assertFalse(out.toString().contains(brand))
     }
 }

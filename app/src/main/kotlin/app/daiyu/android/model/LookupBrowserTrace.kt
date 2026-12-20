@@ -23,7 +23,11 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class IndexEvent { READ_FAILED, NO_LINKS, FILTERED, QUEUED, PAGE_REJECTED }
     private val indexEvents = IntArray(IndexEvent.entries.size)
     fun indexEvent(event: IndexEvent) { indexEvents[event.ordinal]++ }
-    enum class ReadTarget { SEARCH, ROOT_INDEX, CHILD_INDEX, DOCUMENT }
+    enum class ReadTarget { SEARCH, ROOT_INDEX, HOME, CHILD_INDEX, DOCUMENT }
+    private var inputMode: String? = null
+    fun noteInput(video: Boolean, hasImage: Boolean) {
+        inputMode = (if (hasImage) "IMAGE" else "TEXT") + (if (video) "_TO_VIDEO" else "_TO_IMAGE")
+    }
     enum class ReadReject { HTTP, REDIRECT, EMPTY, TEXT, MIME, SIZE, TRANSPORT }
     private val readFailures = JSONArray()
     fun readFailed(target: ReadTarget, reason: ReadReject, status: Int? = null,
@@ -49,6 +53,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     private val pages = mutableListOf<Attempt>()
     fun start(page: Page): Attempt? = if (pages.size < 4) Attempt(page).also { pages.add(it) } else null
     fun appendTo(out: JSONObject) {
+        inputMode?.let { out.put("lookup_input_mode", it) }
         indexStage?.let { out.put("index_stage", it.name) }
         if (indexEvents.any { it > 0 }) out.put("index_counts", JSONObject().also { counts ->
             for (event in IndexEvent.entries) counts.put(event.name.lowercase(), indexEvents[event.ordinal])

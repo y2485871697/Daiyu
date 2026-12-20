@@ -715,6 +715,16 @@ PYTERMINAL
 fi
 # Observe the image's renderer without restarting framework processes or hiding startup crashes.
 adb_stage image-state 15 shell getprop > smoke/properties-before.txt
+# Android 37 can report a null default on the first boot before the SDK image
+# finishes provisioning. Do not set a keyboard or weaken the post-reboot cmp.
+if [[ ${SMOKE_DIAGNOSTIC:-} == true && $api -ge 31 ]]; then
+  adb_stage ime-provisioning 40 shell 'for i in $(seq 1 30); do
+    value=$(settings get secure default_input_method)
+    echo "$value"
+    case "$value" in */*) exit 0;; esac
+    sleep 1
+  done; exit 1' > smoke/ime-provisioning.txt
+fi
 adb_stage ime-list 15 shell ime list -a > smoke/ime-list-before.txt
 adb_stage ime-default 15 shell settings get secure default_input_method > smoke/ime-default-before.txt
 adb_stage ime-state 15 shell dumpsys input_method > smoke/input-method-before.txt

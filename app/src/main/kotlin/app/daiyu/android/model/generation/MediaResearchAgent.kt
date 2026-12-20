@@ -214,7 +214,7 @@ internal class MediaResearchAgent(
         提交的最外层只能有 action、evidence、capability（工具调用不含 action）。parameters、binding 和可选 allow、defaults 均放在 capability 内。
         只根据 documents 正文提交。所有证据编号都必须来自 evidenceIds，同一页能核实多项时重复该编号，不得引用仅供导航的页。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
         各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
-        允许组需有同一行的搭配依据或明确独立组合说明。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
+        允许组需有同一行的搭配依据、同一个完整请求 JSON（可跨行，型号、输入方式、各字段类型和值均一致），或明确独立组合说明。有完整请求示例时至少保留该实例的单值组，但不要扩大成任意搭配。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
     """.trimIndent() + "\n" + MediaCapabilityLookup.parameterRules(t.video,t.hasImage) + "\n" + MediaDiscovery.bindingRules(t)
 
     companion object {

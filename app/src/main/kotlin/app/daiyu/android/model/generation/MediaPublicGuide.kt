@@ -332,8 +332,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         }
     }
 
-    fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget) {
-        fun present(word: String) = exact(word).containsMatchIn(excerpt)
+    internal fun requestExamples(): List<JSONObject> {
         val examples = mutableListOf<JSONObject>()
         // Bounded scan of complete JSON objects, including indented multi-line cURL bodies.
         var start = 0
@@ -359,6 +358,12 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 }
             }
         }
+        return examples
+    }
+
+    fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget) {
+        fun present(word: String) = exact(word).containsMatchIn(excerpt)
+        val examples = requestExamples()
         for ((role, field) in shape.fields) {
             val parts = field.path.split('.')
             val example = examples.any { obj ->

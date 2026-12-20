@@ -8,6 +8,9 @@ import java.nio.charset.CharacterCodingException
 internal object MediaDocumentText {
     const val ACCEPT = "text/markdown, text/html;q=0.9"
     private val fence = Regex("^[ \\t]*(`{3,}|~{3,}).*$")
+    private val heading = Regex("""^ {0,3}(#{1,6})[ \t]+(.+?)\s*$""")
+    private val response = Regex("""(?i)^(?:outputs?|responses?(?: (?:body|parameters|examples?|schema))?|returns|响应(?:体|参数|示例)?|返回参数|输出)[:：]?$""")
+    private val requestSection = Regex("""(?i)^(?:request (?:parameters|body|configuration|options|examples?)|configuration(?: options)?|请求(?:参数|体|配置|示例)|参数配置|配置选项)[:：]?$""")
     private val post = Regex("""(?i)\bcurl\b.*\bPOST\b""")
     private val data = Regex("""^\s*(?:-d|--data(?:-raw|-binary)?|--json)\s+'(\{.*)$""")
     private val secret = Regex("""(?i)authorization|\bbearer\s|api[_-]?key|password|set-cookie|access[_-]?token""")
@@ -21,6 +24,8 @@ internal object MediaDocumentText {
         val out = StringBuilder()
         var delimiter: String? = null
         var request = false
+        var level = 0
+        var skipResponse = 0
         val body = StringBuilder()
         for (line in raw.lineSequence()) {
             val marker = fence.matchEntire(line)?.groupValues?.get(1)
@@ -30,6 +35,26 @@ internal object MediaDocumentText {
                 body.clear()
                 continue
             }
+            // A standalone response label can occur between a request and a later
+            // configuration chapter. Never resume inside its examples or subsections.
+            if (delimiter == null) {
+                val title = heading.matchEntire(line)
+                if (title != null) level = title.groupValues[1].length
+                val label = title?.groupValues?.get(2) ?: line.trim()
+                if (skipResponse != 0) {
+                    if (title == null || level > skipResponse) continue
+                    if (!requestSection.matches(label)) {
+                        skipResponse = minOf(skipResponse,level)
+                        continue
+                    }
+                    skipResponse = 0
+                }
+                if (response.matches(label)) {
+                    skipResponse = if (level == 0) 1 else level
+                    continue
+                }
+            }
+            if (skipResponse != 0) continue
             if (secret.containsMatchIn(line)) {
                 if (body.isNotEmpty()) { request = false; body.clear() }
                 continue

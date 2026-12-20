@@ -23,6 +23,29 @@ class MediaResearchTest {
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
+    @Test fun configurationAfterResponseAndMultilineRequest() {
+        val raw = """# API Reference
+            |## Request body
+            |Official developer specification for a public model with detailed request parameters, units and constraints.
+            |Response:
+            |responseOnly
+            |```json
+            |## Configuration
+            |hiddenExample
+            |```
+            |### Request parameters
+            |nestedOutput
+            |## Configuration
+            |Set `ticks` from 2 to 8 seconds.
+            |### Response schema
+            |badResult
+        """.trimMargin()
+        val text = requireNotNull(MediaDocumentText.markdown(raw.toByteArray()))
+        assertTrue("from 2 to 8" in text)
+        for (value in listOf("responseOnly","hiddenExample","nestedOutput","badResult")) assertFalse(value in text)
+        for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="multiline")
+        assertTrue(runCatching { exercise(true,false,issue="splitExamples") }.exceptionOrNull() is MediaLookupFailure)
+    }
     @Test fun onlyEligiblePagesCanOccupyEvidenceWindow() {
         for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="directory")
     }
@@ -162,6 +185,17 @@ class MediaResearchTest {
                     else {
                         assertEquals(detail,url)
                         val body = when (issue) {
+                            "multiline", "splitExamples" -> {
+                                fun sample(value: String, n: Int): String {
+                                    val json = JSONObject().put("model",model).put(level,value)
+                                        .put("area$random",JSONObject().put("frame","7:5"))
+                                    if (video) json.put("clip",JSONObject().put("t$random",n))
+                                    return json.toString(2)
+                                }
+                                val swapped = issue == "splitExamples"
+                                request.substringBefore("Supported combinations:") +
+                                    sample("high",if (swapped) 23 else 11) + "\n" + sample("low",if (swapped) 11 else 23)
+                            }
                             "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(1250) + request
                             "route" -> request.replace("/v1/","/other/")
                             "version" -> request.replace("1.5","15")

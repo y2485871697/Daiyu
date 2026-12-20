@@ -66,7 +66,30 @@ internal object MediaResearchProof {
             })
         }
         if (rules.allowed.isNotEmpty()) {
-            val lines = source("allow").lines()
+            val allowPage = pages.getValue(ids.getValue("allow"))
+            val examples = MediaPublicGuide.rendered(t,allowPage.url.toString(),allowPage.text,secret)
+                .requestExamples().filter { it.opt("model") == t.model }
+            // All transmitted fields must exist with the exact types and values in ONE
+            // complete object on the cited page, regardless of how the JSON is wrapped.
+            fun together(ratio: String, res: String, seconds: Int?, size: String?): Boolean {
+                if ("size" !in shape.fields && ("resolution" !in shape.fields ||
+                    (ratio.isNotEmpty() && ratio != MediaOption.FOLLOW_IMAGE && "ratio" !in shape.fields))) return false
+                if (t.video && "duration" !in shape.fields) return false
+                return examples.any { obj -> shape.fields.all { (role,field) ->
+                    val parts = field.path.split('.')
+                    var node: JSONObject? = obj
+                    for (key in parts.dropLast(1)) node = node?.optJSONObject(key)
+                    val expected: Any? = when (role) {
+                        "resolution" -> shape.tiers[res] ?: res
+                        "ratio" -> shape.ratioCodes[ratio] ?: ratio
+                        "duration" -> if (field.type == "integer") seconds else seconds?.toString()
+                        "size" -> size ?: res
+                        else -> null
+                    }
+                    expected != null && node?.opt(parts.last()) == expected
+                } }
+            }
+            val lines = source("allow").lines().filterNot { it.contains('"') && it.contains(':') }
             val freely = lines.any { independent.containsMatchIn(it) && !denied.containsMatchIn(it) }
             val restrictions = all.lineSequence().filter { denied.containsMatchIn(it) }.toList()
             val inventory = rules.parameters
@@ -85,13 +108,15 @@ internal object MediaResearchProof {
                         val ratio = ratios[r]
                         val matches = rows.filter { (ratio == null || r == MediaOption.FOLLOW_IMAGE || ratio.containsMatchIn(it)) &&
                             (group.size == null || token(group.size).containsMatchIn(it)) && !denied.containsMatchIn(it) }
-                        require(freely || matches.isNotEmpty())
-                        if (!t.video) require(blocked.none { ratio == null || ratio.containsMatchIn(it) })
+                        if (!t.video) {
+                            require(freely || matches.isNotEmpty() || together(r,res,null,group.size))
+                            require(blocked.none { ratio == null || ratio.containsMatchIn(it) })
+                        }
                         for (n in axes.durations) {
                             require(++work <= 24000)
                             val number = times.getValue(n)
                             fun supports(row: String) = number.containsMatchIn(row) || inRange(n,row)
-                            require(blocked.none(::supports) && (freely || matches.any(::supports)))
+                            require(blocked.none(::supports) && (freely || matches.any(::supports) || together(r,res,n,group.size)))
                         }
                     }
                 }

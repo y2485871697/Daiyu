@@ -65,8 +65,14 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("statement.bindBlob(8, encoded)", write)
         self.assertIn("} catch (failure: Throwable) {\n            runningFrames.clear()\n            checkpointReuse.clear()\n            checkpointJsonWriter.clear()\n            messageDecodeReuse.clear()\n            throw failure", commit)
         post = commit.split("publishRunArchive(db, checkpoint)", 1)[1]
-        self.assertRegex(post, r"^\s*}\s*}\s*pressure\?\.transactionFinished\(finishStart\)")
-        publication = ["pressure?.transactionFinished(finishStart)", "val publishStart = pressure?.mark() ?: 0L",
+        # The only work between closing the transaction/measurement and the
+        # original finish marker is a timestamp on the opt-in replay event.
+        returned = "pressure?.replayEvent?.get()?.returned()"
+        finished = "pressure?.transactionFinished(finishStart)"
+        self.assertRegex(post, r"^\s*}\s*}\s*" + re.escape(returned) + r"\s*" + re.escape(finished))
+        self.assertEqual(commit.count(returned), 1)
+        self.assertEqual(commit.count(finished), 1)
+        publication = [returned, finished, "val publishStart = pressure?.mark() ?: 0L",
                        "if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)",
                        "val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)",
                        "checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)"]

@@ -16,6 +16,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class Page { DUCK, BING, BING_RSS, REFERENCE, BROAD, DOCUMENT }
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
         MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, MARKDOWN, JSON, FILTER, DONE }
+    enum class Body { TYPED, STATIC, MARKDOWN, ALTERNATE, RENDER }
     enum class Snapshot { NO_RESULT, TOO_LARGE, INVALID, URL_CHANGED, EMPTY, SHORT, TEXT }
     enum class Reject { DESTINATION, HOST, SEARCH, ACTION, SOURCE, TITLE, DUPLICATE }
     enum class Choice { DECLINED, SELECTED, INVALID_INDEX, INVALID_SHAPE }
@@ -75,6 +76,8 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         @Volatile var timedOut = false
         var challengeHint = false
         var resultHint = false
+        var staticChars: Int? = null
+        var body: Body? = null
         var snapshot: Snapshot? = null
         private var samples = 0
         private var peakChars = 0
@@ -116,6 +119,8 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         fun json() = JSONObject().put("page", page.name).put("stage", stage.name)
             .put("elapsed_ms", elapsed).put("page_timeout", timedOut).put("http", status).put("bytes", bytes)
             .put("challenge_hint", challengeHint).put("result_hint", resultHint).also { out ->
+                body?.let { out.put("body_method", it.name) }
+                staticChars?.let { out.put("static_chars", it) }
                 snapshot?.let { out.put("snapshot", it.name) }
                 if (samples > 0) out.put("samples", samples).put("peak_chars", peakChars)
                 if (requested.get() > 0) out.put("asset_requests", requested.get()).put("asset_served", served.get())

@@ -1,0 +1,84 @@
+package app.daiyu.android.model.generation
+
+import app.daiyu.android.model.LookupBrowserTrace.Attempt
+import app.daiyu.android.model.LookupBrowserTrace.Body
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl
+import org.jsoup.parser.Parser
+
+/** Only the single chosen document. Neither search labels nor another search hit may fill a short page. */
+internal object MediaPageBody {
+    private val hidden = Regex("""(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b""")
+    private val request = Regex("""(?i)\b(?:request (?:body|parameters)|body parameters|POST\s+/|optional|integer|string)\b|请求体|请求参数|可选|字符串|整数""")
+    private val stop = Regex("""(?i)^(?:response|returns|output|返回|响应|输出)(?:\b|参数|体|示例)""")
+    private const val OMIT = "script,style,template,noscript,iframe,svg,nav,aside,footer,form,button," +
+        "[hidden],[inert],[aria-hidden=true],[role=navigation],[role=menu],[role=dialog]"
+
+    suspend fun read(t: MediaTarget, url: HttpUrl, html: String, trace: Attempt?,
+        alternate: suspend (HttpUrl) -> String?, render: suspend () -> String?): String? {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        if (!MediaSearchResults.document(url, t) || html.length > 4 * 1024 * 1024 || html.count { it == '<' } > 60_000) return null
+        fun checked(value: String?): String? {
+            if (value == null) return null
+            return try { MediaPublicGuide.rendered(t, url.toString(), value) { false }.excerpt }
+                catch (_: MediaLookupFailure) { null }
+        }
+        val doc = Parser.htmlParser().setMaxDepth(128).parseInput(html, "")
+        context.ensureActive()
+        doc.select(OMIT).remove()
+        for (el in doc.select("[style]")) if (hidden.containsMatchIn(el.attr("style"))) el.remove()
+        val main = doc.select("main,[role=main]")
+        val articles = doc.select("article")
+        val root = when {
+            main.size == 1 && articles.size <= 1 -> main.first()
+            main.isEmpty() && articles.size == 1 -> articles.first()
+            else -> null
+        }
+        // Keep field nesting for typed sections. Do not flatten an object into apparent root fields.
+        doc.outputSettings().prettyPrint(false)
+        val structured = root ?: doc.body()
+        val typed = MediaPublicGuide.typedBody(t, url.toString(), structured.outerHtml())
+        checked(typed)?.let { trace?.body = Body.TYPED; return it }
+        if (root != null && root.selectFirst("section section,section > p > strong + code") == null) {
+            // Preserve line and cell boundaries. Never use an unfinished cut across two operations.
+            val boundary = root.select("h1,h2,h3,h4,h5,h6").firstOrNull { stop.containsMatchIn(it.text().trim()) }
+            if (boundary != null) {
+                var node: org.jsoup.nodes.Element? = boundary
+                while (node != null && node != root) {
+                    node.nextElementSiblings().remove()
+                    val parent = node.parent()
+                    if (node == boundary) node.remove()
+                    node = parent
+                }
+            }
+            root.select("p,li,div,tr,pre,h1,h2,h3,h4,h5,h6,dt,dd,br").forEach { it.before(org.jsoup.nodes.TextNode("\n")); it.after(org.jsoup.nodes.TextNode("\n")) }
+            root.select("td,th").forEach { it.after(org.jsoup.nodes.TextNode("|")) }
+            val text = root.wholeText().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            trace?.staticChars = text.length
+            if (text.length in 100..24000 && request.containsMatchIn(text)) {
+                checked(text)?.let { trace?.body = Body.STATIC; return it }
+            }
+        }
+        context.ensureActive()
+        // Only an explicit publisher-declared representation of this exact path; ignore <base>,
+        // redirects, locale links and credentials. Never synthesize a URL or follow arbitrary anchors.
+        val path = url.encodedPath.trimEnd('/')
+        val md = doc.head().select("link[rel=alternate][type=text/markdown][href]").mapNotNull { link ->
+            val ref = link.attr("href").trim()
+            if ('?' in ref || '#' in ref || '@' in ref || '\\' in ref || '%' in ref) return@mapNotNull null
+            url.resolve(ref)?.takeIf { it.host == url.host && it != url &&
+                it.encodedPath in setOf("$path.md", "$path.markdown", path.removeSuffix(".html") + ".md") &&
+                MediaSearchResults.document(it, t) }
+        }.distinct().singleOrNull()
+        if (md != null) {
+            trace?.body = Body.ALTERNATE
+            val content = alternate(md)
+            context.ensureActive()
+            checked(content)?.let { return it }
+        }
+        trace?.body = Body.RENDER
+        return render()
+    }
+}

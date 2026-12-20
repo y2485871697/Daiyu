@@ -36,14 +36,18 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 !unrelated.containsMatchIn(description)
         }
 
+        fun printedName(target: MediaTarget): Regex? {
+            val name = target.model.substringAfterLast('/')
+            val parts = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
+            if (parts.isEmpty()) return null
+            val printed = parts.joinToString("""[ ._-]{0,3}""")
+            return Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""")
+        }
+
         // Inspect only the bounded search labels. These observations are not document evidence.
         internal fun noteCandidate(attempt: Attempt, target: MediaTarget, heading: String, description: String,
             fullTitle: String, fullSnippet: String) {
-            val name = target.model.substringAfterLast('/')
-            val parts = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
-            if (parts.isEmpty()) return
-            val printed = parts.joinToString("""[ ._-]{0,3}""")
-            val model = Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""")
+            val model = printedName(target) ?: return
             val marker = if (target.video) (if (target.hasImage) imageVideo else textVideo)
                 else if (target.hasImage) imageEdit else textImage
             val matches = model.containsMatchIn(description)
@@ -70,16 +74,11 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 else if (t.hasImage) imageEdit else textImage
             val stop = Regex("""(?im)^\s*(?:response (?:body|parameters|example)|响应(?:体|参数|示例)|返回参数)\s*[:：]?\s*$""")
             val section = text.take(stop.find(text)?.range?.first ?: text.length)
-            val name = t.model.substringAfterLast('/')
-            if (name.isBlank() || !marker.containsMatchIn(section)) reject()
-            // Accept typographical separators but never a shorter version number or another suffix.
-            val components = Regex("""[\p{L}]+|[0-9]+""").findAll(name).map { Regex.escape(it.value) }.toList()
-            val printed = components.joinToString("""[ ._-]{0,3}""")
-            if (components.isEmpty() || !Regex("""(?i)(?<![a-z0-9_.-])$printed(?![a-z0-9_.-])""").containsMatchIn(section)) reject()
+            val name = printedName(t) ?: reject()
             val omitted = Regex("""(?i)authorization|\bbearer\s+|api[_-]?key|set-cookie|access[_-]?token|password""")
             val clean = section.lineSequence().filterNot { omitted.containsMatchIn(it) || sensitive(it) }
                 .joinToString("\n").replace(Regex("""https?://[^\s"']+"""), "").replace("×", "x").trim()
-            if (clean.length < 100 || sensitive(clean) || clean.contains(t.host,true) ||
+            if (clean.length < 100 || !name.containsMatchIn(clean) || sensitive(clean) || clean.contains(t.host,true) ||
                 unrelated.containsMatchIn(clean.take(256)) || !marker.containsMatchIn(clean)) reject()
             return MediaPublicGuide(url, clean)
         }

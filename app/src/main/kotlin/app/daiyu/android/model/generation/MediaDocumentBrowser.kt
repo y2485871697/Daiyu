@@ -66,9 +66,10 @@ internal class MediaDocumentBrowser(context: Context) {
         }
         val query = "${t.model} $mode official API documentation request parameters"
         val trace = currentCoroutineContext()[LookupBrowserTrace]
-        val candidates = MediaSearchResults.discover(t, query, trace) { search, rss, attempt ->
+        val hits = MediaSearchResults.discover(t, query, trace) { search, rss, attempt ->
             page(search, t, searching = true, progress = progress, attempt = attempt, rss = rss)?.second
         }
+        val candidates = MediaPageChoice.order(t, hits)
         if (candidates.isEmpty()) fail("公开搜索没有可用的文档候选")
         // Never keep a renderer, connection or search-result URL alive during model selection.
         currentCoroutineContext().ensureActive()
@@ -116,6 +117,7 @@ internal class MediaDocumentBrowser(context: Context) {
                     }
                     if (reply.markdown) {
                         attempt?.stage = Stage.MARKDOWN
+                        attempt?.body = LookupBrowserTrace.Body.MARKDOWN
                         val text = MediaDocumentText.markdown(reply.bytes) ?: return@withContext null
                         attempt?.stage = Stage.DONE
                         return@withContext url to text
@@ -128,7 +130,11 @@ internal class MediaDocumentBrowser(context: Context) {
                                 html.contains("sw-Card Algo") || html.contains("id=\"web\"")
                         }
                         if (searching) MediaSearchHtml.rows(html)
-                        else MediaPublicGuide.typedBody(t, url.toString(), html) ?: render(network, url, html, attempt)
+                        else MediaPageBody.read(t, url, html, attempt, alternate = { link ->
+                            network.main(link, document = true, alternate = true)?.takeIf { it.markdown }?.let {
+                                MediaDocumentText.markdown(it.bytes)
+                            }
+                        }) { render(network, url, html, attempt) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -179,31 +185,37 @@ internal class MediaDocumentBrowser(context: Context) {
             return client.newCall(request.build())
         }
 
-        suspend fun main(url: HttpUrl, rss: Boolean = false, document: Boolean = false): Reply? = suspendCancellableCoroutine { continuation ->
-            attempt?.stage = Stage.NETWORK
+        suspend fun main(url: HttpUrl, rss: Boolean = false, document: Boolean = false, alternate: Boolean = false): Reply? = suspendCancellableCoroutine { continuation ->
+            val pageTrace = if (alternate) null else this.attempt
+            pageTrace?.stage = Stage.NETWORK
             val call = call(url, document)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) attempt?.networkError(e)
+                    if (continuation.isActive) pageTrace?.networkError(e)
                     continuation.resume(null)
                 }
                 override fun onResponse(call: Call, response: Response) {
                     val result = runCatching {
                         response.use {
-                            attempt?.status = it.code
-                            attempt?.stage = if (it.code in 300..399) Stage.REDIRECT else Stage.HTTP
+                            pageTrace?.status = it.code
+                            pageTrace?.stage = if (it.code in 300..399) Stage.REDIRECT else Stage.HTTP
                             when (it.code) {
                                 301, 302, 303, 307, 308 -> Reply(byteArrayOf(), requireNotNull(it.header("Location")))
                                 200 -> {
-                                    attempt?.stage = Stage.MIME
+                                    pageTrace?.stage = Stage.MIME
                                     val mime = it.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
                                     require(if (rss) mime in setOf("application/rss+xml", "application/xml", "text/xml")
                                         else mime == "text/html" || document && mime == "text/markdown")
-                                    attempt?.stage = Stage.READ
-                                    val bytes = if (rss) read(it, 128 * 1024L) else read(it)
-                                    attempt?.bytes = bytes.size
-                                    attempt?.stage = if (rss) Stage.XML else Stage.HTML
+                                    pageTrace?.stage = Stage.READ
+                                    if (alternate) require(mime == "text/markdown")
+                                    val bytes = when {
+                                        rss -> read(it, 128 * 1024L)
+                                        alternate -> read(it, 512 * 1024L)
+                                        else -> read(it)
+                                    }
+                                    pageTrace?.bytes = bytes.size
+                                    pageTrace?.stage = if (rss) Stage.XML else Stage.HTML
                                     Reply(bytes, markdown = mime == "text/markdown")
                                 }
                                 else -> null

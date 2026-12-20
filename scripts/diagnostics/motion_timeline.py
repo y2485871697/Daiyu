@@ -40,29 +40,56 @@ with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
     '''))
     # Separate observations. Do not guess a frame token from a nearby slice or
     # sum nested durations. Export only fixed slice families, never raw labels.
+    # Process stats may omit the RenderThread name. Require both an HWUI
+    # frame and a sync on the same non-main thread in this app. Keep inferred
+    # lanes distinguishable and never coerce their names into a window match.
     with (root / 'render-spans.csv').open('w') as out:
         log = csv.writer(out)
-        log.writerow(['start_ns', 'end_ns', 'thread', 'depth', 'family'])
+        log.writerow(['start_ns', 'end_ns', 'thread', 'depth', 'family', 'evidence', 'draw_token'])
         for span in tp.query("""
-            SELECT s.ts AS begin_ns, s.dur AS length_ns, s.depth AS level,
-                   CASE WHEN t.tid=p.pid THEN 'main' ELSE 'render' END AS lane,
-                   CASE WHEN s.name GLOB 'DrawFrame*' THEN 'DrawFrame'
-                        WHEN s.name GLOB 'Choreographer#doFrame*' THEN 'doFrame'
-                        WHEN s.name GLOB '*dequeueBuffer*' THEN 'dequeue'
-                        WHEN s.name GLOB '*queueBuffer*' THEN 'queue'
-                        WHEN s.name GLOB '*eglSwapBuffers*' THEN 'swap'
-                        WHEN s.name GLOB '*[Ff]ence*' THEN 'fence'
-                        WHEN s.name GLOB '*[Uu]pload*' THEN 'upload'
-                        WHEN s.name GLOB '*[Ff]lush*' THEN 'flush'
-                        WHEN s.name GLOB '*[Ss]ync*' THEN 'sync'
+            WITH app AS (
+                SELECT s.ts, s.dur, s.depth, s.name, t.utid, t.tid, t.name AS thread_name, p.pid
+                FROM slice s JOIN thread_track tr ON tr.id=s.track_id
+                JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
+                WHERE p.name='app.daiyu.android'
+            ), hwui AS (
+                SELECT utid FROM app WHERE tid != pid AND dur >= 0 GROUP BY utid
+                HAVING max(name GLOB 'DrawFrames *') = 1 AND max(name='syncFrameState') = 1
+            )
+            SELECT ts AS begin_ns, dur AS length_ns, depth AS level,
+                   CASE WHEN tid=pid THEN 'main'
+                        WHEN thread_name='RenderThread' OR utid IN (SELECT utid FROM hwui) THEN 'render'
+                        ELSE 'runtime' END AS lane,
+                   CASE WHEN tid=pid THEN 'pid' WHEN thread_name='RenderThread' THEN 'name'
+                        WHEN utid IN (SELECT utid FROM hwui) THEN 'hwui' ELSE 'gc' END AS evidence,
+                   CASE WHEN name GLOB 'DrawFrames [0-9]*' AND substr(name,12) NOT GLOB '*[^0-9]*'
+                        THEN cast(substr(name,12) AS INTEGER) END AS draw_token,
+                   CASE WHEN name GLOB 'DrawFrame*' THEN 'DrawFrame'
+                        WHEN name GLOB 'Choreographer#doFrame*' THEN 'doFrame'
+                        WHEN name GLOB 'postAndWait*' THEN 'postAndWait'
+                        WHEN name GLOB 'Compose:recompose*' THEN 'recompose'
+                        WHEN name GLOB 'Compose:applyChanges*' THEN 'applyChanges'
+                        WHEN name GLOB 'shader_compile*' THEN 'shader'
+                        WHEN name GLOB 'driver_compile_shader*' THEN 'driverCompile'
+                        WHEN name GLOB 'driver_link_program*' THEN 'driverLink'
+                        WHEN name GLOB 'FillRectOp*' THEN 'fillRect'
+                        WHEN name GLOB 'TextureOp*' THEN 'texture'
+                        WHEN name GLOB '*dequeueBuffer*' THEN 'dequeue'
+                        WHEN name GLOB '*queueBuffer*' THEN 'queue'
+                        WHEN name GLOB '*eglSwapBuffers*' THEN 'swap'
+                        WHEN name GLOB '*[Ff]ence*' THEN 'fence'
+                        WHEN name GLOB '*[Uu]pload*' THEN 'upload'
+                        WHEN name GLOB '*[Ff]lush*' THEN 'flush'
+                        WHEN name GLOB '*[Ss]ync*' THEN 'sync'
+                        WHEN name GLOB 'SuspendAll*' THEN 'suspendAll'
+                        WHEN name GLOB '*GC*' THEN 'gc'
                         ELSE 'other' END AS family
-            FROM slice s JOIN thread_track tr ON tr.id=s.track_id
-            JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
-            WHERE p.name='app.daiyu.android' AND (t.tid=p.pid OR t.name='RenderThread')
-            AND s.dur >= 1000000 ORDER BY s.ts
+            FROM app WHERE dur >= 1000000 AND (tid=pid OR thread_name='RenderThread'
+                OR utid IN (SELECT utid FROM hwui) OR name GLOB '*GC*' OR name GLOB 'SuspendAll*')
+            ORDER BY ts
         """):
             log.writerow([span.begin_ns-offset, span.begin_ns-offset+span.length_ns,
-                          span.lane, span.level, span.family])
+                          span.lane, span.level, span.family, span.evidence, span.draw_token])
     surfaces = Counter(r.surface for r in rows)
     fields = ['vsync_ns', 'total', 'delay', 'animation', 'layout', 'draw', 'sync', 'commands', 'swap', 'gpu']
     with (root / 'timeline.csv').open('w') as out:

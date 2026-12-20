@@ -33,6 +33,12 @@ internal class SharedReceiptProtocol private constructor(
         // each non-ASCII code point strictly increases the byte count over
         // UTF-16 units, so equality proves single-byte ASCII (including NUL).
         private val ascii = packed.size == original.length
+        // A protocol-only read should not have to materialize a second large
+        // UTF-16 string for the tool result. Keep the two weak memos independent.
+        fun asciiOutput(head: String, tail: String, escapes: ByteArray, length: Int): String? {
+            if (!ascii || head.any { it.code > 127 } || tail.any { it.code > 127 }) return null
+            return HistoryReceiptEvidence.restoreAsciiOutput(packed, head, tail, escapes, length)
+        }
         @Synchronized fun value(): String = current.get() ?: HistoryReceiptEvidence.restoreBody(packed, ascii)
             .also { current = WeakReference(it) }
         companion object {
@@ -80,6 +86,7 @@ internal class SharedReceiptProtocol private constructor(
         private var materialized = WeakReference(raw)
         @Synchronized fun text(): String = materialized.get() ?: rebuild().also { materialized = WeakReference(it) }
         fun rebuild(): String {
+            body?.asciiOutput(head, tail, escapes, length)?.let { return it }
             val result = original ?: checkNotNull(body).value()
             return buildString(length) {
                 append(head)

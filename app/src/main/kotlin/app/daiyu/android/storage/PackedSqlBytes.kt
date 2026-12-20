@@ -18,10 +18,16 @@ internal class PackedSqlBytes private constructor(
     // pays for the entire compressed history, even on a hit.
     private class Split(val head: ByteArray, val middle: ByteArray, val tail: ByteArray,
         val at: Int, val length: Int)
-    // Cold prefix pages are independent deflate streams, never split or folded.
-    // Inflate directly into a single exact-length result, not a second page slab.
+    // Cold prefixes and receipt bodies are independent streams or folded pages.
+    // No revision-relative splits. Never overwrite the surrounding envelope.
     internal fun restoreAt(out: ByteArray, offset: Int) {
         require(offset in 0..(out.size - size))
+        if (pages != null) {
+            var at = offset
+            for (page in pages) { page.copyInto(out, at); at += page.size }
+            check(at == offset + size)
+            return
+        }
         val encoded = checkNotNull(compressed)
         val inflater = java.util.zip.Inflater()
         try {
@@ -46,11 +52,7 @@ internal class PackedSqlBytes private constructor(
     internal fun restorePrefix(out: ByteArray) = restorePrefix(out, null)
     private fun restorePrefix(out: ByteArray, timing: CheckpointPressure?) {
         require(out.size >= size)
-        if (pages != null) {
-            var at = 0
-            for (part in pages) { part.copyInto(out, at); at += part.size }
-            check(at == size)
-        } else {
+        if (split == null) restoreAt(out, 0) else {
             val inflater = java.util.zip.Inflater()
             try {
                 fun part(bytes: ByteArray, start: Int, end: Int) {
@@ -64,14 +66,11 @@ internal class PackedSqlBytes private constructor(
                     }
                     check(inflater.finished() && inflater.remaining == 0)
                 }
-                if (split == null) part(checkNotNull(compressed), 0, size)
-                else {
-                    part(split.head, 0, split.at)
-                    val middleStart = timing?.mark() ?: 0L
-                    part(split.middle, split.at, split.at + split.length)
-                    timing?.spanInflated(middleStart)
-                    part(split.tail, split.at + split.length, size)
-                }
+                part(split.head, 0, split.at)
+                val middleStart = timing?.mark() ?: 0L
+                part(split.middle, split.at, split.at + split.length)
+                timing?.spanInflated(middleStart)
+                part(split.tail, split.at + split.length, size)
             } finally { inflater.end() }
         }
     }

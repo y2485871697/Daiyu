@@ -331,6 +331,36 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             packed.restorePrefix(bytes)
             String(bytes, 0, packed.size, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
         }
+        // Only for the already round-tripped ASCII body and ASCII envelope.
+        // Place the body flush against the tail. Each escape consumes one byte
+        // of slack, so the destination never overtakes unread input. After the
+        // final escape the entire remaining suffix is already in its final place.
+        internal fun restoreAsciiOutput(packed: PackedSqlBytes, head: String, tail: String,
+            escapes: ByteArray, length: Int): String = buffer(length, allowLarger = true) { bytes ->
+            val base = length - tail.length - packed.size
+            require(base >= head.length)
+            packed.restoreAt(bytes, base)
+            RuntimeDiagnostics.checkpointPressure?.historyWindow?.restored?.addAndGet(packed.size.toLong())
+            for (i in head.indices) bytes[i] = head[i].code.toByte()
+            var dest = head.length
+            var source = base
+            var gap = 0
+            var shift = 0
+            for (byte in escapes) {
+                gap = gap or ((byte.toInt() and 127) shl shift)
+                if (byte < 0) { shift += 7; continue }
+                check(dest < source && gap in 0 until (length - tail.length - source))
+                bytes.copyInto(bytes, dest, source, source + gap)
+                source += gap
+                dest += gap
+                bytes[dest++] = '\\'.code.toByte()
+                gap = 0
+                shift = 0
+            }
+            check(shift == 0 && dest == source)
+            for (i in tail.indices) bytes[length - tail.length + i] = tail[i].code.toByte()
+            String(bytes, 0, length, Charsets.ISO_8859_1)
+        }
         private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
             val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
             observation?.requested?.addAndGet(size.toLong())

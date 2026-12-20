@@ -106,7 +106,10 @@ class MarkdownTableSelectionTest : WiredActivityTestCase() {
         afterTable: Boolean = text != before) {
         val target = textLeaf(text)
         android.util.Log.i("TablePressProbe", "$label before scroll")
-        target.performScrollTo()
+        if (!afterTable && text != before) {
+            ui.onNodeWithTag("markdown-table", useUnmergedTree = true).scrollToVisible()
+        }
+        target.scrollToVisible()
         ui.waitForIdle()
         android.util.Log.i("TablePressProbe", "$label target=${target.fetchSemanticsNode().boundsInRoot}")
         awaitNodeTouchReady(target)

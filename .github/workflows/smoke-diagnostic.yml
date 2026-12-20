@@ -152,8 +152,16 @@ jobs:
           emulator-options: -memory ${{ env.EMULATOR_RAM_MB }} -no-window -gpu ${{ inputs.api == '26' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -camera-back none -no-snapshot -no-metrics -show-kernel ${{ inputs.api == '26' && '-feature -GLDMA' || '' }} ${{ inputs.api == '37.2' && '-feature -Uwb -qemu -chardev netsim,id=uwb -device virtserialport,chardev=uwb,name=uwb' || '' }}
           emulator-boot-timeout: 180
           pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh "${{ inputs.api }}"
-          disable-animations: true
+          disable-animations: ${{ inputs.test_class != 'app.daiyu.android.ArchiveMotionFramesTest' }}
           script: bash -c 'set +e; test -s smoke/prelaunch-ready.txt && bash .smoke-validation-tools/scripts/smoke_boot.sh; code=$?; printf "%s\n" "$code" > smoke/exit-code.txt; exit "$code"'
+      - name: 核对合成场景的 SurfaceFlinger 呈现记录
+        if: inputs.api == '37.2' && inputs.test_class == 'app.daiyu.android.ArchiveMotionFramesTest' && inputs.test_method == 'testRealClockArchiveAndNavigation'
+        env:
+          GH_TOKEN: ''
+        run: |
+          python3 -m venv "$RUNNER_TEMP/motion-tools"
+          "$RUNNER_TEMP/motion-tools/bin/pip" install 'perfetto==0.60.0'
+          "$RUNNER_TEMP/motion-tools/bin/python" .smoke-validation-tools/scripts/diagnostics/motion_timeline.py smoke
       - name: 记录诊断终态（区分前置失败与真实用例）
         if: always()
         env:

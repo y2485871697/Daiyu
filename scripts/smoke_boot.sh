@@ -1026,8 +1026,30 @@ if test "$expected" -gt 0; then
   if test "$instrumentation_mode" = candidate; then
     instrumentation_options=(-e timeout_msec 180000)
   fi
+  # Only the isolated synthetic real-clock probe on the disposable cloud emulator.
+  motion_trace=false
+  if [[ ${SMOKE_DIAGNOSTIC:-} == true && $api -ge 31 &&
+        $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockArchiveAndNavigation' ]]; then
+    motion_trace=true
+    for key in animator_duration_scale transition_animation_scale window_animation_scale; do
+      adb_stage motion-scale 10 shell settings put global "$key" 1.0
+      value=$(adb_stage motion-readback 10 shell settings get global "$key" | tr -d '\r')
+      printf '%s=%s\n' "$key" "$value" >> smoke/animation-scales.txt
+      [[ $value =~ ^1(\.0+)?$ ]]
+    done
+    motion_path=/data/misc/perfetto-traces/daiyu-motion.perfetto-trace
+    adb_stage motion-config 10 push "$SCRIPT_DIR/diagnostics/motion-timeline.pbtxt" /data/local/tmp/motion.pbtxt
+    adb_stage motion-start 30 shell perfetto --background-wait --txt -c /data/local/tmp/motion.pbtxt -o "$motion_path" > smoke/motion-start.txt
+    motion_pid=$(tr -d '\r' < smoke/motion-start.txt | grep -E '^[0-9]+$' | tail -1)
+    adb_stage motion-ready 10 shell kill -0 "$motion_pid"
+  fi
   adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner |
     tee smoke/platform-tests.txt
+  if $motion_trace; then
+    adb_stage motion-stop 10 shell trigger_perfetto daiyu_motion_done
+    adb_stage motion-flush 20 shell "while kill -0 $motion_pid 2>/dev/null; do sleep 0.2; done; test -s $motion_path"
+    adb_stage motion-pull 30 pull "$motion_path" smoke/motion.perfetto-trace
+  fi
   result_options=()
   if test -n "${SMOKE_TEST_METHOD:-}"; then
     result_options=(--expected-target "$test_classes")

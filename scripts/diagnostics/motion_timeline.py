@@ -1,0 +1,52 @@
+"""Isolated synthetic probe only. Never substitute app/expected frames for presentation."""
+import csv
+import json
+from pathlib import Path
+import sys
+from perfetto.trace_processor import TraceProcessor
+
+root = Path(sys.argv[1])
+with (root / 'visual-diagnostics/motion/phases.csv').open() as src:
+    phases = list(csv.DictReader(src))
+with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
+    # System.nanoTime() uses CLOCK_MONOTONIC, while trace ts uses BOOTTIME.
+    offsets = [r.delta for r in tp.query('SELECT ts - clock_value AS delta FROM clock_snapshot WHERE clock_id=3')]
+    if not offsets or max(offsets) - min(offsets) > 1_000_000:
+        raise ValueError('Missing or unstable monotonic/trace alignment')
+    offset = sorted(offsets)[len(offsets) // 2]
+    rows = list(tp.query('''
+        WITH actual AS (
+          SELECT f.*, p.name AS proc FROM actual_frame_timeline_slice f
+          JOIN process p USING(upid)
+        ), displays AS (
+          SELECT display_frame_token, min(ts+dur) AS presented
+          FROM actual WHERE proc GLOB '*surfaceflinger' AND dur > 0
+          AND present_type IN ('On-time Present','Late Present','Early Present')
+          GROUP BY display_frame_token HAVING count(*)=1
+        )
+        SELECT a.ts AS start, a.display_frame_token AS token, a.surface_frame_token AS surface,
+               a.present_type AS kind, a.jank_type AS jank, d.presented AS present
+        FROM actual a LEFT JOIN displays d USING(display_frame_token)
+        WHERE a.proc='app.daiyu.android' AND a.layer_name LIKE '%MainActivity%'
+        ORDER BY a.ts
+    '''))
+    with (root / 'timeline.csv').open('w') as out:
+        log = csv.writer(out)
+        log.writerow(['start_ns', 'display_token', 'surface_token', 'type', 'jank', 'sf_present_ns'])
+        for r in rows:
+            log.writerow([r.start-offset, r.token, r.surface, r.kind, r.jank,
+                          r.present-offset if r.present is not None else ''])
+results = {}
+for first, last in zip(phases, phases[1:]):
+    start, end = (int(p['start_ns']) + offset for p in (first, last))
+    selected = [r for r in rows if start <= r.start < end]
+    observed = [r for r in selected if r.present is not None and r.present >= r.start
+                and r.kind in ('On-time Present', 'Late Present', 'Early Present')]
+    timestamps = sorted(set(r.present for r in observed))
+    results[first['phase']] = dict(surface_rows=len(selected), presented=len(timestamps),
+        unmatched_or_dropped=len(selected)-len(observed), late=sum(r.kind=='Late Present' for r in observed),
+        max_present_gap_ms=max(((b-a)/1e6 for a,b in zip(timestamps,timestamps[1:])), default=None))
+(root / 'timeline.json').write_text(json.dumps(dict(clock_offset_ns=offset, phases=results), indent=2))
+if not all(any(k.startswith(prefix) and v['presented'] for k,v in results.items())
+           for prefix in ('older','newer','enter','cancel','back')):
+    raise ValueError('Insufficient matched SurfaceFlinger data; inspect raw trace and timeline.csv')

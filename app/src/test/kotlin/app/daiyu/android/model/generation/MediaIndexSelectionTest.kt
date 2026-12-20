@@ -208,7 +208,7 @@ class MediaIndexSelectionTest {
             "REDIRECT" to { GenerationHttpResponse(302,byteArrayOf()) },
             "HTTP" to { GenerationHttpResponse(404,byteArrayOf()) },
             "MIME" to { GenerationHttpResponse(200,"hidden-page".toByteArray(),"hidden-mime") },
-            "EMPTY" to { GenerationHttpResponse(200,byteArrayOf(),"text/plain") },
+            "EMPTY" to { GenerationHttpResponse(200,byteArrayOf(),"application/rss+xml") },
             "SIZE" to { GenerationHttpResponse(200,ByteArray(17),"text/markdown") },
             "TEXT" to { GenerationHttpResponse(200,byteArrayOf(-1),"text/plain") },
             "TEXT" to { GenerationHttpResponse(200,byteArrayOf(0),"text/plain") },

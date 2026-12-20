@@ -13,6 +13,24 @@ class ModelHistoryTest {
         Message.ASSISTANT_ROLE, listOf(tool), RunStatus.FAILED, "工具结果未知，任务已停止。请先查看执行记录",
         protocolItems = listOf("opaque-provider-snapshot"))
 
+    @Test fun onlyInvalidMemoryHandleSuggestsRereadingWithoutSpendingTheAttempt() {
+        fun result(code: String) = notExecutedToolResult("assistant_memory_delete", code)
+        val invalid = result("assistant_memory_invalid_entry")
+        assertTrue(invalid.contains("\"executed\":false"))
+        assertTrue(invalid.contains("\"error\":\"assistant_memory_invalid_entry\""))
+        assertTrue(invalid.contains("未消耗本轮修改次数"))
+        assertTrue(invalid.contains("assistant_memory_read"))
+        assertTrue(invalid.contains("entries[].entry_id"))
+        assertTrue(invalid.contains("不要猜编号"))
+        assertTrue(result("assistant_memory_revision_conflict").contains("本轮不要重试"))
+        assertTrue(result("assistant_memory_write_already_attempted").contains("不能再次"))
+        assertTrue(result("unknown_effect_protected").contains("不要重放"))
+        for (code in listOf("assistant_memory_revision_conflict", "assistant_memory_write_already_attempted",
+            "unknown_effect_protected", "unknown_effect_no_replay", "batch_contains_unknown_replay")) {
+            assertFalse(result(code).contains("可在本轮提交"))
+        }
+    }
+
     @Test fun terminalPathRejectionIsSafeAndKeepsNotExecutedSemantics() {
         val code = "backend_path_changed_not_executed"
         val label = "reuse:su:transport:component:inode"

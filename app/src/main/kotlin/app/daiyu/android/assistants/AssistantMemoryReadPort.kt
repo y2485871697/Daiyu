@@ -42,7 +42,7 @@ internal class RevisionAssistantMemoryReadPort(
     private val store: AssistantStore,
     private val assets: AssistantAssets,
     private val superseded: () -> Boolean = { false },
-    private val listEntries: Boolean = false,
+    private val handles: MemoryEntryHandles? = null,
 ) : AssistantMemoryReadPort {
     private fun content(): String {
         if (superseded()) throw AssistantMemoryRevisionConflict()
@@ -64,7 +64,7 @@ internal class RevisionAssistantMemoryReadPort(
         require(chunk.isNotEmpty() || offset == text.length) { "预算不足以读取下一个完整字符" }
         var next = offset + chunk.length
         val entries = mutableListOf<AssistantMemoryEntryRef>()
-        if (listEntries) {
+        if (handles != null) {
             var start = offset
             var line = 1
             while (start < next) {
@@ -74,7 +74,7 @@ internal class RevisionAssistantMemoryReadPort(
                 if (item != null && item.end <= next) {
                     // Keep metadata bounded even when the page consists of tiny items.
                     if (entries.size == 64) { next = start; break }
-                    entries += AssistantMemoryEntryRef(line, start, item.id(assistantId, revision))
+                    entries += AssistantMemoryEntryRef(line, start, handles.issue(item))
                 }
                 start = afterLineBreak(text, lineEnd(text, start))
                 line++
@@ -118,6 +118,44 @@ private fun afterLineBreak(text: String, end: Int): Int = when {
     end == text.length -> end
     text.startsWith("\r\n", end) -> end + 2
     else -> end + 1
+}
+
+/** One capture owns both sides of this index. A short label is NOT a credential or an
+ * offset. Keep the full item identity private and recheck it against the live snapshot.
+ * Bound the index independently of file size; a retired label requires another read. */
+internal class MemoryEntryHandles(private val assistantId: String, private val revision: String) {
+    private data class Target(val start: Int, val identity: String)
+    private val byLabel = HashMap<String, Target>()
+    private val byTarget = LinkedHashMap<Target, String>(64, 0.75f, true)
+    private var serial = 0L
+
+    @Synchronized fun issue(item: MemoryListItem): String {
+        val target = Target(item.start, item.id(assistantId, revision))
+        byTarget[target]?.let { return it } // Refresh access order on overlapping reads.
+        // Fixed-width random prefix + non-reused serial, including after eviction.
+        // The final digit ensures a single digit substitution never selects another item.
+        val random = java.util.concurrent.ThreadLocalRandom.current().nextLong(100_000_000_000L, 1_000_000_000_000L)
+        val digits = random.toString() + (++serial)
+        val label = "m$digits${digits.sumOf { it - '0' } % 10}"
+        if (byTarget.size == 4096) {
+            val oldest = byTarget.entries.iterator()
+            byLabel.remove(oldest.next().value)
+            oldest.remove()
+        }
+        byLabel[label] = target
+        byTarget[target] = label
+        return label
+    }
+
+    // Pure lookup for the durable write effect. Never refresh LRU on tool preparation.
+    @Synchronized fun identity(label: String): String? = byLabel[label]?.identity
+
+    @Synchronized fun resolve(label: String, expectedIdentity: String?, content: String): MemoryListItem? {
+        val target = byLabel[label] ?: return null
+        if (target.identity != expectedIdentity) return null
+        val item = memoryListItem(content, target.start) ?: return null
+        return item.takeIf { it.id(assistantId, revision) == target.identity }
+    }
 }
 
 /** Only whole, unindented, single-line bullet entries are addressable. The ID is a

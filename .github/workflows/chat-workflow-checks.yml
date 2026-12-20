@@ -351,6 +351,8 @@ jobs:
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == task-scroll ]]; then
             domain_tasks=(:core-domain:test --tests app.daiyu.android.domain.BottomFollowMotionTest)
+          elif [[ "$WORKFLOW_CHECK_SCOPE" == assistant-memory ]]; then
+            domain_tasks=(:core-domain:test --tests app.daiyu.android.domain.ModelHistoryTest)
           elif [[ "$WORKFLOW_CHECK_SCOPE" == workflow ]]; then
             domain_tasks=(:core-domain:test
               --tests 'app.daiyu.android.domain.runtime.Runner*'
@@ -449,9 +451,20 @@ jobs:
               required_cases = {'longestMeasureKeepsWholeCallCpuAndSignedStartOffset',
                                 'overwrittenMeasureIsNotResurrectedByUnrelatedWork'}
               assert required_cases <= cases, required_cases - cases
+          if record['check_scope'] in ('task-scroll', 'assistant-memory'):
               domain_suites = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
               assert len(domain_suites) == 1
-              assert {s.attrib['name'] for s in domain_suites} == {'app.daiyu.android.domain.BottomFollowMotionTest'}
+              if record['check_scope'] == 'assistant-memory':
+                  assert domain_suites[0].attrib['name'] == 'app.daiyu.android.domain.ModelHistoryTest'
+                  cases = {c.attrib['name'] for suite in suites + domain_suites for c in suite.findall('testcase')}
+                  required = {'copiedDigitErrorRejectsWithoutWritingAndFreshReadAllowsOneExactDelete',
+                              'labelsAreLocalToOneCaptureEvenForIdenticalTextAndRevision',
+                              'retiredHandleCannotBeReusedAndResolutionRechecksTheWholeItem',
+                              'newLabelForSameRevisionCannotBypassUnknownDeleteEffect',
+                              'onlyInvalidMemoryHandleSuggestsRereadingWithoutSpendingTheAttempt'}
+                  assert required <= cases, required - cases
+              else:
+                  assert {s.attrib['name'] for s in domain_suites} == {'app.daiyu.android.domain.BottomFollowMotionTest'}
               assert all(int(s.attrib['tests']) > 0 for s in domain_suites)
               assert all(int(s.attrib.get(k, 0)) == 0 for s in domain_suites for k in ('failures', 'errors', 'skipped'))
               assert ':core-domain:test' in graph

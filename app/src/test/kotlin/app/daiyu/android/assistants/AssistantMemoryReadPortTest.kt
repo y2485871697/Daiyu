@@ -91,11 +91,55 @@ class AssistantMemoryReadPortTest {
         assertTrue(port.read(text.indexOf("- inline"), 9).entries.isEmpty())
         val first = port.read()
         assertEquals(at, first.entries.first().offset)
+        val label = first.entries.first().entryId
+        assertTrue(label.matches(Regex("m[0-9]{14,16}")))
+        assertEquals(label, port.read(at).entries.first().entryId)
         assertEquals(64, first.entries.size)
         val second = port.read(checkNotNull(first.nextOffset))
         assertEquals(7, second.entries.size)
         assertEquals(text, first.content + second.content)
         assertEquals(71, (first.entries + second.entries).map { it.entryId }.distinct().size)
+    }
+
+    @Test fun labelsAreLocalToOneCaptureEvenForIdenticalTextAndRevision() {
+        val store = MemoryTestStore(AssistantProfile("a", "A", "", autoMemoryWriteEnabled = true, autoMemoryDeleteEnabled = true))
+        val assets = MemoryTestAssets("a" to "- same")
+        val label = store.capture("a", assets).memoryReadPort!!.read().entries.single().entryId
+        for (revision in listOf("a-v1", "a-v2")) {
+            assets.replace("a", "- same", revision)
+            val next = store.capture("a", assets)
+            assertNotEquals(label, next.memoryReadPort!!.read().entries.single().entryId)
+            val invalid = assertThrows(AssistantMemoryWriteRejected::class.java) {
+                next.memoryWritePort!!.delete(label, null) { true }
+            }
+            assertEquals("assistant_memory_invalid_entry", invalid.code)
+            assertEquals("- same", assets.memory("a").content)
+        }
+    }
+
+    @Test fun retiredHandleCannotBeReusedAndResolutionRechecksTheWholeItem() {
+        val handles = MemoryEntryHandles("a", "v1")
+        val content = "- x\n".repeat(4097)
+        fun issue(i: Int) = handles.issue(checkNotNull(memoryListItem(content, i * 4)))
+        val first = issue(0)
+        val retired = issue(1)
+        val identity = checkNotNull(handles.identity(retired))
+        for (i in 2 until 4096) issue(i)
+        assertEquals(first, issue(0))
+        assertEquals(identity, handles.identity(retired)) // Pure effect lookup does not refresh LRU.
+        issue(4096)
+        assertNull(handles.identity(retired))
+        assertNull(handles.resolve(retired, identity, content))
+        assertEquals(first, issue(0))
+        val fresh = issue(1)
+        assertNotEquals(retired, fresh)
+        assertEquals(identity, handles.identity(fresh))
+        assertEquals(4, handles.resolve(fresh, identity, content)!!.start)
+        assertNull(handles.resolve(retired, identity, content))
+        assertNull(handles.resolve(fresh, null, content))
+        assertNull(handles.resolve(fresh, handles.identity(first), content))
+        assertNull(handles.resolve(fresh, identity, "- x\n- y"))
+        assertNull(handles.resolve(fresh, identity, "- x\n- x\n  - child"))
     }
 
     @Test fun anotherAssistantOrClosedRunCannotUseDeletionHandle() {

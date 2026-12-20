@@ -62,7 +62,7 @@ class AssistantRunContext private constructor(
                 }
             }
             val port = snapshot?.let {
-                RevisionAssistantMemoryReadPort(profile.id, it.revision, store, assets, superseded::get, writer?.canDelete == true)
+                RevisionAssistantMemoryReadPort(profile.id, it.revision, store, assets, superseded::get, writer?.handles)
             }
             return AssistantRunContext(profile.id, profile.name, profile.prompt, profile.avatarFileName,
                 profile.memoryEnabled, boundedAssistantMemoryCore(snapshot?.content.orEmpty()),

@@ -17,7 +17,7 @@ internal object ScopedAssistantMemoryTools {
         if (!context.memoryEnabled || !isActive()) return emptyList()
         val writer = context.memoryWritePort
         val entryHint = if (writer?.canDelete == true)
-            "search 返回 line_offset；read 用此偏移读取整行。entries 给出完整列表项在本页的行号（从1开始）和 entry_id。" else ""
+            "search 返回 line_offset；用它作为 read 的 offset 可从目标行开始核对。entries 中 line 为本页行号（从1开始），entry_id 是本轮短编号。" else ""
         val budget = ArgumentField("max_bytes", ArgumentType.Integer(1, AssistantMemoryLimits.READ_BYTES.toLong()), required = false)
         val reads = listOf("assistant_memory_read", "assistant_memory_search").map { name ->
             object : RegisteredTool {
@@ -98,7 +98,7 @@ internal object ScopedAssistantMemoryTools {
 
     private fun deleteTool(port: AssistantMemoryWritePort, isActive: () -> Boolean): RegisteredTool = object : RegisteredTool {
         override val definition = ToolDefinition("assistant_memory_delete", 1,
-            "删除当前助手的一条记忆。entry_id 仅可复制本轮 assistant_memory_read 返回的 entries[].entry_id；" +
+            "删除或更新当前助手的一条记忆。原样复制本轮 assistant_memory_read 返回的 entries[].entry_id（含 m 前缀），不要传行号、偏移或自行拼接；" +
                 "只支持完整的单行「- 」列表项；可选 replacement 为更新后的单行纯文本（不含列表前缀），省略即删除。" +
                 AutomaticMemoryPolicy.DELETE_POLICY + AutomaticMemoryPolicy.MODEL_POLICY,
             WRITE, ToolEffect.WRITE, ToolSchema(listOf(
@@ -110,11 +110,16 @@ internal object ScopedAssistantMemoryTools {
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val id = arguments.text("entry_id")
             val replacement = if (arguments.contains("replacement")) arguments.text("replacement") else null
-            val change = JSONObject().put("revision", port.revision).put("entry_id", id)
+            // Keep the pre-handle effect key across runs, so a new label cannot bypass an
+            // unknown receipt. Unissued labels must not match even a legacy confirmed key.
+            val identity = port.handles?.identity(id)
+            val change = JSONObject().put("revision", port.revision).apply {
+                if (identity == null) put("invalid_entry_id", id) else put("entry_id", identity)
+            }
             if (replacement != null) change.put("entry", AutomaticMemoryPolicy.entry(replacement, "durable_fact"))
             val effect = WriteEffect("assistant-memory", if (replacement == null) "delete" else "replace",
                 port.assistantId, change.toString())
-            return preparedMutation(effect, isActive) { active -> port.delete(id, replacement, active) }
+            return preparedMutation(effect, isActive) { active -> port.delete(id, replacement, identity, active) }
         }
     }
 

@@ -186,11 +186,39 @@ class RunCatalogAssistantMemoryTest {
                 tools.invokeMemory(memoryWrite("append-again", "short replies")))
         }
 
+    @Test fun copiedDigitErrorRejectsWithoutWritingAndFreshReadAllowsOneExactDelete() =
+        withWriter("- keep\n- target\n- keep") { tools, _, assets ->
+            val before = assets.memory("a")
+            val entry = tools.entries().getJSONObject(1)
+            val label = entry.getString("entry_id")
+            val start = entry.getInt("offset")
+            val oldId = memoryListItem(before.content, start)!!.id("a", before.revision)
+            val typo = label.dropLast(1) + (if (label.last() == '0') '1' else '0')
+            for ((i, bad) in listOf(typo, label.drop(1), oldId, "$start", "2", "- target").withIndex()) {
+                assertEquals(DispatchOutcome.NotExecuted("assistant_memory_invalid_entry"),
+                    tools.invokeMemory(remove("wrong-$i", bad)))
+                assertEquals(before, assets.memory("a"))
+            }
+            val reread = tools.invokeMemory(ToolInvocation(ToolCallId("fresh"), "assistant_memory_read",
+                JSONObject().put("offset", start).toString())) as DispatchOutcome.Confirmed
+            assertFalse(reread.replayed)
+            val page = JSONObject(reread.payload)
+            assertEquals("- target\n- keep", page.getString("content"))
+            val refs = page.getJSONArray("entries")
+            val checked = refs.getJSONObject(0).getString("entry_id")
+            assertEquals(label, checked)
+            val result = tools.invokeMemory(remove("exact", checked)) as DispatchOutcome.Confirmed
+            assertFalse(result.isError)
+            assertEquals(DispatchOutcome.NotExecuted("assistant_memory_write_already_attempted"),
+                tools.invokeMemory(remove("no-second", refs.getJSONObject(1).getString("entry_id"))))
+            assertEquals("- keep\n- keep", assets.memory("a").content)
+        }
+
     @Test fun invalidTargetsAndUnsafeReplacementsDoNotConsumeTheSingleAtomicUpdate() =
         withWriter("正文\n- 旧偏好\r\n- 保留") { tools, _, assets ->
             val entry = tools.entries().getJSONObject(0).getString("entry_id")
             assertEquals(DispatchOutcome.NotExecuted("assistant_memory_invalid_entry"),
-                tools.invokeMemory(remove("bad-id", "0:" + entry.substringAfter(':'))))
+                tools.invokeMemory(remove("bad-id", "0:" + entry, "新偏好")))
             assertEquals(DispatchOutcome.NotExecuted("content_policy_rejected"),
                 tools.invokeMemory(remove("sensitive", entry, "我的密码是示例")))
             assertEquals(DispatchOutcome.NotExecuted("invalid_content"),
@@ -226,10 +254,31 @@ class RunCatalogAssistantMemoryTest {
         assertEquals("- second", assets.memory("a").content)
     }
 
+    @Test fun newLabelForSameRevisionCannotBypassUnknownDeleteEffect() {
+        val ledger = ToolLedger(InMemoryToolLedgerStore())
+        val original = "- first\n- keep"
+        var previous = ""
+        withWriter(original, ledger) { tools, _, assets ->
+            previous = tools.entries().getJSONObject(0).getString("entry_id")
+            assets.afterSaveMemory = { error("lost receipt") }
+            assertTrue(tools.invokeMemory(remove("lost", previous)) is DispatchOutcome.Unknown)
+            assertEquals("- keep", assets.memory("a").content)
+        }
+        // Even if the original snapshot is restored, a second capture must not replay the write.
+        withWriter(original, ledger, "fresh-session") { tools, _, assets ->
+            val fresh = tools.entries().getJSONObject(0).getString("entry_id")
+            assertNotEquals(previous, fresh)
+            assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"),
+                tools.invokeMemory(remove("another-call", fresh)))
+            assertEquals(original, assets.memory("a").content)
+        }
+    }
+
     private fun memoryWrite(id: String, content: String) = ToolInvocation(ToolCallId(id), "assistant_memory_write",
         JSONObject().put("content", content).put("purpose", "durable_preference").toString())
 
-    private fun withWriter(initial: String = "saved text", test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
+    private fun withWriter(initial: String = "saved text", ledger: ToolLedger = ToolLedger(InMemoryToolLedgerStore()),
+        session: String = "run", test: (RunCatalogTools, MemoryTestStore, MemoryTestAssets) -> Unit) {
         val original = AssistantProfile("a", "A", "")
         val store = MemoryTestStore(original)
         runBlocking {
@@ -237,8 +286,8 @@ class RunCatalogAssistantMemoryTest {
         }
         val assets = MemoryTestAssets("a" to initial)
         val context = store.capture("a", assets)
-        val caps = SessionCapabilities("run", setOf(ScopedAssistantMemoryTools.READ, ScopedAssistantMemoryTools.WRITE))
-        val tools = RunCatalogTools(ToolRegistry(), caps, ToolLedger(InMemoryToolLedgerStore()),
+        val caps = SessionCapabilities(session, setOf(ScopedAssistantMemoryTools.READ, ScopedAssistantMemoryTools.WRITE))
+        val tools = RunCatalogTools(ToolRegistry(), caps, ledger,
             message.conversationId, message.runId, memoryContext = context) { capabilities, task ->
             SkillRunSession.create(task, capabilities.enabled, emptyList())
         }
